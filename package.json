@@ -1,0 +1,53 @@
+{
+  "name": "dreamforge-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "造梦工坊 — 长篇小说改编 AI 文游独立引擎（三段式 Multi-Pass + Event Sourcing SQLite + 多路预设路由 + 批处理 KV Cache）",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"tsx watch src/server/index.ts\" \"vite\"",
+    "dev:server": "tsx watch src/server/index.ts",
+    "dev:web": "vite",
+    "build": "vite build && tsc --noEmit",
+    "start": "tsx src/server/index.ts",
+    "import:jiangdaren": "tsx src/server/importers/import-jiangdaren.ts",
+    "build:canon": "tsx src/server/importers/build-canon-rag.ts",
+    "playtest": "tsx scripts/suites/smoke-playtest.ts",
+    "test:v2": "tsx scripts/suites/verify-memory-v2.ts",
+    "test:invariants": "tsx scripts/suites/verify-invariants.ts",
+    "lint:worldpack": "tsx scripts/suites/lint-worldpacks.ts",
+    "test:phase1": "tsx scripts/suites/verify-phase1.ts",
+    "test:phase2": "tsx scripts/suites/verify-phase2.ts",
+    "test:phase3": "tsx scripts/suites/verify-phase3.ts",
+    "test:phase4": "tsx scripts/suites/verify-phase4.ts",
+    "test:phase5": "tsx scripts/suites/verify-phase5.ts",
+    "test:quick": "tsx scripts/suites/verify-memory-v2.ts && tsx scripts/suites/verify-phase3.ts && tsx scripts/suites/verify-phase4.ts && tsx scripts/suites/verify-phase5.ts --skip-live-writer",
+    "bench:build": "tsx scripts/benchmarks/build-p5-datasets.ts --force && tsx scripts/benchmarks/build-p5-r2-dataset.ts --force",
+    "bench:exams": "tsx scripts/benchmarks/eval-p5-r2-writer-exams.ts",
+    "bench:r2": "tsx scripts/benchmarks/eval-p5-r2-matrix.ts",
+    "bench:xml-ab": "tsx scripts/benchmarks/eval-b4-xml-token-ab.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.0",
+    "@hono/node-server": "^1.13.8",
+    "hono": "^4.6.20",
+    "lucide-react": "^0.468.0",
+    "lxgw-wenkai-screen-webfont": "^1.7.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "tailwindcss": "^4.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6"
+  }
+}

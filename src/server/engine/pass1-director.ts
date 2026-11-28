@@ -1,0 +1,507 @@
+import type {
+  ActionIntent,
+  DirectorBeatSheet,
+  DirectorMode,
+  LiveWorldState,
+  PresetDocument,
+  SkillExecutionDecision,
+  TurnRecord,
+  WorldPackEntity,
+  WorldPackMeta,
+} from '../../shared/types.js';
+import { mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
+import { getEngineConfig, getGlobalTextRules } from '../config.js';
+import { callAnthropicJson } from '../llm/anthropic.js';
+import { formatRecalledMemoriesWithBudget, wrapXmlSection } from '../llm/retrieval.js';
+import type { PresetEngine } from '../preset/preset-engine.js';
+import { resolveCurrentRegion, type CompiledTurnContext } from './pass0-compiler.js';
+
+export function clampDirectorTargetMinChars(
+  raw: unknown,
+  baseMin: number,
+  presetMax?: number,
+): number {
+  const floor = Math.max(500, Math.round(baseMin || 1200));
+  const ceil = Math.max(floor, Math.min(6000, Math.round(presetMax || 6000)));
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return floor;
+  return Math.min(ceil, Math.max(floor, Math.round(n)));
+}
+
+export function normalizeStringArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const s = item.trim();
+    if (s) out.push(s);
+  }
+  return out;
+}
+
+export function normalizeDirectorBeats(rawBeats: unknown): DirectorBeatSheet['beats'] {
+  if (Array.isArray(rawBeats)) {
+    const valid: DirectorBeatSheet['beats'] = [];
+    for (let i = 0; i < rawBeats.length; i += 1) {
+      const raw = rawBeats[i];
+      if (!raw || typeof raw !== 'object') continue;
+      const obj = raw as Record<string, unknown>;
+      const goal = typeof obj.goal === 'string' ? obj.goal.trim() : '';
+      if (!goal) continue;
+      const rawAct = Number(obj.act);
+      const act = Number.isFinite(rawAct) && rawAct > 0 ? Math.round(rawAct) : valid.length + 1;
+      const tensionOrTwist =
+        typeof obj.tensionOrTwist === 'string' ? obj.tensionOrTwist.trim() : '';
+      const characterAgendas = normalizeStringArray(obj.characterAgendas);
+      valid.push({ act, goal, tensionOrTwist, characterAgendas });
+    }
+    if (valid.length > 0) return valid;
+  }
+  return [
+    {
+      act: 1,
+      goal: '直接回应玩家行动并展开自然互动',
+      tensionOrTwist: '各方立场暗涌试探',
+      characterAgendas: [],
+    },
+  ];
+}
+
+/**
+ * 100% 跨题材中性的兜底灵感扰动池（仅当 WorldPack 与预设均未声明热熵种子时使用）
+ */
+const NEUTRAL_FALLBACK_ENTROPY = [
+  '细节偏差：某方原本笃定的计划在现实细节处露出微小缺口',
+  '节奏停顿：人物嘴上说得轻描淡写，真正态度藏在短暂沉默或视线移开里',
+  '现实约束：看似顺利的推进碰上时间、成本、规则或环境等客观阻力',
+  '反常回应：对方没有按最套路的方式接话，而是换了一个出人意料的切入点',
+  '旧线呼应：此前埋下的伏笔或未决事项在本场露出自然的细微涟漪',
+];
+
+export function normalizeDirectorMode(raw?: ActionIntent['directorMode']): DirectorMode {
+  return raw === 'deep' ? 'deep' : 'turbo';
+}
+
+/**
+ * 100% 声明式显式技能确定性裁决器（彻底由 WorldPackMeta.explicitSkills 驱动，零硬编码）
+ */
+export function resolveExplicitSkillDecision(
+  actionIntent: ActionIntent,
+  state: LiveWorldState,
+  meta: WorldPackMeta,
+): SkillExecutionDecision {
+  const skills = meta.explicitSkills || [];
+  if (skills.length === 0) {
+    return { allowed: false, skillId: null, cost: 0 };
+  }
+
+  const buildApproved = (
+    skill: (typeof skills)[number],
+    targetName?: string,
+  ): SkillExecutionDecision => {
+    const targetText = targetName || '在场目标';
+    const writerInstruction = skill.writerInstruction
+      .replace(/\{cost\}/g, String(skill.cost))
+      .replace(/\{target\}/g, targetText);
+    return {
+      allowed: true,
+      skillId: skill.id,
+      skillLabel: skill.label,
+      costMeterKey: skill.costMeterKey,
+      cost: skill.cost,
+      targetName,
+      writerInstruction,
+      proseMatchKeyword: skill.proseMatchKeyword,
+    };
+  };
+
+  // 1. 前端显式点击发动技能按钮
+  if (actionIntent.explicitSkill?.skillId) {
+    const skill = skills.find((s) => s.id === actionIntent.explicitSkill?.skillId);
+    if (skill) {
+      const currentVal = Number(state.protagonist.meters[skill.costMeterKey] ?? 0);
+      if (currentVal >= skill.cost) {
+        return buildApproved(skill, actionIntent.explicitSkill.targetName);
+      }
+    }
+    return { allowed: false, skillId: null, cost: 0 };
+  }
+
+  // 2. 文本自然语言严格显式触发匹配
+  const text = actionIntent.text;
+  for (const skill of skills) {
+    if (!skill.triggerRegex) continue;
+    try {
+      const re = new RegExp(skill.triggerRegex);
+      if (re.test(text)) {
+        const currentVal = Number(state.protagonist.meters[skill.costMeterKey] ?? 0);
+        if (currentVal >= skill.cost) {
+          return buildApproved(skill);
+        }
+      }
+    } catch {
+      // ignore invalid regex
+    }
+  }
+
+  return { allowed: false, skillId: null, cost: 0 };
+}
+
+/**
+ * Pass 1：导演与规则裁判（P2.2 彻底去网文/古风硬编码，100% 由 Preset spec 与 WorldPack 驱动）
+ * - 默认 `turbo`（极速两段式）：0ms 跳过同步逻辑模型，由确定性规则输出中性分镜，预设冷热积木直连 Pass 2；
+ * - 高潮开关 `deep`（深谋导演）：调用逻辑模型输出完整三幕 JSON 分镜脚本。
+ */
+export async function runPass1Director(params: {
+  meta: WorldPackMeta;
+  preset: PresetDocument;
+  presetEngine: PresetEngine;
+  state: LiveWorldState;
+  compiled: CompiledTurnContext;
+  recentTurns: TurnRecord[];
+  actionIntent: ActionIntent;
+  allEntities?: WorldPackEntity[];
+  currentRegion?: string;
+  canonicalizeName?: (name: string) => string;
+  signal?: AbortSignal;
+}): Promise<{
+  sheet: DirectorBeatSheet;
+  latencyMs: number;
+  directorMode: DirectorMode;
+  degraded?: boolean;
+  degradedReason?: string;
+}> {
+  const { meta, preset, presetEngine, state, compiled, recentTurns, actionIntent } = params;
+  const cfg = getEngineConfig();
+  const directorMode = normalizeDirectorMode(actionIntent.directorMode);
+  const presetVars = { protagonist: meta.protagonistName, companion: meta.companionName };
+
+  const directorPreset = presetEngine.compileForAgent(preset, 'director', presetVars);
+  const writerPreset = presetEngine.compileForAgent(preset, 'writer', presetVars);
+  const skillDecision = resolveExplicitSkillDecision(actionIntent, state, meta);
+
+  const entropyPool =
+    meta.dramaticEntropyPool && meta.dramaticEntropyPool.length > 0
+      ? meta.dramaticEntropyPool
+      : NEUTRAL_FALLBACK_ENTROPY;
+  const fallbackSeed = entropyPool[Math.floor(Math.random() * entropyPool.length)];
+  const activeSeed = directorPreset.hotText ? '遵循预设热区动态扰动种子' : fallbackSeed;
+
+  // 篇幅目标优先由预设 spec 决定，若预设未显式设 spec 再结合 WorldPack 指纹
+  const targetMinChars = preset.spec?.targetMinChars
+    ? preset.spec.targetMinChars
+    : Math.max(meta.styleFingerprint.targetMinChars || 1200, writerPreset.targetMinChars);
+
+  const defaultAntiCompliance = [meta.narrativeGuidance.antiComplianceDefault];
+  const defaultSafetyNails = [
+    ...compiled.overusedMotifs,
+    ...(meta.narrativeGuidance.safetyNailsDefault || []),
+  ];
+
+  // ==================== 默认模式：极速两段式（0ms 同步导演，预设导演积木交由 Pass 2 合流） ====================
+  if (directorMode === 'turbo') {
+    return {
+      directorMode: 'turbo',
+      latencyMs: 0,
+      sheet: {
+        generatedBy: 'turbo_deterministic',
+        sceneSummary: actionIntent.directorNote?.trim()
+          ? `极速两段式（幕后纸条：${actionIntent.directorNote.trim()}）`
+          : `承接上回自然推进（${state.world.eraDate} · ${state.world.location}）`,
+        presentCharacters: compiled.presentCharacterHints,
+        beats: [
+          {
+            act: 1,
+            goal: '即时承接玩家本轮行动，展开贴合场景与人物立场的实景互动',
+            tensionOrTwist: actionIntent.directorNote?.trim() || activeSeed,
+            characterAgendas: [],
+          },
+          {
+            act: 2,
+            goal: '顺势推进当前互动或紧邻小幕，展现人物独立意志与真实因果反应',
+            tensionOrTwist: '兼顾现实约束、信息差边界与未决线索自然呼应',
+            characterAgendas: [],
+          },
+          {
+            act: 3,
+            goal: '在关键抉择、表态或新变局前自然收束留钩交权给玩家',
+            tensionOrTwist: '不替玩家代做重大决定',
+            characterAgendas: [],
+          },
+        ],
+        skillDecision,
+        freeSystemLines: [],
+        antiComplianceNotes: defaultAntiCompliance,
+        safetyNails: defaultSafetyNails,
+        handoffHook: '在需要玩家定策、表态或行动的关键节点自然留白交权',
+        targetMinChars,
+      },
+    };
+  }
+
+  // ==================== 高潮可选模式：深谋导演（逻辑模型深度策划三幕分镜） ====================
+  const forbidSummary = meta.explicitSkills.map((s) => s.forbidInstruction).filter(Boolean).join('；');
+  const staticSections: string[] = [
+    wrapXmlSection(
+      'director_rules',
+      `你是「造梦工坊」长篇交互小说引擎的【首席总导演 & 规则裁判（Pass 1 Director · 深谋模式）】。
+你的唯一任务是：**只做深度戏剧策划、因果推演、防 OOC 校验与规则裁决，输出严格 JSON 格式的《本场分镜脚本》**，交给下一棒的主笔小说家去流式写作。
+
+【三大铁律】
+1. **绝不代写文学正文或完整对话**！只规划 2～3 个连续递进小幕的戏剧目标、冲突转折、人物隐藏算计、反顺从底线与留钩交权点。
+2. **硬核技能前置裁决**：严格遵守【确定性技能裁决结果】——allowed 为 false 时：${forbidSummary || '严禁触发任何付费技能或扣减受保护资源'}。
+3. **世界公理与角色底线**：${meta.narrativeGuidance.antiComplianceDefault}；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`,
+    ),
+  ];
+  if (meta.storyFramework) {
+    staticSections.push(wrapXmlSection('story_framework', meta.storyFramework));
+  }
+  const dirAxiomParts = [meta.sandboxRules, meta.companionArcGuidance].filter(Boolean);
+  if (dirAxiomParts.length > 0) {
+    staticSections.push(wrapXmlSection('world_axioms', dirAxiomParts.join('\n\n')));
+  }
+  if (directorPreset.coldText) {
+    staticSections.push(wrapXmlSection('director_principles', directorPreset.coldText));
+  }
+  const systemStatic = staticSections.join('\n\n');
+
+  const textRules = mergeTextRules(getGlobalTextRules(), preset.textRules, meta.textRules);
+  const lastTwoTurns = recentTurns
+    .slice(-2)
+    .map((t) => {
+      const cleanProse = sanitizeProseForPrompt(t.proseText, textRules);
+      return `[第${t.turnIndex}回]\n${t.userInput ? `玩家：${t.userInput}\n` : ''}正文尾声：${cleanProse.slice(-900)}`;
+    })
+    .join('\n\n---\n\n');
+
+  const scheduleLines: string[] = [
+    ...compiled.dueScheduledEvents.map(
+      (ev) => `- [既定日程${ev.region ? `·${ev.region}` : ''}] ${ev.title}：${ev.summary}`,
+    ),
+    ...compiled.dueOpenLoops.map(
+      (l) => `- [到期未决·第${l.triggerAfterDay}日] ${l.title}：${l.detail}`,
+    ),
+  ];
+
+  const sanitizedSnippets = new Map<string, string[]>();
+  for (const [tid, list] of compiled.proseSnippetsByTurnId.entries()) {
+    sanitizedSnippets.set(
+      tid,
+      list.map((s) => sanitizeProseForPrompt(s, textRules)),
+    );
+  }
+  const recalledText = formatRecalledMemoriesWithBudget(
+    compiled.recalledMemories,
+    48_000,
+    sanitizedSnippets,
+    undefined,
+    { currentElapsedDays: state.world.elapsedDays, daysPerYear: meta.calendarConfig.daysPerYear },
+  );
+
+  const dirContextSections: string[] = [
+    wrapXmlSection('live_directory', compiled.liveRosterText),
+    wrapXmlSection('epistemic_firewall', compiled.epistemicMatrixText),
+  ];
+  if (compiled.openLoopsText) {
+    dirContextSections.push(wrapXmlSection('open_loops', compiled.openLoopsText));
+  }
+  if (compiled.relationsText) {
+    dirContextSections.push(wrapXmlSection('active_relations', compiled.relationsText));
+  }
+  dirContextSections.push(
+    wrapXmlSection(
+      'entity_profiles',
+      sanitizeProseForPrompt(compiled.liveEntitiesText, textRules) || '（无额外召回）',
+    ),
+  );
+  if (recalledText) {
+    dirContextSections.push(wrapXmlSection('recalled_history', recalledText));
+  }
+  if (scheduleLines.length > 0) {
+    dirContextSections.push(wrapXmlSection('due_events', scheduleLines.join('\n')));
+  }
+  if (lastTwoTurns) {
+    dirContextSections.push(wrapXmlSection('recent_turns', lastTwoTurns));
+  }
+  dirContextSections.push(wrapXmlSection('skill_decision', JSON.stringify(skillDecision)));
+  dirContextSections.push(
+    wrapXmlSection('overused_motifs', compiled.overusedMotifs.join('；') || '（无）'),
+  );
+  dirContextSections.push(
+    wrapXmlSection('hot_perturbations', directorPreset.hotText || fallbackSeed),
+  );
+  if (actionIntent.directorNote?.trim()) {
+    dirContextSections.push(
+      wrapXmlSection(
+        'ooc_director_note',
+        `（最高风味指引！自然融入分镜安排，绝不可让角色在对话里说出纸条本身）\n${actionIntent.directorNote.trim()}`,
+      ),
+    );
+  }
+
+  const userPrompt = `${wrapXmlSection('turn_context', dirContextSections.join('\n\n'))}
+
+${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistName })}
+
+请仅输出合法 JSON（不要 Markdown 围栏以外的任何废话），严格符合以下 Schema：
+{
+  "sceneSummary": "一句话概括本轮时空推进与核心戏剧冲突",
+  "presentCharacters": ["本场实际在场角色名列表"],
+  "beats": [
+    {
+      "act": 1,
+      "goal": "第一小幕推进目标（具体事件与互动，不是抽象形容）",
+      "tensionOrTwist": "本幕摩擦/意外/信息博弈点",
+      "characterAgendas": ["角色A：此刻隐藏算计与立场", "角色B：此刻真实反应与底线"]
+    },
+    {
+      "act": 2,
+      "goal": "第二小幕升级或转场",
+      "tensionOrTwist": "外部阻力或新变量介入",
+      "characterAgendas": ["..."]
+    },
+    {
+      "act": 3,
+      "goal": "第三小幕收束与交权",
+      "tensionOrTwist": "落子前的悬念/抉择压力",
+      "characterAgendas": ["..."]
+    }
+  ],
+  "freeSystemLines": ["若世界观含脑内系统且本轮适合免费短提示，给1-2条方向；无则空数组"],
+  "antiComplianceNotes": ["明确哪些角色本轮绝不可盲从主角，应如何反驳或反制"],
+  "safetyNails": ["本场必须严守的设定/知情隔离与禁用高频动作"],
+  "handoffHook": "正文结尾在哪里刹住，把决定权/表态权交还给玩家",
+  "targetMinChars": ${targetMinChars}
+}`;
+
+  try {
+    const res = await callAnthropicJson<{
+      sceneSummary?: string;
+      presentCharacters?: string[];
+      beats?: DirectorBeatSheet['beats'];
+      freeSystemLines?: string[];
+      antiComplianceNotes?: string[];
+      safetyNails?: string[];
+      handoffHook?: string;
+      targetMinChars?: number;
+    }>({
+      endpoint: cfg.logic,
+      system: [{ text: systemStatic, cache: true }],
+      messages: [{ role: 'user', content: userPrompt }],
+      effort: cfg.logic.effort,
+      timeoutMs: cfg.logic.timeoutMs || 180_000,
+      signal: params.signal,
+    });
+
+    const activeRegion = params.currentRegion ?? compiled.currentRegion;
+    const allEntities = params.allEntities || [];
+    const charEntByName = new Map<string, WorldPackEntity>();
+    for (const e of allEntities) {
+      if (e.category !== 'character') continue;
+      for (const mn of e.mvuNames) {
+        if (mn && !charEntByName.has(mn)) charEntByName.set(mn, e);
+      }
+    }
+
+    const normalizePresentList = (rawList: unknown): string[] => {
+      if (!Array.isArray(rawList)) return compiled.presentCharacterHints;
+      const out: string[] = [];
+      const seen = new Set<string>();
+      for (const item of rawList) {
+        if (typeof item !== 'string') continue;
+        const trimmed = item.trim();
+        if (!trimmed) continue;
+        const name = params.canonicalizeName ? params.canonicalizeName(trimmed) : trimmed;
+        if (!name || seen.has(name)) continue;
+        const live = state.characters[name];
+        const st = live?.status;
+        if (st === '已故' || st === '未登场' || st === '外放退场') continue;
+        if (state.tombstones.some((t) => t === name || t.startsWith(`${name}（`) || t.startsWith(`${name}(`))) {
+          continue;
+        }
+        // 合规阶段/大区校验（允许合规阶段的 hidden 角色由深谋导演安排登场）
+        const wpEnt = charEntByName.get(name);
+        if (wpEnt && (wpEnt.minPhase > state.world.phase || (wpEnt.maxPhase !== null && wpEnt.maxPhase < state.world.phase))) {
+          continue;
+        }
+        if (activeRegion && !(wpEnt?.directoryVisibility === 'always')) {
+          const dynReg = live?.location ? resolveCurrentRegion(live.location, meta, allEntities) : '';
+          const effReg = dynReg || wpEnt?.region || '';
+          if (effReg && effReg !== '通用' && effReg !== activeRegion) continue;
+        }
+        seen.add(name);
+        out.push(name);
+      }
+      if (!seen.has(meta.protagonistName)) {
+        out.unshift(meta.protagonistName);
+      }
+      return out.length > 0 ? out : compiled.presentCharacterHints;
+    };
+
+    const normalizedFreeLines = normalizeStringArray(res.data.freeSystemLines);
+    const normalizedAntiNotes = normalizeStringArray(res.data.antiComplianceNotes);
+    const normalizedSafetyNails = normalizeStringArray(res.data.safetyNails);
+
+    return {
+      directorMode: 'deep',
+      latencyMs: res.latencyMs,
+      sheet: {
+        generatedBy: 'deep_director',
+        sceneSummary:
+          typeof res.data.sceneSummary === 'string' && res.data.sceneSummary.trim()
+            ? res.data.sceneSummary.trim()
+            : '承接上回推进剧情',
+        presentCharacters: normalizePresentList(res.data.presentCharacters),
+        beats: normalizeDirectorBeats(res.data.beats),
+        skillDecision,
+        freeSystemLines: normalizedFreeLines,
+        antiComplianceNotes:
+          normalizedAntiNotes.length > 0 ? normalizedAntiNotes : defaultAntiCompliance,
+        safetyNails: normalizedSafetyNails.length > 0 ? normalizedSafetyNails : defaultSafetyNails,
+        handoffHook:
+          typeof res.data.handoffHook === 'string' && res.data.handoffHook.trim()
+            ? res.data.handoffHook.trim()
+            : '在关键定策或表态前自然留钩交权给玩家',
+        targetMinChars: clampDirectorTargetMinChars(
+          res.data.targetMinChars,
+          targetMinChars,
+          writerPreset.targetMaxChars ?? meta.styleFingerprint.targetMaxChars,
+        ),
+      },
+    };
+  } catch (err) {
+    const degradedReason = err instanceof Error ? err.message : String(err);
+    console.warn('[Pass1 Deep Director fallback to turbo]', degradedReason);
+    return {
+      directorMode: 'deep',
+      latencyMs: 0,
+      degraded: true,
+      degradedReason,
+      sheet: {
+        generatedBy: 'turbo_deterministic',
+        sceneSummary: `承接玩家行动推进（${state.world.eraDate} · ${state.world.location}）`,
+        presentCharacters: compiled.presentCharacterHints,
+        beats: [
+          {
+            act: 1,
+            goal: '即时回应玩家当前行动，展开自然场景互动',
+            tensionOrTwist: '暗中试探与现实阻力浮现',
+            characterAgendas: [],
+          },
+          {
+            act: 2,
+            goal: '顺势切入紧邻小幕，推高张力并在关键落子前留钩',
+            tensionOrTwist: '外部变量介入',
+            characterAgendas: [],
+          },
+        ],
+        skillDecision,
+        freeSystemLines: [],
+        antiComplianceNotes: defaultAntiCompliance,
+        safetyNails: defaultSafetyNails,
+        handoffHook: '在关键抉择前留钩交权',
+        targetMinChars,
+      },
+    };
+  }
+}

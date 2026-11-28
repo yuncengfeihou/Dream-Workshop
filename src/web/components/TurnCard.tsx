@@ -1,0 +1,704 @@
+import React, { useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Compass,
+  Edit3,
+  GitBranch,
+  RefreshCw,
+  Star,
+  Wrench,
+} from 'lucide-react';
+import type {
+  DreamForgeWidgetSnapshot,
+  StoredDomainEvent,
+  TextTransformRule,
+  TurnRecord,
+  UiColorMode,
+  UiTerminology,
+  WorldPackMeta,
+} from '../../shared/types.js';
+import { ProseRenderer } from './ProseRenderer.js';
+import { formatEventLedgerItem } from './SandboxDrawer.js';
+import type { WidgetHostActions } from './SandboxWidgetFrame.js';
+import { ThinkingBlock } from './ThinkingBlock.js';
+import type { WorldPackOpening } from '../../shared/types.js';
+
+interface TurnProseEditorProps {
+  initialProse: string;
+  canResyncAftermath: boolean;
+  disabled?: boolean;
+  onCancel: () => void;
+  onSave: (proseText: string, alsoResync: boolean) => Promise<void>;
+}
+
+const TurnProseEditor: React.FC<TurnProseEditorProps> = React.memo(({
+  initialProse,
+  canResyncAftermath,
+  disabled = false,
+  onCancel,
+  onSave,
+}) => {
+  const [draft, setDraft] = useState(initialProse);
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async (alsoResync: boolean) => {
+    if (saving || disabled) return;
+    setSaving(true);
+    try {
+      await onSave(draft, alsoResync);
+      onCancel();
+    } catch {
+      // 保留编辑器内容与打开状态，具体错误已由外层统一通知
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <textarea
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            onCancel();
+            return;
+          }
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+            e.preventDefault();
+            void handleSave(false);
+          }
+        }}
+        rows={16}
+        disabled={saving}
+        className="df-input w-full p-4 text-[15.5px] leading-8"
+        style={{ fontFamily: 'var(--font-serif)' }}
+      />
+      <div className="flex justify-end gap-2 text-xs">
+        <button
+          type="button"
+          disabled={saving}
+          onClick={onCancel}
+          className="df-btn-ghost h-8 px-3"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          disabled={saving || disabled}
+          onClick={() => void handleSave(false)}
+          className="df-btn h-8 px-3.5 font-medium"
+          style={{ color: 'var(--accent-primary)' }}
+        >
+          {saving ? '保存中…' : '仅保存正文'}
+        </button>
+        {canResyncAftermath && (
+          <button
+            type="button"
+            disabled={saving || disabled}
+            onClick={() => void handleSave(true)}
+            className="df-btn-primary h-8 px-4"
+            title="保存润色后的正文，并立即按新正文重同步本回场记与 FloorMemory"
+          >
+            {saving ? '保存中…' : '保存并重抽场记'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+export interface TurnCardProps {
+  turn: TurnRecord;
+  events: StoredDomainEvent[];
+  siblings: string[];
+  isDegradedMemory: boolean;
+  protagonistName: string;
+  terminology: Required<UiTerminology>;
+  worldPackMeta: WorldPackMeta;
+  mergedDisplayRules: TextTransformRule[];
+  widgetSnapshot: DreamForgeWidgetSnapshot;
+  widgetHostActions: WidgetHostActions;
+  colorMode: UiColorMode;
+  quoteHighlight?: boolean;
+  streaming: boolean;
+  isResyncing: boolean;
+  isRepairing: boolean;
+  flash?: boolean;
+  bookmarked?: boolean;
+  totalTurns?: number;
+  worldPackOpenings?: WorldPackOpening[];
+  activeOpeningId?: string;
+  switchingOpening?: boolean;
+  onSwitchOpening?: (openingId: string) => void;
+  onToggleBookmark?: (turnId: string) => void;
+  onCheckoutTurn: (turnId: string) => Promise<void>;
+  onResyncAftermath: (turnId: string) => Promise<void>;
+  onRegenerateTurn: (turn: TurnRecord) => void;
+  onForkTurn: (turnId: string, branchName: string) => Promise<void>;
+  onSaveProseEdit: (turnId: string, proseText: string, alsoResync: boolean) => Promise<void>;
+  onRepairTurn: (turnId: string) => Promise<void>;
+  onToggleEvent: (eventId: string, enabled: boolean) => Promise<void>;
+  onQuickInspect: (
+    turnId: string,
+    turnIndex: number,
+    initialTab?: 'trace' | 'entities' | 'memories' | 'prompt',
+  ) => void;
+  onFullInspect: (turnId: string) => void;
+}
+
+export const TurnCard: React.FC<TurnCardProps> = React.memo(({
+  turn,
+  events,
+  siblings,
+  isDegradedMemory,
+  protagonistName,
+  terminology,
+  worldPackMeta,
+  mergedDisplayRules,
+  widgetSnapshot,
+  widgetHostActions,
+  colorMode,
+  quoteHighlight = true,
+  streaming,
+  isResyncing,
+  isRepairing,
+  flash = false,
+  bookmarked = false,
+  totalTurns,
+  worldPackOpenings,
+  activeOpeningId,
+  switchingOpening = false,
+  onSwitchOpening,
+  onToggleBookmark,
+  onCheckoutTurn,
+  onResyncAftermath,
+  onRegenerateTurn,
+  onForkTurn,
+  onSaveProseEdit,
+  onRepairTurn,
+  onToggleEvent,
+  onQuickInspect,
+  onFullInspect,
+}) => {
+  const [directorExpanded, setDirectorExpanded] = useState(false);
+  const [eventsExpanded, setEventsExpanded] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [openingMenuOpen, setOpeningMenuOpen] = useState(false);
+
+  const canSwitchOpening =
+    turn.turnIndex === 0 &&
+    totalTurns === 0 &&
+    Boolean(worldPackOpenings && worldPackOpenings.length > 1) &&
+    Boolean(onSwitchOpening);
+  const currentOpeningIdx = canSwitchOpening
+    ? Math.max(
+        0,
+        worldPackOpenings!.findIndex((o) => o.id === activeOpeningId),
+      )
+    : 0;
+  const currentOpening = canSwitchOpening ? worldPackOpenings![currentOpeningIdx] : null;
+
+  const sibIdx = siblings.indexOf(turn.id);
+  const totalWriterIn =
+    (turn.metrics.writerInputTokens || 0) +
+    (turn.metrics.writerCacheReadTokens || 0) +
+    (turn.metrics.writerCacheCreateTokens || 0);
+  const cacheHitRate =
+    totalWriterIn > 0 && turn.metrics.writerCacheReadTokens
+      ? Math.round((turn.metrics.writerCacheReadTokens / totalWriterIn) * 100)
+      : null;
+
+  const eventLedgerItems = events.map((e) => ({
+    ev: e,
+    item: formatEventLedgerItem(e, worldPackMeta),
+  }));
+  const groupCounts = new Map<string, number>();
+  let disabledEventsCount = 0;
+  for (const { ev, item } of eventLedgerItems) {
+    if (!ev.enabled) disabledEventsCount += 1;
+    groupCounts.set(item.group, (groupCounts.get(item.group) || 0) + 1);
+  }
+  const eventGroupSummary = Array.from(groupCounts.entries())
+    .map(([group, count]) => `${group} ${count}`)
+    .join(' · ');
+
+  const inspectTitleParts = [
+    `档案 ${turn.metrics.activatedLoreCount ?? turn.activatedLoreIds.length}`,
+    `记忆 ${turn.metrics.recalledMemoryCount ?? 0}`,
+    turn.metrics.pass2FirstTokenMs ? `首字 ${(turn.metrics.pass2FirstTokenMs / 1000).toFixed(1)}s` : '',
+    turn.metrics.pass0JevMs ? `路由 ${turn.metrics.pass0JevMs}ms` : '',
+    cacheHitRate !== null ? `缓存 ${cacheHitRate}%` : '',
+  ].filter(Boolean);
+
+  return (
+    <div
+      data-turn-id={turn.id}
+      data-turn-index={turn.turnIndex}
+      className={`${isEditing ? '' : 'df-turn-card-cv'} space-y-3.5`}
+    >
+      {/* 用户行动独立气泡（右对齐，与 AI 正文卡完全分离） */}
+      {turn.userInput && (
+        <div className="df-fade-in flex justify-end">
+          <div className="df-user-bubble max-w-[82%] px-4 py-3 sm:px-5 sm:py-3.5">
+            <div
+              className="mb-1 flex items-center justify-end gap-1.5 text-[11px] font-semibold"
+              style={{ color: 'var(--accent-primary)' }}
+            >
+              <span>
+                {protagonistName}
+                {terminology.actionPromptPrefix}
+              </span>
+            </div>
+            <div
+              className="whitespace-pre-wrap text-[14px] leading-relaxed"
+              style={{ color: 'var(--text-main)' }}
+            >
+              {turn.userInput}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* AI 叙事独立正文卡片 */}
+      <article
+        className={`df-chapter-card ${flash ? 'df-turn-flash' : ''} df-fade-in group px-7 py-8 sm:px-12 sm:py-11`}
+      >
+        {/* 章节抬头：无厚重分割线，操作按钮静默隐退、悬停显现 */}
+      <div
+        className="mb-7 flex flex-wrap items-center justify-between gap-2 text-xs"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        <div className="flex items-center gap-2.5">
+          <span
+            className="text-[13.5px] font-semibold tracking-[0.16em]"
+            style={{ color: 'var(--accent-primary)', fontFamily: 'var(--font-serif)' }}
+          >
+            {turn.turnIndex === 0
+              ? terminology.prologueLabel
+              : `第 ${turn.turnIndex} ${terminology.turnUnit}`}
+          </span>
+
+          {canSwitchOpening && worldPackOpenings && currentOpening && (
+            <div className="relative">
+              <div
+                className="df-pill h-6 gap-0.5 px-1.5 text-[11px]"
+                style={{ background: 'var(--accent-primary-soft)' }}
+                title="开局前可原地切换其他开场白"
+              >
+                <button
+                  type="button"
+                  disabled={streaming || switchingOpening}
+                  onClick={() => {
+                    const prevIdx =
+                      (currentOpeningIdx - 1 + worldPackOpenings.length) % worldPackOpenings.length;
+                    onSwitchOpening?.(worldPackOpenings[prevIdx].id);
+                  }}
+                  className="inline-flex h-4 w-4 items-center justify-center rounded-full transition-opacity disabled:opacity-40"
+                  style={{ color: 'var(--accent-primary)' }}
+                  title="上一条开场白"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={streaming || switchingOpening}
+                  onClick={() => setOpeningMenuOpen((v) => !v)}
+                  className="inline-flex max-w-[170px] items-center gap-1 px-1 text-[10.5px] font-medium disabled:opacity-50"
+                  style={{ color: 'var(--accent-primary)' }}
+                  title="点击选择开场白"
+                >
+                  <span className="df-tabular font-mono">
+                    {currentOpeningIdx + 1}/{worldPackOpenings.length}
+                  </span>
+                  <span className="truncate">· {currentOpening.title}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={streaming || switchingOpening}
+                  onClick={() => {
+                    const nextIdx = (currentOpeningIdx + 1) % worldPackOpenings.length;
+                    onSwitchOpening?.(worldPackOpenings[nextIdx].id);
+                  }}
+                  className="inline-flex h-4 w-4 items-center justify-center rounded-full transition-opacity disabled:opacity-40"
+                  style={{ color: 'var(--accent-primary)' }}
+                  title="下一条开场白"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {openingMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setOpeningMenuOpen(false)} />
+                  <div className="df-popover df-popover-in absolute left-0 top-full z-40 mt-1.5 w-72 space-y-1 p-1.5 text-xs">
+                    {worldPackOpenings.map((op, idx) => {
+                      const activeOp = op.id === currentOpening.id;
+                      return (
+                        <button
+                          key={op.id}
+                          type="button"
+                          onClick={() => {
+                            setOpeningMenuOpen(false);
+                            if (!activeOp) onSwitchOpening?.(op.id);
+                          }}
+                          className="w-full rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                          style={{
+                            background: activeOp ? 'var(--accent-primary-soft)' : 'transparent',
+                            color: activeOp ? 'var(--accent-primary)' : 'var(--text-main)',
+                          }}
+                        >
+                          <div className="font-medium">
+                            {idx + 1}. {op.title}
+                          </div>
+                          {op.description && (
+                            <div className="mt-0.5 line-clamp-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                              {op.description}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {siblings.length > 1 && (
+            <div
+              className="df-pill h-6 gap-0.5 px-1.5 text-[11px]"
+              style={{ background: 'var(--accent-primary-soft)' }}
+              title="切换到该平行版本节点（当前进度会回退到此回合，原分支后续回合仍完整保留在时间线树中）"
+            >
+              <button
+                type="button"
+                disabled={sibIdx <= 0 || streaming}
+                onClick={() => sibIdx > 0 && void onCheckoutTurn(siblings[sibIdx - 1])}
+                className="inline-flex h-4 w-4 items-center justify-center rounded-full transition-opacity disabled:opacity-30"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="df-tabular px-1 font-mono text-[10.5px]" style={{ color: 'var(--accent-primary)' }}>
+                {sibIdx + 1}/{siblings.length}
+              </span>
+              <button
+                type="button"
+                disabled={sibIdx >= siblings.length - 1 || streaming}
+                onClick={() =>
+                  sibIdx < siblings.length - 1 && void onCheckoutTurn(siblings[sibIdx + 1])
+                }
+                className="inline-flex h-4 w-4 items-center justify-center rounded-full transition-opacity disabled:opacity-30"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-0.5 opacity-60 transition-opacity duration-150 group-hover:opacity-100">
+          {turn.directorSheet && turn.directorSheet.generatedBy === 'deep_director' && (
+            <button
+              type="button"
+              onClick={() => setDirectorExpanded((v) => !v)}
+              className="df-btn-ghost h-7 px-2 text-[11.5px]"
+            >
+              <span>分镜</span>
+              {directorExpanded ? (
+                <ChevronUp className="h-3 w-3" />
+              ) : (
+                <ChevronDown className="h-3 w-3" />
+              )}
+            </button>
+          )}
+          {onToggleBookmark && (
+            <button
+              type="button"
+              disabled={streaming}
+              onClick={() => onToggleBookmark(turn.id)}
+              className="df-btn-ghost h-7 px-2 text-[11.5px]"
+              style={bookmarked ? { color: 'var(--accent-primary)' } : undefined}
+              title={bookmarked ? '取消收藏本回' : '收藏本回（整回摘录，可在目录浮层回看）'}
+            >
+              <Star className={`h-3 w-3 ${bookmarked ? 'fill-current' : ''}`} />
+              <span>{bookmarked ? '已收藏' : '收藏'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={streaming}
+            onClick={() => setIsEditing((v) => !v)}
+            className="df-btn-ghost h-7 px-2 text-[11.5px] disabled:opacity-40"
+          >
+            <Edit3 className="h-3 w-3" />
+            <span>{isEditing ? '取消' : '润色'}</span>
+          </button>
+          {turn.turnIndex > 0 && (
+            <button
+              type="button"
+              disabled={isResyncing || streaming}
+              onClick={() => void onResyncAftermath(turn.id)}
+              className="df-btn-ghost h-7 px-2 text-[11.5px]"
+              title="按当前正文重新提取状态、未决伏笔与剧情记忆"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${isResyncing ? 'animate-spin' : ''}`}
+              />
+              <span>{isResyncing ? '同步中' : '重场记'}</span>
+            </button>
+          )}
+          {turn.turnIndex > 0 && (
+            <button
+              type="button"
+              disabled={streaming}
+              onClick={() => onRegenerateTurn(turn)}
+              className="df-btn-ghost h-7 px-2 text-[11.5px]"
+              title="保留当前版本，在同父节点下重骰新版本"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>重续</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={streaming}
+            onClick={() => {
+              const name = window.prompt(
+                `从第 ${turn.turnIndex} ${terminology.turnUnit}开辟平行分支：`,
+                `平行线@${turn.turnIndex}${terminology.turnUnit}`,
+              );
+              if (name?.trim()) void onForkTurn(turn.id, name.trim());
+            }}
+            className="df-btn-ghost h-7 px-2 text-[11.5px]"
+          >
+            <GitBranch className="h-3 w-3" />
+            <span>分叉</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 可展开的深谋导演分镜 */}
+      {directorExpanded && turn.directorSheet && (
+        <div
+          className="df-surface mb-7 p-4 text-xs leading-relaxed"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <div className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
+            深谋分镜 · {turn.directorSheet.sceneSummary}
+          </div>
+          <ul className="mt-2 list-disc space-y-1 pl-4">
+            {turn.directorSheet.beats.map((b) => (
+              <li key={b.act}>
+                <strong>第{b.act}幕</strong>：{b.goal}（转折：{b.tensionOrTwist}）
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* 场记降级或缺失记忆显性告警 */}
+      {turn.turnIndex > 0 && isDegradedMemory && (
+        <div
+          className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs"
+          style={{
+            background: 'rgba(245, 158, 11, 0.12)',
+            borderColor: '#f59e0b',
+            color: '#f59e0b',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>本回场记曾降级或缺失记忆，建议重抽以保千轮长程记忆准确。</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void onResyncAftermath(turn.id)}
+            disabled={isResyncing || streaming}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-white disabled:opacity-50"
+            style={{ background: '#d97706' }}
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${isResyncing ? 'animate-spin' : ''}`}
+            />
+            <span>{isResyncing ? '重抽中…' : '立即重抽场记'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* 护栏告警与一键精修 */}
+      {turn.guardrailAlerts.length > 0 && (
+        <div
+          className="mb-6 flex items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-xs"
+          style={{
+            background: 'var(--accent-danger-soft)',
+            color: 'var(--accent-danger)',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              护栏质检提示：
+              {turn.guardrailAlerts
+                .map((a) => `${a.label}(${Math.round(a.score * 100)}%)`)
+                .join('、')}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void onRepairTurn(turn.id)}
+            disabled={isRepairing || streaming}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-white disabled:opacity-50"
+            style={{ background: 'var(--accent-danger)' }}
+          >
+            <Wrench className="h-3 w-3" />
+            <span>{isRepairing ? '精修中…' : '一键精修'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* 主笔思维链（无框书页眉批风格，默认折叠，绝不入下文上下文） */}
+      {!isEditing && turn.thinkingText && (
+        <ThinkingBlock
+          text={turn.thinkingText}
+          durationMs={turn.thinkingMs}
+          variant="main"
+          className="mb-6"
+        />
+      )}
+
+      {/* 正文渲染或润色编辑器 */}
+      {isEditing ? (
+        <TurnProseEditor
+          key={`${turn.id}:${turn.proseVersion}`}
+          initialProse={turn.proseText}
+          canResyncAftermath={turn.turnIndex > 0}
+          disabled={streaming}
+          onCancel={() => setIsEditing(false)}
+          onSave={(draftText, alsoResync) => onSaveProseEdit(turn.id, draftText, alsoResync)}
+        />
+      ) : (
+        <ProseRenderer
+          prose={turn.proseText}
+          explicitSkills={worldPackMeta.explicitSkills}
+          textRules={mergedDisplayRules}
+          uiExtensions={worldPackMeta.uiExtensions}
+          widgetSnapshotBase={widgetSnapshot}
+          widgetHostActions={widgetHostActions}
+          turnId={turn.id}
+          colorMode={colorMode}
+          quoteHighlight={quoteHighlight}
+        />
+      )}
+
+      {/* 章节尾注：极简书页行 + 默认折叠的轻账簿状态变更 */}
+      {turn.turnIndex > 0 && (
+        <div
+          className="mt-8 border-t pt-3.5 text-[11px]"
+          style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+        >
+          <div className="flex flex-nowrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-x-2 overflow-hidden">
+              <span className="df-tabular inline-flex shrink-0 items-center gap-1.5 text-[11px]">
+                {turn.metrics.directorMode === 'deep' && (
+                  <>
+                    <Compass className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                    <span>深谋 ·</span>
+                  </>
+                )}
+                {turn.metrics.proseChars ? `${turn.metrics.proseChars.toLocaleString()} 字` : ''}
+              </span>
+
+              {events.length > 0 && (
+                <>
+                  {turn.metrics.proseChars ? <span className="shrink-0 opacity-35">·</span> : null}
+                  <button
+                    type="button"
+                    onClick={() => setEventsExpanded((v) => !v)}
+                    aria-expanded={eventsExpanded}
+                    className="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-left text-[11px] transition-colors hover:bg-[var(--bg-elevated)]"
+                    style={{
+                      color: eventsExpanded ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                    }}
+                    title={eventsExpanded ? '收起本回状态变更' : '展开本回状态变更（支持逐条撤销或恢复）'}
+                  >
+                    {eventsExpanded ? (
+                      <ChevronDown className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 shrink-0" />
+                    )}
+                    <span className="shrink-0 font-medium">本回变更 {events.length} 项</span>
+                    <span
+                      className="hidden truncate text-[10.5px] opacity-75 sm:inline"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      （{eventGroupSummary}
+                      {disabledEventsCount > 0 ? ` · 已撤销 ${disabledEventsCount}` : ''}）
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onQuickInspect(turn.id, turn.turnIndex)}
+              className="df-btn-ghost h-6 shrink-0 gap-1 px-2 text-[11px] opacity-75 transition-opacity hover:opacity-100"
+              style={{ color: 'var(--text-muted)' }}
+              title={`查看本回 Prompt 与路由透视（${inspectTitleParts.join(' · ')}）`}
+            >
+              <Activity className="h-3 w-3 shrink-0" />
+              <span>透视</span>
+            </button>
+          </div>
+
+          {eventsExpanded && events.length > 0 && (
+            <div
+              className="df-fade-in mt-2.5 ml-1 space-y-1.5 border-l-2 pl-3.5"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              {eventLedgerItems.map(({ ev, item }) => (
+                <div
+                  key={ev.id}
+                  className="flex items-baseline justify-between gap-2.5 text-[11.5px] leading-relaxed"
+                >
+                  <div
+                    className={`flex min-w-0 flex-1 items-baseline gap-2 ${
+                      ev.enabled ? '' : 'line-through opacity-40'
+                    }`}
+                  >
+                    <span
+                      className="shrink-0 font-mono text-[10px] font-medium"
+                      style={{ color: 'var(--accent-primary)', minWidth: '2.1rem' }}
+                    >
+                      {item.tag}
+                    </span>
+                    <span className="min-w-0 break-words" style={{ color: 'var(--text-secondary)' }}>
+                      {item.detail}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void onToggleEvent(ev.id, !ev.enabled)}
+                    className="df-btn-ghost h-5 shrink-0 px-1.5 text-[10px] opacity-65 hover:opacity-100"
+                    style={{ color: ev.enabled ? 'var(--text-muted)' : 'var(--accent-primary)' }}
+                    title={ev.enabled ? '软撤销此条状态变动' : '恢复此条状态变动'}
+                  >
+                    {ev.enabled ? '撤销' : '恢复'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      </article>
+    </div>
+  );
+});

@@ -1,0 +1,958 @@
+import type {
+  ActionIntent,
+  BookmarkListEntry,
+  BookmarkRecord,
+  BranchSummary,
+  CanonExcerpt,
+  CopilotMessageRecord,
+  CopilotTopicRecord,
+  FloorMemoryRecord,
+  LiveWorldState,
+  MemoryRerankMode,
+  NarrativeSpec,
+  OpenLoopItem,
+  PipelineNotice,
+  PresetDocument,
+  PresetModule,
+  PresetTargetAgent,
+  ProseDrillMode,
+  ProseSearchResult,
+  QueryRewriteMode,
+  ReasoningEffort,
+  RouterProviderKind,
+  SaveMeta,
+  StoredDomainEvent,
+  TextTransformRule,
+  TurnInspectSnapshot,
+  TurnRecord,
+  TurnSSEEvent,
+  WorldPackEntity,
+  WorldPackMeta,
+  WorldPackOpening,
+  WorldPackRelation,
+  WorldPackUiConfig,
+} from '../shared/types.js';
+import type { UiStateDocument, UiStatePatch } from '../shared/ui-state.js';
+
+export interface WorldPackListItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  author: string;
+  genre: string;
+  tags: string[];
+  createdAt: number;
+  workKind: 'adaptation' | 'original';
+  protagonistName: string;
+  companionName?: string;
+  entityCount: number;
+  relationCount: number;
+  hasReferenceCanon: boolean;
+  uiConfig?: WorldPackUiConfig;
+  openings: Array<{
+    id: string;
+    title: string;
+    description: string;
+    content: string;
+    initialLocation?: string;
+    initialWeather?: string;
+  }>;
+}
+
+export interface WorldPackDetailPayload {
+  meta: WorldPackMeta;
+  openings: WorldPackOpening[];
+  entities: WorldPackEntity[];
+  relations: WorldPackRelation[];
+  initialState: LiveWorldState;
+}
+
+export interface SaveListItem extends SaveMeta {
+  turnCount: number;
+  eraDate: string;
+  location: string;
+  phaseName: string;
+}
+
+export interface SaveTreeNode {
+  id: string;
+  parentId: string | null;
+  branchId: string;
+  turnIndex: number;
+  userInputPreview: string;
+  prosePreview: string;
+  createdAt: number;
+}
+
+export interface SaveTurnsPagePayload {
+  turns: TurnRecord[];
+  eventsByTurn: Record<string, StoredDomainEvent[]>;
+  siblingsByTurn: Record<string, string[]>;
+  totalTurns: number;
+  hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
+  oldestLoadedTurnIndex: number;
+  newestLoadedTurnIndex: number;
+}
+
+export interface SaveAuditEventItem {
+  turnIndex: number;
+  turnId: string;
+  ev: StoredDomainEvent;
+}
+
+export interface SaveDetailPayload {
+  meta: SaveMeta;
+  worldPackMeta: WorldPackMeta;
+  worldPackOpenings?: WorldPackOpening[];
+  hasReferenceCanon: boolean;
+  turns: TurnRecord[];
+  eventsByTurn: Record<string, StoredDomainEvent[]>;
+  siblingsByTurn?: Record<string, string[]>;
+  totalTurns: number;
+  hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
+  oldestLoadedTurnIndex: number;
+  newestLoadedTurnIndex: number;
+  currentRegion: string;
+  state: LiveWorldState;
+  branches: BranchSummary[];
+  tree?: SaveTreeNode[];
+  l2Volumes: Array<{
+    id: string;
+    volumeIndex: number;
+    fromTurnIndex: number;
+    toTurnIndex: number;
+    title: string;
+    summaryText: string;
+  }>;
+  recentFloorMemories: FloorMemoryRecord[];
+  aftermathStatus?: {
+    busy: boolean;
+    pendingTurnIds: string[];
+    latest: {
+      turnId: string;
+      state: 'queued' | 'running' | 'done' | 'aborted' | 'failed';
+      stage?: string;
+      error?: string;
+      notices?: PipelineNotice[];
+    } | null;
+  };
+  degradedMemoryTurnIds?: string[];
+}
+
+export interface CopilotChatOptions {
+  persona: 'companion' | 'archivist';
+  unlockHiddenLore: boolean;
+  deepPass0: boolean;
+}
+
+export type CopilotSSEEvent =
+  | { event: 'user'; data: { message: CopilotMessageRecord } }
+  | {
+      event: 'status';
+      data: { stage: 'waiting_aftermath' | 'building_context' | 'thinking' | 'streaming' };
+    }
+  | { event: 'thinking_delta'; data: { text: string } }
+  | { event: 'delta'; data: { text: string } }
+  | {
+      event: 'usage';
+      data: {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        cacheCreateTokens: number;
+        phase: 'start' | 'final';
+      };
+    }
+  | { event: 'done'; data: { message: CopilotMessageRecord; topic: CopilotTopicRecord } }
+  | {
+      event: 'error';
+      data: { message: string; errorMessage?: CopilotMessageRecord | null };
+    };
+
+export interface RetrievalSettingsState {
+  routerProvider: RouterProviderKind;
+  memoryRerankMode: MemoryRerankMode;
+  queryRewriteMode: QueryRewriteMode;
+  smallPoolDirectJevLimit: number;
+  wideRerankPoolThreshold: number;
+  wideRerankCandidates: number;
+  wideRerankTopN: number;
+  rerankDocMaxChars: number;
+  jevCardMaxChars: number;
+  fullProseTopK: number;
+  proseDrillMode: ProseDrillMode;
+  windowMinTurns: number;
+  windowBatchSize: number;
+  enableOptions: boolean;
+  enableProseDrill: boolean;
+}
+
+export interface MaskedModelInfo {
+  role: string;
+  model: string;
+  baseUrl: string;
+  configured: boolean;
+  maskedKey: string;
+  timeoutMs: number;
+  effort?: ReasoningEffort;
+  fastEffort?: ReasoningEffort;
+  protocol?: 'openai' | 'anthropic';
+  disableThinking?: boolean;
+}
+
+export type ModelEndpointKey = 'writer' | 'logic' | 'fastRewrite' | 'jev' | 'embedding' | 'rerank';
+
+export interface ModelEndpointPatchPayload {
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  timeoutMs?: number;
+  effort?: ReasoningEffort;
+  fastEffort?: ReasoningEffort;
+  protocol?: 'openai' | 'anthropic';
+  disableThinking?: boolean;
+  reuseSiliconFlowKey?: boolean;
+  copyKeyFrom?: ModelEndpointKey;
+  clearApiKey?: boolean;
+}
+
+export interface EngineSettingsPayload {
+  engine: string;
+  retrieval: RetrievalSettingsState;
+  models: Record<ModelEndpointKey, MaskedModelInfo>;
+  globalTextRules: TextTransformRule[];
+}
+
+export interface ModelProbeResult {
+  key: ModelEndpointKey;
+  model: string;
+  ok: boolean;
+  latencyMs: number;
+  httpStatus?: number;
+  message: string;
+}
+
+export interface PresetAgentPreview {
+  coldText: string;
+  hotText: string;
+  activeCount: number;
+  targetMinChars: number;
+  targetMaxChars?: number;
+  coldEstTokens: number;
+  hotEstTokens: number;
+}
+
+export interface InspectableTurnItem {
+  turnId: string;
+  turnIndex: number;
+  userInputPreview: string;
+  createdAt: number;
+  hasFullSnapshot: boolean;
+  directorMode: string;
+  proseChars: number;
+  activatedLoreCount: number;
+  recalledMemoryCount: number;
+}
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers || {});
+  if (!(init?.body instanceof FormData) && !headers.has('content-type')) {
+    headers.set('content-type', 'application/json');
+  }
+  const res = await fetch(url, { ...init, headers });
+  if (!res.ok) {
+    const raw = await res.text().catch(() => '');
+    let msg = `HTTP ${res.status}: ${raw.slice(0, 200)}`;
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed?.error) msg = parsed.error;
+    } catch {
+      // non-JSON error body
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  // ==================== Health & Settings ====================
+  health: () =>
+    req<{
+      ok: boolean;
+      engine: string;
+      defaultPipeline: string;
+      runtimeCanonRag: boolean;
+      retrieval: RetrievalSettingsState;
+      models: Record<string, { model: string; configured: boolean }>;
+    }>('/api/health'),
+  getSettings: () => req<EngineSettingsPayload>('/api/settings'),
+  updateSettings: (patch: {
+    retrieval?: Partial<RetrievalSettingsState>;
+    logicEffort?: ReasoningEffort;
+    logicFastEffort?: ReasoningEffort;
+    models?: Partial<Record<ModelEndpointKey, ModelEndpointPatchPayload>>;
+    globalTextRules?: TextTransformRule[];
+  }) =>
+    req<EngineSettingsPayload>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  testModels: (target: 'all' | ModelEndpointKey = 'all') =>
+    req<{ results: ModelProbeResult[]; testedAt: number }>('/api/settings/test-models', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    }),
+  getRetrievalSettings: () => req<{ retrieval: RetrievalSettingsState }>('/api/settings/retrieval'),
+  updateRetrievalSettings: (patch: Partial<RetrievalSettingsState>) =>
+    req<{ retrieval: RetrievalSettingsState }>('/api/settings/retrieval', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  // ==================== WorldPack Studio CRUD ====================
+  listWorldPacks: () => req<{ worldpacks: WorldPackListItem[] }>('/api/worldpacks'),
+  getWorldPack: (id: string) => req<WorldPackDetailPayload>(`/api/worldpacks/${encodeURIComponent(id)}`),
+  updateWorldPackMeta: (id: string, patch: Partial<WorldPackMeta>) =>
+    req<{ meta: WorldPackMeta }>(`/api/worldpacks/${encodeURIComponent(id)}/meta`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  listWorldPackEntities: (id: string, params?: { category?: string; q?: string; region?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set('category', params.category);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.region) qs.set('region', params.region);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req<{ entities: WorldPackEntity[]; total: number }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/entities${suffix}`,
+    );
+  },
+  createWorldPackEntity: (id: string, entity: Partial<WorldPackEntity>) =>
+    req<{ entity: WorldPackEntity }>(`/api/worldpacks/${encodeURIComponent(id)}/entities`, {
+      method: 'POST',
+      body: JSON.stringify(entity),
+    }),
+  updateWorldPackEntity: (id: string, entityId: string, entity: Partial<WorldPackEntity>) =>
+    req<{ entity: WorldPackEntity }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/entities/${encodeURIComponent(entityId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(entity),
+      },
+    ),
+  deleteWorldPackEntity: (id: string, entityId: string) =>
+    req<{ ok: boolean }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/entities/${encodeURIComponent(entityId)}`,
+      { method: 'DELETE' },
+    ),
+  createWorldPackRelation: (id: string, relation: Partial<WorldPackRelation>) =>
+    req<{ relation: WorldPackRelation }>(`/api/worldpacks/${encodeURIComponent(id)}/relations`, {
+      method: 'POST',
+      body: JSON.stringify(relation),
+    }),
+  updateWorldPackRelation: (id: string, relationId: string, relation: Partial<WorldPackRelation>) =>
+    req<{ relation: WorldPackRelation }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/relations/${encodeURIComponent(relationId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(relation),
+      },
+    ),
+  deleteWorldPackRelation: (id: string, relationId: string) =>
+    req<{ ok: boolean }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/relations/${encodeURIComponent(relationId)}`,
+      { method: 'DELETE' },
+    ),
+  createWorldPackOpening: (id: string, opening: Partial<WorldPackOpening>) =>
+    req<{ opening: WorldPackOpening }>(`/api/worldpacks/${encodeURIComponent(id)}/openings`, {
+      method: 'POST',
+      body: JSON.stringify(opening),
+    }),
+  updateWorldPackOpening: (id: string, openingId: string, opening: Partial<WorldPackOpening>) =>
+    req<{ opening: WorldPackOpening }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/openings/${encodeURIComponent(openingId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(opening),
+      },
+    ),
+  deleteWorldPackOpening: (id: string, openingId: string) =>
+    req<{ ok: boolean }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/openings/${encodeURIComponent(openingId)}`,
+      { method: 'DELETE' },
+    ),
+  previewWorldPackDirectory: (
+    id: string,
+    params?: { saveId?: string; region?: string; phase?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.saveId) qs.set('saveId', params.saveId);
+    if (params?.region !== undefined) qs.set('region', params.region);
+    if (params?.phase !== undefined) qs.set('phase', String(params.phase));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req<{
+      source: 'save_live' | 'initial_state';
+      currentRegion: string;
+      phase: number;
+      location: string;
+      chars: number;
+      estTokens: number;
+      text: string;
+    }>(`/api/worldpacks/${encodeURIComponent(id)}/directory-preview${suffix}`);
+  },
+  createWorldPack: (body: { title?: string; subtitle?: string; genre?: string; tags?: string[]; protagonistName?: string }) =>
+    req<{ id: string; meta: WorldPackMeta }>('/api/worldpacks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteWorldPack: (id: string) =>
+    req<{ ok: boolean; deletedSaveIds: string[] }>(`/api/worldpacks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  exportWorldPackUrl: (id: string) => `/api/worldpacks/${encodeURIComponent(id)}/export`,
+  importWorldPack: async (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return req<{ id: string; meta: WorldPackMeta }>('/api/worldpacks/import', {
+      method: 'POST',
+      body: form,
+      headers: {},
+    });
+  },
+  uploadAsset: async (scope: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return req<{ asset: { id: string; url: string; size: number; mime: string } }>(
+      `/api/assets/${encodeURIComponent(scope)}`,
+      { method: 'POST', body: form, headers: {} },
+    );
+  },
+  deleteAsset: (assetId: string) => {
+    const [scope, ...rest] = assetId.split('/');
+    const file = rest.join('/');
+    return req<{ ok: boolean }>(
+      `/api/assets/${encodeURIComponent(scope)}/${encodeURIComponent(file)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  // ==================== Presets & Rules ====================
+  listPresets: () => req<{ presets: PresetDocument[] }>('/api/presets'),
+  createPreset: (body: { name?: string; description?: string; cloneFromId?: string }) =>
+    req<{ preset: PresetDocument }>('/api/presets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  patchPresetMeta: (
+    presetId: string,
+    patch: Partial<Pick<PresetDocument, 'name' | 'description' | 'textRules'>>,
+  ) =>
+    req<{ preset: PresetDocument }>(`/api/presets/${encodeURIComponent(presetId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deletePreset: (presetId: string) =>
+    req<{ ok: boolean }>(`/api/presets/${encodeURIComponent(presetId)}`, { method: 'DELETE' }),
+  patchPresetSpec: (presetId: string, spec: Partial<NarrativeSpec>) =>
+    req<{ preset: PresetDocument }>(`/api/presets/${encodeURIComponent(presetId)}/spec`, {
+      method: 'PATCH',
+      body: JSON.stringify(spec),
+    }),
+  addPresetModule: (presetId: string, mod: Partial<PresetModule>) =>
+    req<{ preset: PresetDocument }>(`/api/presets/${encodeURIComponent(presetId)}/modules`, {
+      method: 'POST',
+      body: JSON.stringify(mod),
+    }),
+  patchPresetModule: (
+    presetId: string,
+    moduleId: string,
+    patch: Partial<Pick<PresetModule, 'enabled' | 'targetAgent' | 'content' | 'name' | 'cacheTier' | 'layer'>>,
+  ) =>
+    req<{ preset: PresetDocument }>(
+      `/api/presets/${encodeURIComponent(presetId)}/modules/${encodeURIComponent(moduleId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+  deletePresetModule: (presetId: string, moduleId: string) =>
+    req<{ preset: PresetDocument }>(
+      `/api/presets/${encodeURIComponent(presetId)}/modules/${encodeURIComponent(moduleId)}`,
+      { method: 'DELETE' },
+    ),
+  previewPresetCompile: (presetId: string, vars?: { protagonist?: string; companion?: string }) => {
+    const qs = new URLSearchParams();
+    if (vars?.protagonist) qs.set('protagonist', vars.protagonist);
+    if (vars?.companion) qs.set('companion', vars.companion);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req<{
+      presetId: string;
+      vars: { protagonist: string; companion: string };
+      agents: Record<PresetTargetAgent, PresetAgentPreview>;
+    }>(`/api/presets/${encodeURIComponent(presetId)}/preview${suffix}`);
+  },
+  importStPreset: (name: string, rawJson: unknown, protagonistName?: string) =>
+    req<{ preset: PresetDocument }>('/api/presets/import-st', {
+      method: 'POST',
+      body: JSON.stringify({ name, rawJson, protagonistName }),
+    }),
+
+  // ==================== Saves, Branches, Memories & Open Loops ====================
+  listSaves: () => req<{ saves: SaveListItem[] }>('/api/saves'),
+  createSave: (body: {
+    worldPackId?: string;
+    openingId?: string;
+    presetId?: string;
+    title?: string;
+    customOpening?: {
+      title?: string;
+      content: string;
+      initialLocation?: string;
+      initialWeather?: string;
+    };
+  }) =>
+    req<{ meta: SaveMeta; worldPackMeta: WorldPackMeta; turns: TurnRecord[]; state: LiveWorldState; branches: BranchSummary[] }>(
+      '/api/saves',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  switchSaveOpening: (saveId: string, body: { openingId: string; updateTitle?: boolean }) =>
+    req<SaveDetailPayload>(`/api/saves/${encodeURIComponent(saveId)}/opening`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getSave: (id: string, options?: { limit?: number; all?: boolean; includeTree?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (options?.all) qs.set('all', '1');
+    else if (options?.limit !== undefined) qs.set('limit', String(options.limit));
+    if (options?.includeTree) qs.set('includeTree', '1');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req<SaveDetailPayload>(`/api/saves/${encodeURIComponent(id)}${suffix}`);
+  },
+  getSaveTurns: (
+    saveId: string,
+    params?: {
+      beforeTurnIndex?: number;
+      afterTurnIndex?: number;
+      aroundTurnIndex?: number;
+      radius?: number;
+      limit?: number;
+    },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.beforeTurnIndex !== undefined) qs.set('beforeTurnIndex', String(params.beforeTurnIndex));
+    if (params?.afterTurnIndex !== undefined) qs.set('afterTurnIndex', String(params.afterTurnIndex));
+    if (params?.aroundTurnIndex !== undefined) qs.set('aroundTurnIndex', String(params.aroundTurnIndex));
+    if (params?.radius !== undefined) qs.set('radius', String(params.radius));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req<SaveTurnsPagePayload>(`/api/saves/${encodeURIComponent(saveId)}/turns${suffix}`);
+  },
+  getSaveTree: (saveId: string) =>
+    req<{ tree: SaveTreeNode[]; totalNodes: number }>(
+      `/api/saves/${encodeURIComponent(saveId)}/tree`,
+    ),
+  listSaveEvents: (saveId: string, params?: { limit?: number; offset?: number; order?: 'asc' | 'desc' }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+    if (params?.order) qs.set('order', params.order);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req<{ events: SaveAuditEventItem[]; total: number; hasMore: boolean }>(
+      `/api/saves/${encodeURIComponent(saveId)}/events${suffix}`,
+    );
+  },
+  renameSave: (id: string, title: string) =>
+    req<{ meta: SaveMeta }>(`/api/saves/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
+  deleteSave: (id: string) => req<{ ok: boolean }>(`/api/saves/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  setSavePreset: (saveId: string, presetId: string) =>
+    req<{ meta: SaveMeta }>(`/api/saves/${encodeURIComponent(saveId)}/preset`, {
+      method: 'POST',
+      body: JSON.stringify({ presetId }),
+    }),
+  forkSave: (saveId: string, turnId: string, branchName: string) =>
+    req<SaveDetailPayload>(`/api/saves/${encodeURIComponent(saveId)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify({ turnId, branchName }),
+    }),
+  checkoutTurn: (saveId: string, turnId: string, branchId?: string) =>
+    req<SaveDetailPayload>(`/api/saves/${encodeURIComponent(saveId)}/checkout`, {
+      method: 'POST',
+      body: JSON.stringify({ turnId, branchId }),
+    }),
+  listMemories: (saveId: string, filter?: { q?: string; arcTag?: string; entity?: string }) => {
+    const qs = new URLSearchParams();
+    if (filter?.q) qs.set('q', filter.q);
+    if (filter?.arcTag) qs.set('arcTag', filter.arcTag);
+    if (filter?.entity) qs.set('entity', filter.entity);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req<{ memories: FloorMemoryRecord[]; arcTags: string[]; totalInLineage: number }>(
+      `/api/saves/${encodeURIComponent(saveId)}/memories${suffix}`,
+    );
+  },
+  patchMemory: (saveId: string, memoryId: string, patch: Partial<FloorMemoryRecord>) =>
+    req<{ memory: FloorMemoryRecord; notice?: PipelineNotice }>(
+      `/api/saves/${encodeURIComponent(saveId)}/memories/${encodeURIComponent(memoryId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+  deleteMemory: (saveId: string, memoryId: string, mode: 'suppress' | 'purge' = 'suppress') =>
+    req<{ ok: boolean; mode?: 'suppress' | 'purge' }>(
+      `/api/saves/${encodeURIComponent(saveId)}/memories/${encodeURIComponent(memoryId)}?mode=${mode}`,
+      { method: 'DELETE' },
+    ),
+  createOpenLoop: (saveId: string, loop: Partial<OpenLoopItem>) =>
+    req<{ event: StoredDomainEvent; openLoops: OpenLoopItem[]; state: LiveWorldState }>(
+      `/api/saves/${encodeURIComponent(saveId)}/open-loops`,
+      {
+        method: 'POST',
+        body: JSON.stringify(loop),
+      },
+    ),
+  patchOpenLoop: (saveId: string, loopId: string, patch: Partial<OpenLoopItem>) =>
+    req<{ event: StoredDomainEvent; openLoops: OpenLoopItem[]; state: LiveWorldState }>(
+      `/api/saves/${encodeURIComponent(saveId)}/open-loops/${encodeURIComponent(loopId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+  toggleEvent: (saveId: string, eventId: string, enabled: boolean) =>
+    req<{ ok: boolean; state: LiveWorldState }>(
+      `/api/saves/${encodeURIComponent(saveId)}/events/${encodeURIComponent(eventId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled }),
+      },
+    ),
+  repairTurn: (saveId: string, turnId: string) =>
+    req<{ turn: TurnRecord }>(
+      `/api/saves/${encodeURIComponent(saveId)}/turns/${encodeURIComponent(turnId)}/repair`,
+      { method: 'POST' },
+    ),
+  editTurnProse: (saveId: string, turnId: string, proseText: string) =>
+    req<{ turn: TurnRecord }>(
+      `/api/saves/${encodeURIComponent(saveId)}/turns/${encodeURIComponent(turnId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ proseText }),
+      },
+    ),
+  resyncTurnAftermath: (
+    saveId: string,
+    turnId: string,
+    options?: { forceOverwriteUserMemory?: boolean },
+  ) =>
+    req<{
+      ok: boolean;
+      turn: TurnRecord;
+      events: StoredDomainEvent[];
+      state: LiveWorldState;
+      floorMemorySummary: string;
+      l2VolumeCreated: boolean;
+      preservedUserMemory?: boolean;
+      degraded?: boolean;
+      notices?: PipelineNotice[];
+    }>(`/api/saves/${encodeURIComponent(saveId)}/turns/${encodeURIComponent(turnId)}/resync-aftermath`, {
+      method: 'POST',
+      body: JSON.stringify(options || {}),
+    }),
+  rebuildL2Volume: (saveId: string, volumeId: string) =>
+    req<{
+      ok: boolean;
+      volume: {
+        id: string;
+        volumeIndex: number;
+        fromTurnIndex: number;
+        toTurnIndex: number;
+        title: string;
+        summaryText: string;
+      };
+    }>(`/api/saves/${encodeURIComponent(saveId)}/volumes/${encodeURIComponent(volumeId)}/rebuild`, {
+      method: 'POST',
+    }),
+  getAftermathStatus: (saveId: string) =>
+    req<{
+      aftermathStatus: {
+        busy: boolean;
+        pendingTurnIds: string[];
+        latest: {
+          turnId: string;
+          state: 'queued' | 'running' | 'done' | 'aborted' | 'failed';
+          stage?: string;
+          error?: string;
+          notices?: PipelineNotice[];
+        } | null;
+      };
+    }>(`/api/saves/${encodeURIComponent(saveId)}/aftermath-status`),
+  listInspectableTurns: (saveId: string) =>
+    req<{ turns: InspectableTurnItem[] }>(`/api/saves/${encodeURIComponent(saveId)}/inspect/list`),
+  inspectTurn: (saveId: string, turnId: string) =>
+    req<{ available: boolean; snapshot: TurnInspectSnapshot | null }>(
+      `/api/saves/${encodeURIComponent(saveId)}/turns/${encodeURIComponent(turnId)}/inspect`,
+    ),
+  manualStateEvent: (saveId: string, instruction: string) =>
+    req<{ events: StoredDomainEvent[]; state: LiveWorldState }>(
+      `/api/saves/${encodeURIComponent(saveId)}/manual-event`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ instruction }),
+      },
+    ),
+  searchCanon: (params: {
+    worldPackId: string;
+    q: string;
+    maxPhase?: number;
+    source?: 'all' | 'chapter' | 'wiki';
+  }) => {
+    const qs = new URLSearchParams({
+      worldPackId: params.worldPackId,
+      q: params.q,
+      maxPhase: String(params.maxPhase ?? 99),
+      source: params.source ?? 'all',
+    });
+    return req<{
+      excerpts: CanonExcerpt[];
+      available: boolean;
+      stats?: { total: number; chapters: number; wikis: number; embedded: number };
+    }>(`/api/canon/search?${qs.toString()}`);
+  },
+  searchSaveProse: (
+    saveId: string,
+    params: { q: string; scope?: 'lineage' | 'all'; limit?: number },
+  ) => {
+    const qs = new URLSearchParams({ q: params.q });
+    if (params.scope) qs.set('scope', params.scope);
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    return req<ProseSearchResult>(`/api/saves/${encodeURIComponent(saveId)}/search?${qs.toString()}`);
+  },
+  listBookmarks: (saveId: string) =>
+    req<{ bookmarks: BookmarkListEntry[] }>(`/api/saves/${encodeURIComponent(saveId)}/bookmarks`),
+  createBookmark: (saveId: string, body: { turnId: string; note?: string; tags?: string[] }) =>
+    req<{ bookmark: BookmarkRecord }>(`/api/saves/${encodeURIComponent(saveId)}/bookmarks`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  patchBookmark: (
+    saveId: string,
+    bookmarkId: string,
+    patch: { note?: string | null; tags?: string[] },
+  ) =>
+    req<{ bookmark: BookmarkRecord }>(
+      `/api/saves/${encodeURIComponent(saveId)}/bookmarks/${encodeURIComponent(bookmarkId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+  deleteBookmark: (saveId: string, bookmarkId: string) =>
+    req<{ ok: boolean }>(
+      `/api/saves/${encodeURIComponent(saveId)}/bookmarks/${encodeURIComponent(bookmarkId)}`,
+      { method: 'DELETE' },
+    ),
+  deleteBookmarkByTurn: (saveId: string, turnId: string) =>
+    req<{ ok: boolean; deleted: boolean }>(
+      `/api/saves/${encodeURIComponent(saveId)}/bookmarks/by-turn/${encodeURIComponent(turnId)}`,
+      { method: 'DELETE' },
+    ),
+  exportBookmarksUrl: (saveId: string) =>
+    `/api/saves/${encodeURIComponent(saveId)}/bookmarks/export`,
+  exportSaveUrl: (saveId: string) => `/api/saves/${encodeURIComponent(saveId)}/export`,
+  backupSaveUrl: (saveId: string) => `/api/saves/${encodeURIComponent(saveId)}/backup`,
+
+  // ==================== Batch 6C 外置大脑 ====================
+  listCopilotTopics: (saveId: string) =>
+    req<{ topics: CopilotTopicRecord[] }>(
+      `/api/saves/${encodeURIComponent(saveId)}/copilot/topics`,
+    ),
+  createCopilotTopic: (saveId: string, title?: string) =>
+    req<{ topic: CopilotTopicRecord }>(
+      `/api/saves/${encodeURIComponent(saveId)}/copilot/topics`,
+      { method: 'POST', body: JSON.stringify(title ? { title } : {}) },
+    ),
+  renameCopilotTopic: (saveId: string, topicId: string, title: string) =>
+    req<{ topic: CopilotTopicRecord }>(
+      `/api/saves/${encodeURIComponent(saveId)}/copilot/topics/${encodeURIComponent(topicId)}`,
+      { method: 'PATCH', body: JSON.stringify({ title }) },
+    ),
+  deleteCopilotTopic: (saveId: string, topicId: string) =>
+    req<{ ok: boolean }>(
+      `/api/saves/${encodeURIComponent(saveId)}/copilot/topics/${encodeURIComponent(topicId)}`,
+      { method: 'DELETE' },
+    ),
+  clearCopilotMessages: (saveId: string, topicId: string) =>
+    req<{ ok: boolean; deleted: number }>(
+      `/api/saves/${encodeURIComponent(saveId)}/copilot/topics/${encodeURIComponent(topicId)}/messages`,
+      { method: 'DELETE' },
+    ),
+  listCopilotMessages: (saveId: string, topicId: string) =>
+    req<{ topic: CopilotTopicRecord; messages: CopilotMessageRecord[] }>(
+      `/api/saves/${encodeURIComponent(saveId)}/copilot/topics/${encodeURIComponent(topicId)}/messages`,
+    ),
+  deleteCopilotMessage: (saveId: string, messageId: string) =>
+    req<{ ok: boolean; message: CopilotMessageRecord }>(
+      `/api/saves/${encodeURIComponent(saveId)}/copilot/messages/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' },
+    ),
+  importSave: async (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return req<{ meta: SaveMeta }>('/api/saves/import', { method: 'POST', body: form, headers: {} });
+  },
+
+  // ==================== Server-side UI State ====================
+  getUiState: () => req<UiStateDocument>('/api/ui-state'),
+  patchUiState: (patch: UiStatePatch) =>
+    req<UiStateDocument>('/api/ui-state', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+};
+
+export function assetUrl(assetId: string): string {
+  return `/api/assets/${assetId}`;
+}
+
+async function openSseResponse(
+  url: string,
+  body: unknown,
+  signal: AbortSignal | undefined,
+  label: string,
+): Promise<Response> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const raw = await res.text().catch(() => '');
+    let msg = `${label} HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed?.error) msg = parsed.error;
+    } catch {
+      if (raw.trim()) msg = `${msg}: ${raw.slice(0, 200)}`;
+    }
+    throw new Error(msg);
+  }
+  return res;
+}
+
+async function readSseStream(
+  res: Response,
+  onEvent: (event: string, data: unknown) => void,
+): Promise<void> {
+  if (!res.body) return;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const dispatch = (chunk: string): void => {
+    let evName = 'message';
+    const dataLines: string[] = [];
+    for (const line of chunk.split('\n')) {
+      if (line.startsWith('event:')) evName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    }
+    if (dataLines.length === 0) return;
+    try {
+      onEvent(evName, JSON.parse(dataLines.join('\n')));
+    } catch {
+      // ignore malformed event
+    }
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split('\n\n');
+      buffer = chunks.pop() || '';
+      for (const chunk of chunks) dispatch(chunk);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) dispatch(buffer);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    try {
+      reader.releaseLock();
+    } catch {
+      // already released
+    }
+  }
+}
+
+/**
+ * 订阅单回合全自动 SSE 流（默认极速两段式 / 可选深谋导演 → 流式正文 → 后台异步场记）
+ */
+export async function streamTurn(
+  saveId: string,
+  actionIntent: ActionIntent,
+  onEvent: (ev: TurnSSEEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await openSseResponse(
+    `/api/saves/${encodeURIComponent(saveId)}/turns/stream`,
+    actionIntent,
+    signal,
+    '流式请求失败',
+  );
+  await readSseStream(res, (event, data) => onEvent({ event, data } as TurnSSEEvent));
+}
+
+/** 外置大脑：发起一轮戏外研讨（只读主线，SSE 流式） */
+export async function streamCopilotChat(
+  saveId: string,
+  body: { topicId: string; question: string } & CopilotChatOptions,
+  onEvent: (ev: CopilotSSEEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await openSseResponse(
+    `/api/saves/${encodeURIComponent(saveId)}/copilot/chat`,
+    body,
+    signal,
+    '外置大脑请求失败',
+  );
+  await readSseStream(res, (event, data) => onEvent({ event, data } as CopilotSSEEvent));
+}
+
+/** 外置大脑：重试一条失败消息（复用其前一条玩家提问） */
+export async function retryCopilotMessage(
+  saveId: string,
+  messageId: string,
+  body: CopilotChatOptions,
+  onEvent: (ev: CopilotSSEEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await openSseResponse(
+    `/api/saves/${encodeURIComponent(saveId)}/copilot/messages/${encodeURIComponent(messageId)}/retry`,
+    body,
+    signal,
+    '外置大脑重试失败',
+  );
+  await readSseStream(res, (event, data) => onEvent({ event, data } as CopilotSSEEvent));
+}
+
+/** 外置大脑：编辑玩家提问并重发（服务端先截断其后历史） */
+export async function editResendCopilotMessage(
+  saveId: string,
+  messageId: string,
+  body: { question: string } & CopilotChatOptions,
+  onEvent: (ev: CopilotSSEEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await openSseResponse(
+    `/api/saves/${encodeURIComponent(saveId)}/copilot/messages/${encodeURIComponent(messageId)}/edit-resend`,
+    body,
+    signal,
+    '外置大脑编辑重发失败',
+  );
+  await readSseStream(res, (event, data) => onEvent({ event, data } as CopilotSSEEvent));
+}

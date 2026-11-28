@@ -1,0 +1,400 @@
+import React, { useRef, useState } from 'react';
+import {
+  BookOpen,
+  Brain,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Library,
+  Moon,
+  Palette,
+  Settings,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
+import type { ProseScalePreset, ReadingFontOverride, ResolvedUiTheme } from '../../shared/themes.js';
+import type { ThemePresetId, UiColorMode } from '../../shared/types.js';
+import type { UiAmbienceSettings, UiInputSettings } from '../../shared/ui-state.js';
+import type { ThemeTransitionOrigin } from '../theme.js';
+import { AppearancePanel } from './AppearancePanel.js';
+
+export type WorkspaceId = 'play' | 'memory' | 'library' | 'studio' | 'settings';
+
+interface Props {
+  activeWorkspace: WorkspaceId;
+  onSelectWorkspace: (ws: WorkspaceId) => void;
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+  mobile?: boolean;
+  theme: ResolvedUiTheme;
+  themeOverride: ThemePresetId | 'auto';
+  readingFont: ReadingFontOverride;
+  proseScale: ProseScalePreset;
+  onThemeOverrideChange: (val: ThemePresetId | 'auto', origin?: ThemeTransitionOrigin) => void;
+  onColorModeToggle: (mode: UiColorMode, origin?: ThemeTransitionOrigin) => void;
+  onReadingFontChange: (font: ReadingFontOverride) => void;
+  onProseScaleChange: (scale: ProseScalePreset) => void;
+  ambience: UiAmbienceSettings;
+  onAmbienceChange: (patch: Partial<UiAmbienceSettings>) => void;
+  inputSettings: UiInputSettings;
+  onInputSettingsChange: (patch: Partial<UiInputSettings>) => void;
+  onOpenFullAppearance: () => void;
+  badges?: {
+    entities?: number;
+    openLoops?: number;
+    turns?: number;
+  };
+}
+
+type NavGroupId = 'story' | 'manage' | 'system';
+
+const GROUP_LABEL: Record<NavGroupId, string> = {
+  story: '当前故事',
+  manage: '书库与创作',
+  system: '系统',
+};
+
+export const NavRail: React.FC<Props> = ({
+  activeWorkspace,
+  onSelectWorkspace,
+  collapsed,
+  onToggleCollapsed,
+  mobile = false,
+  theme,
+  themeOverride,
+  readingFont,
+  proseScale,
+  onThemeOverrideChange,
+  onColorModeToggle,
+  onReadingFontChange,
+  onProseScaleChange,
+  ambience,
+  onAmbienceChange,
+  inputSettings,
+  onInputSettingsChange,
+  onOpenFullAppearance,
+  badges,
+}) => {
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const { terminology, colorMode } = theme;
+
+  const navItems: Array<{
+    id: WorkspaceId;
+    group: NavGroupId;
+    label: string;
+    shortDesc: string;
+    mobileLabel: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = [
+    {
+      id: 'play',
+      group: 'story',
+      label: '聊天会话',
+      shortDesc: '沉浸式对话阅读与剧情推进',
+      mobileLabel: '聊天',
+      icon: BookOpen,
+      badge: badges?.turns,
+    },
+    {
+      id: 'memory',
+      group: 'story',
+      label: '剧情档案',
+      shortDesc: '剧情记忆、伏笔、角色变化与时间线',
+      mobileLabel: '记忆',
+      icon: Brain,
+      badge: badges?.openLoops,
+    },
+    {
+      id: 'library',
+      group: 'manage',
+      label: '作品书架',
+      shortDesc: '作品管理、新建与存档备份',
+      mobileLabel: '书架',
+      icon: Library,
+    },
+    {
+      id: 'studio',
+      group: 'manage',
+      label: '创作工坊',
+      shortDesc: '世界设定与写作预设调校',
+      mobileLabel: '工坊',
+      icon: Compass,
+      badge: badges?.entities,
+    },
+    {
+      id: 'settings',
+      group: 'system',
+      label: '系统设置',
+      shortDesc: '模型接口、阅读外观与系统诊断',
+      mobileLabel: '设置',
+      icon: Settings,
+    },
+  ];
+
+  if (mobile) {
+    return (
+      <nav
+        className="df-bottom-nav df-sheet-in relative z-40 flex shrink-0 items-stretch border-t"
+        style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+        aria-label="主导航"
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeWorkspace === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectWorkspace(item.id)}
+              aria-current={active ? 'page' : undefined}
+              className="relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-0.5 py-2 transition-colors"
+              style={{ color: active ? 'var(--accent-primary)' : 'var(--text-muted)' }}
+            >
+              <span
+                className="relative inline-flex h-6 w-10 items-center justify-center rounded-full transition-colors"
+                style={{ background: active ? 'var(--accent-primary-soft)' : 'transparent' }}
+              >
+                <Icon className="h-[18px] w-[18px]" />
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span
+                    className="df-pill df-tabular absolute -right-0.5 -top-1 h-3.5 min-w-[14px] px-1 font-mono text-[9px]"
+                    style={{
+                      background: 'var(--accent-primary)',
+                      color: 'var(--accent-primary-contrast)',
+                    }}
+                  >
+                    {item.badge > 99 ? '99+' : item.badge}
+                  </span>
+                )}
+              </span>
+              <span
+                className={`max-w-full truncate text-[10.5px] leading-none ${
+                  active ? 'font-semibold' : 'font-medium'
+                }`}
+              >
+                {item.mobileLabel}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+    );
+  }
+
+  return (
+    <aside
+      className={`df-nav-rail relative z-30 flex h-full shrink-0 flex-col border-r transition-[width] duration-200 ${
+        collapsed ? 'w-[60px]' : 'w-[208px]'
+      }`}
+      style={{
+        background: 'var(--bg-panel)',
+        borderColor: 'var(--border-subtle)',
+      }}
+    >
+      {/* 极简品牌栏 */}
+      <div
+        className={`flex h-13 shrink-0 items-center ${
+          collapsed ? 'justify-center px-2' : 'justify-between px-4'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => onSelectWorkspace('play')}
+          className="flex min-w-0 items-center gap-2.5 text-left transition-opacity hover:opacity-90"
+          title={terminology.appName}
+        >
+          <span
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+            style={{
+              background: 'var(--accent-primary-soft)',
+              color: 'var(--accent-primary)',
+            }}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+          </span>
+          {!collapsed && (
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <span
+                className="truncate text-[14px] font-semibold tracking-wide"
+                style={{ color: 'var(--text-main)' }}
+              >
+                {terminology.appName}
+              </span>
+              <span
+                className="df-tabular font-mono text-[10px]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                v0.4
+              </span>
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* 5 工作区导航（克制分组分隔） */}
+      <nav className="flex-1 space-y-0.5 overflow-y-auto px-2.5 py-2">
+        {navItems.map((item, idx) => {
+          const Icon = item.icon;
+          const active = activeWorkspace === item.id;
+          const prevGroup = idx > 0 ? navItems[idx - 1].group : null;
+          const isNewGroup = prevGroup !== item.group;
+          return (
+            <React.Fragment key={item.id}>
+              {isNewGroup && (
+                <div className={idx === 0 ? 'pb-1 pt-0.5' : 'pb-1 pt-3'}>
+                  {collapsed ? (
+                    idx > 0 && (
+                      <div
+                        className="mx-2 my-1 h-px"
+                        style={{ background: 'var(--border-subtle)' }}
+                      />
+                    )
+                  ) : (
+                    <div
+                      className="px-3 text-[10px] font-medium tracking-wide"
+                      style={{ color: 'var(--text-muted)', opacity: 0.78 }}
+                    >
+                      {GROUP_LABEL[item.group]}
+                    </div>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => onSelectWorkspace(item.id)}
+                title={`${item.label} · ${item.shortDesc}`}
+                className={`group flex h-9 w-full items-center rounded-lg transition-colors duration-150 ${
+                  collapsed ? 'justify-center px-0' : 'justify-between gap-2.5 px-3 text-left'
+                }`}
+                style={{
+                  background: active ? 'var(--accent-primary-soft)' : 'transparent',
+                  color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                }}
+                onMouseEnter={(e) => {
+                  if (!active) {
+                    e.currentTarget.style.background = 'var(--bg-elevated)';
+                    e.currentTarget.style.color = 'var(--text-main)';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  if (!active) {
+                    e.currentTarget.style.background = 'transparent';
+                    e.currentTarget.style.color = 'var(--text-secondary)';
+                  }
+                }}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon className="h-[16px] w-[16px] shrink-0" />
+                  {!collapsed && (
+                    <span
+                      className={`truncate text-[13px] leading-none ${
+                        active ? 'font-semibold' : 'font-medium'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                  )}
+                </span>
+
+                {!collapsed && item.badge !== undefined && item.badge > 0 && (
+                  <span
+                    className="df-pill df-tabular h-5 min-w-[20px] px-1.5 font-mono text-[10px]"
+                    style={{
+                      background: active ? 'var(--bg-page)' : 'var(--bg-elevated)',
+                      color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            </React.Fragment>
+          );
+        })}
+      </nav>
+
+      {/* 底部外观快捷弹层、明暗切换与收起控制 */}
+      <div className="relative space-y-1.5 p-2.5">
+        <AppearancePanel
+          open={themeMenuOpen}
+          onClose={() => setThemeMenuOpen(false)}
+          mode="popover"
+          theme={theme}
+          themeOverride={themeOverride}
+          readingFont={readingFont}
+          proseScale={proseScale}
+          onThemeOverrideChange={onThemeOverrideChange}
+          onColorModeToggle={onColorModeToggle}
+          onReadingFontChange={onReadingFontChange}
+          onProseScaleChange={onProseScaleChange}
+          ambience={ambience}
+          onAmbienceChange={onAmbienceChange}
+          inputSettings={inputSettings}
+          onInputSettingsChange={onInputSettingsChange}
+          onOpenFullAppearance={onOpenFullAppearance}
+          anchorRef={triggerRef}
+        />
+
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={() => setThemeMenuOpen((v) => !v)}
+          title="阅读外观、主题风格与字体设置"
+          className={`flex h-8 w-full items-center rounded-lg px-2.5 text-xs transition-colors ${
+            collapsed ? 'justify-center px-0' : 'justify-between'
+          }`}
+          style={{
+            background: themeMenuOpen ? 'var(--accent-primary-soft)' : 'transparent',
+            color: themeMenuOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
+          }}
+          onMouseEnter={(e) => {
+            if (!themeMenuOpen) e.currentTarget.style.background = 'var(--bg-elevated)';
+          }}
+          onMouseLeave={(e) => {
+            if (!themeMenuOpen) e.currentTarget.style.background = 'transparent';
+          }}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Palette className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+            {!collapsed && <span className="truncate leading-none font-medium">{theme.preset.name}</span>}
+          </span>
+          {!collapsed && (
+            <span className="flex items-center gap-1">
+              {theme.preset.swatches.slice(1).map((hex, i) => (
+                <span key={i} className="h-2 w-2 rounded-full" style={{ background: hex }} />
+              ))}
+            </span>
+          )}
+        </button>
+
+        <div className={`flex gap-1 ${collapsed ? 'flex-col' : 'flex-row'}`}>
+          <button
+            type="button"
+            onClick={(e) =>
+              onColorModeToggle(colorMode === 'dark' ? 'light' : 'dark', {
+                x: e.clientX,
+                y: e.clientY,
+              })
+            }
+            title={colorMode === 'dark' ? '切换浅色模式' : '切换暗夜模式'}
+            className="df-btn-ghost h-8 flex-1 px-2.5 text-xs"
+          >
+            {colorMode === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            {!collapsed && <span className="leading-none">{colorMode === 'dark' ? '浅色' : '暗夜'}</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleCollapsed}
+            title={collapsed ? '展开左侧导航栏' : '收起导航栏'}
+            className="df-btn-ghost h-8 w-8 shrink-0 p-0"
+          >
+            {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+};

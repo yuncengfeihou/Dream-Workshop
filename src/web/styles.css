@@ -1,0 +1,993 @@
+@import "tailwindcss";
+
+:root {
+  --bg-app: #0f1116;
+  --bg-page: #161921;
+  --bg-panel: #12151c;
+  --bg-elevated: #1d212c;
+  --bg-hover: #252a38;
+  --bg-glass: rgba(18, 21, 28, 0.88);
+  --bg-popover: #1b1f29;
+  --bg-input: #13161e;
+  --border-subtle: rgba(226, 232, 244, 0.075);
+  --border-strong: rgba(124, 150, 245, 0.34);
+  --border-gold: var(--border-strong);
+  --text-main: #eaeef5;
+  --text-secondary: #b6bfd0;
+  --text-muted: #788296;
+  --accent-primary: #7c96f5;
+  --accent-primary-soft: rgba(124, 150, 245, 0.13);
+  --accent-primary-contrast: #0b0e17;
+  --accent-gold: var(--accent-primary);
+  --accent-secondary: #4bb896;
+  --accent-secondary-soft: rgba(75, 184, 150, 0.13);
+  --accent-jade: var(--accent-secondary);
+  --accent-danger: #e06c75;
+  --accent-danger-soft: rgba(224, 108, 117, 0.13);
+  --accent-crimson: var(--accent-danger);
+  --ambient-glow: radial-gradient(ellipse 68% 36% at 50% 0%, rgba(124, 150, 245, 0.045), transparent 72%);
+  --page-shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
+  --popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --prose-bg-accent: rgba(124, 150, 245, 0.055);
+  --prose-quote-double: #b8c8ff;
+  --prose-quote-corner: #7dd3be;
+  --font-serif: "LXGW WenKai Screen", "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+  --font-sans: "Inter", "Noto Sans SC", "Source Han Sans CN", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", ui-monospace, monospace;
+  --prose-size: 1.0625rem;
+  --prose-line-height: 2.02;
+  --card-radius: 14px;
+  --log-debug: #8a94a8;
+  --log-info: #60a5fa;
+  --log-warn: #f0b24b;
+  --log-error: #e86b76;
+}
+
+[data-color-mode="light"] {
+  --log-debug: #647084;
+  --log-info: #2563eb;
+  --log-warn: #b45309;
+  --log-error: #c82838;
+}
+
+.df-log-row {
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color 120ms ease;
+}
+
+.df-log-row:hover {
+  background: var(--bg-elevated);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: var(--accent-primary-soft);
+  color: var(--text-main);
+}
+
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] {
+  accent-color: var(--accent-primary);
+}
+
+input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+input[type="radio"] {
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg-app);
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  font-feature-settings: "kern" 1;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 200ms ease, color 160ms ease;
+}
+
+button,
+input,
+textarea {
+  font-family: inherit;
+}
+
+/* ==================== Atmospheric Theme Canvases ==================== */
+
+.df-canvas {
+  position: relative;
+  background-color: var(--bg-app);
+  background-image: var(--ambient-glow);
+  background-attachment: local;
+}
+
+[data-surface-pattern="cyber_grid"] .df-canvas {
+  background-image:
+    var(--ambient-glow),
+    linear-gradient(to right, rgba(56, 199, 223, 0.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(56, 199, 223, 0.022) 1px, transparent 1px);
+  background-size: 100% 100%, 40px 40px, 40px 40px;
+}
+
+[data-surface-pattern="cyber_grid"][data-color-mode="light"] .df-canvas {
+  background-image:
+    var(--ambient-glow),
+    linear-gradient(to right, rgba(11, 125, 184, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(11, 125, 184, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 40px 40px, 40px 40px;
+}
+
+[data-surface-pattern="ink_wash"] .df-canvas {
+  background-image:
+    var(--ambient-glow),
+    radial-gradient(circle at 14% 88%, rgba(107, 168, 149, 0.028), transparent 46%),
+    radial-gradient(circle at 86% 16%, rgba(201, 166, 107, 0.032), transparent 42%);
+}
+
+[data-surface-pattern="parchment_grain"] .df-canvas {
+  background-image:
+    var(--ambient-glow),
+    radial-gradient(circle at 82% 86%, rgba(212, 157, 91, 0.035), transparent 48%),
+    radial-gradient(circle at 15% 20%, rgba(157, 141, 241, 0.03), transparent 42%);
+}
+
+/* ==================== Minimalist Surfaces (Tonal Hierarchy, Zero Clutter) ==================== */
+
+.df-glass {
+  background: var(--bg-glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+/* Level 2: Clean flat card with whisper-thin hairline border */
+.df-card {
+  background: var(--bg-page);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--card-radius);
+  box-shadow: var(--page-shadow);
+}
+
+/* Level 3: Borderless tonal well — eliminates box-in-box visual noise */
+.df-surface {
+  background: var(--bg-elevated);
+  border: 1px solid transparent;
+  border-radius: calc(var(--card-radius) - 4px);
+}
+
+.df-surface-interactive {
+  background: var(--bg-elevated);
+  border: 1px solid transparent;
+  border-radius: calc(var(--card-radius) - 4px);
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.df-surface-interactive:hover {
+  background: var(--bg-hover);
+}
+
+/* ==================== Unified Controls with Pixel-Perfect Vertical Centering ==================== */
+
+.df-input {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-main);
+  border-radius: 9px;
+  line-height: 1.45;
+  outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.df-input:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--text-muted) 32%, transparent);
+}
+
+.df-input:focus {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px var(--accent-primary-soft);
+}
+
+.df-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.72;
+}
+
+/* Standard subtle filled button (no harsh borders) */
+.df-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 100ms ease, opacity 150ms ease;
+}
+
+.df-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.df-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.df-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Quiet ghost button for chrome/toolbars */
+.df-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.df-btn-ghost:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  color: var(--text-main);
+}
+
+.df-btn-ghost:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+/* Primary CTA button */
+.df-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--accent-primary);
+  color: var(--accent-primary-contrast);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: filter 150ms ease, transform 100ms ease, opacity 150ms ease;
+}
+
+.df-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.df-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.df-btn-primary:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.df-send-btn {
+  border-radius: 9999px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+.df-mode-trigger {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.df-mode-trigger:hover:not(:disabled) {
+  color: var(--text-main);
+}
+
+.df-mode-trigger:focus-visible {
+  outline: none;
+  color: var(--accent-primary);
+}
+
+/* Guaranteed vertically-centered badges & pills */
+.df-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  border-radius: 9999px;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.df-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  border-radius: 6px;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/* Segmented control track */
+.df-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+
+.df-segmented-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  border-radius: 7px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.df-segmented-item[data-active="true"] {
+  background: var(--bg-page);
+  color: var(--text-main);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+/* Custom Dropdown Trigger & Floating Popover */
+.df-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-main);
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  text-align: left;
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.df-select-trigger:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--text-muted) 28%, transparent);
+}
+
+.df-select-trigger[data-open="true"],
+.df-select-trigger:focus-visible {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px var(--accent-primary-soft);
+}
+
+.df-select-trigger[data-variant="ghost"] {
+  background: transparent;
+  border-color: transparent;
+}
+
+.df-select-trigger[data-variant="ghost"]:hover:not(:disabled),
+.df-select-trigger[data-variant="ghost"][data-open="true"] {
+  background: var(--bg-elevated);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.df-select-trigger[data-variant="subtle"] {
+  background: var(--bg-elevated);
+  border-color: transparent;
+}
+
+.df-select-trigger[data-variant="subtle"]:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.df-select-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.df-popover {
+  background: var(--bg-popover);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  box-shadow: var(--popover-shadow);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+/* ==================== Serene Editorial Chapter Surface ==================== */
+
+.df-chapter-card {
+  position: relative;
+  background: var(--bg-page);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--card-radius);
+  box-shadow: var(--page-shadow);
+  transition: border-color 180ms ease;
+}
+
+.df-turn-card-cv {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1200px;
+}
+
+/* 检索/收藏跳转后的短时回合并定位闪烁 */
+@keyframes df-turn-flash {
+  0% {
+    box-shadow: 0 0 0 2px var(--accent-primary), 0 0 28px var(--accent-primary-soft);
+  }
+  70% {
+    box-shadow: 0 0 0 1px var(--accent-primary), 0 0 10px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.df-turn-flash {
+  animation: df-turn-flash 2.4s ease-out;
+}
+
+.df-search-mark {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  border-radius: 3px;
+  padding: 0 1px;
+  font-weight: 600;
+}
+
+/* ==================== Play Canvas Ambience (Background & Reading Comfort) ==================== */
+
+.df-play-ambience {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.df-app-ambience {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.df-ambience-layer {
+  position: absolute;
+  inset: 0;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  opacity: 0;
+  transition: opacity 700ms ease;
+}
+
+.df-ambience-shade {
+  position: absolute;
+  inset: 0;
+}
+
+.df-canvas--ambient {
+  background-color: transparent;
+  background-image: none;
+}
+
+.df-play-ambience-active .df-play-main .df-chapter-card,
+.df-immersive-chrome .df-chapter-card {
+  background: color-mix(in srgb, var(--bg-page) var(--ambience-card-opacity, 92%), transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* 独立用户消息气泡（与 AI 章节卡分离） */
+.df-user-bubble {
+  border-radius: 16px 16px 4px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 22%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-primary-soft) 72%, var(--bg-page));
+  box-shadow: var(--page-shadow);
+  color: var(--text-main);
+}
+
+.df-play-ambience-active .df-user-bubble,
+.df-immersive-chrome .df-user-bubble {
+  background: color-mix(
+    in srgb,
+    var(--accent-primary-soft) 58%,
+    color-mix(in srgb, var(--bg-page) clamp(58%, calc(var(--ambience-card-opacity, 92%) - 10%), 90%), transparent)
+  );
+  backdrop-filter: blur(12px) saturate(1.15);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+}
+
+/* 聊天会话页全屏沉浸毛玻璃外框 */
+.df-immersive-chrome .df-nav-rail,
+.df-immersive-chrome .df-app-header {
+  background: color-mix(in srgb, var(--bg-panel) 36%, transparent) !important;
+  backdrop-filter: blur(16px) saturate(1.18);
+  -webkit-backdrop-filter: blur(16px) saturate(1.18);
+}
+
+.df-immersive-chrome .df-app-header .df-select-trigger {
+  background: color-mix(in srgb, var(--bg-page) 30%, transparent);
+  border-color: color-mix(in srgb, var(--text-main) 10%, transparent);
+}
+
+.df-immersive-chrome .df-app-header .df-select-trigger:hover:not(:disabled),
+.df-immersive-chrome .df-app-header .df-select-trigger[data-open="true"] {
+  background: color-mix(in srgb, var(--bg-page) 46%, transparent);
+  border-color: color-mix(in srgb, var(--text-main) 18%, transparent);
+}
+
+.df-immersive-chrome .df-app-header .df-btn-ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bg-page) 40%, transparent);
+}
+
+.df-play-float-pill {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 200ms ease;
+}
+
+.df-play-float-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.df-play-float-pill[data-active="true"] {
+  background: var(--accent-primary-soft);
+  border-color: color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  color: var(--accent-primary);
+}
+
+.df-play-ambience-active .df-play-float-pill,
+.df-immersive-chrome .df-play-float-pill {
+  background: color-mix(in srgb, var(--bg-page) 30%, transparent);
+  border-color: color-mix(in srgb, var(--text-main) 14%, transparent);
+  color: var(--text-main);
+  backdrop-filter: blur(14px) saturate(1.18);
+  -webkit-backdrop-filter: blur(14px) saturate(1.18);
+}
+
+.df-play-ambience-active .df-play-float-pill:hover,
+.df-immersive-chrome .df-play-float-pill:hover {
+  background: color-mix(in srgb, var(--bg-page) 46%, transparent);
+}
+
+.df-play-ambience-active .df-play-float-pill[data-active="true"],
+.df-immersive-chrome .df-play-float-pill[data-active="true"] {
+  background: color-mix(
+    in srgb,
+    var(--accent-primary-soft) 78%,
+    color-mix(in srgb, var(--bg-page) 28%, transparent)
+  );
+  border-color: color-mix(in srgb, var(--accent-primary) 36%, transparent);
+  color: var(--accent-primary);
+}
+
+.df-immersive-chrome .df-bottom-nav {
+  background: color-mix(in srgb, var(--bg-panel) 64%, transparent) !important;
+  backdrop-filter: blur(18px) saturate(1.18);
+  -webkit-backdrop-filter: blur(18px) saturate(1.18);
+}
+
+.df-immersive-chrome .df-action-dock {
+  background: transparent;
+}
+
+.df-immersive-chrome .df-action-card {
+  background: color-mix(
+    in srgb,
+    var(--bg-page) clamp(58%, calc(var(--ambience-card-opacity, 88%) - 12%), 84%),
+    transparent
+  ) !important;
+  backdrop-filter: blur(16px) saturate(1.15);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
+}
+
+.df-immersive-chrome .df-action-chip {
+  background: color-mix(in srgb, var(--bg-page) 70%, transparent) !important;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.df-immersive-chrome .df-sandbox-drawer {
+  background: color-mix(in srgb, var(--bg-panel) 76%, transparent) !important;
+  backdrop-filter: blur(18px) saturate(1.15);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+}
+
+.df-immersive-chrome .df-sandbox-drawer .df-segmented {
+  background: color-mix(in srgb, var(--bg-page) 34%, transparent);
+}
+
+.df-immersive-chrome .df-sandbox-drawer .df-segmented-item[data-active="true"] {
+  background: color-mix(in srgb, var(--bg-page) 68%, transparent);
+}
+
+@media (min-width: 768px) {
+  main.df-play-main {
+    scrollbar-gutter: stable both-edges;
+  }
+}
+
+/* 主题切换全屏水波纹 View Transitions */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+html.df-theme-rippling,
+html.df-theme-rippling * {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .df-ambience-layer {
+    transition: none;
+  }
+}
+
+/* ==================== Literary Chinese Prose Typography ==================== */
+
+.novel-prose {
+  font-family: var(--font-serif);
+  font-size: var(--prose-size);
+  line-height: var(--prose-line-height);
+  letter-spacing: 0.032em;
+  color: var(--text-main);
+  word-break: break-word;
+  text-align: justify;
+  text-justify: inter-ideograph;
+  font-feature-settings: "kern" 1, "liga" 1;
+}
+
+.novel-prose p {
+  margin: 0 0 1.2em 0;
+  text-indent: 2em;
+}
+
+.novel-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.novel-prose p.no-indent {
+  text-indent: 0;
+}
+
+.novel-prose .df-quote-double {
+  color: var(--prose-quote-double);
+}
+
+.novel-prose .df-quote-corner {
+  color: var(--prose-quote-corner);
+  font-weight: 500;
+}
+
+[data-theme-preset="cyber_terminal"] .novel-prose p {
+  text-indent: 0;
+}
+
+.df-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== Subtle Animations & Scrollbars ==================== */
+
+@keyframes dfFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dfPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.df-fade-in {
+  animation: dfFadeIn 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.df-popover-in {
+  animation: dfPopoverIn 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 24%, transparent);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-muted) 45%, transparent);
+}
+
+/* ==================== Mobile & Touch Adaptation (<768px) ==================== */
+
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.df-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* 隐藏横向滚动条但保留可滑动（标签条 / 分段控件） */
+.df-hscroll {
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.df-hscroll::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  /* 移动端背景图按屏宽适配并垂直拼接，避免比例裁剪导致上下出现黑边 */
+  .df-ambience-layer {
+    background-position: top center;
+    background-size: 100% auto;
+    background-repeat: repeat-y;
+  }
+
+  /* iOS 聚焦输入框不再自动放大页面 */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+
+  /* 分段控件 / 标签条允许横向滑动 */
+  .df-segmented {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .df-segmented::-webkit-scrollbar {
+    display: none;
+  }
+
+  .df-segmented-item {
+    flex-shrink: 0;
+  }
+
+  /* 正文：收窄页边距，取消两端对齐避免字距被拉开 */
+  .df-chapter-card {
+    padding: 1.35rem 1.05rem !important;
+  }
+
+  .novel-prose {
+    text-align: left;
+    letter-spacing: 0.02em;
+  }
+
+  .novel-prose p {
+    text-indent: 2em;
+  }
+
+  main.df-play-main {
+    padding-left: 0.65rem !important;
+    padding-right: 0.65rem !important;
+    padding-top: 1rem !important;
+    padding-bottom: 1rem !important;
+  }
+
+  /* 弹窗：贴近全屏，留出安全区 */
+  .fixed.inset-0 > .df-popover {
+    max-height: calc(100dvh - 1.5rem) !important;
+  }
+
+  pre,
+  code {
+    overflow-wrap: anywhere;
+  }
+}
+
+/* 触屏设备：放大点击区域、悬停才显示的操作常驻显示 */
+@media (hover: none) and (pointer: coarse) {
+  .df-btn,
+  .df-btn-ghost,
+  .df-btn-primary,
+  .df-select-trigger,
+  .df-segmented-item {
+    min-height: 36px;
+  }
+
+  .df-send-btn {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  .group .opacity-60,
+  .group .opacity-0 {
+    opacity: 1 !important;
+  }
+}
+
+/* ==================== 外置大脑（Batch 6C）轻量 Markdown 渲染 ==================== */
+.df-copilot-md {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.df-copilot-md > * + * {
+  margin-top: 0.55em;
+}
+
+.df-copilot-md h2,
+.df-copilot-md h3,
+.df-copilot-md h4,
+.df-copilot-md h5 {
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 0.8em;
+}
+
+.df-copilot-md h2 {
+  font-size: 1.08em;
+}
+
+.df-copilot-md h3 {
+  font-size: 1.02em;
+}
+
+.df-copilot-md h4,
+.df-copilot-md h5 {
+  font-size: 1em;
+}
+
+.df-copilot-md ul,
+.df-copilot-md ol {
+  padding-left: 1.2em;
+}
+
+.df-copilot-md ul {
+  list-style: disc;
+}
+
+.df-copilot-md ol {
+  list-style: decimal;
+}
+
+.df-copilot-md li + li {
+  margin-top: 0.18em;
+}
+
+.df-copilot-md blockquote {
+  border-left: 2px solid var(--border-strong);
+  padding-left: 0.65em;
+  color: var(--text-muted);
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.df-copilot-md code {
+  background: var(--bg-page);
+  border-radius: 4px;
+  padding: 0.08em 0.3em;
+  font-size: 0.9em;
+}
+
+.df-copilot-md pre {
+  background: var(--bg-page);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 0.6em 0.7em;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.df-copilot-md pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+}
+
+.df-copilot-md a {
+  color: var(--accent-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.df-copilot-md hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 0.7em 0;
+}
+
+/* ==================== 思维链呼吸预览窗 & 移动端 Bottom Sheet ==================== */
+.df-thinking-preview-mask {
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%);
+}
+
+@keyframes dfSheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.df-sheet-in {
+  animation: dfSheetIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}

@@ -1,0 +1,689 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { toChineseBigrams } from '../../shared/calendar.js';
+import type {
+  ActivationPolicy,
+  CanonArcHint,
+  DirectoryVisibility,
+  EntityTriggers,
+  LiveWorldState,
+  WorldPackEntity,
+  WorldPackMeta,
+  WorldPackOpening,
+  WorldPackRelation,
+} from '../../shared/types.js';
+import { runSchemaInitWithVersionGuard, WORLDPACK_SCHEMA_VERSION } from './schema-version.js';
+
+function safeParseJsonArray<T = string>(raw: unknown): T[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function deriveShortHook(card: string, comment: string): string {
+  const cleanCard = (card || '').replace(/\s+/g, ' ').trim();
+  if (!cleanCard) return comment.slice(0, 24);
+  // 优先提取括号内核心标签或前半句，控制在 ~26 字内供 L2 目录单行展示
+  const paren = cleanCard.match(/[（(]([^）)]+)[）)]/);
+  const base = paren ? paren[1] : cleanCard;
+  const firstClause = base.split(/[；。]/)[0].trim();
+  return firstClause.length > 28 ? `${firstClause.slice(0, 27)}…` : firstClause;
+}
+
+function defaultDirectoryVisibility(category: WorldPackEntity['category']): DirectoryVisibility {
+  if (category === 'secret' || category === 'rule' || category === 'culture') return 'hidden';
+  return 'auto';
+}
+
+function parseTriggersSafe(raw: unknown): EntityTriggers | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  try {
+    const parsed = JSON.parse(raw) as EntityTriggers;
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    const hasAny =
+      parsed.minElapsedDays !== undefined ||
+      parsed.minPhase !== undefined ||
+      (Array.isArray(parsed.requiredRegions) && parsed.requiredRegions.length > 0) ||
+      (Array.isArray(parsed.requiredBucketMatches) && parsed.requiredBucketMatches.length > 0);
+    return hasAny ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export class WorldPackStore {
+  private db: DatabaseSync;
+  public readonly filePath: string;
+  private entitiesVersion = 0;
+  private entitiesCache: { version: number; all: WorldPackEntity[] } | null = null;
+
+  constructor(filePath: string) {
+    this.filePath = filePath;
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    this.db = new DatabaseSync(filePath);
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+      runSchemaInitWithVersionGuard(
+        this.db,
+        {
+          label: 'WorldPack',
+          filePath,
+          expected: WORLDPACK_SCHEMA_VERSION,
+        },
+        () => this.initSchema(),
+      );
+    } catch (err) {
+      try {
+        this.db.close();
+      } catch {
+        // ignore close failure while rejecting a bad file
+      }
+      throw err;
+    }
+  }
+
+  private invalidateEntitiesCache(): void {
+    this.entitiesVersion += 1;
+    this.entitiesCache = null;
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS kv_store (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS openings (
+        id TEXT PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        content TEXT NOT NULL,
+        initial_location TEXT,
+        initial_weather TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS entities (
+        id TEXT PRIMARY KEY,
+        comment TEXT NOT NULL,
+        category TEXT NOT NULL,
+        entity_scope TEXT NOT NULL,
+        min_phase INTEGER NOT NULL DEFAULT 1,
+        max_phase INTEGER,
+        mvu_names_json TEXT NOT NULL,
+        aliases_json TEXT NOT NULL,
+        keywords_json TEXT NOT NULL,
+        card TEXT NOT NULL,
+        content TEXT NOT NULL,
+        canon_arc_hints_json TEXT NOT NULL DEFAULT '[]',
+        constant INTEGER NOT NULL DEFAULT 0,
+        activation_policy TEXT NOT NULL DEFAULT 'semantic',
+        directory_visibility TEXT NOT NULL DEFAULT 'auto',
+        short_hook TEXT NOT NULL DEFAULT '',
+        region TEXT,
+        attached_locations_json TEXT NOT NULL DEFAULT '[]',
+        triggers_json TEXT NOT NULL DEFAULT '{}',
+        priority INTEGER NOT NULL DEFAULT 100,
+        physiology_anchor TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS entity_relations (
+        id TEXT PRIMARY KEY,
+        from_name TEXT NOT NULL,
+        to_name TEXT NOT NULL,
+        relation_type TEXT NOT NULL,
+        description TEXT NOT NULL,
+        min_phase INTEGER NOT NULL DEFAULT 1,
+        auto_pull INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_relations_from ON entity_relations(from_name);
+      CREATE INDEX IF NOT EXISTS idx_relations_to ON entity_relations(to_name);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(
+        entity_id UNINDEXED,
+        bigrams
+      );
+    `);
+
+  }
+
+  public writeBundle(bundle: {
+    meta: WorldPackMeta;
+    initialState: LiveWorldState;
+    openings: WorldPackOpening[];
+    entities: WorldPackEntity[];
+    relations?: WorldPackRelation[];
+  }): void {
+    this.db.exec('BEGIN');
+    try {
+      const upsertKv = this.db.prepare(
+        'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+      );
+      upsertKv.run('meta', JSON.stringify(bundle.meta));
+      upsertKv.run('initial_state', JSON.stringify(bundle.initialState));
+
+      this.db.exec('DELETE FROM openings; DELETE FROM entities; DELETE FROM entities_fts; DELETE FROM entity_relations;');
+
+      const insOpening = this.db.prepare(
+        'INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      );
+      bundle.openings.forEach((o, i) => {
+        insOpening.run(
+          o.id,
+          i,
+          o.title,
+          o.description,
+          o.content,
+          o.initialLocation ?? null,
+          o.initialWeather ?? null,
+        );
+      });
+
+      const insEntity = this.db.prepare(`
+        INSERT INTO entities (
+          id, comment, category, entity_scope, min_phase, max_phase,
+          mvu_names_json, aliases_json, keywords_json, card, content,
+          canon_arc_hints_json, constant, activation_policy, directory_visibility,
+          short_hook, region, attached_locations_json, triggers_json,
+          priority, physiology_anchor
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insFts = this.db.prepare('INSERT INTO entities_fts (entity_id, bigrams) VALUES (?, ?)');
+
+      for (const e of bundle.entities) {
+        const activationPolicy: ActivationPolicy = e.activationPolicy ?? (e.constant ? 'always' : 'semantic');
+        const isConstant = activationPolicy === 'always' || Boolean(e.constant);
+        const directoryVisibility: DirectoryVisibility =
+          e.directoryVisibility ?? defaultDirectoryVisibility(e.category);
+        const shortHook = (e.shortHook || deriveShortHook(e.card, e.comment)).trim();
+        const attachedLocations = Array.isArray(e.attachedLocations) ? e.attachedLocations.filter(Boolean) : [];
+        const triggersJson = e.triggers ? JSON.stringify(e.triggers) : '{}';
+
+        insEntity.run(
+          e.id,
+          e.comment,
+          e.category,
+          e.entityScope,
+          e.minPhase,
+          e.maxPhase ?? null,
+          JSON.stringify(e.mvuNames),
+          JSON.stringify(e.aliases),
+          JSON.stringify(e.keywords),
+          e.card,
+          e.content,
+          JSON.stringify(e.canonArcHints || []),
+          isConstant ? 1 : 0,
+          activationPolicy,
+          directoryVisibility,
+          shortHook,
+          e.region ?? null,
+          JSON.stringify(attachedLocations),
+          triggersJson,
+          e.priority,
+          e.physiologyAnchor ?? null,
+        );
+        const searchSurface = [
+          e.comment,
+          ...(e.category === 'character' ? e.mvuNames : []),
+          ...e.aliases,
+          ...e.keywords,
+          e.region || '',
+          ...attachedLocations,
+          shortHook,
+          e.card,
+          e.content.slice(0, 600),
+        ].join(' ');
+        insFts.run(e.id, toChineseBigrams(searchSurface));
+      }
+
+      const insRel = this.db.prepare(`
+        INSERT INTO entity_relations (id, from_name, to_name, relation_type, description, min_phase, auto_pull)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const rel of bundle.relations || []) {
+        insRel.run(
+          rel.id,
+          rel.fromName,
+          rel.toName,
+          rel.relationType,
+          rel.description,
+          rel.minPhase,
+          rel.autoPull ? 1 : 0,
+        );
+      }
+
+      this.db.exec('COMMIT');
+      this.invalidateEntitiesCache();
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public getMeta(): WorldPackMeta {
+    const row = this.db.prepare('SELECT value_json FROM kv_store WHERE key = ?').get('meta') as
+      | { value_json: string }
+      | undefined;
+    if (!row) throw new Error(`WorldPack missing meta: ${this.filePath}`);
+    return JSON.parse(row.value_json) as WorldPackMeta;
+  }
+
+  public updateMeta(patch: Partial<WorldPackMeta>): WorldPackMeta {
+    const cur = this.getMeta();
+    const sanitizedTags =
+      patch.tags !== undefined
+        ? Array.from(
+            new Set(
+              (Array.isArray(patch.tags) ? patch.tags : [])
+                .map((t) => (typeof t === 'string' ? t.trim().slice(0, 20) : ''))
+                .filter(Boolean),
+            ),
+          ).slice(0, 20)
+        : cur.tags;
+    const merged: WorldPackMeta = {
+      ...cur,
+      ...patch,
+      id: cur.id,
+      createdAt: cur.createdAt ?? patch.createdAt,
+      tags: sanitizedTags,
+      schemaVersion: Math.max(3, cur.schemaVersion || 3),
+      calendarConfig: patch.calendarConfig ? { ...cur.calendarConfig, ...patch.calendarConfig } : cur.calendarConfig,
+      narrativeGuidance: patch.narrativeGuidance
+        ? { ...cur.narrativeGuidance, ...patch.narrativeGuidance }
+        : cur.narrativeGuidance,
+      styleFingerprint: patch.styleFingerprint
+        ? { ...cur.styleFingerprint, ...patch.styleFingerprint }
+        : cur.styleFingerprint,
+      uiConfig:
+        patch.uiConfig !== undefined
+          ? {
+              ...(cur.uiConfig || {}),
+              ...patch.uiConfig,
+              terminology:
+                patch.uiConfig.terminology !== undefined
+                  ? { ...(cur.uiConfig?.terminology || {}), ...patch.uiConfig.terminology }
+                  : cur.uiConfig?.terminology,
+              paletteOverrides:
+                patch.uiConfig.paletteOverrides !== undefined
+                  ? { ...(cur.uiConfig?.paletteOverrides || {}), ...patch.uiConfig.paletteOverrides }
+                  : cur.uiConfig?.paletteOverrides,
+              sidebarLayout:
+                patch.uiConfig.sidebarLayout !== undefined
+                  ? { ...(cur.uiConfig?.sidebarLayout || {}), ...patch.uiConfig.sidebarLayout }
+                  : cur.uiConfig?.sidebarLayout,
+            }
+          : cur.uiConfig,
+    };
+    this.db
+      .prepare(
+        'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+      )
+      .run('meta', JSON.stringify(merged));
+    return merged;
+  }
+
+  /** 仅用于 import 后重写整份 meta（允许变更 id，不合并） */
+  public replaceMeta(meta: WorldPackMeta): WorldPackMeta {
+    this.db
+      .prepare(
+        'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+      )
+      .run('meta', JSON.stringify(meta));
+    return meta;
+  }
+
+  public getInitialState(): LiveWorldState {
+    const row = this.db.prepare('SELECT value_json FROM kv_store WHERE key = ?').get('initial_state') as
+      | { value_json: string }
+      | undefined;
+    if (!row) throw new Error(`WorldPack missing initial_state: ${this.filePath}`);
+    return JSON.parse(row.value_json) as LiveWorldState;
+  }
+
+  public listOpenings(): WorldPackOpening[] {
+    const rows = this.db
+      .prepare('SELECT id, title, description, content, initial_location, initial_weather FROM openings ORDER BY seq ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      description: String(r.description),
+      content: String(r.content),
+      initialLocation: r.initial_location ? String(r.initial_location) : undefined,
+      initialWeather: r.initial_weather ? String(r.initial_weather) : undefined,
+    }));
+  }
+
+  public upsertOpening(opening: WorldPackOpening): WorldPackOpening {
+    const existing = this.db.prepare('SELECT seq FROM openings WHERE id = ?').get(opening.id) as
+      | { seq: number }
+      | undefined;
+    let seq = existing?.seq;
+    if (seq === undefined) {
+      const maxRow = this.db.prepare('SELECT COALESCE(MAX(seq), -1) as m FROM openings').get() as { m: number };
+      seq = Number(maxRow?.m ?? -1) + 1;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           description = excluded.description,
+           content = excluded.content,
+           initial_location = excluded.initial_location,
+           initial_weather = excluded.initial_weather`,
+      )
+      .run(
+        opening.id,
+        seq,
+        opening.title,
+        opening.description,
+        opening.content,
+        opening.initialLocation ?? null,
+        opening.initialWeather ?? null,
+      );
+    return this.listOpenings().find((o) => o.id === opening.id)!;
+  }
+
+  public deleteOpening(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM openings WHERE id = ?').run(id);
+    return Number(res.changes || 0) > 0;
+  }
+
+  public getEntity(id: string): WorldPackEntity | null {
+    return this.listEntities().find((e) => e.id === id) || null;
+  }
+
+  public upsertEntity(e: WorldPackEntity): WorldPackEntity {
+    const activationPolicy: ActivationPolicy = e.activationPolicy ?? (e.constant ? 'always' : 'semantic');
+    const isConstant = activationPolicy === 'always';
+    const directoryVisibility: DirectoryVisibility =
+      e.directoryVisibility ?? defaultDirectoryVisibility(e.category);
+    const shortHook = (e.shortHook || deriveShortHook(e.card, e.comment)).trim();
+    const attachedLocations = Array.isArray(e.attachedLocations) ? e.attachedLocations.filter(Boolean) : [];
+    const triggersJson = e.triggers ? JSON.stringify(e.triggers) : '{}';
+    const mvuNames = Array.isArray(e.mvuNames) ? e.mvuNames.filter(Boolean) : [];
+    const aliases = Array.isArray(e.aliases) ? e.aliases.filter(Boolean) : [];
+    const keywords = Array.isArray(e.keywords) ? e.keywords.filter(Boolean) : [];
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO entities (
+            id, comment, category, entity_scope, min_phase, max_phase,
+            mvu_names_json, aliases_json, keywords_json, card, content,
+            canon_arc_hints_json, constant, activation_policy, directory_visibility,
+            short_hook, region, attached_locations_json, triggers_json,
+            priority, physiology_anchor
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            comment = excluded.comment,
+            category = excluded.category,
+            entity_scope = excluded.entity_scope,
+            min_phase = excluded.min_phase,
+            max_phase = excluded.max_phase,
+            mvu_names_json = excluded.mvu_names_json,
+            aliases_json = excluded.aliases_json,
+            keywords_json = excluded.keywords_json,
+            card = excluded.card,
+            content = excluded.content,
+            canon_arc_hints_json = excluded.canon_arc_hints_json,
+            constant = excluded.constant,
+            activation_policy = excluded.activation_policy,
+            directory_visibility = excluded.directory_visibility,
+            short_hook = excluded.short_hook,
+            region = excluded.region,
+            attached_locations_json = excluded.attached_locations_json,
+            triggers_json = excluded.triggers_json,
+            priority = excluded.priority,
+            physiology_anchor = excluded.physiology_anchor`,
+        )
+        .run(
+          e.id,
+          e.comment,
+          e.category,
+          e.entityScope || 'single',
+          Number(e.minPhase || 1),
+          e.maxPhase ?? null,
+          JSON.stringify(mvuNames),
+          JSON.stringify(aliases),
+          JSON.stringify(keywords),
+          e.card || '',
+          e.content || '',
+          JSON.stringify(e.canonArcHints || []),
+          isConstant ? 1 : 0,
+          activationPolicy,
+          directoryVisibility,
+          shortHook,
+          e.region?.trim() || null,
+          JSON.stringify(attachedLocations),
+          triggersJson,
+          Number(e.priority ?? 100),
+          e.physiologyAnchor?.trim() || null,
+        );
+
+      this.db.prepare('DELETE FROM entities_fts WHERE entity_id = ?').run(e.id);
+      const searchSurface = [
+        e.comment,
+        ...(e.category === 'character' ? mvuNames : []),
+        ...aliases,
+        ...keywords,
+        e.region || '',
+        ...attachedLocations,
+        shortHook,
+        e.card || '',
+        (e.content || '').slice(0, 600),
+      ].join(' ');
+      this.db
+        .prepare('INSERT INTO entities_fts (entity_id, bigrams) VALUES (?, ?)')
+        .run(e.id, toChineseBigrams(searchSurface));
+
+      this.db.exec('COMMIT');
+      this.invalidateEntitiesCache();
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getEntity(e.id)!;
+  }
+
+  public deleteEntity(id: string): boolean {
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('DELETE FROM entities_fts WHERE entity_id = ?').run(id);
+      const res = this.db.prepare('DELETE FROM entities WHERE id = ?').run(id);
+      this.db.exec('COMMIT');
+      this.invalidateEntitiesCache();
+      return Number(res.changes || 0) > 0;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public upsertRelation(rel: WorldPackRelation): WorldPackRelation {
+    this.db
+      .prepare(
+        `INSERT INTO entity_relations (id, from_name, to_name, relation_type, description, min_phase, auto_pull)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           from_name = excluded.from_name,
+           to_name = excluded.to_name,
+           relation_type = excluded.relation_type,
+           description = excluded.description,
+           min_phase = excluded.min_phase,
+           auto_pull = excluded.auto_pull`,
+      )
+      .run(
+        rel.id,
+        rel.fromName.trim(),
+        rel.toName.trim(),
+        rel.relationType.trim(),
+        rel.description.trim(),
+        Number(rel.minPhase || 1),
+        rel.autoPull ? 1 : 0,
+      );
+    return this.listRelations().find((r) => r.id === rel.id)!;
+  }
+
+  public deleteRelation(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM entity_relations WHERE id = ?').run(id);
+    return Number(res.changes || 0) > 0;
+  }
+
+  public listEntities(options?: { phase?: number; includeConstant?: boolean }): WorldPackEntity[] {
+    let all: WorldPackEntity[];
+    if (this.entitiesCache && this.entitiesCache.version === this.entitiesVersion) {
+      all = this.entitiesCache.all;
+    } else {
+      const rows = this.db
+        .prepare('SELECT * FROM entities ORDER BY priority ASC, id ASC')
+        .all() as Array<Record<string, unknown>>;
+      all = rows.map((r) => {
+        const category = String(r.category) as WorldPackEntity['category'];
+        const rawPolicy = String(r.activation_policy || '');
+        const constantFlag = Number(r.constant) === 1;
+        const activationPolicy: ActivationPolicy =
+          rawPolicy === 'always' || rawPolicy === 'auto' || rawPolicy === 'semantic'
+            ? rawPolicy
+            : constantFlag
+              ? 'always'
+              : 'semantic';
+        const rawVis = String(r.directory_visibility || '');
+        const directoryVisibility: DirectoryVisibility =
+          rawVis === 'auto' || rawVis === 'hidden' || rawVis === 'always'
+            ? rawVis
+            : defaultDirectoryVisibility(category);
+        const card = String(r.card || '');
+        const comment = String(r.comment);
+        const shortHook = String(r.short_hook || '').trim() || deriveShortHook(card, comment);
+        const attachedLocations = safeParseJsonArray<string>(r.attached_locations_json);
+
+        return {
+          id: String(r.id),
+          comment,
+          category,
+          entityScope: (String(r.entity_scope) === 'group' ? 'group' : 'single') as 'single' | 'group',
+          minPhase: Number(r.min_phase || 1),
+          maxPhase: r.max_phase !== null && r.max_phase !== undefined ? Number(r.max_phase) : null,
+          mvuNames: safeParseJsonArray<string>(r.mvu_names_json),
+          aliases: safeParseJsonArray<string>(r.aliases_json),
+          keywords: safeParseJsonArray<string>(r.keywords_json),
+          card,
+          content: String(r.content || ''),
+          canonArcHints: safeParseJsonArray<CanonArcHint>(r.canon_arc_hints_json),
+          constant: activationPolicy === 'always' || constantFlag,
+          activationPolicy,
+          directoryVisibility,
+          shortHook,
+          region: r.region ? String(r.region) : undefined,
+          attachedLocations,
+          triggers: parseTriggersSafe(r.triggers_json),
+          priority: Number(r.priority || 100),
+          physiologyAnchor: r.physiology_anchor ? String(r.physiology_anchor) : undefined,
+        };
+      });
+      this.entitiesCache = { version: this.entitiesVersion, all };
+    }
+
+    return all.filter((e) => {
+      if (options?.includeConstant === false && (e.constant || e.activationPolicy === 'always')) {
+        return false;
+      }
+      if (options?.phase !== undefined) {
+        if (e.minPhase > options.phase) return false;
+        if (e.maxPhase !== null && e.maxPhase < options.phase) return false;
+      }
+      return true;
+    });
+  }
+
+  public listRelations(phase?: number): WorldPackRelation[] {
+    const rows = this.db
+      .prepare('SELECT * FROM entity_relations ORDER BY min_phase ASC, id ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows
+      .map((r) => ({
+        id: String(r.id),
+        fromName: String(r.from_name),
+        toName: String(r.to_name),
+        relationType: String(r.relation_type),
+        description: String(r.description),
+        minPhase: Number(r.min_phase || 1),
+        autoPull: Number(r.auto_pull || 0) === 1,
+      }))
+      .filter((rel) => (phase === undefined ? true : rel.minPhase <= phase));
+  }
+
+  /**
+   * 为本轮激活/在场人物提取 1-hop 结构化关系边，确保拆成「一实体一行」后丝毫不丢群像联动脉络
+   */
+  public getRelationsForNames(names: string[], phase: number, limit = 16): WorldPackRelation[] {
+    if (names.length === 0) return [];
+    const nameSet = new Set(names);
+    const all = this.listRelations(phase);
+    const both: WorldPackRelation[] = [];
+    const one: WorldPackRelation[] = [];
+    for (const rel of all) {
+      const f = nameSet.has(rel.fromName);
+      const t = nameSet.has(rel.toName);
+      if (f && t) both.push(rel);
+      else if (f || t) one.push(rel);
+    }
+    return [...both, ...one].slice(0, limit);
+  }
+
+  /**
+   * 0ms 强绑定 autoPull 关系拉取：返回与已激活实体强绑定的对端实体名列表
+   */
+  public getAutoPullNeighbors(seedNames: string[], phase: number): Array<{ targetName: string; relation: WorldPackRelation }> {
+    if (seedNames.length === 0) return [];
+    const seedSet = new Set(seedNames);
+    const all = this.listRelations(phase).filter((r) => r.autoPull);
+    const out: Array<{ targetName: string; relation: WorldPackRelation }> = [];
+    const seen = new Set<string>();
+    for (const rel of all) {
+      const fIn = seedSet.has(rel.fromName);
+      const tIn = seedSet.has(rel.toName);
+      if (fIn && !tIn && !seen.has(rel.toName)) {
+        seen.add(rel.toName);
+        out.push({ targetName: rel.toName, relation: rel });
+      } else if (tIn && !fIn && !seen.has(rel.fromName)) {
+        seen.add(rel.fromName);
+        out.push({ targetName: rel.fromName, relation: rel });
+      }
+    }
+    return out;
+  }
+
+  public searchEntitiesByText(queryText: string, limit = 16): string[] {
+    const bigrams = toChineseBigrams(queryText)
+      .split(/\s+/)
+      .filter((t) => t.length >= 2)
+      .slice(0, 24);
+    if (bigrams.length === 0) return [];
+    const ftsQuery = bigrams.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
+    try {
+      const rows = this.db
+        .prepare('SELECT entity_id FROM entities_fts WHERE entities_fts MATCH ? ORDER BY bm25(entities_fts) LIMIT ?')
+        .all(ftsQuery, limit) as Array<{ entity_id: string }>;
+      return rows.map((r) => r.entity_id);
+    } catch {
+      return [];
+    }
+  }
+
+  public close(): void {
+    this.db.close();
+  }
+}
