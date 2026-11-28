@@ -54,32 +54,6 @@ export interface CopilotTurnResult {
   firstTextMs: number;
 }
 
-function waitForAftermathOrAbort(
-  saveId: string,
-  headTurnId: string,
-  signal: AbortSignal,
-): Promise<void> {
-  if (signal.aborted) {
-    return Promise.reject(new DOMException('Aborted', 'AbortError'));
-  }
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const finish = (err?: unknown): void => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener('abort', onAbort);
-      if (err) reject(err);
-      else resolve();
-    };
-    const onAbort = (): void => finish(new DOMException('Aborted', 'AbortError'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    aftermathQueue.waitForTurn(saveId, headTurnId).then(
-      () => finish(),
-      (err) => finish(err),
-    );
-  });
-}
-
 /**
  * 外置大脑单轮只读研讨：
  * 1. 先等待本回后台场记收敛（避免读到「最新正文 + 旧状态」半成品）；
@@ -93,7 +67,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
   if (!topic) throw new Error('外置大脑话题不存在');
 
   params.onStatus('waiting_aftermath');
-  await waitForAftermathOrAbort(meta.id, meta.headTurnId, signal);
+  await aftermathQueue.waitForSaveIdle(meta.id, signal);
 
   params.onStatus('building_context');
   const cfg = getEngineConfig();

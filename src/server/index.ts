@@ -102,7 +102,7 @@ import {
 import { buildDefaultNativePreset, PresetEngine } from './preset/preset-engine.js';
 import { importSillyTavernPreset, StPresetValidationError, validateStPresetRaw } from './preset/st-importer.js';
 
-const ENGINE_VERSION = 'v0.4.8';
+const ENGINE_VERSION = 'v0.4.9';
 
 installProcessHooks();
 pruneOldLogs();
@@ -2283,6 +2283,9 @@ app.patch('/api/saves/:id/turns/:turnId', async (c) => {
   const saveId = c.req.param('id');
   const turnId = c.req.param('turnId');
   const store = openSave(saveId);
+  if (turnPipelineGate.isBusy(store.getMeta().id)) {
+    return c.json({ error: '当前回合正在推演中，请稍候再操作' }, 409);
+  }
   const { proseText } = (await c.req.json()) as { proseText: string };
   // 玩家润色正文时立即作废该回在途旧场记任务，并递增 proseVersion 触发乐观锁防写脏数据
   aftermathQueue.cancelForTurn(saveId, turnId);
@@ -2296,6 +2299,9 @@ app.post('/api/saves/:id/turns/:turnId/resync-aftermath', async (c) => {
   const turnId = c.req.param('turnId');
   const body = (await c.req.json().catch(() => ({}))) as { forceOverwriteUserMemory?: boolean };
   const store = openSave(saveId);
+  if (turnPipelineGate.isBusy(store.getMeta().id)) {
+    return c.json({ error: '当前回合正在推演中，请稍候再操作' }, 409);
+  }
   const meta = store.getMeta();
   const wp = openWorldPack(meta.worldPackId);
   const wpMeta = wp.getMeta();
@@ -2458,7 +2464,7 @@ app.post('/api/saves/:id/manual-event', async (c) => {
   }
   const canon = new EntityCanonicalizer({
     entities: wp.listEntities(),
-    state: store.getInitialState(),
+    state: curState,
   });
   const inserted = store.appendDomainEvents(
     meta.headTurnId,

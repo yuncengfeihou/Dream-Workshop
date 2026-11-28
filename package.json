@@ -26,7 +26,8 @@
     "bench:exams": "tsx scripts/benchmarks/eval-p5-r2-writer-exams.ts",
     "bench:r2": "tsx scripts/benchmarks/eval-p5-r2-matrix.ts",
     "bench:xml-ab": "tsx scripts/benchmarks/eval-b4-xml-token-ab.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "export:ai": "tsx scripts/suites/export-source-for-ai.ts"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",

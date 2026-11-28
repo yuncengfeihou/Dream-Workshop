@@ -1,11 +1,12 @@
 /**
- * DreamForge v0.4.8 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T11：A1–A5、B1–B4、C1/C4/D1 与 WorldPack Linter
+ * DreamForge v0.4.9 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
+ * 覆盖 T1–T14：A1–A5、B1–B4、C1/C4/D1、WorldPack Linter 与 v0.4.9 复审缺陷回归（R1–R4）
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { computeAgeReport } from '../../src/shared/calendar.js';
 import {
   computeMemoryPartition,
   filterL2VolumesBeforeWindow,
@@ -17,21 +18,26 @@ import type {
   CopilotMessageRecord,
   DirectorBeatSheet,
   LiveWorldState,
+  StoredDomainEvent,
   TurnRecord,
+  TurnTraceStep,
   WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
   WorldPackRelation,
 } from '../../src/shared/types.js';
 import { lintWorldPack } from '../../src/shared/worldpack-linter.js';
-import { WORLDPACKS_DIR } from '../../src/server/config.js';
+import { getEngineConfig, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
+import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
 import { assembleCopilotPrompt } from '../../src/server/engine/copilot-context.js';
 import {
+  buildLiveScopedDirectory,
   resolveStickyCurrentRegion,
   runPass0Compiler,
   supplementLiveEntitiesForPresentNames,
+  type CompiledTurnContext,
 } from '../../src/server/engine/pass0-compiler.js';
 import {
   clampDirectorTargetMinChars,
@@ -41,7 +47,9 @@ import {
 import { assemblePass2WriterPrompt } from '../../src/server/engine/pass2-writer.js';
 import { buildL2SliceDigest } from '../../src/server/engine/pass3-aftermath.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
+import { TurnTrace } from '../../src/server/engine/turn-trace.js';
 import { cosineSimilarity } from '../../src/server/llm/embedding.js';
+import { shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
 import { formatWindowBridgeSummary } from '../../src/server/llm/retrieval.js';
 import { LocalGraphFtsRouterProvider } from '../../src/server/llm/router-provider.js';
 import { buildDefaultNativePreset, PresetEngine } from '../../src/server/preset/preset-engine.js';
@@ -147,6 +155,47 @@ function makeGenericState(location = '北境·雪原驿'): LiveWorldState {
   };
 }
 
+/** 供 Copilot 只读提示组装用的最小 CompiledTurnContext 桩（不触发任何外部检索） */
+function makeMinimalCompiled(): CompiledTurnContext {
+  return {
+    ageReport: {
+      protagonistAge: 22,
+      protagonistAppearanceNote: '',
+      elapsedYears: 0,
+      benchmarksText: '',
+      childAgeText: '',
+      generationPrompt: '',
+    },
+    overusedMotifs: [],
+    activatedEntities: [],
+    activatedEntityIds: [],
+    entityDetailLevels: {},
+    presentCharacterHints: ['沈砚'],
+    activeRelations: [],
+    activeOpenLoops: [],
+    dueOpenLoops: [],
+    dueScheduledEvents: [],
+    recalledMemories: [],
+    fullProseByTurnId: new Map(),
+    proseSnippetsByTurnId: new Map(),
+    memoryMethod: 'none',
+    memoryRerankMode: 'tiered_auto',
+    queryRewriteMode: 'off',
+    routerProvider: 'local_graph_fts',
+    currentRegion: '北境',
+    epistemicMatrixText: '无',
+    liveRosterText: '目录',
+    liveEntitiesText: '档案',
+    relationsText: '',
+    openLoopsText: '',
+    routingScores: {},
+    routingMode: 'local_graph_fts',
+    entityDiagnostics: [],
+    memoryDiagnostics: [],
+    latencyMs: 0,
+  };
+}
+
 function seedWorldPack(fp: string, meta: WorldPackMeta, initState: LiveWorldState, entities: WorldPackEntity[], relations: WorldPackRelation[], openings: WorldPackOpening[]): WorldPackStore {
   const wp = new WorldPackStore(fp);
   wp.writeBundle({ meta, initialState: initState, entities, relations, openings });
@@ -156,7 +205,7 @@ function seedWorldPack(fp: string, meta: WorldPackMeta, initState: LiveWorldStat
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.4.8 不变量与资产契约对抗测试（T1–T11）...\n');
+    console.log('🛡️ 启动 DreamForge v0.4.9 不变量与资产契约对抗测试（T1–T14）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -299,7 +348,35 @@ async function runTests() {
         const lastAssistant = prompt.messages.filter((m) => m.role === 'assistant').slice(-1)[0];
         assert(lastAssistant && Array.isArray(lastAssistant.content), '最后历史回回应带缓存锚点块');
         assert.equal(lastAssistant.content[0].text, '（本回正文为空）', 'T1: 历史空正文必须填充安全非空占位防 400');
-        console.log('✅ T1 (A1) 清洗空正文规则 + 11字放行 + 历史空串安全占位 PASSED');
+
+        // v0.4.9 R3：第 0 回（序幕）空正文同样补安全占位，透视镜分段须与送模内容一致
+        s.updateTurnProse(rootTurn.id, '');
+        const emptyRoot = s.getTurn(rootTurn.id);
+        assert(emptyRoot, 'T1: 第 0 回记录必须仍可读取');
+        const prompt0 = assemblePass2WriterPrompt({
+          meta, constantEntities: [], preset, presetEngine, state: initState,
+          l2Volumes: [], windowTurns: [emptyRoot, emptyTurn], compiled,
+          directorSheet: {
+            generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['沈砚'],
+            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+            skillDecision: { allowed: false, skillId: null, cost: 0 },
+            freeSystemLines: [], antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
+          },
+          actionIntent: { text: '继续' },
+        });
+        const openingAssistant = prompt0.messages.find((m) => m.role === 'assistant');
+        assert(openingAssistant && typeof openingAssistant.content === 'string');
+        assert.equal(openingAssistant.content, '（本回正文为空）', 'T1: 第 0 回序幕空正文必须补安全占位防严格网关 400');
+        const l1Seg0 = prompt0.promptSegments.find((seg) => seg.layer === 'L1_window' && seg.turnIndex === 0);
+        assert(l1Seg0 && l1Seg0.content.includes('【正文】\n（本回正文为空）'), 'T1: 透视镜第 0 回分段必须与送模占位一致');
+
+        const copilotPrompt = assembleCopilotPrompt({
+          meta, constantEntities: [], preset, state: initState, l2Volumes: [],
+          windowTurns: [emptyRoot], compiled: makeMinimalCompiled(), history: [], question: '回看序幕',
+        });
+        const copilotSystem = copilotPrompt.systemBlocks.map((b) => b.text).join('\n');
+        assert(copilotSystem.includes('【第 0 回 · 序幕】\n（本回正文为空）'), 'T1: Copilot 第 0 回空序幕必须同源补安全占位');
+        console.log('✅ T1 (A1) 清洗空正文规则 + 11字放行 + 历史空串安全占位 + 第0回序幕同源占位 PASSED');
       } finally {
         s.close();
       }
@@ -783,7 +860,199 @@ async function runTests() {
       console.log('✅ T11 (WorldPack Linter) 全 8 条契约检查精准捕获 + 真实 WorldPack 0 error PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.4.8 不变量与契约对抗套件（T1–T11）全部通过！');
+    // ==================== T12 (v0.4.9 R2): user_edit 复活清墓碑/死亡 CSE 与墓碑防复活 ====================
+    {
+      const base = makeGenericState('北境·雪原驿');
+      const died: StoredDomainEvent = {
+        id: 'd_died', turnId: 't_die', seq: 1, enabled: true, source: 'chronicler', createdAt: 1,
+        payload: { type: 'ENTITY_DIED', name: '陆青', tombstone: '陆青（断后坠崖）', cause: '断后坠崖' },
+      };
+      const revive: StoredDomainEvent = {
+        id: 'd_revive', turnId: 't_revive', seq: 1, enabled: true, source: 'user_edit', createdAt: 2,
+        payload: { type: 'ENTITY_UPDATED', name: '陆青', status: '活跃' },
+      };
+
+      const revived = projectWorldState(base, [died, revive], meta);
+      assert.equal(revived.characters['陆青']?.status, '活跃', 'T12: 玩家手动复活必须放行');
+      assert.equal(revived.tombstones.some((t) => t.includes('陆青')), false, 'T12: 复活必须清理墓碑');
+      assert.equal(revived.characters['陆青'].cse.situational, '常态', 'T12: 复活必须重置死亡 CSE 情境');
+      assert.equal(revived.characters['陆青'].delta, '暂无偏离', 'T12: 复活必须重置死亡偏离');
+      const reviveHist = revived.characters['陆青'].cseHistory;
+      assert.equal(reviveHist[reviveHist.length - 1]?.layer, 'situational', 'T12: 复活必须留下 CSE 证据链');
+      assert.equal(reviveHist[reviveHist.length - 1]?.before, '已故（断后坠崖）');
+      assert.equal(reviveHist[reviveHist.length - 1]?.after, '常态');
+
+      const revivedAge = computeAgeReport(revived, meta.calendarConfig);
+      const liveDir = buildLiveScopedDirectory({
+        state: revived, meta, ageReport: revivedAge, allEntities: baseEntities, currentRegion: '北境',
+      });
+      assert.equal(liveDir.includes('[永久退场] 陆青'), false, 'T12: 复活后活体目录不得残留永久墓碑行');
+      assert.equal(liveDir.includes('- 陆青'), true, 'T12: 复活后活体目录必须重新收录陆青');
+
+      // 非人工编辑复活墓碑必须被彻底拦截
+      const blocked = projectWorldState(base, [died, { ...revive, id: 'd_revive_ai', source: 'chronicler' }], meta);
+      assert.equal(blocked.characters['陆青']?.status, '已故', 'T12: 非 user_edit 的 ENTITY_UPDATED 不得复活已故人物');
+      assert(blocked.tombstones.some((t) => t.includes('陆青')), 'T12: 被拦截时墓碑必须保留');
+      const blockedAge = computeAgeReport(blocked, meta.calendarConfig);
+      const blockedDir = buildLiveScopedDirectory({
+        state: blocked, meta, ageReport: blockedAge, allEntities: baseEntities, currentRegion: '北境',
+      });
+      assert(blockedDir.includes('[永久退场] 陆青'), 'T12: 已故人物必须继续留在永久墓碑簿');
+
+      // 场景 B：初始墓碑（尚未建档人物）非人工创建/更新一律拦截，user_edit 放行并清墓碑
+      const baseTomb = { ...makeGenericState(), tombstones: ['顾槐（失踪判定亡）'] };
+      const createdByAi: StoredDomainEvent = {
+        id: 'd_ai_create', turnId: 't_ai', seq: 1, enabled: true, source: 'chronicler', createdAt: 3,
+        payload: { type: 'NPC_CREATED', name: '顾槐', tier: 'minor', role: '镖师', attitude: '审慎观望', delta: '初登场' },
+      };
+      assert.equal(
+        projectWorldState(baseTomb, [createdByAi], meta).characters['顾槐'], undefined,
+        'T12: 非人工 NPC_CREATED 不得复活墓碑人物',
+      );
+      const aiUpdate: StoredDomainEvent = {
+        ...createdByAi, id: 'd_ai_update',
+        payload: { type: 'ENTITY_UPDATED', name: '顾槐', status: '活跃' },
+      };
+      assert.equal(
+        projectWorldState(baseTomb, [aiUpdate], meta).characters['顾槐'], undefined,
+        'T12: 非人工 ENTITY_UPDATED 不得凭空复活墓碑人物',
+      );
+
+      const manualCreate = projectWorldState(
+        baseTomb, [{ ...createdByAi, id: 'd_manual_create', source: 'user_edit' }], meta,
+      );
+      assert(manualCreate.characters['顾槐'], 'T12: user_edit NPC_CREATED 应允许复活建档');
+      assert.equal(manualCreate.tombstones.includes('顾槐（失踪判定亡）'), false, 'T12: 人工建档必须同步清墓碑');
+      const manualUpdate = projectWorldState(
+        baseTomb,
+        [{ ...createdByAi, id: 'd_manual_update', source: 'user_edit', payload: { type: 'ENTITY_UPDATED', name: '顾槐', status: '活跃' } }],
+        meta,
+      );
+      assert(manualUpdate.characters['顾槐'], 'T12: user_edit ENTITY_UPDATED 应允许墓碑人物复活');
+      assert.equal(manualUpdate.tombstones.length, 0, 'T12: 人工复活必须清空匹配墓碑');
+      console.log('✅ T12 (R2) user_edit 复活清墓碑/死亡 CSE + 非人工复活墓碑全面拦截 PASSED');
+    }
+
+    // ==================== T13 (v0.4.9 R1): 长档 adaptive 快模型改写回归防线 ====================
+    {
+      const limit = getEngineConfig().retrieval.smallPoolDirectJevLimit;
+      const probeText = '按她上次说的办，还有那封信';
+      assert.equal(shouldTriggerAdaptiveRewrite(probeText, limit + 1, limit), true, 'T13: 大池代词回溯必须触发自适应改写');
+      assert.equal(shouldTriggerAdaptiveRewrite(probeText, 0, limit), false, 'T13: 小池/零池必须 0ms 直通不触发改写');
+
+      const s = new SaveStore(path.join(tmpDir, 't13.sqlite'));
+      openStores.push(s);
+      try {
+        const { rootTurn } = s.initNewSave({
+          id: 't13', title: 't13', worldPackId: meta.id, presetId: preset.id,
+          openingId: 'op_1', openingProse: '序幕', initialState: initState,
+        });
+        const turns: TurnRecord[] = [s.getTurn(rootTurn.id)!];
+        let parentId = rootTurn.id;
+        // 实际落库 limit+1 条可召回记忆，末回留给 L1 滑窗排除
+        const totalTurns = limit + 2;
+        for (let i = 1; i <= totalTurns; i += 1) {
+          const t = s.appendTurn({
+            parentId, branchId: 'main', userInput: `追问旧事${i}`, actionIntent: null,
+            proseText: `第${i}回原正文：沈砚翻检旧档，提起第${i}桩旧约与暗格线索。`,
+            directorSheet: null, activatedLoreIds: [], metrics: {},
+          });
+          s.upsertFloorMemory({
+            turnId: t.id, turnIndex: i, eraDate: '新历元年一月', elapsedDays: i, location: '北境·雪原驿',
+            summary: `第${i}桩旧事：暗格旧约与线索${i}。`, presentEntities: ['沈砚', '陆青'],
+            mentionedEntities: [], locations: ['雪原驿'], keyActions: [], exactQuotes: [],
+            commitments: [], infoTransfers: [],
+          });
+          turns.push(t);
+          parentId = t.id;
+        }
+        const head = turns[turns.length - 1];
+        const rewriteSteps: TurnTraceStep[] = [];
+        const trace = new TurnTrace((ev) => {
+          if (ev.event === 'step') rewriteSteps.push(ev.data as TurnTraceStep);
+        });
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = (async () => {
+          throw new Error('offline-invariant-stub');
+        }) as unknown as typeof globalThis.fetch;
+        try {
+          await runPass0Compiler({
+            worldPack: wp, meta, saveStore: s, state: initState,
+            lineageTurns: turns,
+            actionIntent: { text: probeText },
+            l1WindowTurnIds: new Set([head.id]),
+            routerProviderOverride: 'local_graph_fts',
+            queryRewriteModeOverride: 'adaptive',
+            trace,
+          });
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
+        const rewriteTrace = rewriteSteps.find((st) => st.id === 'p0.rewrite');
+        assert(rewriteTrace, 'T13: 长档必须产生 p0.rewrite 步骤');
+        assert(
+          rewriteTrace.summary?.includes('快模型') === true,
+          `T13: 长档 adaptive 必须进入快模型改写分支（实际摘要：${rewriteTrace.summary}）`,
+        );
+        console.log('✅ T13 (R1) 长档 >36 记忆时 adaptive 快模型改写真实触发（回归防线） PASSED');
+      } finally {
+        s.close();
+      }
+    }
+
+    // ==================== T14 (v0.4.9 R4): 后台场记整档空闲等待与中止 ====================
+    {
+      const queue = new AftermathQueueManager();
+      await queue.waitForSaveIdle('t14_empty');
+
+      let release: (() => void) | null = null;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let taskFinished = false;
+      const job = queue.enqueue({
+        saveId: 't14', turnId: 't14_non_head', proseVersion: 1,
+        task: async () => { await gate; taskFinished = true; },
+      });
+      let idleResolved = false;
+      const idle = queue.waitForSaveIdle('t14').then(() => { idleResolved = true; });
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(idleResolved, false, 'T14: 非头回合在途场记收敛前 waitForSaveIdle 不得提前 resolve');
+      assert.equal(taskFinished, false, 'T14: 挂起任务此时不应完成');
+      release!();
+      await job;
+      await idle;
+      assert.equal(taskFinished, true, 'T14: 释放后任务必须完成');
+      assert.equal(idleResolved, true, 'T14: 全档收敛后 waitForSaveIdle 必须 resolve');
+
+      // 等待途中客户端断流：立即以 AbortError 拒绝且不挂死
+      let releaseAbort: (() => void) | null = null;
+      const gateAbort = new Promise<void>((resolve) => { releaseAbort = resolve; });
+      const abortJob = queue.enqueue({
+        saveId: 't14_abort', turnId: 't14_turn2', proseVersion: 1,
+        task: async () => { await gateAbort; },
+      });
+      const ctrl = new AbortController();
+      const waiting = queue.waitForSaveIdle('t14_abort', ctrl.signal);
+      await new Promise((r) => setTimeout(r, 10));
+      ctrl.abort();
+      await assert.rejects(
+        waiting,
+        (err: unknown) => err instanceof DOMException && err.name === 'AbortError',
+        'T14: 等待途中中止必须拒绝 AbortError',
+      );
+      releaseAbort!();
+      await abortJob;
+
+      const preAborted = new AbortController();
+      preAborted.abort();
+      await assert.rejects(
+        queue.waitForSaveIdle('t14_any', preAborted.signal),
+        (err: unknown) => err instanceof DOMException && err.name === 'AbortError',
+        'T14: 已中止信号必须立即拒绝',
+      );
+      console.log('✅ T14 (R4) waitForSaveIdle 整档串行收敛与 AbortSignal 即时中止 PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.4.9 不变量与契约对抗套件（T1–T14）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

@@ -53,6 +53,8 @@ interface Props {
   state: LiveWorldState;
   options: TurnOptionsItem[];
   streaming: boolean;
+  /** 历史回合场记重抽中：仅轻禁输入发送，不接管流式渲染态 */
+  resyncing?: boolean;
   stageMessage: string;
   directorMode: DirectorMode;
   terminology: Required<UiTerminology>;
@@ -110,6 +112,7 @@ export const ActionDock: React.FC<Props> = ({
   state,
   options,
   streaming,
+  resyncing = false,
   stageMessage,
   directorMode,
   terminology,
@@ -333,11 +336,13 @@ export const ActionDock: React.FC<Props> = ({
     .filter(([, c]) => c.status === '活跃')
     .map(([n]) => n);
   const customPlaceholder = worldPackMeta.narrativeGuidance.actionPlaceholder;
-  const placeholderText = customPlaceholder
-    ? customPlaceholder
-        .replace(/（[^（）]*(?:Ctrl\s*\+\s*Enter|点击上方胶囊)[^（）]*）/gi, '')
-        .trim()
-    : `写下${state.protagonist.name}的下一步动作、对话或决定……`;
+  const placeholderText = resyncing
+    ? '正在重抽场记，请稍候…'
+    : customPlaceholder
+      ? customPlaceholder
+          .replace(/（[^（）]*(?:Ctrl\s*\+\s*Enter|点击上方胶囊)[^（）]*）/gi, '')
+          .trim()
+      : `写下${state.protagonist.name}的下一步动作、对话或决定……`;
 
   const canAffordSkill = (skillId: string): boolean => {
     const sk = skills.find((s) => s.id === skillId);
@@ -351,7 +356,7 @@ export const ActionDock: React.FC<Props> = ({
 
   const handleSend = (overrideText?: string) => {
     const finalText = (overrideText ?? text).trim();
-    if (!finalText || streaming) return;
+    if (!finalText || streaming || resyncing) return;
     const intent: ActionIntent = {
       text: finalText,
       directorMode,
@@ -711,7 +716,7 @@ export const ActionDock: React.FC<Props> = ({
                   handleSend();
                 }
               }}
-              disabled={streaming}
+              disabled={streaming || resyncing}
               rows={1}
               placeholder={placeholderText}
               title={enterToSend ? 'Enter 发送 · Shift+Enter 换行' : 'Ctrl/Cmd+Enter 发送'}
@@ -856,7 +861,7 @@ export const ActionDock: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => handleSend()}
-                disabled={streaming || !text.trim()}
+                disabled={streaming || resyncing || !text.trim()}
                 aria-label={terminology.submitAction}
                 title={`${terminology.submitAction}（${enterToSend ? 'Enter' : 'Ctrl/Cmd+Enter'}）`}
                 className="df-btn-primary df-send-btn shrink-0"

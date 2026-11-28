@@ -880,7 +880,7 @@ export async function runPass0Compiler(params: {
       (queryRewriteMode === 'adaptive' &&
         shouldTriggerAdaptiveRewrite(
           actionIntent.text,
-          eligibleMemoriesAll.length,
+          eligibleMemoryCount,
           retrievalCfg.smallPoolDirectJevLimit,
         ));
 

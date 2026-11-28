@@ -27,6 +27,11 @@ function ensureCharacterDefaults(c: Partial<CharacterLiveState>): CharacterLiveS
   };
 }
 
+/** 墓碑行形如「姓名（死因）」或「姓名(死因)」，亦兼容仅存姓名的旧墓碑 */
+function matchesTombstone(t: string, name: string): boolean {
+  return t === name || t.startsWith(`${name}（`) || t.startsWith(`${name}(`);
+}
+
 /**
  * 纯函数事件溯源投影器（100% 通用声明式，零具体作品硬编码）：
  * 将初始世界状态 + 分支血统上的全部生效 DomainEvents 确定性折叠为当下 LiveWorldState。
@@ -118,9 +123,16 @@ export function projectWorldState(
         const entityName = canon(p.name);
         if (!entityName) break;
         const existingChar = state.characters[entityName];
-        // 硬不变量：非玩家手动编辑绝不允许把已故人物通过 ENTITY_UPDATED 复活
-        if (existingChar?.status === '已故' && ev.source !== 'user_edit') {
+        const isTombstoned = state.tombstones.some((t) => matchesTombstone(t, entityName));
+        const wasDeceased = existingChar?.status === '已故' || isTombstoned;
+        // 硬不变量：非玩家手动编辑绝不允许把已故/墓碑人物通过 ENTITY_UPDATED 复活
+        if (wasDeceased && ev.source !== 'user_edit') {
           break;
+        }
+        const isManualRevival =
+          ev.source === 'user_edit' && Boolean(p.status && p.status !== '已故') && wasDeceased;
+        if (isManualRevival) {
+          state.tombstones = state.tombstones.filter((t) => !matchesTombstone(t, entityName));
         }
         const prev = existingChar
           ? ensureCharacterDefaults(existingChar)
@@ -134,6 +146,26 @@ export function projectWorldState(
             });
 
         const vis = p.cseVisibility || 'observable';
+
+        if (isManualRevival) {
+          // 复活必须同步清理死亡遗留的 CSE 情境与偏离，避免活体目录仍显示「已故（…）」
+          if (!p.cseSituational && prev.cse.situational.startsWith('已故')) {
+            const before = prev.cse.situational;
+            prev.cse.situational = '常态';
+            prev.cse.situationalUpdatedDay = state.world.elapsedDays;
+            prev.cseHistory.push({
+              turnId: ev.turnId,
+              layer: 'situational',
+              visibility: vis,
+              before,
+              after: '常态',
+              quote: p.cseQuote,
+            });
+          }
+          if (!p.delta && existingChar?.status === '已故') {
+            prev.delta = '暂无偏离';
+          }
+        }
 
         if (p.tier) prev.tier = p.tier;
         if (p.status) prev.status = p.status;
@@ -243,8 +275,6 @@ export function projectWorldState(
         prev.cse.situational = `已故（${p.cause || p.tombstone}）`;
         prev.cse.situationalUpdatedDay = state.world.elapsedDays;
         state.characters[entityName] = prev;
-        const matchesTombstone = (t: string, name: string) =>
-          t === name || t.startsWith(`${name}（`) || t.startsWith(`${name}(`);
         if (!state.tombstones.some((t) => matchesTombstone(t, entityName))) {
           const rawTomb = (p.tombstone || '').trim();
           const detailMatch = rawTomb.match(/[（(]([\s\S]*)[）)]$/);
@@ -259,6 +289,11 @@ export function projectWorldState(
       case 'NPC_CREATED': {
         const entityName = canon(p.name);
         if (!entityName) break;
+        const isTombstoned = state.tombstones.some((t) => matchesTombstone(t, entityName));
+        if (isTombstoned) {
+          if (ev.source !== 'user_edit') break;
+          state.tombstones = state.tombstones.filter((t) => !matchesTombstone(t, entityName));
+        }
         if (!state.characters[entityName]) {
           state.characters[entityName] = ensureCharacterDefaults({
             status: '活跃',

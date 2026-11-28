@@ -25,7 +25,7 @@ interface ActiveJobEntry {
  * - prose_done 后立刻入队执行，前端 0ms 解锁输入/润色/分叉；
  * - 同一 saveId 内部严格串行，杜绝并发写 SQLite 乱序；
  * - 若玩家中途润色正文、重续或触发重场记，自动 abort 旧任务并通过 proseVersion 乐观锁杜绝写脏数据；
- * - 若玩家在同一父节点连续发送下一轮，可精准 waitForTurn(saveId, parentTurnId) 优雅等待上轮收敛。
+ * - 若玩家在同一父节点连续发送下一轮，可 waitForSaveIdle(saveId, signal) 等待整档在途场记收敛后再投影状态。
  */
 export class AftermathQueueManager {
   private readonly saveTails = new Map<string, Promise<void>>();
@@ -160,18 +160,43 @@ export class AftermathQueueManager {
     return cancelled;
   }
 
-  public async waitForTurn(saveId: string, turnId: string): Promise<void> {
-    const entry = this.activeByTurn.get(this.turnKey(saveId, turnId));
-    if (entry) {
-      await entry.donePromise;
-    }
-  }
-
-  public async waitForSaveIdle(saveId: string): Promise<void> {
+  /**
+   * 等待该存档全部在途场记（含非头回合重抽）收敛落盘；无任务时 0ms 同步返回。
+   * 传入 signal 时一旦客户端断流立即中止等待，避免挂死已断开的 SSE。
+   */
+  public async waitForSaveIdle(saveId: string, signal?: AbortSignal): Promise<void> {
+    const throwIfAborted = (): void => {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    };
+    throwIfAborted();
     while (true) {
       const tail = this.saveTails.get(saveId);
       if (!tail) return;
-      await tail;
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const onAbort = (): void => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        tail.then(
+          () => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          },
+          () => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          },
+        );
+      });
+      throwIfAborted();
       if (this.saveTails.get(saveId) === tail) {
         this.saveTails.delete(saveId);
         return;

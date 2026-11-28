@@ -234,8 +234,13 @@ async function runTurnPipeline(params: TurnPipelineParams, trace: TurnTrace): Pr
     parentTurnId = targetTurn.parentId;
   }
 
-  // 若玩家在同一父节点连续发送下一轮，优雅等待父节点尚未收敛的后台场记，确保 stateBefore 与 FloorMemory 最新
-  await aftermathQueue.waitForTurn(saveMeta.id, parentTurnId);
+  // 优雅等待该存档全部在途场记（含非头回合重抽）收敛，确保 stateBefore 与 FloorMemory 最新
+  try {
+    await aftermathQueue.waitForSaveIdle(saveMeta.id, signal);
+  } catch (err) {
+    if (signal?.aborted) throw new TurnAbortedError();
+    throw err;
+  }
   throwIfAborted();
 
   const canonicalizer = new EntityCanonicalizer({
@@ -246,6 +251,11 @@ async function runTurnPipeline(params: TurnPipelineParams, trace: TurnTrace): Pr
   const stateBefore = saveStore.projectStateAt(parentTurnId, wpMeta, (n) =>
     canonicalizer.canonicalizeName(n),
   );
+  // 深谋导演归一化须复用 stateBefore 中后天建档的野生/晋升 NPC 主键
+  const runtimeCanonicalizer = new EntityCanonicalizer({
+    entities: allWpEntities,
+    state: stateBefore,
+  });
   const retrievalCfg = getEngineConfig().retrieval;
   const partition = computeMemoryPartition(lineageTurns, {
     minWindowTurns: retrievalCfg.windowMinTurns,
@@ -298,7 +308,7 @@ async function runTurnPipeline(params: TurnPipelineParams, trace: TurnTrace): Pr
     actionIntent,
     allEntities: allWpEntities,
     currentRegion: compiled.currentRegion,
-    canonicalizeName: (n) => canonicalizer.canonicalizeName(n),
+    canonicalizeName: (n) => runtimeCanonicalizer.canonicalizeName(n),
     signal,
   });
   const { sheet: directorSheet, latencyMs: pass1Ms, directorMode } = directorRes;

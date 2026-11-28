@@ -218,7 +218,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
   for (let i = 0; i < windowTurns.length; i += 1) {
     const t = windowTurns[i];
     const sanitizedProse = applyTextRules(t.proseText, mergedRules, 'for_prompt');
-    const promptProse = t.turnIndex > 0 && !sanitizedProse.trim() ? '（本回正文为空）' : sanitizedProse;
+    const promptProse = !sanitizedProse.trim() ? '（本回正文为空）' : sanitizedProse;
     if (t.turnIndex === 0) {
       messages.push({ role: 'user', content: '【序幕：开启故事第一章】' });
       messages.push({ role: 'assistant', content: promptProse });
@@ -403,7 +403,8 @@ ${wrapXmlSection('pre_write_checklist', checklistLines.join('\n'))}`;
     const t = windowTurns[i];
     const isCacheAnchor = i === windowTurns.length - 1 && t.turnIndex > 0;
     const uText = t.turnIndex === 0 ? '【序幕：开启故事第一章】' : t.userInput;
-    const promptProse = applyTextRules(t.proseText, mergedRules, 'for_prompt');
+    const sanitizedProse = applyTextRules(t.proseText, mergedRules, 'for_prompt');
+    const promptProse = !sanitizedProse.trim() ? '（本回正文为空）' : sanitizedProse;
     const combined = `【玩家输入】\n${uText}\n\n【正文】\n${promptProse}`;
     const est = estimateTokens(uText) + estimateTokens(promptProse);
     const ch = uText.length + promptProse.length;

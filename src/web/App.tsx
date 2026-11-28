@@ -1035,7 +1035,7 @@ export const App: React.FC = () => {
   const handleSubmitTurn = useCallback(
     async (intent: ActionIntent) => {
       const saveId = activeSaveIdRef.current;
-      if (!saveId || streamingRef.current) return;
+      if (!saveId || streamingRef.current || resyncingTurnIdRef.current) return;
       streamingRef.current = true;
       const abortCtrl = new AbortController();
       streamAbortRef.current = abortCtrl;

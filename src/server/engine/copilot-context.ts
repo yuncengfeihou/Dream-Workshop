@@ -185,7 +185,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
     const label = t.turnIndex === 0 ? '第 0 回 · 序幕' : `第 ${t.turnIndex} 回`;
     const userLine = t.turnIndex > 0 && t.userInput.trim() ? `玩家行动：${sanitize(t.userInput)}\n` : '';
     const sanitizedProse = sanitize(t.proseText);
-    const bodyText = t.turnIndex > 0 && !sanitizedProse.trim() ? '（本回正文为空）' : sanitizedProse;
+    const bodyText = !sanitizedProse.trim() ? '（本回正文为空）' : sanitizedProse;
     windowParts.push(`【${label}】\n${userLine}${bodyText}`);
   }
   const windowText = wrapXmlSection('recent_story_window', windowParts.join('\n\n'));

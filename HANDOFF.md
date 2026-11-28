@@ -1,37 +1,40 @@
 # HANDOFF（当前会话交接面板）
 
-> **更新时间**：2026-11-28（方案 B 独立工程分割 + `.env` 密钥收口 + GitHub `Dream-Workshop` 首次推送） ｜ **当前版本**：`造梦工坊 DreamForge v0.4.8`（`SAVE_SCHEMA_VERSION = 5`，服务运行于 `http://127.0.0.1:3789`）  
-> **同步状态**：已执行方案 B 工作区独立分割——`造梦工坊/` 成为完全自包含独立工程与 Git 仓库（已推送 `https://github.com/yuncengfeihou/Dream-Workshop` `main` 分支）；密钥已从旧 `model.md` 无泄漏收口至 `.env`；修复 `config.ts`、`import-jiangdaren.ts`、`build-canon-rag.ts`、`p5-dataset-lib.ts`、`p5-r2-dataset-lib.ts`、`verify-phase4.ts` 外部路径依赖，改由 `.env` 驱动；离线门禁全绿并已重启 `3789` 服务探活。  
-> **激活阶段**：`DreamForge v0.4.8` 独立工程化收官，可直接以 `造梦工坊/` 为唯一工作区打开并继续迭代，或访问 `http://127.0.0.1:3789` 实机游玩。
+> **更新时间**：2026-11-28 ｜ **当前版本**：`造梦工坊 DreamForge v0.4.9`（`SAVE_SCHEMA_VERSION = 5`，`127.0.0.1:3789` 已由新版 `v0.4.9` 独立进程 `PID 3732` 接管，`GET /api/health` = HTTP 200；由 PowerShell `Start-Process` 拉起，不受会话/终端超时影响）  
+> **同步状态**：`v0.4.9` 复审缺陷修复 R1–R5 与 T1 扩展 / T12–T14 回归均已完工并通过全量门禁；文档索引、修复方案进度标记（全部 `[√]`）与交接档已同步，**未提交/推送 GitHub**。  
+> **激活阶段**：本轮交付完成；下轮可进入 `v0.4.9` 实机游玩观察或规划下一轮产品/ Schema 演进（见第 4 节遗留项）。
 
 ---
 
 ## 1. 立即执行清单（Next Action）
 
-- [x] **v0.4.8 全量缺陷修复与契约底座**：[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)、[worldpack-linter.ts](./src/shared/worldpack-linter.ts)（`0 error / 0 warn / 4 info`）、`test:invariants`（T1–T11）及 Batch A1–D1 共 16 项零破档修复全部验收通过
-- [x] **方案 B 独立工作区分割与归档整理**：
-  - 外层 `工作空间/` 收敛为 3 个平级目录：`造梦工坊/`（独立工程根）、`参考资料/`（创作素材 + 小说原著 + 开发素材）、`SillyTavern资源归档/`（冻结 `st_build/` + 原 ST 文档）；根目录零散文件全部归位清空
-  - 清理 `data/saves/_v2~v4_archive` 与 `data/benchmarks/_v2_archive` 不可加载历史旧档（现行 v5 存档 `save_mwy1zkb3_82eb47` / `save_mwyp3njj_cf6b2d` 零改动）
-- [x] **`.env` 密钥收口与外部路径解耦**：`model.md` 已迁入 `.env` 并删除；`config.ts` 新增 `getExternalPaths()` / `resolveExternalDir()`（支持 `DF_REFERENCE_DIR` / `DF_NOVEL_SOURCES_DIR` / `DF_NOVEL_DIR` / `DF_ST_ARCHIVE_DIR` / `DF_ST_BUILD_DIR`），全面修复 5 处导入/基准/验收脚本路径
-- [x] **文档迁入、全局技能同步与 GitHub 推送**：更新独立版 `AGENTS.md` / `README.md` / `HANDOFF.md` 及内部文档引用；安全审校 `.gitignore` 并推送至 `yuncengfeihou/Dream-Workshop` `main`
-- **后续按需规划**：下一次升级 `SAVE_SCHEMA_VERSION` 5→6 时可连同 `embedding_model TEXT` 列与一键重建向量一并规划；后续基于新小说/原创设定集制卡时，通过 `.env` 配置素材路径即可
+- [x] **Batch 1（R1–R3）**：长档 `adaptive` 改写、`user_edit` 复活墓碑/CSE 清理、第 0 回序幕空正文同源占位 —— 全部落地。
+- [x] **Batch 2（R4–R5）**：全档场记收敛等待（含 `AbortSignal`）、写接口 `turnPipelineGate` 守卫、重抽期前端禁发、归一化器复用当前 `state` —— 全部落地。
+- [x] **回归与交付**：`typecheck` / `test:invariants`（T1–T14）/ `test:v2`（19/19）/ `lint:worldpack` / `test:phase3`（4/4）/ `test:phase4`（5/5）/ `build` 全绿；旧 `3789` 已停、新版已拉起并核验健康。
+- [ ] **可选下一步**：实机游玩一轮长档（>36 回）验证 `adaptive` 快模型改写与重抽期输入锁定手感；或按第 4 节推进 `scheduledEvents` 消费态设计。
 
 ---
 
 ## 2. 本轮关键决策、避坑与环境真相（Decisions & Gotchas）
 
-1. **GitHub 公开仓库隐私边界**：`Dream-Workshop` 为公开仓库，`.gitignore` 已严格排除 `.env`、`data/engine-settings.json`、`data/ui-state.json`、`data/log-settings.json`、`data/saves/`、`data/assets/`、`data/benchmarks/`、`data/worldpacks/*.sqlite*` 及第三方导入预设 `mirror-daan.preset.json`。
-2. **外部只读素材与独立工程边界**：引擎代码与常规离线门禁不强依赖外层 `../参考资料/` 与 `../SillyTavern资源归档/`；仅离线导入器与千轮建库脚本在存在时按 `.env` 变量或同级回退只读读取。
-3. **审查与未覆盖边界**：前后端核心源码继续保持 0 作品硬编码；前端 C2 SSE 中止窄窗、C3 超 135s 轮询与 A2 双弹窗交互以代码/构建核验为主，待下次浏览器实机顺手体验。
+1. **R1 根因**：`pass0-compiler.ts` 大池（>36）不水合 `eligibleMemoriesAll`，原实现误传 `.length` 给 `shouldTriggerAdaptiveRewrite` 致恒为 `false`；已改为 `eligibleMemoryCount`，T13 以「trace 首步摘要含『快模型』」作为回归防线。
+2. **R2 语义**：`ENTITY_UPDATED` 仅在 `user_edit` + 非「已故」状态时视为复活，复活的同一事件内清墓碑、重置 `cse.situational='常态'`（留 `cseHistory` 证据链）与 `delta='暂无偏离'`；非人工 `ENTITY_UPDATED` / `NPC_CREATED` 对已故或墓碑人物一律 `break`。用户显式传入的 `cseSituational` / `delta` 优先，不被默认值覆盖。
+3. **红线**：`POST /api/saves/:id/turns/stream` 绝不因 `aftermathQueue.busy` 返回 409；服务端统一用 `waitForSaveIdle(saveId, signal)` 优雅等待整档在途场记（含非头回合重抽），客户端断流即 `AbortError` 释放，不挂死 SSE。
+4. **前端语义**：`ActionDock.resyncing` 只轻禁输入/发送并替换占位文案「正在重抽场记，请稍候…」，不接管 `streaming` 流式渲染态；`App.handleSubmitTurn` 同步拦截 `resyncingTurnIdRef`。
+5. **R5 边界**：仅改 `/manual-event`（`state: curState`）与深谋导演 `runtimeCanonicalizer`（基于 `stateBefore`）；其余 4 处 `projectStateAt` 前置构造属因果前提，保持不动。
+6. **测试离线化**：T13 通过临时 stub `globalThis.fetch` 抛错模拟断网，确定性触发「快模型改写→降级规则改写」路径，不产生任何外部 API 请求与费用。
 
 ---
 
 ## 3. 关键文件锚点（File Pointers）
 
-- **总纲与契约**：[AGENTS.md](./AGENTS.md) ｜ [ARCHITECTURE.md](./ARCHITECTURE.md) ｜ [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [docs/README.md](./docs/README.md)
-- **配置与导入解耦**：[src/server/config.ts](./src/server/config.ts)、[src/server/importers/import-jiangdaren.ts](./src/server/importers/import-jiangdaren.ts)、[src/server/importers/build-canon-rag.ts](./src/server/importers/build-canon-rag.ts)
-- **契约与回归门禁**：[worldpack-linter.ts](./src/shared/worldpack-linter.ts)、[verify-invariants.ts](./scripts/suites/verify-invariants.ts)、[verify-memory-v2.ts](./scripts/suites/verify-memory-v2.ts)、[verify-phase4.ts](./scripts/suites/verify-phase4.ts)
-- **引擎与前端核心**：`src/shared/memory-partition.ts`、`src/server/db/save-store.ts`、`src/server/engine/pass0-compiler.ts`～`orchestrator.ts`、`src/web/App.tsx`
+- **方案与索引**：[v0.4.9复审缺陷精确修复方案](./docs/design/造梦工坊v0.4.9复审缺陷精确修复方案.md)（全部 `[√]`）｜ [docs/README.md](./docs/README.md#L107) 第六节收尾 ｜ [v0.4.8源码复审报告](./docs/reports/v0.4.8源码复审与聊天上下文生命周期专项报告.md)
+- **R1**：[pass0-compiler.ts:878-885](./src/server/engine/pass0-compiler.ts#L878-L885)
+- **R2**：[state-projector.ts:31-34](./src/server/engine/state-projector.ts#L31-L34)、[state-projector.ts:122-259](./src/server/engine/state-projector.ts#L122-L259)、[state-projector.ts:289-314](./src/server/engine/state-projector.ts#L289-L314)
+- **R3**：[pass2-writer.ts:221](./src/server/engine/pass2-writer.ts#L221)、[pass2-writer.ts:407](./src/server/engine/pass2-writer.ts#L407)、[copilot-context.ts:188](./src/server/engine/copilot-context.ts#L188)
+- **R4**：[aftermath-queue.ts:167-205](./src/server/engine/aftermath-queue.ts#L167-L205)、[orchestrator.ts:237-246](./src/server/engine/orchestrator.ts#L237-L246)、[copilot-chat.ts:69-70](./src/server/engine/copilot-chat.ts#L69-L70)、[index.ts:2282-2312](./src/server/index.ts#L2282-L2312)、[App.tsx:1038](./src/web/App.tsx#L1038)、[ActionDock.tsx:57-84](./src/web/components/ActionDock.tsx#L57-L84)
+- **R5**：[index.ts:2451-2468](./src/server/index.ts#L2451-L2468)、[orchestrator.ts:254-260](./src/server/engine/orchestrator.ts#L254-L260)、[orchestrator.ts:311](./src/server/engine/orchestrator.ts#L311)
+- **回归门禁**：[verify-invariants.ts](./scripts/suites/verify-invariants.ts)（T1–T14）｜ 服务日志：`data/server-restart.log`
 
 ---
 
@@ -40,11 +43,13 @@
 | 阶段 | 交付物 | 状态 |
 | :--- | :--- | :---: |
 | Batch 1–7 (v0.4.4–v0.4.5) | 千轮分页、XML 上下文、服务端 `ui-state.json`、外置大脑、Schema v5 思维链隔离 | ✅ |
-| v0.4.6 – v0.4.8 | 极简书架、统一审查复核、契约与 Linter、T1–T11、16 项零破档全量修复 | ✅ |
-| 工程独立与上云收官 | 方案 B 独立分割、`.env` 收口、断链解耦、文档重整、GitHub `Dream-Workshop` 推库 | ✅ |
+| v0.4.6 – v0.4.8 | 极简书架、契约与 Linter、T1–T11、16 项零破档全量修复、独立工程上云 | ✅ |
+| v0.4.9 | R1–R5 复审缺陷修复 + T1 扩展 / T12–T14 + 全量门禁 + 构建重启交付 | ✅ |
+
+**暂缓演进项（下轮候选）**：`scheduledEvents` 过期/已消费态（涉及 WorldPack/Schema 演进）；Copilot 顶部回卷双向提示（纯 UI）；回合硬删除（须补 `turns_prose_fts` 与 Copilot `anchor_turn_id` 清理）。
 
 ---
 
 ## 5. 新会话一键启动口令
 
-> `接手会话`
+> `接手会话：读取 HANDOFF.md 确认 v0.4.9 已交付，检查 3789 健康状态后按需进入实机观察或下一轮演进`

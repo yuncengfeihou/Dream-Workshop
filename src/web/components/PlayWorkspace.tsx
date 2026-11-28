@@ -1366,6 +1366,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           state={activeSave.state}
           options={latestOptions}
           streaming={streaming}
+          resyncing={Boolean(resyncingTurnId)}
           stageMessage={stageMessage}
           directorMode={directorMode}
           terminology={terminology}
