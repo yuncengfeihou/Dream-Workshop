@@ -39,7 +39,7 @@ import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { R2_REALISTIC_DB_PATH } from '../benchmarks/lib/p5-r2-dataset-lib.js';
 import { aftermathQueue } from '../../src/server/engine/aftermath-queue.js';
 import { EntityCanonicalizer } from '../../src/server/engine/entity-canonicalizer.js';
-import { turnPipelineGate } from '../../src/server/engine/orchestrator.js';
+import { SaveBusyError, turnPipelineGate } from '../../src/server/engine/orchestrator.js';
 import { buildLiveScopedDirectory, runPass0Compiler, type CompiledTurnContext } from '../../src/server/engine/pass0-compiler.js';
 import { assembleCopilotPrompt, buildCopilotRolePrompt } from '../../src/server/engine/copilot-context.js';
 import { assemblePass2WriterPrompt } from '../../src/server/engine/pass2-writer.js';
@@ -248,20 +248,30 @@ function makeTestEntities(): WorldPackEntity[] {
 }
 
 async function main() {
-  console.log('🧪 启动造梦工坊 v0.4.7 记忆架构与 Batch 6/7/审查修复 回归套件...\n');
-  assert.equal(SAVE_SCHEMA_VERSION, 5, 'SAVE_SCHEMA_VERSION 必须已升至 5（Batch 7 为 turns 与 copilot_messages 增补 thinking_text/thinking_ms）');
+  console.log('🧪 启动造梦工坊 v0.6.0 记忆架构与线性时间线回归套件...\n');
+  assert.equal(SAVE_SCHEMA_VERSION, 7, 'SAVE_SCHEMA_VERSION 必须已升至 7（v0.6 上下文生命周期原子化加固）');
   const tmpDir = createTempDir();
   let wp: WorldPackStore | undefined;
   let store: SaveStore | undefined;
 
   try {
     // ==================== 1. Schema 版本守卫测试 ====================
-    console.log('--- [1/14] Schema v5 守卫（拒绝 v1/v2/v3/v4，放行 v5） ---');
+    console.log('--- [1/14] Schema v7 守卫（拒绝 v1–v6，放行 v7） ---');
     const v1Path = path.join(tmpDir, 'legacy_v1.sqlite');
     const rawDb = new DatabaseSync(v1Path);
     rawDb.exec('CREATE TABLE save_meta (id TEXT PRIMARY KEY); PRAGMA user_version = 1;');
     rawDb.close();
     assert.throws(() => new SaveStore(v1Path), SchemaVersionError, '旧 v1 库必须被强守卫拒绝');
+    const v5Path = path.join(tmpDir, 'legacy_v5.sqlite');
+    const rawV5 = new DatabaseSync(v5Path);
+    rawV5.exec('CREATE TABLE save_meta (id TEXT PRIMARY KEY); PRAGMA user_version = 5;');
+    rawV5.close();
+    assert.throws(() => new SaveStore(v5Path), SchemaVersionError, '旧 v5 库必须被强守卫拒绝');
+    const v6Path = path.join(tmpDir, 'legacy_v6.sqlite');
+    const rawV6 = new DatabaseSync(v6Path);
+    rawV6.exec('CREATE TABLE save_meta (id TEXT PRIMARY KEY); PRAGMA user_version = 6;');
+    rawV6.close();
+    assert.throws(() => new SaveStore(v6Path), SchemaVersionError, '旧 v6 库必须被强守卫拒绝');
 
     const savePath = path.join(tmpDir, 'test_v2.sqlite');
     const wpPath = path.join(tmpDir, 'test.worldpack.sqlite');
@@ -476,7 +486,7 @@ async function main() {
       preset,
       presetEngine,
       state: initState,
-      l2Volumes: [{ id: 'v1', branchRootTurnId: rootTurn.id, anchorTurnId: rootTurn.id, volumeIndex: 1, fromTurnIndex: 0, toTurnIndex: 4, title: '第一卷', summaryText: '卷宗摘要', createdAt: Date.now() }],
+      l2Volumes: [{ id: 'v1', toTurnId: rootTurn.id, volumeIndex: 1, fromTurnIndex: 0, toTurnIndex: 4, title: '第一卷', summaryText: '卷宗摘要', createdAt: Date.now() }],
       windowTurns: [winTurn5],
       compiled: dummyCompiled,
       directorSheet: turboSheet,
@@ -488,7 +498,7 @@ async function main() {
       preset,
       presetEngine,
       state: initState,
-      l2Volumes: [{ id: 'v1', branchRootTurnId: rootTurn.id, anchorTurnId: rootTurn.id, volumeIndex: 1, fromTurnIndex: 0, toTurnIndex: 4, title: '第一卷', summaryText: '卷宗摘要', createdAt: Date.now() }],
+      l2Volumes: [{ id: 'v1', toTurnId: rootTurn.id, volumeIndex: 1, fromTurnIndex: 0, toTurnIndex: 4, title: '第一卷', summaryText: '卷宗摘要', createdAt: Date.now() }],
       windowTurns: [winTurn5],
       compiled: dummyCompiled,
       directorSheet: deepSheet,
@@ -674,7 +684,6 @@ async function main() {
     for (let i = 1; i <= 8; i += 1) {
       const t = store.appendTurn({
         parentId: turnsCreated[turnsCreated.length - 1].id,
-        branchId: 'main',
         userInput: `第${i}轮行动`,
         actionIntent: { text: `第${i}轮行动`, directorMode: 'turbo' },
         proseText: `这是第${i}轮的完整小说正文，主角在寒铁军营与黑铁私锻案线人碰头。`,
@@ -803,7 +812,7 @@ async function main() {
     // ==================== 8. #9 L2 卷宗更新 & 降级/报错弹窗信道 ====================
     console.log('--- [8/13] #9 L2 卷宗 CRUD 与 TurnTrace/AftermathQueue 告警通知通道 ---');
     const v1 = store.appendL2Volume({
-      anchorTurnId: headTurn.id,
+      toTurnId: turnsCreated[4].id,
       volumeIndex: 1,
       fromTurnIndex: 0,
       toTurnIndex: 4,
@@ -964,26 +973,42 @@ async function main() {
     const cachedRe = compileRegexSafe('剑[气光]', 'g');
     assert.ok(cachedRe && cachedRe.test('剑气') && compileRegexSafe('剑[气光]', 'g')?.test('剑光'));
 
-    // B1-3: turnPipelineGate 串行锁与中止等待
+    // B1-3: turnPipelineGate (SaveMutationCoordinator) 互斥锁与中止等待
     const gateLog: string[] = [];
-    await Promise.all([
-      turnPipelineGate.run('gate_save_1', undefined, async () => {
-        gateLog.push('start1');
-        await new Promise((r) => setTimeout(r, 25));
-        gateLog.push('end1');
-      }),
-      turnPipelineGate.run('gate_save_1', undefined, async () => {
-        gateLog.push('start2');
-        await new Promise((r) => setTimeout(r, 10));
-        gateLog.push('end2');
-      }),
-    ]);
-    assert.deepEqual(gateLog, ['start1', 'end1', 'start2', 'end2'], 'B1-3: 同存档管线必须严格串行执行');
+    const ctrl1 = new AbortController();
+    const unreg1 = turnPipelineGate.registerController('gate_save_1', ctrl1);
+    const pGate1 = turnPipelineGate.run('gate_save_1', ctrl1.signal, async () => {
+      gateLog.push('start1');
+      await new Promise<void>((resolve) => {
+        if (ctrl1.signal.aborted) {
+          resolve();
+          return;
+        }
+        ctrl1.signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      gateLog.push('end1');
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    await assert.rejects(
+      () =>
+        turnPipelineGate.run('gate_save_1', undefined, async () => {
+          gateLog.push('overlap2');
+        }),
+      (err) => err instanceof SaveBusyError,
+      'B1-3: 同存档并发互斥锁必须立即以 SaveBusyError 拦截抢占',
+    );
+    await turnPipelineGate.abortAndWaitForSave('gate_save_1');
+    unreg1();
+    await pGate1;
+    await turnPipelineGate.run('gate_save_1', undefined, async () => {
+      gateLog.push('start2');
+      gateLog.push('end2');
+    });
+    assert.deepEqual(gateLog, ['start1', 'end1', 'start2', 'end2'], 'B1-3: 中止等待收敛后才允许下一轮进入同存档互斥锁');
 
     // B1-4 & B1-5: Pass 3 原子乐观锁防写脏 + domain_events seq 唯一递增
     const lockTurn = store.appendTurn({
       parentId: headTurn.id,
-      branchId: store.getMeta().activeBranchId,
       userInput: '测试并发修改',
       actionIntent: { text: '测试并发修改', directorMode: 'turbo' },
       proseText: '初始生成正文内容。',
@@ -1050,7 +1075,7 @@ async function main() {
     });
     assert.equal(freshCommit.committed, true, 'B1-4: 版本匹配时必须原子落盘');
 
-    // B1-5 seq 碰撞回归：append -> replace -> append
+    // B1-5 seq/layer 分层防碰撞回归：append -> replace -> append
     store.appendDomainEvents(lockTurn.id, [
       { source: 'user_edit', payload: { type: 'METER_CHANGED', meterKey: 'focus', delta: 1, reason: '手工修正1' } },
     ]);
@@ -1058,14 +1083,21 @@ async function main() {
       { source: 'chronicler', payload: { type: 'METER_CHANGED', meterKey: 'focus', delta: 2, reason: '重抽事件' } },
     ]);
     store.appendDomainEvents(lockTurn.id, [
-      { source: 'user_edit', payload: { type: 'METER_CHANGED', meterKey: 'focus', delta: 4, reason: '手工修正2' } },
+      { source: 'user_edit', payload: { type: 'METER_CHANGED', meterKey: 'focus', delta: 0, setValue: 42, reason: '手工修正2' } },
     ]);
     const evAfterSeq = store.getTurnEvents(lockTurn.id);
-    const seqSet = new Set(evAfterSeq.map((e) => e.seq));
-    assert.equal(seqSet.size, evAfterSeq.length, 'B1-5: 混用 append/replace 后 domain_events.seq 必须严格唯一');
+    const layerSeqKeys = new Set(evAfterSeq.map((e) => `${e.layer ?? 1}:${e.seq}`));
+    assert.equal(layerSeqKeys.size, evAfterSeq.length, 'B1-5: domain_events (layer, seq) 组合必须严格唯一');
     for (let i = 1; i < evAfterSeq.length; i++) {
-      assert.ok(evAfterSeq[i].seq > evAfterSeq[i - 1].seq, 'B1-5: seq 必须严格递增');
+      const prevLayer = evAfterSeq[i - 1].layer ?? 1;
+      const curLayer = evAfterSeq[i].layer ?? 1;
+      assert.ok(
+        curLayer > prevLayer || (curLayer === prevLayer && evAfterSeq[i].seq > evAfterSeq[i - 1].seq),
+        'B1-5: 必须严格按 (layer ASC, seq ASC) 排序且同层 seq 严格递增',
+      );
     }
+    const projAfterLayerEdit = store.projectStateAt(lockTurn.id, meta);
+    assert.equal(projAfterLayerEdit.protagonist.meters.focus, 42, 'B1-5: 重抽 layer=1 事件不得覆盖 layer=2 的 user_edit');
 
     // B1-6: 状态投影器 4 处边界修复
     const baseProjState = store.getInitialState();
@@ -1210,8 +1242,6 @@ async function main() {
       initialSnapshot: buildWidgetSnapshot({
         saveId: 'sv',
         saveTitle: 't',
-        branchId: 'b',
-        branchName: 'bn',
         headTurnId: 'h',
         streaming: false,
         worldPackMeta: meta,
@@ -1248,7 +1278,6 @@ async function main() {
     for (let i = 1; i <= 45; i += 1) {
       const t = b3Store.appendTurn({
         parentId: prevB3Id,
-        branchId: 'main',
         userInput: `第${i}回动作`,
         actionIntent: { text: `第${i}回动作`, directorMode: 'turbo' },
         proseText: `第${i}回正文内容：王都夜雪未歇。`,
@@ -1277,11 +1306,19 @@ async function main() {
       if (i === 20) forkAnchorId = t.id;
       prevB3Id = t.id;
     }
-    // 制造一个分支与同父重骰兄弟回合
-    const altBranch = b3Store.forkFromTurn(forkAnchorId, '测试平行线');
-    const altTurn21 = b3Store.appendTurn({
+    // 使用 v0.5.0 物理独立副本分叉（VACUUM INTO + configureForkedClone），验证完全隔离的平行存档与前缀检索
+    const b3ForkPath = path.join(tmpDir, 'b3_fork_isolated.sqlite');
+    b3Store.vacuumInto(b3ForkPath);
+    const b3ForkStore = new SaveStore(b3ForkPath);
+    b3ForkStore.configureForkedClone({
+      newSaveId: 'sv_b3_fork',
+      title: 'B3 分页测试档 · 测试平行线',
+      targetTurnId: forkAnchorId,
+      sourceSaveId: b3Store.getMeta().id,
+      sourceTitle: b3Store.getMeta().title,
+    });
+    const altTurn21 = b3ForkStore.appendTurn({
       parentId: forkAnchorId,
-      branchId: altBranch.id,
       userInput: '分支第21回',
       actionIntent: { text: '分支第21回', directorMode: 'turbo' },
       proseText: '平行线分支正文',
@@ -1289,7 +1326,6 @@ async function main() {
       activatedLoreIds: [],
       metrics: { proseChars: 8 },
     });
-    b3Store.checkoutTurn(prevB3Id, 'main');
 
     const limitedIds = b3Store.getLineageTurnIds(prevB3Id, 30);
     assert.equal(limitedIds.length, 30, 'B3-1: getLineageTurnIds(limit=30) 必须精确返回最近 30 个节点');
@@ -1305,22 +1341,14 @@ async function main() {
     assert.equal(Object.keys(eventsBatch).length, 30);
     assert.equal(eventsBatch[limitedTurns[0].id]?.length, 1);
 
-    const sibs = b3Store.getSiblingsMap(limitedTurns);
-    const turn21 = limitedTurns.find((t) => t.turnIndex === 21)!;
-    assert.equal(sibs[turn21.id]?.length, 2, 'B3-1: 批量兄弟映射应识别同父节点的 2 个平行回合');
-    assert.ok(sibs[turn21.id].includes(altTurn21.id));
-
     const recentFms = b3Store.getLineageFloorMemories(prevB3Id, 10);
     assert.equal(recentFms.length, 10);
     assert.equal(recentFms[0].turnIndex, 36);
     assert.equal(recentFms[9].turnIndex, 45);
 
-    const branches = b3Store.listBranches();
-    assert.equal(branches.find((b) => b.id === 'main')?.turnCount, 45);
-    assert.equal(branches.find((b) => b.id === altBranch.id)?.turnCount, 21);
-
     const treeNodes = b3Store.getAllTurnsTree();
-    assert.equal(treeNodes.length, 47);
+    assert.equal(treeNodes.length, 46);
+    assert.equal(b3ForkStore.getAllTurnsTree().length, 22);
 
     const pagedEvents = b3Store.listLineageEvents(prevB3Id, { limit: 15, offset: 0, order: 'desc' });
     assert.equal(pagedEvents.total, 45);
@@ -1331,16 +1359,15 @@ async function main() {
     const projected45 = b3Store.projectStateAt(prevB3Id, meta);
     assert.equal(projected45.protagonist.meters.focus, 35, 'B3-1: 批量事件投影必须保持 100% 精确');
 
-    // B6A: 检索血统隔离与分支标注
-    const lineageSearch = b3Store.searchProse({ q: '平行线分支', scope: 'lineage', limit: 10 });
-    assert.ok(
-      !lineageSearch.hits.some((h) => h.turnId === altTurn21.id),
-      'B6A: scope=lineage 不得返回其他分支命中',
-    );
-    const allSearch = b3Store.searchProse({ q: '平行线分支', scope: 'all', limit: 10 });
-    const altHit = allSearch.hits.find((h) => h.turnId === altTurn21.id);
-    assert.ok(altHit && !altHit.isCurrentLineage, 'B6A: scope=all 必须返回非当前血统命中并标注分支');
-    assert.ok(altHit.snippet.includes('平行线分支') && altHit.highlightRanges.length > 0);
+    // B6A: 线性存档检索前缀边界隔离 + 物理分叉互不污染
+    const mainSearch = b3Store.searchProse({ q: '平行线分支', scope: 'lineage', limit: 10 });
+    assert.equal(mainSearch.hits.length, 0, 'B6A: 分叉平行线正文绝不得污染主线存档检索');
+    const forkPrefixSearch = b3ForkStore.searchProse({ q: '平行线分支', targetTurnId: forkAnchorId, limit: 10 });
+    assert.equal(forkPrefixSearch.hits.length, 0, 'B6A: 传入 targetTurnId 前缀时不得命中目标节点之后的回合');
+    const forkAllSearch = b3ForkStore.searchProse({ q: '平行线分支', scope: 'all', limit: 10 });
+    const altHit = forkAllSearch.hits.find((h) => h.turnId === altTurn21.id);
+    assert.ok(altHit && altHit.snippet.includes('平行线分支') && altHit.highlightRanges.length > 0);
+    b3ForkStore.close();
     b3Store.close();
 
     // 验证递归 CTE 查询计划走索引而非全表 SCAN turns
@@ -1362,26 +1389,23 @@ async function main() {
     const planSummary = planRows.map((r) => r.detail).join(' | ');
     assert.ok(!/SCAN\s+turns\b/i.test(planSummary), `B3-1: 递归 CTE 不得触发 SCAN turns，实际计划：${planSummary}`);
 
-    // 若千轮基准库存在，实测最近 30 回、投影与分支树冷读耗时
+    // 若千轮基准库存在，实测最近 30 回与状态投影冷读耗时
     if (fs.existsSync(R2_REALISTIC_DB_PATH)) {
       const r2Store = new SaveStore(R2_REALISTIC_DB_PATH);
       const t0 = performance.now();
       const head = r2Store.getMeta().headTurnId;
       const latest30 = r2Store.getLineageTurns(head, 30);
       const evMap = r2Store.getTurnEventsBatch(latest30.map((t) => t.id));
-      const sibMap = r2Store.getSiblingsMap(latest30);
       const fms30 = r2Store.getLineageFloorMemories(head, 30);
-      const brs = r2Store.listBranches();
       const st = r2Store.projectStateAt(head, meta);
       const elapsedMs = performance.now() - t0;
       r2Store.close();
       assert.equal(latest30.length, 30);
       assert.equal(Object.keys(evMap).length, 30);
-      assert.equal(Object.keys(sibMap).length, 30);
       assert.equal(fms30.length, 30);
-      assert.ok(brs.length >= 1 && st.world.phase >= 1);
+      assert.ok(st.world.phase >= 1);
       assert.ok(elapsedMs < 1000, `B3-1: 千轮基准库分页加载耗时异常过高：${elapsedMs.toFixed(1)}ms`);
-      console.log(`   ⏱️ 千轮基准库 30 回分页+状态投影+分支汇总耗时：${elapsedMs.toFixed(1)}ms`);
+      console.log(`   ⏱️ 千轮基准库 30 回分页+状态投影耗时：${elapsedMs.toFixed(1)}ms`);
     }
 
     // B4: formatRecalledMemoriesWithBudget XML 结构验证
@@ -1425,10 +1449,6 @@ async function main() {
     const b6Store = store;
     const multiSearch = b6Store.searchProse({ q: '寒铁军营', scope: 'lineage', limit: 30 });
     assert.ok(multiSearch.total > 0, 'B6A: 多字检索必须命中');
-    assert.ok(
-      multiSearch.hits.every((h) => h.isCurrentLineage),
-      'B6A: scope=lineage 返回项必须全部在当前血统',
-    );
     assert.ok(
       multiSearch.hits.some((h) => h.matchSource !== 'user' && h.snippet.includes('寒铁军营')),
       'B6A: 正文命中必须回表生成原文片段与高亮',
@@ -1519,7 +1539,6 @@ async function main() {
     const bmList = b6Store.listBookmarksWithTurn(headTurn.id);
     assert.equal(bmList.length, 1);
     assert.equal(bmList[0].turnIndex, bmTurn.turnIndex);
-    assert.equal(bmList[0].isCurrentLineage, true, 'B6B: 当前血统收藏必须标记 isCurrentLineage');
     const bmMarkdown = b6Store.exportBookmarksMarkdown('测试书', headTurn.id, meta);
     assert.ok(bmMarkdown.includes('改后的备注'), 'B6B: Markdown 导出必须包含备注');
     assert.ok(bmMarkdown.includes(`第 ${bmTurn.turnIndex} 回`), 'B6B: Markdown 导出必须包含回合号');
@@ -1538,13 +1557,11 @@ async function main() {
     const tA = b6cStore.createCopilotTopic({
       title: '  破局方案  ',
       anchorTurnId: headTurn.id,
-      branchId: 'main',
     });
     assert.equal(tA.title, '破局方案', 'B6C: 话题标题必须去首尾空白');
     assert.equal(tA.anchorTurnId, headTurn.id);
     assert.equal(tA.anchorTurnIndex, headTurn.turnIndex, 'B6C: 话题必须回填建立时的回合号');
-    assert.equal(tA.branchId, 'main', 'B6C: 话题必须写入创建时的 activeBranchId');
-    const tB = b6cStore.createCopilotTopic({ title: '' });
+    const tB = b6cStore.createCopilotTopic({ title: '', anchorTurnId: headTurn.id });
     assert.equal(tB.title, '新话题', 'B6C: 空标题必须回退为「新话题」');
     assert.equal(b6cStore.listCopilotTopics()[0].id, tB.id, 'B6C: 话题列表必须按 updated_at/rowid 倒序');
 
@@ -1704,8 +1721,7 @@ async function main() {
     const fakeVolumes = [
       {
         id: 'vol_test_1',
-        branchRootTurnId: headTurn.id,
-        anchorTurnId: headTurn.id,
+        toTurnId: headTurn.id,
         volumeIndex: 1,
         fromTurnIndex: 0,
         toTurnIndex: 2,
@@ -1867,7 +1883,6 @@ async function main() {
     const mainThinkingMarker = 'SECRET_MAIN_COT_TOKEN_XYZ_991';
     const b7Turn1 = b7Store.appendTurn({
       parentId: switched.rootTurn.id,
-      branchId: 'main',
       userInput: '推门走入西市',
       actionIntent: { text: '推门走入西市', directorMode: 'turbo' },
       proseText: '西市灯火初明，风里飘着淡淡烟火味。',
@@ -2144,10 +2159,10 @@ async function main() {
       proseText: `第${idx}回正文。`,
     }));
     const fix3Volumes = [
-      { id: 'fv1', branchRootTurnId: 't_fix3_0', anchorTurnId: 't_fix3_20', volumeIndex: 1, fromTurnIndex: 0, toTurnIndex: 4, title: '卷一', summaryText: '摘要一', createdAt: 1 },
-      { id: 'fv2', branchRootTurnId: 't_fix3_0', anchorTurnId: 't_fix3_20', volumeIndex: 2, fromTurnIndex: 5, toTurnIndex: 8, title: '卷二', summaryText: '摘要二', createdAt: 2 },
-      { id: 'fv3', branchRootTurnId: 't_fix3_0', anchorTurnId: 't_fix3_20', volumeIndex: 3, fromTurnIndex: 9, toTurnIndex: 12, title: '卷三', summaryText: '摘要三', createdAt: 3 },
-      { id: 'fv4', branchRootTurnId: 't_fix3_0', anchorTurnId: 't_fix3_20', volumeIndex: 4, fromTurnIndex: 13, toTurnIndex: 16, title: '卷四', summaryText: '摘要四', createdAt: 4 },
+      { id: 'fv1', toTurnId: 't_fix3_4', volumeIndex: 1, fromTurnIndex: 0, toTurnIndex: 4, title: '卷一', summaryText: '摘要一', createdAt: 1 },
+      { id: 'fv2', toTurnId: 't_fix3_8', volumeIndex: 2, fromTurnIndex: 5, toTurnIndex: 8, title: '卷二', summaryText: '摘要二', createdAt: 2 },
+      { id: 'fv3', toTurnId: 't_fix3_12', volumeIndex: 3, fromTurnIndex: 9, toTurnIndex: 12, title: '卷三', summaryText: '摘要三', createdAt: 3 },
+      { id: 'fv4', toTurnId: 't_fix3_16', volumeIndex: 4, fromTurnIndex: 13, toTurnIndex: 16, title: '卷四', summaryText: '摘要四', createdAt: 4 },
     ];
     for (const [label, winStart] of [
       ['4/4->6/6', 15],
@@ -2266,7 +2281,6 @@ async function main() {
       fix12Turns.push(
         fix12Store.appendTurn({
           parentId: fix12Turns[fix12Turns.length - 1].id,
-          branchId: 'main',
           userInput: `行动${i}`,
           actionIntent: { text: `行动${i}`, directorMode: 'turbo' },
           proseText: `第${i}回正文。`,
@@ -2278,7 +2292,7 @@ async function main() {
     }
     const fix12Head = fix12Turns[fix12Turns.length - 1];
     fix12Store.appendL2Volume({
-      anchorTurnId: fix12Head.id,
+      toTurnId: fix12Turns[4].id,
       volumeIndex: 3,
       fromTurnIndex: 0,
       toTurnIndex: 4,
@@ -2286,7 +2300,7 @@ async function main() {
       summaryText: '摘要3',
     });
     fix12Store.appendL2Volume({
-      anchorTurnId: fix12Head.id,
+      toTurnId: fix12Turns[8].id,
       volumeIndex: 1,
       fromTurnIndex: 5,
       toTurnIndex: 8,
@@ -2300,7 +2314,7 @@ async function main() {
           JSON.stringify({
             type: 'message',
             stop_reason: 'end_turn',
-            content: [{ type: 'text', text: '{"title":"第9–10回纪略","summaryText":"补齐阶段摘要"}' }],
+            content: [{ type: 'text', text: '{"title":"第9–10回纪略","summaryText":"补齐第9至10回阶段里程碑摘要文本，记录关键局势与人物行动去向。"}' }],
             usage: { input_tokens: 10, output_tokens: 20 },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
@@ -2399,7 +2413,6 @@ async function main() {
     });
     const p0PrevTurn = p0MemStore.appendTurn({
       parentId: p0Root.id,
-      branchId: 'main',
       userInput: '去茶肆坐坐',
       actionIntent: { text: '去茶肆坐坐', directorMode: 'turbo' },
       proseText: '茶肆里人声嘈杂，王都账房恰巧掀帘走来坐在对面。',

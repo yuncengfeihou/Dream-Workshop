@@ -31,8 +31,9 @@ export class EntityCanonicalizer {
       }
     }
 
-    // 2. 注册 WorldPack 实体（仅单人/明确实体优先建立规范映射，群像不覆盖具体人名）
+    // 2. 注册 WorldPack 角色实体（严禁 event/place/secret 等非角色实体别名污染人名归一化；仅单人/明确实体建立规范映射，群像不覆盖具体人名）
     for (const e of entities) {
+      if (e.category !== 'character') continue;
       if (e.entityScope === 'group' && e.mvuNames.length > 1) {
         for (const mn of e.mvuNames) {
           const clean = mn.trim();

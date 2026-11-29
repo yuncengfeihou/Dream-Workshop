@@ -543,7 +543,6 @@ async function main() {
       const recentMock: TurnRecord[] = q.recentTurnsContext.map((rt, idx) => ({
         id: `m_${idx}`,
         parentId: null,
-        branchId: 'main',
         turnIndex: 999 + idx,
         proseVersion: 1,
         userInput: rt.userInput,
@@ -554,6 +553,7 @@ async function main() {
         guardrailAlerts: [],
         activatedLoreIds: [],
         metrics: {},
+        aftermathStatus: 'complete',
         createdAt: Date.now(),
       }));
       // 模拟真实 pass0-compiler 的长 querySurface（前导时空 + 近两回 900 字铺垫 + 尾部玩家行动！）

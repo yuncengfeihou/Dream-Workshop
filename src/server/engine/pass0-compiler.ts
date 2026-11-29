@@ -1,7 +1,6 @@
 import { computeAgeReport, detectOverusedMotifs, type AgeLineReport } from '../../shared/calendar.js';
 import type {
   ActionIntent,
-  EntityTriggers,
   FloorMemoryRecord,
   LiveWorldState,
   MemoryRerankMode,
@@ -30,7 +29,32 @@ import {
 } from '../llm/query-rewrite.js';
 import { rerankMemories, type FullProseTurnPayload } from '../llm/retrieval.js';
 import { createRouterProvider } from '../llm/router-provider.js';
+import {
+  evaluateCharacterPresence,
+  evaluateEntityAccess,
+  evaluateEntityTriggers,
+  isEntityRegionCompatible,
+  isEventResolved,
+  isMultiRegionWorldPack,
+  isSingleEntityDeceased,
+  isSingleEntityInactive,
+  matchesTombstone,
+  resolveCurrentRegion,
+  resolveStickyCurrentRegion,
+} from './context/entity-gate.js';
+import {
+  cleanEntityDisplayName,
+  formatSituationalWithDecay,
+  renderLiveEntitiesSection,
+} from './context/entity-renderer.js';
 import { TurnTrace } from './turn-trace.js';
+
+export {
+  evaluateEntityTriggers,
+  isMultiRegionWorldPack,
+  resolveCurrentRegion,
+  resolveStickyCurrentRegion,
+};
 
 const OPEN_LOOP_KIND_LABELS: Record<OpenLoopItem['kind'], string> = {
   promise: '承诺',
@@ -66,6 +90,7 @@ export interface CompiledTurnContext {
   memorySearchMs?: number;
   epistemicMatrixText: string;
   mentionedContextNames?: string[];
+  cseLinkedNames?: string[];
   liveRosterText: string; // Layer 3：L2 单一真源分域活体目录
   liveEntitiesText: string; // Layer 4：三通道激活 + 高/中分二级展开档案
   relationsText: string;
@@ -77,308 +102,7 @@ export interface CompiledTurnContext {
   latencyMs: number;
 }
 
-/**
- * 判断该 WorldPack 是否属于多区世界（声明了 regions 或存在非「通用」大区的实体）。
- * 纯单区/无大区声明的原创卡返回 false（全域可见）。
- */
-export function isMultiRegionWorldPack(
-  meta: WorldPackMeta,
-  allEntities?: WorldPackEntity[],
-): boolean {
-  if ((meta.regions?.length ?? 0) > 0) return true;
-  if (allEntities && allEntities.some((e) => Boolean(e.region?.trim() && e.region.trim() !== '通用'))) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * 确定当前大区（优先匹配 WorldPackMeta.regions；纯单区/无大区声明的原创卡返回空串，自动全区可见）
- */
-export function resolveCurrentRegion(
-  location: string,
-  meta: WorldPackMeta,
-  allEntities?: WorldPackEntity[],
-): string {
-  const loc = (location || '').trim();
-  if (!loc) return '';
-
-  const regionDefs = meta.regions || [];
-  for (const r of regionDefs) {
-    if (r.name && loc.includes(r.name)) return r.name;
-    if (r.aliases?.some((al) => al && loc.includes(al))) return r.name;
-  }
-
-  // 若未显式配 regions 但实体上使用了 region 字段，从 "区域·具体地点" 尝试前缀匹配
-  if (allEntities && allEntities.length > 0) {
-    const knownRegions = new Set(
-      allEntities
-        .map((e) => e.region?.trim())
-        .filter((r): r is string => Boolean(r && r !== '通用')),
-    );
-    if (knownRegions.size === 0) return '';
-    for (const kr of knownRegions) {
-      if (loc.includes(kr)) return kr;
-    }
-    const prefix = loc.split(/[·/\-—\s]/)[0]?.trim();
-    if (prefix && knownRegions.has(prefix)) return prefix;
-  }
-
-  return '';
-}
-
-/**
- * B2 区域粘性回退（P2-3）：
- * 当多区作品当前地名未能命中任何已登记大区（如大模型写出了“城外十里亭”），
- * 沿血统历史 CLOCK_ADVANCED 倒序寻找最近一次可解析大区（直至开局默认地点），
- * 既避免跨区泄漏，也绝不 fail-closed 清空全场人物；纯单区作品仍返回空串保持全域可见。
- */
-export function resolveStickyCurrentRegion(params: {
-  currentLocation: string;
-  meta: WorldPackMeta;
-  allEntities?: WorldPackEntity[];
-  locationHistory?: string[];
-  initialLocation?: string;
-}): { region: string; stickyFallback: boolean } {
-  const { currentLocation, meta, allEntities, locationHistory = [], initialLocation } = params;
-  const direct = resolveCurrentRegion(currentLocation, meta, allEntities);
-  if (direct) return { region: direct, stickyFallback: false };
-  if (!isMultiRegionWorldPack(meta, allEntities)) {
-    return { region: '', stickyFallback: false };
-  }
-  for (let i = locationHistory.length - 1; i >= 0; i -= 1) {
-    const histReg = resolveCurrentRegion(locationHistory[i], meta, allEntities);
-    if (histReg) return { region: histReg, stickyFallback: true };
-  }
-  if (initialLocation) {
-    const initReg = resolveCurrentRegion(initialLocation, meta, allEntities);
-    if (initReg) return { region: initReg, stickyFallback: true };
-  }
-  return { region: '', stickyFallback: false };
-}
-
-/**
- * P2.1 4 项平铺 AND 条件评估器（严禁引入复杂表达式 DSL）
- */
-export function evaluateEntityTriggers(
-  triggers: EntityTriggers | undefined,
-  state: LiveWorldState,
-  currentRegion: string,
-): { hasTriggers: boolean; matched: boolean } {
-  if (!triggers) return { hasTriggers: false, matched: true };
-  const hasMinDays = triggers.minElapsedDays !== undefined;
-  const hasMinPhase = triggers.minPhase !== undefined;
-  const hasRegions = Array.isArray(triggers.requiredRegions) && triggers.requiredRegions.length > 0;
-  const hasBuckets = Array.isArray(triggers.requiredBucketMatches) && triggers.requiredBucketMatches.length > 0;
-  if (!hasMinDays && !hasMinPhase && !hasRegions && !hasBuckets) {
-    return { hasTriggers: false, matched: true };
-  }
-
-  if (hasMinDays && state.world.elapsedDays < (triggers.minElapsedDays ?? 0)) {
-    return { hasTriggers: true, matched: false };
-  }
-  if (hasMinPhase && state.world.phase < (triggers.minPhase ?? 1)) {
-    return { hasTriggers: true, matched: false };
-  }
-  if (hasRegions) {
-    const regions = triggers.requiredRegions!;
-    const regionOk = currentRegion
-      ? regions.includes(currentRegion)
-      : regions.some((r) => state.world.location.includes(r));
-    if (!regionOk) return { hasTriggers: true, matched: false };
-  }
-  if (hasBuckets) {
-    for (const matcher of triggers.requiredBucketMatches!) {
-      const bucket = state.buckets[matcher.bucketKey] || {};
-      const ok = matcher.entryKey
-        ? String(bucket[matcher.entryKey] || '').includes(matcher.includes)
-        : Object.values(bucket).some((v) => String(v || '').includes(matcher.includes));
-      if (!ok) return { hasTriggers: true, matched: false };
-    }
-  }
-
-  return { hasTriggers: true, matched: true };
-}
-
-function isSingleEntityDeceased(entity: WorldPackEntity, state: LiveWorldState): boolean {
-  if (entity.entityScope === 'group') return false;
-  const names = entity.mvuNames.length > 0 ? entity.mvuNames : entity.aliases.slice(0, 2);
-  if (names.length === 0) return false;
-  return names.some((n) => {
-    const c = state.characters[n];
-    if (c && c.status === '已故') return true;
-    return state.tombstones.some((t) => t === n || t.startsWith(`${n}（`) || t.startsWith(`${n}(`));
-  });
-}
-
-function isSingleEntityInactive(entity: WorldPackEntity, state: LiveWorldState): boolean {
-  if (entity.entityScope === 'group') return false;
-  const names = entity.mvuNames;
-  if (names.length === 0) return false;
-  return names.every((n) => {
-    const c = state.characters[n];
-    return c && (c.status === '外放退场' || c.status === '未登场');
-  });
-}
-
-function isEventResolved(entity: WorldPackEntity, state: LiveWorldState, meta: WorldPackMeta): boolean {
-  if (entity.category !== 'event') return false;
-  const plotBucketKeys = meta.buckets.filter((b) => b.isPlotLedger).map((b) => b.key);
-  for (const bKey of plotBucketKeys) {
-    const ledger = state.buckets[bKey] || {};
-    for (const [evName, statusText] of Object.entries(ledger)) {
-      if (!/已改写|已按原著收束|已完结|已结束|已解决/.test(statusText)) continue;
-      if (
-        entity.comment.includes(evName.slice(0, 4)) ||
-        entity.aliases.some((a) => evName.includes(a) || a.includes(evName.slice(0, 4)))
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function cleanEntityDisplayName(entity: WorldPackEntity): string {
-  if (entity.mvuNames.length === 1) return entity.mvuNames[0];
-  return entity.comment.replace(/^L\d+-【[^】]+】/, '').trim() || entity.comment;
-}
-
-function formatSituationalWithDecay(
-  cse: { situational?: string; situationalUpdatedDay?: number } | undefined,
-  currentElapsedDays: number,
-  mode: 'directory' | 'full',
-): string {
-  const raw = (cse?.situational || '').trim();
-  if (!raw || raw === '常态' || raw === '暂无偏离') {
-    return mode === 'directory' ? '' : raw || '常态';
-  }
-  const updatedDay = cse?.situationalUpdatedDay;
-  if (updatedDay !== undefined && currentElapsedDays >= updatedDay) {
-    const diff = currentElapsedDays - updatedDay;
-    if (diff >= 30) {
-      return mode === 'directory' ? '' : `(${diff}日前旧况，请按当下情境自然衔接) ${raw}`;
-    }
-    if (diff >= 7) {
-      return `[${diff}日前旧况] ${raw}`;
-    }
-  }
-  return raw;
-}
-
-function renderCharacterLiveCseBlock(
-  name: string,
-  state: LiveWorldState,
-  presentHints: string[],
-  mentionedContextNames: string[] = [],
-): string[] {
-  const overlays: string[] = [];
-  const live = state.characters[name];
-  if (live) {
-    if (live.status === '已故') {
-      overlays.push(`【实时生死覆盖·严禁复活】${name}：已故（${live.delta}）`);
-    } else {
-      const locSeg = live.location ? `｜所在：${live.location}` : '';
-      overlays.push(`【本档实时状态】${name}｜状态：${live.status}｜身份：${live.role}${locSeg}｜异变：${live.delta}`);
-      if (live.cse) {
-        const sitText = formatSituationalWithDecay(live.cse, state.world.elapsedDays, 'full');
-        overlays.push(
-          `  · CSE核心人格：${live.cse.core}\n  · CSE长期倾向：${live.cse.adaptive}\n  · CSE当下情境：${sitText}`,
-        );
-      }
-      const stances = Object.values(live.directedStances || {}).filter(
-        (s) =>
-          s.toward === state.protagonist.name ||
-          presentHints.includes(s.toward) ||
-          mentionedContextNames.includes(s.toward),
-      );
-      if (stances.length > 0) {
-        overlays.push(
-          `  · 单向态度：${stances
-            .map((s) => `对${s.toward}[${s.visibility}]：${s.stance}${s.quote ? `（原话：“${s.quote}”）` : ''}`)
-            .join('；')}`,
-        );
-      }
-      if (live.cseHistory.length > 0) {
-        const recentHist = live.cseHistory.slice(-8);
-        overlays.push(
-          `  · 近期心态演变：${recentHist
-            .map(
-              (h) =>
-                `${h.toward ? `[对${h.toward}]` : `[${h.layer}]`}${h.before ? `${h.before}→` : ''}${h.after}${h.quote ? `（“${h.quote}”）` : ''}`,
-            )
-            .join('；')}`,
-        );
-      }
-    }
-  } else {
-    const tomb = state.tombstones.find((t) => t === name || t.startsWith(`${name}（`) || t.startsWith(`${name}(`));
-    if (tomb) {
-      overlays.push(`【永久墓碑·严禁复活】${tomb}`);
-    }
-  }
-  return overlays;
-}
-
-function renderFullEntityCard(
-  entity: WorldPackEntity,
-  state: LiveWorldState,
-  presentHints: string[],
-  mentionedContextNames: string[] = [],
-  unlockHiddenLore = false,
-): string {
-  const overlays: string[] = [];
-  let deceased = false;
-
-  for (const name of entity.mvuNames) {
-    const lines = renderCharacterLiveCseBlock(name, state, presentHints, mentionedContextNames);
-    if (lines.some((l) => l.includes('严禁复活'))) deceased = true;
-    overlays.push(...lines);
-  }
-
-  const phaseHints =
-    !deceased && entity.canonArcHints && entity.canonArcHints.length > 0
-      ? entity.canonArcHints.filter((h) => unlockHiddenLore || h.minPhase <= state.world.phase)
-      : [];
-  const hintBlock =
-    phaseHints.length > 0
-      ? `\n〔${
-          unlockHiddenLore
-            ? '考据天眼·未解锁设定/原著旧轨参考（必须显式标注，严禁与已发生事实混淆）'
-            : '当前阶段旧剧本参考轨·非既定结局，以本档实时状态与玩家改写为准'
-        }〕\n${phaseHints.map((h) => `- ${h.note}`).join('\n')}`
-      : '';
-
-  const anchorNote = entity.physiologyAnchor ? `｜生理锚点：${entity.physiologyAnchor}` : '';
-  const header = `### ${entity.comment}${anchorNote}`;
-  const overlayBlock =
-    overlays.length > 0
-      ? `${overlays.join('\n')}\n〔注：以下静态底卡仅作出身/性格基因参考，凡当前官职、身份与生死一律无条件以上方实时状态为准，严禁沿用旧职称〕\n`
-      : '';
-  return `${header}\n${overlayBlock}${entity.content}${hintBlock}`;
-}
-
-/**
- * 中分（1.4–2.19 或中相关非角色）轻量摘要卡：仅注 `card` 摘要 + 1 行实时态，节省热区噪音
- */
-function renderSummaryEntityCard(entity: WorldPackEntity, state: LiveWorldState): string {
-  const liveParts: string[] = [];
-  for (const name of entity.mvuNames) {
-    const live = state.characters[name];
-    if (live) {
-      if (live.status === '已故') {
-        liveParts.push(`[已故·严禁复活] ${name}（${live.delta}）`);
-      } else {
-        const sit = formatSituationalWithDecay(live.cse, state.world.elapsedDays, 'directory') || live.attitude;
-        const locSeg = live.location ? `｜所在:${live.location}` : '';
-        liveParts.push(`[${live.status}] ${name}：${live.role}${locSeg}｜当下：${sit}`);
-      }
-    }
-  }
-  const anchorNote = entity.physiologyAnchor ? `（${entity.physiologyAnchor}）` : '';
-  const liveLine = liveParts.length > 0 ? `\n  · 实时态：${liveParts.join('；')}` : '';
-  return `- **${cleanEntityDisplayName(entity)}**${anchorNote}：${entity.card}${liveLine}`;
-}
+// 实体门控与渲染函数已收口至 src/server/engine/context/{entity-gate,entity-renderer}.ts
 
 export function buildEpistemicMatrix(
   state: LiveWorldState,
@@ -506,7 +230,7 @@ export function buildLiveScopedDirectory(params: {
   // 永久墓碑集中封锁（整合 tombstones + state.characters 中 status='已故'）
   const tombstoneLines: string[] = [...state.tombstones];
   for (const [name, c] of Object.entries(state.characters)) {
-    if (c.status === '已故' && !tombstoneLines.some((t) => t === name || t.startsWith(`${name}（`) || t.startsWith(`${name}(`))) {
+    if (c.status === '已故' && !tombstoneLines.some((t) => matchesTombstone(t, name))) {
       tombstoneLines.push(`${name}（${c.delta || '已故'}）`);
     }
   }
@@ -515,10 +239,7 @@ export function buildLiveScopedDirectory(params: {
     for (const t of tombstoneLines) lines.push(`- [永久退场] ${t}`);
   }
 
-  // ==================== Layer 3 核心：分域实时活体目录（仅 l2_live_scoped 模式输出） ====================
-  const phaseEntities = unlockHiddenLore
-    ? allEntities
-    : allEntities.filter((e) => e.minPhase <= phase && (e.maxPhase === null || e.maxPhase >= phase));
+  // ==================== Layer 3 核心：分域实时活体目录（经唯一准入裁判 evaluateEntityAccess 过滤） ====================
   const entityByPrimaryName = new Map<string, WorldPackEntity>();
   for (const e of allEntities) {
     if (e.category !== 'character') continue;
@@ -527,57 +248,33 @@ export function buildLiveScopedDirectory(params: {
     }
   }
 
-  const isInCurrentRegion = (entity: WorldPackEntity): boolean => {
-    if (!currentRegion) return true;
-    if (entity.directoryVisibility === 'always') return true;
-    if (!entity.region || entity.region === '通用') return true;
-    return entity.region === currentRegion;
-  };
-
-  // #5 动态位置优先于静态 region：若角色已有 live.location，先解析其动态大区再决定显隐
-  const isCharacterInCurrentRegion = (
-    liveChar: LiveWorldState['characters'][string] | undefined,
-    wpEnt: WorldPackEntity | undefined,
-  ): boolean => {
-    if (!currentRegion) return true;
-    if (wpEnt?.directoryVisibility === 'always') return true;
-    if (liveChar?.location) {
-      const dynRegion = resolveCurrentRegion(liveChar.location, meta, allEntities);
-      if (dynRegion) return dynRegion === currentRegion;
-    }
-    if (!wpEnt?.region || wpEnt.region === '通用') return true;
-    return wpEnt.region === currentRegion;
-  };
-
   const livingCharLines: string[] = [];
   const listedCharNames = new Set<string>([state.protagonist.name]);
   const placeAndInstLines: string[] = [];
   const activeEventLines: string[] = [];
 
-  // 1. 先按 WorldPack 实体过滤并融合 LiveWorldState 实时覆盖
-  for (const e of phaseEntities) {
+  // 1. 按 WorldPack 实体经唯一准入裁判过滤并融合 LiveWorldState 实时覆盖
+  for (const e of allEntities) {
     if (e.category === 'rule' || e.category === 'culture') continue;
-    if (isSingleEntityDeceased(e, state)) continue;
-    if (isEventResolved(e, state, meta)) continue;
-
-    const trig = evaluateEntityTriggers(e.triggers, state, currentRegion);
-    if (!unlockHiddenLore && trig.hasTriggers && !trig.matched) continue;
-
     const primaryName = e.mvuNames[0] || cleanEntityDisplayName(e);
-    const liveChar = e.category === 'character' ? state.characters[primaryName] : undefined;
-
-    // hidden 实体默认隐匿（秘密/幕后黑手/未公开线索），仅当该角色已被明确激活为状态树中的「活跃」人物才露面
-    if (!unlockHiddenLore && e.directoryVisibility === 'hidden') {
-      if (!(liveChar && liveChar.status === '活跃')) continue;
+    const access = evaluateEntityAccess(e, state, currentRegion, {
+      purpose: 'directory',
+      meta,
+      allEntities,
+      unlockHiddenLore,
+      characterName: e.category === 'character' ? primaryName : undefined,
+    });
+    if (!access.allowed) {
+      if (e.category === 'character' && access.reason === 'character_inactive') {
+        listedCharNames.add(primaryName);
+      }
+      continue;
     }
 
+    const liveChar = e.category === 'character' ? state.characters[primaryName] : undefined;
+
     if (e.category === 'character') {
-      if (!isCharacterInCurrentRegion(liveChar, e)) continue;
       if (listedCharNames.has(primaryName)) continue;
-      if (liveChar && (liveChar.status === '已故' || liveChar.status === '未登场' || liveChar.status === '外放退场')) {
-        listedCharNames.add(primaryName);
-        continue;
-      }
       listedCharNames.add(primaryName);
       if (liveChar) {
         const extra = [
@@ -597,10 +294,8 @@ export function buildLiveScopedDirectory(params: {
         livingCharLines.push(`- ${primaryName}${anchor}｜${e.shortHook || e.card.slice(0, 26)}`);
       }
     } else if (e.category === 'institution' || e.category === 'scene_geo') {
-      if (!isInCurrentRegion(e)) continue;
       placeAndInstLines.push(`- ${cleanEntityDisplayName(e)}：${e.shortHook || e.card.slice(0, 28)}`);
     } else if (e.category === 'event') {
-      if (!isInCurrentRegion(e)) continue;
       activeEventLines.push(`- ${cleanEntityDisplayName(e)}：${e.shortHook || e.card.slice(0, 28)}`);
     }
   }
@@ -609,8 +304,16 @@ export function buildLiveScopedDirectory(params: {
   for (const [name, c] of Object.entries(state.characters)) {
     if (listedCharNames.has(name)) continue;
     if (c.status !== '活跃') continue;
-    const wpEnt = entityByPrimaryName.get(name);
-    if (!isCharacterInCurrentRegion(c, wpEnt)) continue;
+    if (
+      !evaluateCharacterPresence(name, state, currentRegion, {
+        meta,
+        allEntities,
+        charEntityByName: entityByPrimaryName,
+        unlockHiddenLore,
+      }).allowed
+    ) {
+      continue;
+    }
     listedCharNames.add(name);
     const tag =
       c.tier === 'promoted' ? '[野生晋升]' : c.tier === 'minor' ? '[已建档龙套]' : '';
@@ -782,26 +485,28 @@ export async function runPass0Compiler(params: {
         actionIntent.explicitSkill?.targetName ? `（指定目标：${actionIntent.explicitSkill.targetName}）` : ''
       }`;
 
-  // 全部本阶段非 always 实体，并按平铺 triggers 过滤掉未解锁的 semantic 实体
-  const rawPhaseNonConstant = unlockHiddenLore
-    ? allEntities.filter((e) => !(e.constant || e.activationPolicy === 'always'))
-    : worldPack.listEntities({ phase, includeConstant: false });
+  // 全部本阶段非 always 实体，并经唯一准入裁判 evaluateEntityAccess(..., purpose='semantic_pool') 过滤
+  const rawPhaseNonConstant = allEntities.filter(
+    (e) => !(e.constant || e.activationPolicy === 'always'),
+  );
   const eligible: WorldPackEntity[] = [];
   const autoTriggeredIds = new Set<string>();
 
   for (const e of rawPhaseNonConstant) {
-    if (unlockHiddenLore) {
-      // 考据天眼：放开 phase / triggers / hidden 门控，仅用于本回合只读上下文
-      eligible.push(e);
-      continue;
-    }
-    const trig = evaluateEntityTriggers(e.triggers, state, currentRegion);
-    if (trig.hasTriggers && !trig.matched) {
-      // 未满足解锁条件：无论是 auto 还是 semantic，一律门控屏蔽不提前泄密
-      continue;
-    }
+    const access = evaluateEntityAccess(e, state, currentRegion, {
+      purpose: 'semantic_pool',
+      meta,
+      allEntities,
+      unlockHiddenLore,
+    });
+    if (!access.allowed) continue;
     eligible.push(e);
-    if (e.activationPolicy === 'auto' && trig.hasTriggers && trig.matched) {
+    if (
+      !unlockHiddenLore &&
+      e.activationPolicy === 'auto' &&
+      access.triggersInfo?.hasTriggers &&
+      access.triggersInfo.matched
+    ) {
       autoTriggeredIds.add(e.id);
     }
   }
@@ -1470,14 +1175,17 @@ export async function runPass0Compiler(params: {
 
   const isCharacterRegionCompatible = (name: string, wpEnt?: WorldPackEntity): boolean => {
     if (!currentRegion) return true;
+    if (wpEnt) {
+      return isEntityRegionCompatible(wpEnt, state, currentRegion, meta, allEntities, name);
+    }
     const liveChar = state.characters[name];
     if (liveChar?.location) {
       const dynRegion = resolveCurrentRegion(liveChar.location, meta, allEntities);
       if (dynRegion) return dynRegion === currentRegion;
     }
-    const ent = wpEnt ?? entityByMvuName.get(name);
-    if (!ent?.region || ent.region === '通用') return true;
-    return ent.region === currentRegion;
+    const ent = entityByMvuName.get(name);
+    if (!ent) return true;
+    return isEntityRegionCompatible(ent, state, currentRegion, meta, allEntities, name);
   };
 
   const activateEntity = (
@@ -1621,10 +1329,17 @@ export async function runPass0Compiler(params: {
     }
   }
 
-  // 2d. 玩家显式技能目标强制详卡入场
+  // 2d. 玩家显式技能目标强制详卡入场（过唯一准入裁判）
   if (actionIntent.explicitSkill?.targetName) {
     const tgt = actionIntent.explicitSkill.targetName;
-    if (isLivingChar(tgt)) {
+    if (
+      evaluateCharacterPresence(tgt, state, currentRegion, {
+        meta,
+        allEntities,
+        charEntityByName: entityByMvuName,
+        unlockHiddenLore,
+      }).allowed
+    ) {
       presentHints.add(tgt);
     }
     for (const e of eligible) {
@@ -1673,7 +1388,7 @@ export async function runPass0Compiler(params: {
     }
   }
 
-  // 仅由最近 1 回正文或本轮行动延续且未跨区冲突的上一回在场人物，才延续进本轮真实在场名单
+  // 仅由最近 1 回正文或本轮行动延续且通过唯一准入裁判的上一回在场人物，才延续进本轮真实在场名单
   const lastTurn = recentTurns[recentTurns.length - 1];
   const recentContinuationSurface = [
     lastTurn ? sanitizeForPrompt(lastTurn.proseText) : '',
@@ -1682,15 +1397,23 @@ export async function runPass0Compiler(params: {
     .filter(Boolean)
     .join('\n');
   for (const name of prevPresentEntities) {
-    if (!name || name === meta.protagonistName || !isLivingChar(name)) continue;
+    if (!name || name === meta.protagonistName) continue;
+    const access = evaluateCharacterPresence(name, state, currentRegion, {
+      meta,
+      allEntities,
+      charEntityByName: entityByMvuName,
+      unlockHiddenLore,
+    });
+    if (!access.allowed) continue;
     const ent = entityByMvuName.get(name);
     const terms = [name, ...(ent?.aliases || []).filter((al) => al && al.length >= 2)];
-    if (isCharacterRegionCompatible(name, ent) && terms.some((t) => recentContinuationSurface.includes(t))) {
+    if (terms.some((t) => recentContinuationSurface.includes(t))) {
       presentHints.add(name);
     }
   }
 
-  // 关联 CSE / 同域直呼分流：仅在当前行动同域直呼时入 presentHints；仅由历史召回或远域提及的人物只入 cseLinkedNames
+  // 关联 CSE / 同域直呼分流：全部经唯一准入裁判过滤；阶段/触发器/死亡/退场一概严拒；
+  // 仅在场直呼且同域入 presentHints；仅由历史召回或合法但跨区提及的人物只入 cseLinkedNames
   const directActionSurface = copilotMode ? '' : actionIntent.text;
   const activeCueSurface = [
     querySurface,
@@ -1698,12 +1421,19 @@ export async function runPass0Compiler(params: {
     ...memoryMentionedNames,
   ].join('\n');
   const addByCue = (name: string, aliases: string[], wpEnt?: WorldPackEntity) => {
-    if (!name || name === meta.protagonistName || !isLivingChar(name)) return;
+    if (!name || name === meta.protagonistName) return;
+    const access = evaluateCharacterPresence(name, state, currentRegion, {
+      meta,
+      allEntities,
+      charEntityByName: entityByMvuName,
+      unlockHiddenLore,
+    });
+    if (!access.allowed && access.reason !== 'region_mismatch') return;
     const terms = [name, ...aliases.filter((al) => al && al.length >= 2)];
     const matchDirect = Boolean(directActionSurface) && terms.some((t) => directActionSurface.includes(t));
     const matchAnyCue = terms.some((t) => activeCueSurface.includes(t));
     if (!matchDirect && !matchAnyCue) return;
-    if (matchDirect && isCharacterRegionCompatible(name, wpEnt)) {
+    if (matchDirect && access.allowed) {
       presentHints.add(name);
     } else {
       cseLinkedNames.add(name);
@@ -1717,7 +1447,16 @@ export async function runPass0Compiler(params: {
   for (const e of allEntities) {
     if (e.category !== 'character') continue;
     if (e.activationPolicy !== 'always' && !e.constant) continue;
-    if (isSingleEntityDeceased(e, state) || isSingleEntityInactive(e, state)) continue;
+    if (
+      !evaluateEntityAccess(e, state, currentRegion, {
+        purpose: 'constant',
+        meta,
+        allEntities,
+        unlockHiddenLore,
+      }).allowed
+    ) {
+      continue;
+    }
     for (const mn of e.mvuNames) {
       addByCue(mn, e.aliases, e);
     }
@@ -1812,51 +1551,16 @@ export async function runPass0Compiler(params: {
   const epistemicMatrixText = buildEpistemicMatrix(state, presentList, mentionedContextNames);
   const openLoopsText = buildOpenLoopsText(activeOpenLoops, state.world.elapsedDays);
 
-  // 组装二级展开档案：高分完整底卡+CSE / 中分精简摘要+1行实时态 + 核心伴侣/常驻/野生晋升人物 L2 动态 CSE 覆盖
-  const fullEntities = activatedEntities.filter((e) => entityDetailLevels[e.id] === 'full');
-  const summaryEntities = activatedEntities.filter((e) => entityDetailLevels[e.id] === 'summary');
-  const activatedCharNames = new Set(activatedEntities.flatMap((e) => e.mvuNames));
-
-  const entitySections: string[] = [];
-
-  // 为所有在场或关联且未在动态详卡中展开的活体人物（核心同伴 / always 常驻 / 野生晋升 NPC）补注实时 CSE 覆盖
-  const alwaysLiveOverlayNames = new Set<string>();
-  for (const name of new Set([...presentList, ...cseLinkedNames])) {
-    if (name === meta.protagonistName) continue;
-    const ch = state.characters[name];
-    if (!ch || ch.status === '未登场') continue;
-    if (!activatedCharNames.has(name)) {
-      alwaysLiveOverlayNames.add(name);
-    }
-  }
-  if (alwaysLiveOverlayNames.size > 0) {
-    const blocks = [...alwaysLiveOverlayNames]
-      .map((name) => renderCharacterLiveCseBlock(name, state, presentList, mentionedContextNames).join('\n'))
-      .filter(Boolean);
-    if (blocks.length > 0) {
-      entitySections.push(`【常驻核心与活跃晋升人物本档实时 CSE 覆盖】\n${blocks.join('\n\n')}`);
-    }
-  }
-
-  if (fullEntities.length > 0) {
-    entitySections.push(
-      fullEntities
-        .map((e) => renderFullEntityCard(e, state, presentList, mentionedContextNames, unlockHiddenLore))
-        .join('\n\n'),
-    );
-  }
-  if (summaryEntities.length > 0) {
-    entitySections.push(
-      `【本场关联实体速览摘要（中分关联 · 精简卡 + 实时态）】\n${summaryEntities
-        .map((e) => renderSummaryEntityCard(e, state))
-        .join('\n')}`,
-    );
-  }
-
-  const liveEntitiesText =
-    entitySections.length > 0
-      ? entitySections.join('\n\n')
-      : '（本轮无额外动态档案展开，沿用常驻核心设定与上方当前分域活体目录即可）';
+  const liveEntitiesText = renderLiveEntitiesSection({
+    activatedEntities,
+    entityDetailLevels,
+    presentList,
+    cseLinkedNames,
+    mentionedContextNames,
+    state,
+    meta,
+    unlockHiddenLore,
+  });
 
   assembleStep.done(
     `激活 ${activatedEntities.length} 份档案 · 在场 ${presentList.length} 人 · 关系 ${activeRelations.length} 条`,
@@ -1888,6 +1592,7 @@ export async function runPass0Compiler(params: {
     memorySearchMs: memReranked.memorySearchMs,
     epistemicMatrixText,
     mentionedContextNames,
+    cseLinkedNames: [...cseLinkedNames],
     liveRosterText,
     liveEntitiesText,
     relationsText,
@@ -1897,87 +1602,5 @@ export async function runPass0Compiler(params: {
     entityDiagnostics,
     memoryDiagnostics: memReranked.diagnostics,
     latencyMs: Date.now() - startedAt,
-  };
-}
-
-/**
- * P3-10：当深谋导演调整并新增在场角色时，为尚未在 Pass 0 展开详卡/实时 CSE 的合法在场角色补充档案块，
- * 避免出现“在场名单与信息差矩阵里有此人，实体档案区却找不到人”的半步错位。
- */
-export function supplementLiveEntitiesForPresentNames(params: {
-  presentList: string[];
-  compiled: CompiledTurnContext;
-  allEntities: WorldPackEntity[];
-  state: LiveWorldState;
-  meta: WorldPackMeta;
-  mentionedContextNames?: string[];
-  unlockHiddenLore?: boolean;
-}): {
-  liveEntitiesText: string;
-  activatedEntities: WorldPackEntity[];
-  activatedEntityIds: string[];
-} {
-  const { presentList, compiled, allEntities, state, meta } = params;
-  const unlockHiddenLore = Boolean(params.unlockHiddenLore);
-  const mentionedNames = params.mentionedContextNames ?? compiled.mentionedContextNames ?? [];
-  const existingActivated = [...compiled.activatedEntities];
-  const existingIds = new Set(existingActivated.map((e) => e.id));
-  const coveredCharNames = new Set(
-    existingActivated.filter((e) => e.category === 'character').flatMap((e) => e.mvuNames),
-  );
-
-  const extraEntityBlocks: string[] = [];
-  const extraCseBlocks: string[] = [];
-
-  for (const name of presentList) {
-    if (!name || name === meta.protagonistName || coveredCharNames.has(name)) continue;
-    const ch = state.characters[name];
-    if (ch && (ch.status === '已故' || ch.status === '未登场' || ch.status === '外放退场')) continue;
-
-    const charEnt = allEntities.find(
-      (e) =>
-        e.category === 'character' &&
-        (e.mvuNames.includes(name) || e.aliases.includes(name)) &&
-        (unlockHiddenLore || (e.minPhase <= state.world.phase && (e.maxPhase === null || e.maxPhase >= state.world.phase))),
-    );
-
-    if (charEnt && !(charEnt.constant || charEnt.activationPolicy === 'always')) {
-      if (!existingIds.has(charEnt.id)) {
-        existingIds.add(charEnt.id);
-        existingActivated.push(charEnt);
-        for (const mn of charEnt.mvuNames) coveredCharNames.add(mn);
-        extraEntityBlocks.push(
-          renderFullEntityCard(charEnt, state, presentList, mentionedNames, unlockHiddenLore),
-        );
-      }
-      continue;
-    }
-
-    // 常驻 always 角色或野生晋升 NPC：若原 liveEntitiesText 尚未包含其实时 CSE 块，补注一行/一块
-    if (ch && !compiled.liveEntitiesText.includes(`】${name}｜状态：`)) {
-      const cseLines = renderCharacterLiveCseBlock(name, state, presentList, mentionedNames);
-      if (cseLines.length > 0) extraCseBlocks.push(cseLines.join('\n'));
-    }
-  }
-
-  const additions: string[] = [];
-  if (extraCseBlocks.length > 0) {
-    additions.push(`【深谋导演新引入在场人物实时 CSE】\n${extraCseBlocks.join('\n\n')}`);
-  }
-  if (extraEntityBlocks.length > 0) {
-    additions.push(`【深谋导演新引入在场人物档案】\n${extraEntityBlocks.join('\n\n')}`);
-  }
-
-  const nextLiveEntitiesText =
-    additions.length > 0
-      ? compiled.liveEntitiesText.startsWith('（本轮无额外动态档案展开')
-        ? additions.join('\n\n')
-        : `${compiled.liveEntitiesText}\n\n${additions.join('\n\n')}`
-      : compiled.liveEntitiesText;
-
-  return {
-    liveEntitiesText: nextLiveEntitiesText,
-    activatedEntities: existingActivated,
-    activatedEntityIds: existingActivated.map((e) => e.id),
   };
 }

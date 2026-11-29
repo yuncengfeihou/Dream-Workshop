@@ -18,6 +18,7 @@ import type {
 } from '../../shared/types.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import type { MemoryL2Volume } from '../db/save-store.js';
+import { evaluateEntityAccess } from './context/entity-gate.js';
 import {
   streamAnthropicText,
   type AnthropicUsage,
@@ -115,7 +116,14 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
 
   // ==================== Layer 0：不可变极冷前缀（纯静态世界公理 + always 常驻静底卡 + 原生预设 L0） ====================
   const constantLoreText = constantEntities
-    .filter((e) => e.minPhase <= state.world.phase)
+    .filter(
+      (e) =>
+        evaluateEntityAccess(e, state, compiled.currentRegion, {
+          purpose: 'constant',
+          meta,
+          allEntities: constantEntities,
+        }).allowed,
+    )
     .map((e) => `### ${e.comment}\n${e.content}`)
     .join('\n\n');
 

@@ -15,17 +15,14 @@ import type {
   TurnSSEEvent,
 } from '../../shared/types.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
-import type { SaveStore } from '../db/save-store.js';
+import { RevisionConflictError, type SaveStore } from '../db/save-store.js';
 import type { WorldPackStore } from '../db/worldpack.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
-import { aftermathQueue } from './aftermath-queue.js';
+import { aftermathQueue, type AftermathQueueManager } from './aftermath-queue.js';
+import { buildSharedContextFrame } from './context/context-frame.js';
+import { reconcileDeepDirectorCast } from './context/entity-renderer.js';
 import { EntityCanonicalizer } from './entity-canonicalizer.js';
-import {
-  buildEpistemicMatrix,
-  runPass0Compiler,
-  supplementLiveEntitiesForPresentNames,
-  type CompiledTurnContext,
-} from './pass0-compiler.js';
+import { runPass0Compiler, type CompiledTurnContext } from './pass0-compiler.js';
 import { normalizeDirectorMode, runPass1Director } from './pass1-director.js';
 import { runPass2WriterStream } from './pass2-writer.js';
 import { runPass3Aftermath } from './pass3-aftermath.js';
@@ -103,20 +100,58 @@ export interface TurnPipelineParams {
   presetEngine: PresetEngine;
   actionIntent: ActionIntent;
   emit: (ev: TurnSSEEvent) => void;
+  /** 可选期望 revision（防止客户端过期提交） */
+  expectedRevision?: number;
   /** 为 true 时 prose_done 即刻返回解锁输入，Pass 3 在后台串行队列执行；默认 false 供 CLI/回归脚本同步等待 */
   backgroundAftermath?: boolean;
   /** 可选覆盖项（供 A/B 基准脚本切换路由器） */
   routerProviderOverride?: RouterProviderKind;
   /** 外部中止信号（SSE 断开）；仅在回合落库前生效 */
   signal?: AbortSignal;
+  /** 可选注入互斥协调器与后台场记队列（供隔离测试使用） */
+  coordinator?: SaveMutationCoordinator;
+  aftermathQueue?: AftermathQueueManager;
 }
 
-class TurnPipelineGate {
-  private readonly tails = new Map<string, Promise<void>>();
+export interface RegeneratePipelineParams {
+  worldPack: WorldPackStore;
+  saveStore: SaveStore;
+  presetEngine: PresetEngine;
+  targetTurnId: string;
+  directorMode?: DirectorMode;
+  directorNote?: string;
+  expectedRevision?: number;
+  emit: (ev: TurnSSEEvent) => void;
+  backgroundAftermath?: boolean;
+  routerProviderOverride?: RouterProviderKind;
+  signal?: AbortSignal;
+  coordinator?: SaveMutationCoordinator;
+  aftermathQueue?: AftermathQueueManager;
+}
+
+export class SaveBusyError extends Error {
+  public readonly code = 'SAVE_BUSY';
+  public readonly operation: string;
+
+  constructor(saveId: string, operation: string) {
+    super(`存档当前正在执行「${operation}」，请稍后再试 (save=${saveId})`);
+    this.name = 'SaveBusyError';
+    this.operation = operation;
+  }
+}
+
+export class SaveMutationCoordinator {
+  private readonly activeOperations = new Map<string, string>();
+  private readonly activePromises = new Map<string, Promise<unknown>>();
   private readonly activeControllers = new Map<string, Set<AbortController>>();
+  private readonly copilotEntries = new Map<string, Set<{ controller: AbortController; done?: Promise<void> }>>();
 
   public isBusy(saveId: string): boolean {
-    return this.tails.has(saveId);
+    return this.activeOperations.has(saveId);
+  }
+
+  public getActiveOperation(saveId: string): string | null {
+    return this.activeOperations.get(saveId) || null;
   }
 
   public registerController(saveId: string, controller: AbortController): () => void {
@@ -134,136 +169,203 @@ class TurnPipelineGate {
     };
   }
 
-  public async run<T>(saveId: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
-    const prev = this.tails.get(saveId) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const nextTail = prev.then(() => gate);
-    this.tails.set(saveId, nextTail);
-
-    await prev;
-    try {
-      if (signal?.aborted) {
-        throw new TurnAbortedError();
+  public registerCopilotAbort(saveId: string, controller: AbortController, done?: Promise<void>): () => void {
+    let set = this.copilotEntries.get(saveId);
+    if (!set) {
+      set = new Set();
+      this.copilotEntries.set(saveId, set);
+    }
+    const entry = { controller, done };
+    set.add(entry);
+    return () => {
+      set?.delete(entry);
+      if (set && set.size === 0) {
+        this.copilotEntries.delete(saveId);
       }
-      return await fn();
+    };
+  }
+
+  public abortCopilotForSave(saveId: string): void {
+    const set = this.copilotEntries.get(saveId);
+    if (!set) return;
+    for (const entry of set) {
+      entry.controller.abort();
+    }
+  }
+
+  public async abortAndWaitCopilotForSave(saveId: string): Promise<void> {
+    const set = this.copilotEntries.get(saveId);
+    if (!set) return;
+    const entries = [...set];
+    for (const entry of entries) {
+      entry.controller.abort();
+    }
+    const waits = entries.map((e) => e.done).filter((p): p is Promise<void> => Boolean(p));
+    if (waits.length > 0) {
+      await Promise.allSettled(waits);
+    }
+  }
+
+  public async runExclusive<T>(
+    saveId: string,
+    label: string,
+    signal: AbortSignal | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (this.activeOperations.has(saveId)) {
+      throw new SaveBusyError(saveId, this.activeOperations.get(saveId)!);
+    }
+    if (signal?.aborted) {
+      throw new TurnAbortedError();
+    }
+    this.activeOperations.set(saveId, label);
+    const runPromise = (async () => fn())();
+    this.activePromises.set(saveId, runPromise);
+    try {
+      return await runPromise;
     } finally {
-      release();
-      if (this.tails.get(saveId) === nextTail) {
-        this.tails.delete(saveId);
+      this.activeOperations.delete(saveId);
+      if (this.activePromises.get(saveId) === runPromise) {
+        this.activePromises.delete(saveId);
       }
     }
   }
 
+  public async run<T>(saveId: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+    return this.runExclusive(saveId, '生成回合', signal, fn);
+  }
+
   public async abortAndWaitForSave(saveId: string): Promise<void> {
+    const copilotWait = this.abortAndWaitCopilotForSave(saveId);
     const controllers = this.activeControllers.get(saveId);
     if (controllers) {
       for (const c of controllers) {
         c.abort();
       }
     }
-    while (true) {
-      const tail = this.tails.get(saveId);
-      if (!tail) return;
-      await tail.catch(() => undefined);
-      if (this.tails.get(saveId) === tail) {
-        this.tails.delete(saveId);
-        return;
-      }
+    aftermathQueue.cancelAllForSave(saveId);
+    const inflight = this.activePromises.get(saveId);
+    if (inflight) {
+      await inflight.catch(() => undefined);
     }
+    await copilotWait;
+    await aftermathQueue.waitForSaveIdle(saveId);
   }
 }
 
-export const turnPipelineGate = new TurnPipelineGate();
+export const saveMutationCoordinator = new SaveMutationCoordinator();
+export const turnPipelineGate = saveMutationCoordinator;
+
+function wrapManagedSignal(
+  saveId: string,
+  externalSignal: AbortSignal | undefined,
+  coordinator: SaveMutationCoordinator = saveMutationCoordinator,
+): { signal: AbortSignal; cleanup: () => void } {
+  const internalCtrl = new AbortController();
+  const unregister = coordinator.registerController(saveId, internalCtrl);
+  const onExternalAbort = () => internalCtrl.abort();
+  if (externalSignal?.aborted) {
+    internalCtrl.abort();
+  } else {
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  return {
+    signal: internalCtrl.signal,
+    cleanup: () => {
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      unregister();
+    },
+  };
+}
 
 export async function executeTurnPipeline(params: TurnPipelineParams): Promise<void> {
   const saveId = params.saveStore.getMeta().id;
-  return turnPipelineGate.run(saveId, params.signal, async () => {
-    const internalCtrl = new AbortController();
-    const unregister = turnPipelineGate.registerController(saveId, internalCtrl);
-    const onExternalAbort = () => internalCtrl.abort();
-    if (params.signal?.aborted) {
-      internalCtrl.abort();
-    } else {
-      params.signal?.addEventListener('abort', onExternalAbort, { once: true });
-    }
+  const coordinator = params.coordinator ?? saveMutationCoordinator;
+  return coordinator.runExclusive(saveId, '推进回合', params.signal, async () => {
+    const { signal, cleanup } = wrapManagedSignal(saveId, params.signal, coordinator);
     const trace = new TurnTrace(params.emit, { saveId });
     try {
-      await runTurnPipeline({ ...params, signal: internalCtrl.signal }, trace);
+      await runAppendTurnPipeline({ ...params, signal }, trace);
     } catch (err) {
       trace.failRunning(err);
       throw err;
     } finally {
-      params.signal?.removeEventListener('abort', onExternalAbort);
-      unregister();
+      cleanup();
     }
   });
 }
 
-async function runTurnPipeline(params: TurnPipelineParams, trace: TurnTrace): Promise<void> {
+export async function executeRegeneratePipeline(params: RegeneratePipelineParams): Promise<void> {
+  const saveId = params.saveStore.getMeta().id;
+  const coordinator = params.coordinator ?? saveMutationCoordinator;
+  return coordinator.runExclusive(saveId, '重续回合', params.signal, async () => {
+    const { signal, cleanup } = wrapManagedSignal(saveId, params.signal, coordinator);
+    const trace = new TurnTrace(params.emit, { saveId });
+    try {
+      await runRegenerateTurnPipeline({ ...params, signal }, trace);
+    } catch (err) {
+      trace.failRunning(err);
+      throw err;
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+async function generateTurnFromParent(
+  params: {
+    worldPack: WorldPackStore;
+    saveStore: SaveStore;
+    presetEngine: PresetEngine;
+    parentTurnId: string;
+    actionIntent: ActionIntent;
+    emit: (ev: TurnSSEEvent) => void;
+    routerProviderOverride?: RouterProviderKind;
+    signal?: AbortSignal;
+    pipelineStartedAt: number;
+  },
+  trace: TurnTrace,
+) {
   const {
     worldPack,
     saveStore,
     presetEngine,
+    parentTurnId,
     actionIntent,
     emit,
-    backgroundAftermath = false,
     routerProviderOverride,
     signal,
+    pipelineStartedAt,
   } = params;
   const throwIfAborted = (): void => {
     if (signal?.aborted) throw new TurnAbortedError();
   };
-  const pipelineStartedAt = Date.now();
+  throwIfAborted();
+
   const saveMeta = saveStore.getMeta();
-  const wpMeta = worldPack.getMeta();
-  const allWpEntities = worldPack.listEntities();
   const preset = presetEngine.get(saveMeta.presetId) || presetEngine.list()[0];
   if (!preset) throw new Error('未找到可用叙事预设，请先导入或创建预设。');
 
-  let parentTurnId = saveMeta.headTurnId;
-  if (actionIntent.regenerateOfTurnId) {
-    // 重续某回时，立即作废该回尚未落盘的后台场记
-    aftermathQueue.cancelForTurn(saveMeta.id, actionIntent.regenerateOfTurnId);
-    const targetTurn = saveStore.getTurn(actionIntent.regenerateOfTurnId);
-    if (!targetTurn || !targetTurn.parentId) {
-      throw new Error('无法重骰序幕或不存在的回合');
-    }
-    parentTurnId = targetTurn.parentId;
-  }
-
-  // 优雅等待该存档全部在途场记（含非头回合重抽）收敛，确保 stateBefore 与 FloorMemory 最新
-  try {
-    await aftermathQueue.waitForSaveIdle(saveMeta.id, signal);
-  } catch (err) {
-    if (signal?.aborted) throw new TurnAbortedError();
-    throw err;
-  }
-  throwIfAborted();
-
-  const canonicalizer = new EntityCanonicalizer({
-    entities: allWpEntities,
-    state: saveStore.getInitialState(),
+  const frame = buildSharedContextFrame({
+    saveStore,
+    worldPack,
+    targetTurnId: parentTurnId,
+    presetTextRules: preset.textRules,
   });
-  const lineageTurns = saveStore.getLineageTurns(parentTurnId);
-  const stateBefore = saveStore.projectStateAt(parentTurnId, wpMeta, (n) =>
-    canonicalizer.canonicalizeName(n),
-  );
-  // 深谋导演归一化须复用 stateBefore 中后天建档的野生/晋升 NPC 主键
-  const runtimeCanonicalizer = new EntityCanonicalizer({
-    entities: allWpEntities,
+  const {
+    wpMeta,
+    allWpEntities,
+    lineageTurns,
     state: stateBefore,
-  });
-  const retrievalCfg = getEngineConfig().retrieval;
-  const partition = computeMemoryPartition(lineageTurns, {
-    minWindowTurns: retrievalCfg.windowMinTurns,
-    batchSize: retrievalCfg.windowBatchSize,
-  });
-  const { windowTurns, windowTurnIds } = partition;
+    canonicalizer: runtimeCanonicalizer,
+    windowTurns,
+    windowTurnIds,
+    l2Volumes,
+    gapBridgeTurns,
+    constantEntities,
+    textRules,
+  } = frame;
   const effectiveDirectorMode = normalizeDirectorMode(actionIntent.directorMode);
-  const textRules = mergeTextRules(getGlobalTextRules(), preset.textRules, wpMeta.textRules);
 
   // ==================== Pass 0（确定性状态 + Jev 图谱路由 + 游玩历史记忆精排） ====================
   const compiled = await runPass0Compiler({
@@ -327,66 +429,20 @@ async function runTurnPipeline(params: TurnPipelineParams, trace: TurnTrace): Pr
   });
   throwIfAborted();
 
-  // 若深谋导演调整了本场实际在场名单，立即同步重算 Pass 2 的信息差防火墙与在场关系网，消除半步错位
-  let effectiveCompiled: CompiledTurnContext = compiled;
-  if (directorSheet.generatedBy === 'deep_director') {
-    const p1List = directorSheet.presentCharacters;
-    const p0Set = new Set(compiled.presentCharacterHints);
-    const sameSet =
-      p1List.length === compiled.presentCharacterHints.length && p1List.every((n) => p0Set.has(n));
-    if (!sameSet) {
-      const syncedRelations = worldPack.getRelationsForNames(p1List, stateBefore.world.phase, 24);
-      const syncedRelationsText =
-        syncedRelations.length > 0
-          ? `【本场在场人物结构化关系网（1-hop 联查）】\n${syncedRelations
-              .map((r) => `- ${r.fromName} ↔ ${r.toName} [${r.relationType}]：${r.description}`)
-              .join('\n')}`
-          : '';
-      const syncedEpistemicText = buildEpistemicMatrix(
-        stateBefore,
-        p1List,
-        compiled.mentionedContextNames || [],
-      );
-      const supplemented = supplementLiveEntitiesForPresentNames({
-        presentList: p1List,
-        compiled,
-        allEntities: allWpEntities,
-        state: stateBefore,
-        meta: wpMeta,
-        mentionedContextNames: compiled.mentionedContextNames || [],
-      });
-      effectiveCompiled = {
-        ...compiled,
-        presentCharacterHints: p1List,
-        activeRelations: syncedRelations,
-        relationsText: syncedRelationsText,
-        epistemicMatrixText: syncedEpistemicText,
-        liveEntitiesText: supplemented.liveEntitiesText,
-        activatedEntities: supplemented.activatedEntities,
-        activatedEntityIds: supplemented.activatedEntityIds,
-      };
-    }
-  }
+  // 若深谋导演调整了本场实际在场名单，经唯一汇总核同步重算信息差、关系网、详略级别、诊断快照与 routingScores
+  const effectiveCompiled: CompiledTurnContext =
+    directorSheet.generatedBy === 'deep_director'
+      ? reconcileDeepDirectorCast({
+          compiled,
+          directorSheet,
+          worldPack,
+          allEntities: allWpEntities,
+          state: stateBefore,
+          meta: wpMeta,
+        })
+      : compiled;
 
   // ==================== Pass 2（主笔流式纯正文直出） ====================
-  const constantEntities = worldPack
-    .listEntities({ phase: stateBefore.world.phase, includeConstant: true })
-    .filter((e) => e.constant || e.activationPolicy === 'always');
-  const l2Volumes = saveStore.getLineageL2Volumes(parentTurnId);
-  const effectiveVolumes = filterL2VolumesBeforeWindow(l2Volumes, windowTurns);
-  const gapTurns = findUnarchivedGapTurns(lineageTurns, effectiveVolumes, windowTurns);
-  const gapMemMap =
-    gapTurns.length > 0
-      ? new Map(
-          saveStore
-            .getFloorMemoriesByTurnIds(
-              gapTurns.filter((t) => t.turnIndex > 0).map((t) => t.id),
-              { includeDeleted: true },
-            )
-            .map((m) => [m.turnId, m]),
-        )
-      : new Map();
-  const gapBridgeTurns = gapTurns.map((turn) => ({ turn, memory: gapMemMap.get(turn.id) }));
   let writeStep: TraceHandle | undefined;
   let streamedChars = 0;
   let lastReportedChars = 0;
@@ -490,46 +546,32 @@ async function runTurnPipeline(params: TurnPipelineParams, trace: TurnTrace): Pr
   throwIfAborted();
 
   const proseStats = analyzeProseMetrics(writerRes.proseText);
-  const newTurn = saveStore.appendTurn({
-    parentId: parentTurnId,
-    branchId: saveMeta.activeBranchId,
-    userInput: actionIntent.text,
-    actionIntent: { ...actionIntent, directorMode },
-    proseText: writerRes.proseText,
-    thinkingText: writerRes.thinkingText || undefined,
-    thinkingMs: writerRes.thinkingMs || undefined,
-    directorSheet,
-    activatedLoreIds: effectiveCompiled.activatedEntityIds,
-    metrics: {
-      directorMode,
-      pass0JevMs: effectiveCompiled.latencyMs,
-      pass1DirectorMs: pass1Ms,
-      pass2WriterMs: writerRes.latencyMs,
-      pass2FirstTokenMs: writerRes.firstTextMs,
-      writerInputTokens: writerRes.usage.inputTokens,
-      writerCacheReadTokens: writerRes.usage.cacheReadTokens,
-      writerCacheCreateTokens: writerRes.usage.cacheCreateTokens,
-      writerOutputTokens: writerRes.usage.outputTokens,
-      proseChars: proseStats.proseChars,
-      activatedLoreCount: effectiveCompiled.activatedEntities.length,
-      recalledMemoryCount: effectiveCompiled.recalledMemories.length,
-      activeOpenLoopsCount: effectiveCompiled.activeOpenLoops.length,
-      memoryRerankMode: effectiveCompiled.memoryRerankMode,
-      queryRewriteMode: effectiveCompiled.queryRewriteMode,
-      queryRewriteMs: effectiveCompiled.queryRewriteMs,
-      memorySearchMs: effectiveCompiled.memorySearchMs,
-      totalTurnMs: Date.now() - pipelineStartedAt,
-      layerSummary: writerRes.promptDiagnostics.layerSummary,
-      promptSegmentsCount: writerRes.promptDiagnostics.promptSegments.length,
-    },
-  });
-
-  saveStore.saveRoutingScores(newTurn.id, effectiveCompiled.routingScores);
-
+  const metrics = {
+    directorMode,
+    pass0JevMs: effectiveCompiled.latencyMs,
+    pass1DirectorMs: pass1Ms,
+    pass2WriterMs: writerRes.latencyMs,
+    pass2FirstTokenMs: writerRes.firstTextMs,
+    writerInputTokens: writerRes.usage.inputTokens,
+    writerCacheReadTokens: writerRes.usage.cacheReadTokens,
+    writerCacheCreateTokens: writerRes.usage.cacheCreateTokens,
+    writerOutputTokens: writerRes.usage.outputTokens,
+    proseChars: proseStats.proseChars,
+    activatedLoreCount: effectiveCompiled.activatedEntities.length,
+    recalledMemoryCount: effectiveCompiled.recalledMemories.length,
+    activeOpenLoopsCount: effectiveCompiled.activeOpenLoops.length,
+    memoryRerankMode: effectiveCompiled.memoryRerankMode,
+    queryRewriteMode: effectiveCompiled.queryRewriteMode,
+    queryRewriteMs: effectiveCompiled.queryRewriteMs,
+    memorySearchMs: effectiveCompiled.memorySearchMs,
+    totalTurnMs: Date.now() - pipelineStartedAt,
+    layerSummary: writerRes.promptDiagnostics.layerSummary,
+    promptSegmentsCount: writerRes.promptDiagnostics.promptSegments.length,
+  };
   const inspectSnapshot = buildInspectSnapshot({
-    turnId: newTurn.id,
-    turnIndex: newTurn.turnIndex,
-    createdAt: newTurn.createdAt,
+    turnId: 'pending',
+    turnIndex: (lineageTurns[lineageTurns.length - 1]?.turnIndex ?? 0) + 1,
+    createdAt: Date.now(),
     directorMode,
     compiled: effectiveCompiled,
     pass1Ms,
@@ -545,59 +587,321 @@ async function runTurnPipeline(params: TurnPipelineParams, trace: TurnTrace): Pr
     promptSegments: writerRes.promptDiagnostics.promptSegments,
     trace,
   });
-  saveStore.saveTurnInspectSnapshot(newTurn.id, inspectSnapshot);
 
-  // 正文即刻交付玩家阅读！backgroundAftermath=true 时前端 0ms 解锁输入/编辑/分叉
-  emit({
-    event: 'prose_done',
-    data: { turn: newTurn, state: stateBefore, aftermathQueued: backgroundAftermath },
-  });
+  return {
+    saveMeta,
+    wpMeta,
+    allWpEntities,
+    preset,
+    stateBefore,
+    directorMode,
+    directorSheet,
+    effectiveCompiled,
+    writerRes,
+    metrics,
+    inspectSnapshot,
+  };
+}
 
-  // ==================== Pass 3（Per-Save 带锁串行后台队列 + 乐观锁 + EntityCanonicalizer） ====================
+async function dispatchPass3Aftermath(params: {
+  saveMetaId: string;
+  wpMeta: ReturnType<WorldPackStore['getMeta']>;
+  allWpEntities: ReturnType<WorldPackStore['listEntities']>;
+  preset: NonNullable<ReturnType<PresetEngine['get']>>;
+  presetEngine: PresetEngine;
+  saveStore: SaveStore;
+  stateBefore: Awaited<ReturnType<SaveStore['projectStateAt']>>;
+  effectiveCompiled: CompiledTurnContext;
+  newTurn: ReturnType<SaveStore['appendTurn']>;
+  actionIntent: ActionIntent;
+  directorSheet: ReturnType<typeof runPass1Director> extends Promise<infer R>
+    ? R extends { sheet: infer S }
+      ? S
+      : never
+    : never;
+  backgroundAftermath: boolean;
+  emit: (ev: TurnSSEEvent) => void;
+  queue?: AftermathQueueManager;
+}): Promise<void> {
+  const queue = params.queue ?? aftermathQueue;
   let aftermathResult: Awaited<ReturnType<typeof runPass3Aftermath>> | null = null;
-  const jobPromise = aftermathQueue.enqueue({
-    saveId: saveMeta.id,
-    turnId: newTurn.id,
-    proseVersion: newTurn.proseVersion,
+  const jobPromise = queue.enqueue({
+    saveId: params.saveMetaId,
+    turnId: params.newTurn.id,
+    turnIndex: params.newTurn.turnIndex,
+    proseVersion: params.newTurn.proseVersion,
     task: async (signal) => {
       aftermathResult = await runPass3Aftermath({
-        meta: wpMeta,
-        worldPackEntities: allWpEntities,
-        preset,
-        presetEngine,
-        saveStore,
-        stateBeforeTurn: stateBefore,
-        compiled: effectiveCompiled,
-        turn: newTurn,
-        actionIntent,
-        directorSheet,
-        expectedProseVersion: newTurn.proseVersion,
+        meta: params.wpMeta,
+        worldPackEntities: params.allWpEntities,
+        preset: params.preset,
+        presetEngine: params.presetEngine,
+        saveStore: params.saveStore,
+        stateBeforeTurn: params.stateBefore,
+        compiled: params.effectiveCompiled,
+        turn: params.newTurn,
+        actionIntent: params.actionIntent,
+        directorSheet: params.directorSheet,
+        expectedProseVersion: params.newTurn.proseVersion,
         signal,
-        onStage: (stage) => aftermathQueue.setStage(saveMeta.id, newTurn.id, stage),
-        onNotice: (notice) => aftermathQueue.addNotice(saveMeta.id, newTurn.id, notice),
+        onStage: (stage) => queue.setStage(params.saveMetaId, params.newTurn.id, stage),
+        onNotice: (notice) => queue.addNotice(params.saveMetaId, params.newTurn.id, notice),
       });
+      return aftermathResult.aborted ? { aborted: true } : undefined;
+    },
+    onTurnFailed: (turnId) => {
+      params.saveStore.markTurnAftermathFailed(turnId);
     },
   });
 
-  if (backgroundAftermath) {
-    // 后台继续收敛，SSE 流即刻结束释放前端交互锁
+  if (params.backgroundAftermath) {
     return;
   }
 
   await jobPromise;
   if (aftermathResult && !(aftermathResult as { aborted?: boolean }).aborted) {
-    const res = aftermathResult as Awaited<ReturnType<typeof runPass3Aftermath>>;
-    emit({
+    const res = aftermathResult as Awaited<ReturnType<typeof runPass3Aftermath>> & {
+      droppedEvents?: unknown[];
+    };
+    params.emit({
       event: 'aftermath_done',
       data: {
-        turnId: newTurn.id,
+        turnId: params.newTurn.id,
         events: res.events,
         options: res.options,
         guardrailAlerts: res.guardrailAlerts,
         state: res.newState,
         floorMemorySummary: res.floorMemorySummary,
         l2VolumeCreated: res.l2VolumeCreated,
+        droppedEventsCount: Array.isArray(res.droppedEvents) ? res.droppedEvents.length : 0,
+        notices: res.notices,
       },
     });
   }
+}
+
+async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrace): Promise<void> {
+  const {
+    worldPack,
+    saveStore,
+    presetEngine,
+    actionIntent,
+    emit,
+    expectedRevision,
+    backgroundAftermath = false,
+    routerProviderOverride,
+    signal,
+  } = params;
+  const coordinator = params.coordinator ?? saveMutationCoordinator;
+  const queue = params.aftermathQueue ?? aftermathQueue;
+  const pipelineStartedAt = Date.now();
+  const metaBefore = saveStore.getMeta();
+  if (expectedRevision !== undefined && metaBefore.timelineRevision !== expectedRevision) {
+    throw new RevisionConflictError(
+      `时间线已更新（期望 revision=${expectedRevision}，当前=${metaBefore.timelineRevision}）`,
+      metaBefore.timelineRevision,
+    );
+  }
+
+  try {
+    await queue.waitForSaveIdle(metaBefore.id, signal);
+  } catch (err) {
+    if (signal?.aborted) throw new TurnAbortedError();
+    throw err;
+  }
+
+  const gen = await generateTurnFromParent(
+    {
+      worldPack,
+      saveStore,
+      presetEngine,
+      parentTurnId: metaBefore.headTurnId,
+      actionIntent,
+      emit,
+      routerProviderOverride,
+      signal,
+      pipelineStartedAt,
+    },
+    trace,
+  );
+  if (signal?.aborted) throw new TurnAbortedError();
+  await coordinator.abortAndWaitCopilotForSave(metaBefore.id);
+  if (signal?.aborted) throw new TurnAbortedError();
+
+  const newTurn = saveStore.appendTurn({
+    parentId: metaBefore.headTurnId,
+    userInput: actionIntent.text,
+    actionIntent: { ...actionIntent, directorMode: gen.directorMode },
+    proseText: gen.writerRes.proseText,
+    thinkingText: gen.writerRes.thinkingText || undefined,
+    thinkingMs: gen.writerRes.thinkingMs || undefined,
+    directorSheet: gen.directorSheet,
+    activatedLoreIds: gen.effectiveCompiled.activatedEntityIds,
+    metrics: gen.metrics,
+    routingScores: gen.effectiveCompiled.routingScores,
+    inspectSnapshot: gen.inspectSnapshot,
+    expectedRevision: expectedRevision ?? metaBefore.timelineRevision,
+  });
+  const latestMeta = saveStore.getMeta();
+
+  emit({
+    event: 'prose_done',
+    data: {
+      turn: newTurn,
+      state: gen.stateBefore,
+      aftermathQueued: backgroundAftermath,
+      operation: 'append',
+      timelineRevision: latestMeta.timelineRevision,
+      contentRevision: latestMeta.contentRevision,
+    },
+  });
+
+  await dispatchPass3Aftermath({
+    saveMetaId: latestMeta.id,
+    wpMeta: gen.wpMeta,
+    allWpEntities: gen.allWpEntities,
+    preset: gen.preset,
+    presetEngine,
+    saveStore,
+    stateBefore: gen.stateBefore,
+    effectiveCompiled: gen.effectiveCompiled,
+    newTurn,
+    actionIntent: { ...actionIntent, directorMode: gen.directorMode },
+    directorSheet: gen.directorSheet,
+    backgroundAftermath,
+    emit,
+    queue,
+  });
+}
+
+async function runRegenerateTurnPipeline(
+  params: RegeneratePipelineParams,
+  trace: TurnTrace,
+): Promise<void> {
+  const {
+    worldPack,
+    saveStore,
+    presetEngine,
+    targetTurnId,
+    emit,
+    backgroundAftermath = false,
+    routerProviderOverride,
+    signal,
+  } = params;
+  const coordinator = params.coordinator ?? saveMutationCoordinator;
+  const queue = params.aftermathQueue ?? aftermathQueue;
+  const pipelineStartedAt = Date.now();
+  const metaBefore = saveStore.getMeta();
+  const baselineRevision = params.expectedRevision ?? metaBefore.timelineRevision;
+  if (metaBefore.timelineRevision !== baselineRevision) {
+    throw new RevisionConflictError(
+      `时间线已更新（期望 revision=${baselineRevision}，当前=${metaBefore.timelineRevision}）`,
+      metaBefore.timelineRevision,
+    );
+  }
+
+  const targetTurn = saveStore.getTurn(targetTurnId);
+  if (!targetTurn || targetTurn.turnIndex < 1 || !targetTurn.parentId) {
+    throw new Error('无法重续序幕或不存在的回合');
+  }
+
+  const effectiveActionIntent: ActionIntent = {
+    text: targetTurn.userInput,
+    directorMode: params.directorMode ?? normalizeDirectorMode(targetTurn.actionIntent?.directorMode),
+    ...(params.directorNote !== undefined
+      ? params.directorNote.trim()
+        ? { directorNote: params.directorNote.trim() }
+        : {}
+      : targetTurn.actionIntent?.directorNote
+        ? { directorNote: targetTurn.actionIntent.directorNote }
+        : {}),
+    ...(targetTurn.actionIntent?.explicitSkill
+      ? { explicitSkill: targetTurn.actionIntent.explicitSkill }
+      : {}),
+  };
+
+  emit({
+    event: 'replace_pending',
+    data: {
+      targetTurnId: targetTurn.id,
+      expectedRevision: baselineRevision,
+    },
+  });
+
+  // 仅等待祖先回合 (< N) 的场记收敛；允许 N..M 既有场记继续跑以免破坏失败保留策略
+  try {
+    await queue.waitForAncestorsIdle(metaBefore.id, targetTurn.turnIndex, signal);
+  } catch (err) {
+    if (signal?.aborted) throw new TurnAbortedError();
+    throw err;
+  }
+
+  const gen = await generateTurnFromParent(
+    {
+      worldPack,
+      saveStore,
+      presetEngine,
+      parentTurnId: targetTurn.parentId,
+      actionIntent: effectiveActionIntent,
+      emit,
+      routerProviderOverride,
+      signal,
+      pipelineStartedAt,
+    },
+    trace,
+  );
+  if (signal?.aborted) throw new TurnAbortedError();
+
+  // 生成已成功，准备原子覆盖旧后缀：先中止并等待关联 Copilot 流与 N..M 旧场记，清除过时队列状态
+  await coordinator.abortAndWaitCopilotForSave(metaBefore.id);
+  await queue.cancelTurnsFromIndex(metaBefore.id, targetTurn.turnIndex);
+  queue.clearStatusFromTurnIndex(metaBefore.id, targetTurn.turnIndex);
+  if (signal?.aborted) throw new TurnAbortedError();
+
+  const replaced = saveStore.replaceTurnSuffixAtomic({
+    targetTurnId: targetTurn.id,
+    expectedParentId: targetTurn.parentId,
+    expectedRevision: baselineRevision,
+    userInput: effectiveActionIntent.text,
+    actionIntent: { ...effectiveActionIntent, directorMode: gen.directorMode },
+    proseText: gen.writerRes.proseText,
+    thinkingText: gen.writerRes.thinkingText || undefined,
+    thinkingMs: gen.writerRes.thinkingMs || undefined,
+    directorSheet: gen.directorSheet,
+    activatedLoreIds: gen.effectiveCompiled.activatedEntityIds,
+    metrics: gen.metrics,
+    routingScores: gen.effectiveCompiled.routingScores,
+    inspectSnapshot: gen.inspectSnapshot,
+  });
+
+  emit({
+    event: 'prose_done',
+    data: {
+      turn: replaced.newTurn,
+      state: gen.stateBefore,
+      aftermathQueued: backgroundAftermath,
+      operation: 'replace',
+      replacedTurnId: targetTurn.id,
+      removedTurnIds: replaced.removedTurnIds,
+      timelineRevision: replaced.meta.timelineRevision,
+      contentRevision: replaced.meta.contentRevision,
+    },
+  });
+
+  await dispatchPass3Aftermath({
+    saveMetaId: replaced.meta.id,
+    wpMeta: gen.wpMeta,
+    allWpEntities: gen.allWpEntities,
+    preset: gen.preset,
+    presetEngine,
+    saveStore,
+    stateBefore: gen.stateBefore,
+    effectiveCompiled: gen.effectiveCompiled,
+    newTurn: replaced.newTurn,
+    actionIntent: { ...effectiveActionIntent, directorMode: gen.directorMode },
+    directorSheet: gen.directorSheet,
+    backgroundAftermath,
+    emit,
+    queue,
+  });
 }

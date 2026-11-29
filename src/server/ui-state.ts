@@ -43,35 +43,9 @@ export function patchUiState(patch: unknown): UiStateDocument {
   return next;
 }
 
-export function dropUiStateForSave(saveId: string): void {
+export function dropUiStateForWorldPack(worldPackId: string): void {
   const doc = readUiState();
   let changed = false;
-  if (doc.drafts[saveId]) {
-    delete doc.drafts[saveId];
-    changed = true;
-  }
-  if (doc.reading[saveId]) {
-    delete doc.reading[saveId];
-    changed = true;
-  }
-  if (!changed) return;
-  doc.updatedAt = Date.now();
-  writeUiState(doc);
-}
-
-export function dropUiStateForWorldPack(worldPackId: string, saveIds: string[]): void {
-  const doc = readUiState();
-  let changed = false;
-  for (const saveId of saveIds) {
-    if (doc.drafts[saveId]) {
-      delete doc.drafts[saveId];
-      changed = true;
-    }
-    if (doc.reading[saveId]) {
-      delete doc.reading[saveId];
-      changed = true;
-    }
-  }
   const nextGroups = doc.shelf.groups.map((g) => {
     const filtered = g.worldPackIds.filter((id) => id !== worldPackId);
     if (filtered.length !== g.worldPackIds.length) {

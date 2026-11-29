@@ -94,10 +94,6 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
   };
 
   const handleOpen = (hit: ProseSearchHit) => {
-    if (!hit.isCurrentLineage) {
-      setPendingHit(hit);
-      return;
-    }
     onOpenHit(hit);
     onClose();
   };
@@ -148,75 +144,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
         <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
           索引当前存档全部玩家输入与正文
         </span>
-        <div className="df-segmented">
-          <button
-            type="button"
-            data-active={scope === 'lineage'}
-            onClick={() => {
-              setScope('lineage');
-              if (query.trim()) void runSearch(query, 'lineage');
-            }}
-            className="df-segmented-item h-6 px-2 text-[10.5px]"
-            style={{
-              color: scope === 'lineage' ? 'var(--text-main)' : 'var(--text-muted)',
-              fontWeight: scope === 'lineage' ? 600 : 400,
-            }}
-          >
-            当前线
-          </button>
-          <button
-            type="button"
-            data-active={scope === 'all'}
-            onClick={() => {
-              setScope('all');
-              if (query.trim()) void runSearch(query, 'all');
-            }}
-            className="df-segmented-item h-6 px-2 text-[10.5px]"
-            style={{
-              color: scope === 'all' ? 'var(--text-main)' : 'var(--text-muted)',
-              fontWeight: scope === 'all' ? 600 : 400,
-            }}
-          >
-            全部
-          </button>
-        </div>
       </div>
-
-      {pendingHit && (
-        <div
-          className="space-y-1.5 rounded-lg border px-2.5 py-2 text-[10.5px]"
-          style={{
-            borderColor: 'var(--accent-secondary)',
-            background: 'var(--accent-secondary-soft)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          <div>
-            该命中位于其他分支「{pendingHit.branchName}」，跳转会切换当前时间线。
-          </div>
-          <div className="flex justify-end gap-1.5">
-            <button
-              type="button"
-              onClick={() => setPendingHit(null)}
-              className="df-btn-ghost h-6 px-2 text-[10.5px]"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenHit(pendingHit);
-                setPendingHit(null);
-                onClose();
-              }}
-              className="df-btn h-6 px-2 text-[10.5px] font-medium"
-              style={{ color: 'var(--accent-primary)' }}
-            >
-              切换并跳转
-            </button>
-          </div>
-        </div>
-      )}
 
       {result && (
         <div className="px-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
@@ -243,15 +171,6 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
               {hit.turnIndex === 0 ? '序幕' : `第 ${hit.turnIndex} 回`}
             </span>
             <span className="flex items-center gap-1">
-              {!hit.isCurrentLineage && (
-                <span
-                  className="df-pill h-5 px-1.5 text-[10px]"
-                  style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-                  title="该命中不在当前时间线上，点击会先确认切换"
-                >
-                  {hit.branchName}
-                </span>
-              )}
               <span
                 className="df-pill h-5 px-1.5 text-[10px]"
                 style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
@@ -298,7 +217,6 @@ export const BookmarkPanel: React.FC<BookmarkPanelProps> = ({
   onClose,
 }) => {
   const [tagFilter, setTagFilter] = useState<string | null>(null);
-  const [pendingEntry, setPendingEntry] = useState<BookmarkListEntry | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [tagsDraft, setTagsDraft] = useState('');
@@ -356,42 +274,6 @@ export const BookmarkPanel: React.FC<BookmarkPanelProps> = ({
         </span>
       </div>
 
-      {pendingEntry && (
-        <div
-          className="space-y-1.5 rounded-lg border px-2.5 py-2 text-[10.5px]"
-          style={{
-            borderColor: 'var(--accent-secondary)',
-            background: 'var(--accent-secondary-soft)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          <div>
-            该收藏位于其他分支「{pendingEntry.branchName}」，跳转会切换当前时间线。
-          </div>
-          <div className="flex justify-end gap-1.5">
-            <button
-              type="button"
-              onClick={() => setPendingEntry(null)}
-              className="df-btn-ghost h-6 px-2 text-[10.5px]"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenBookmark(pendingEntry);
-                setPendingEntry(null);
-                onClose();
-              }}
-              className="df-btn h-6 px-2 text-[10.5px] font-medium"
-              style={{ color: 'var(--accent-primary)' }}
-            >
-              切换并跳转
-            </button>
-          </div>
-        </div>
-      )}
-
       {allTags.length > 0 && (
         <div className="flex flex-wrap gap-1 px-0.5">
           {allTags.map((tag) => {
@@ -432,10 +314,6 @@ export const BookmarkPanel: React.FC<BookmarkPanelProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (!entry.isCurrentLineage) {
-                  setPendingEntry(entry);
-                  return;
-                }
                 onOpenBookmark(entry);
                 onClose();
               }}
@@ -446,15 +324,6 @@ export const BookmarkPanel: React.FC<BookmarkPanelProps> = ({
               {entry.turnIndex === 0 ? '序幕' : `第 ${entry.turnIndex} 回`}
             </button>
             <span className="flex shrink-0 items-center gap-1">
-              {!entry.isCurrentLineage && (
-                <span
-                  className="df-pill h-5 px-1.5 text-[10px]"
-                  style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-                  title="该收藏不在当前时间线上，点击回合号会先确认切换"
-                >
-                  非当前线
-                </span>
-              )}
               <button
                 type="button"
                 onClick={() => (editingId === entry.id ? setEditingId(null) : startEdit(entry))}

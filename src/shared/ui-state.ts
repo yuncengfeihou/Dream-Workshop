@@ -23,20 +23,23 @@ export interface UiAmbienceSettings {
   quoteHighlight: boolean;
 }
 
-export interface UiSaveDraft {
-  text: string;
-  directorNote: string;
+export interface SaveUiStateRecord {
+  readingTurnId: string | null;
+  readingOffset: number;
+  readingAtBottom: boolean;
+  draftText: string;
+  draftDirectorNote: string;
+  timelineRevision: number;
   updatedAt: number;
 }
 
-export interface UiSaveReadingAnchor {
-  turnIndex: number;
-  turnId?: string;
-  /** 该回卡片顶部相对滚动容器顶部的偏移（px，通常 ≤ 0） */
-  offset: number;
-  /** 上次停留时是否就在阅读流底部 */
-  atBottom?: boolean;
-  updatedAt: number;
+export interface SaveUiStatePatch {
+  readingTurnId?: string | null;
+  readingOffset?: number;
+  readingAtBottom?: boolean;
+  draftText?: string;
+  draftDirectorNote?: string;
+  baseTimelineRevision?: number;
 }
 
 export type UiScrollMode = 'lock_turn_start' | 'snap_start_on_done' | 'follow_bottom';
@@ -80,8 +83,6 @@ export interface UiStateDocument {
   input: UiInputSettings;
   features: UiFeatureSettings;
   shelf: UiShelfSettings;
-  drafts: Record<string, UiSaveDraft>;
-  reading: Record<string, UiSaveReadingAnchor>;
   updatedAt: number;
 }
 
@@ -96,11 +97,6 @@ export interface UiStatePatch {
   input?: Partial<UiInputSettings>;
   features?: Partial<UiFeatureSettings>;
   shelf?: Partial<UiShelfSettings>;
-  drafts?: Record<string, Partial<Pick<UiSaveDraft, 'text' | 'directorNote'>> | null>;
-  reading?: Record<
-    string,
-    Partial<Pick<UiSaveReadingAnchor, 'turnIndex' | 'turnId' | 'offset' | 'atBottom'>> | null
-  >;
 }
 
 export const THEME_PRESET_IDS: ThemePresetId[] = [
@@ -180,8 +176,21 @@ export function createDefaultUiState(): UiStateDocument {
     input: { ...DEFAULT_UI_INPUT },
     features: { ...DEFAULT_UI_FEATURES },
     shelf: { mobileViewMode: 'grid', groups: [] },
-    drafts: {},
-    reading: {},
+    updatedAt: Date.now(),
+  };
+}
+
+export function createDefaultSaveUiState(
+  readingTurnId: string | null = null,
+  timelineRevision = 0,
+): SaveUiStateRecord {
+  return {
+    readingTurnId,
+    readingOffset: 0,
+    readingAtBottom: true,
+    draftText: '',
+    draftDirectorNote: '',
+    timelineRevision,
     updatedAt: Date.now(),
   };
 }
@@ -195,6 +204,18 @@ function clampInt(raw: unknown, min: number, max: number, fallback: number): num
 function safeString(raw: unknown, maxLen: number): string | undefined {
   if (typeof raw !== 'string') return undefined;
   return raw.slice(0, maxLen);
+}
+
+export function sanitizeDraftText(raw: unknown): string {
+  return safeString(raw, UI_DRAFT_TEXT_MAX) ?? '';
+}
+
+export function sanitizeDraftNote(raw: unknown): string {
+  return safeString(raw, UI_DRAFT_NOTE_MAX) ?? '';
+}
+
+export function clampReadingOffset(raw: unknown): number {
+  return clampInt(raw, -1_000_000, 1_000_000, 0);
 }
 
 export function isSafeAssetId(raw: unknown): raw is string {
@@ -230,34 +251,6 @@ function sanitizeAmbience(raw: unknown): UiAmbienceSettings {
     globalBackground: sanitizeAssetId(src.globalBackground),
     immersiveChrome: src.immersiveChrome !== false,
     quoteHighlight: src.quoteHighlight !== false,
-  };
-}
-
-function sanitizeDraft(raw: unknown): UiSaveDraft | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const src = raw as Record<string, unknown>;
-  const text = safeString(src.text, UI_DRAFT_TEXT_MAX) ?? '';
-  const directorNote = safeString(src.directorNote, UI_DRAFT_NOTE_MAX) ?? '';
-  if (!text.trim() && !directorNote.trim()) return null;
-  return {
-    text,
-    directorNote,
-    updatedAt: clampInt(src.updatedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
-  };
-}
-
-function sanitizeAnchor(raw: unknown): UiSaveReadingAnchor | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const src = raw as Record<string, unknown>;
-  const turnIndex = clampInt(src.turnIndex, 0, 1_000_000, 0);
-  const offset = clampInt(src.offset, -1_000_000, 1_000_000, 0);
-  const turnId = safeString(src.turnId, 80);
-  return {
-    turnIndex,
-    ...(turnId ? { turnId } : {}),
-    offset,
-    ...(src.atBottom === true ? { atBottom: true } : {}),
-    updatedAt: clampInt(src.updatedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
   };
 }
 
@@ -319,20 +312,6 @@ function sanitizeShelf(raw: unknown): UiShelfSettings {
 
 export function sanitizeUiState(raw: unknown): UiStateDocument {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const draftsSrc = (src.drafts && typeof src.drafts === 'object' ? src.drafts : {}) as Record<string, unknown>;
-  const readingSrc = (src.reading && typeof src.reading === 'object' ? src.reading : {}) as Record<string, unknown>;
-  const drafts: Record<string, UiSaveDraft> = {};
-  for (const [saveId, value] of Object.entries(draftsSrc)) {
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(saveId)) continue;
-    const draft = sanitizeDraft(value);
-    if (draft) drafts[saveId] = draft;
-  }
-  const reading: Record<string, UiSaveReadingAnchor> = {};
-  for (const [saveId, value] of Object.entries(readingSrc)) {
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(saveId)) continue;
-    const anchor = sanitizeAnchor(value);
-    if (anchor) reading[saveId] = anchor;
-  }
   return {
     version: 1,
     theme: sanitizeTheme(src.theme),
@@ -340,17 +319,8 @@ export function sanitizeUiState(raw: unknown): UiStateDocument {
     input: sanitizeInput(src.input),
     features: sanitizeFeatures(src.features),
     shelf: sanitizeShelf(src.shelf),
-    drafts,
-    reading,
     updatedAt: clampInt(src.updatedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
   };
-}
-
-function trimEntries<T extends { updatedAt: number }>(map: Record<string, T>): Record<string, T> {
-  const entries = Object.entries(map);
-  if (entries.length <= UI_STATE_MAX_SAVE_ENTRIES) return map;
-  entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-  return Object.fromEntries(entries.slice(0, UI_STATE_MAX_SAVE_ENTRIES));
 }
 
 export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiStateDocument {
@@ -366,8 +336,6 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
       mobileViewMode: current.shelf.mobileViewMode,
       groups: current.shelf.groups.map((g) => ({ ...g, worldPackIds: [...g.worldPackIds] })),
     },
-    drafts: { ...current.drafts },
-    reading: { ...current.reading },
     updatedAt: now,
   };
 
@@ -434,47 +402,6 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
       mobileViewMode: src.shelf.mobileViewMode !== undefined ? src.shelf.mobileViewMode : next.shelf.mobileViewMode,
       groups: src.shelf.groups !== undefined ? src.shelf.groups : next.shelf.groups,
     });
-  }
-
-  if (src.drafts && typeof src.drafts === 'object') {
-    for (const [saveId, value] of Object.entries(src.drafts)) {
-      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(saveId)) continue;
-      if (value === null) {
-        delete next.drafts[saveId];
-        continue;
-      }
-      if (!value || typeof value !== 'object') continue;
-      const prev = next.drafts[saveId];
-      const merged = sanitizeDraft({
-        text: value.text !== undefined ? value.text : prev?.text,
-        directorNote: value.directorNote !== undefined ? value.directorNote : prev?.directorNote,
-        updatedAt: now,
-      });
-      if (merged) next.drafts[saveId] = merged;
-      else delete next.drafts[saveId];
-    }
-    next.drafts = trimEntries(next.drafts);
-  }
-
-  if (src.reading && typeof src.reading === 'object') {
-    for (const [saveId, value] of Object.entries(src.reading)) {
-      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(saveId)) continue;
-      if (value === null) {
-        delete next.reading[saveId];
-        continue;
-      }
-      if (!value || typeof value !== 'object') continue;
-      const prev = next.reading[saveId];
-      const merged = sanitizeAnchor({
-        turnIndex: value.turnIndex !== undefined ? value.turnIndex : prev?.turnIndex,
-        turnId: value.turnId !== undefined ? value.turnId : prev?.turnId,
-        offset: value.offset !== undefined ? value.offset : prev?.offset,
-        atBottom: value.atBottom !== undefined ? value.atBottom : prev?.atBottom,
-        updatedAt: now,
-      });
-      if (merged) next.reading[saveId] = merged;
-    }
-    next.reading = trimEntries(next.reading);
   }
 
   return next;

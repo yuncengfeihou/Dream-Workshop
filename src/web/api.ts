@@ -2,10 +2,10 @@ import type {
   ActionIntent,
   BookmarkListEntry,
   BookmarkRecord,
-  BranchSummary,
   CanonExcerpt,
   CopilotMessageRecord,
   CopilotTopicRecord,
+  DirectorMode,
   FloorMemoryRecord,
   LiveWorldState,
   MemoryRerankMode,
@@ -23,6 +23,7 @@ import type {
   SaveMeta,
   StoredDomainEvent,
   TextTransformRule,
+  TurnAftermathStatus,
   TurnInspectSnapshot,
   TurnRecord,
   TurnSSEEvent,
@@ -32,7 +33,7 @@ import type {
   WorldPackRelation,
   WorldPackUiConfig,
 } from '../shared/types.js';
-import type { UiStateDocument, UiStatePatch } from '../shared/ui-state.js';
+import type { SaveUiStatePatch, SaveUiStateRecord, UiStateDocument, UiStatePatch } from '../shared/ui-state.js';
 
 export interface WorldPackListItem {
   id: string;
@@ -77,8 +78,8 @@ export interface SaveListItem extends SaveMeta {
 export interface SaveTreeNode {
   id: string;
   parentId: string | null;
-  branchId: string;
   turnIndex: number;
+  aftermathStatus: TurnAftermathStatus;
   userInputPreview: string;
   prosePreview: string;
   createdAt: number;
@@ -87,12 +88,13 @@ export interface SaveTreeNode {
 export interface SaveTurnsPagePayload {
   turns: TurnRecord[];
   eventsByTurn: Record<string, StoredDomainEvent[]>;
-  siblingsByTurn: Record<string, string[]>;
   totalTurns: number;
   hasMoreBefore: boolean;
   hasMoreAfter: boolean;
   oldestLoadedTurnIndex: number;
   newestLoadedTurnIndex: number;
+  timelineRevision: number;
+  contentRevision: number;
 }
 
 export interface SaveAuditEventItem {
@@ -108,7 +110,6 @@ export interface SaveDetailPayload {
   hasReferenceCanon: boolean;
   turns: TurnRecord[];
   eventsByTurn: Record<string, StoredDomainEvent[]>;
-  siblingsByTurn?: Record<string, string[]>;
   totalTurns: number;
   hasMoreBefore: boolean;
   hasMoreAfter: boolean;
@@ -116,10 +117,11 @@ export interface SaveDetailPayload {
   newestLoadedTurnIndex: number;
   currentRegion: string;
   state: LiveWorldState;
-  branches: BranchSummary[];
+  uiState: SaveUiStateRecord;
   tree?: SaveTreeNode[];
   l2Volumes: Array<{
     id: string;
+    toTurnId: string;
     volumeIndex: number;
     fromTurnIndex: number;
     toTurnIndex: number;
@@ -168,7 +170,12 @@ export type CopilotSSEEvent =
   | { event: 'done'; data: { message: CopilotMessageRecord; topic: CopilotTopicRecord } }
   | {
       event: 'error';
-      data: { message: string; errorMessage?: CopilotMessageRecord | null };
+      data: {
+        message: string;
+        errorMessage?: CopilotMessageRecord | null;
+        code?: string;
+        currentRevision?: number;
+      };
     };
 
 export interface RetrievalSettingsState {
@@ -256,6 +263,20 @@ export interface InspectableTurnItem {
   recalledMemoryCount: number;
 }
 
+export class ApiHttpError extends Error {
+  public readonly status: number;
+  public readonly code?: string;
+  public readonly currentRevision?: number;
+
+  constructor(message: string, status: number, code?: string, currentRevision?: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.code = code;
+    this.currentRevision = currentRevision;
+  }
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers || {});
   if (!(init?.body instanceof FormData) && !headers.has('content-type')) {
@@ -265,13 +286,21 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const raw = await res.text().catch(() => '');
     let msg = `HTTP ${res.status}: ${raw.slice(0, 200)}`;
+    let code: string | undefined;
+    let currentRevision: number | undefined;
     try {
-      const parsed = JSON.parse(raw) as { error?: string };
+      const parsed = JSON.parse(raw) as {
+        error?: string;
+        code?: string;
+        currentRevision?: number;
+      };
       if (parsed?.error) msg = parsed.error;
+      if (parsed?.code) code = parsed.code;
+      if (typeof parsed?.currentRevision === 'number') currentRevision = parsed.currentRevision;
     } catch {
       // non-JSON error body
     }
-    throw new Error(msg);
+    throw new ApiHttpError(msg, res.status, code, currentRevision);
   }
   return res.json() as Promise<T>;
 }
@@ -497,7 +526,7 @@ export const api = {
       body: JSON.stringify({ name, rawJson, protagonistName }),
     }),
 
-  // ==================== Saves, Branches, Memories & Open Loops ====================
+  // ==================== Saves, Timeline Rollback/Fork, Memories & Open Loops ====================
   listSaves: () => req<{ saves: SaveListItem[] }>('/api/saves'),
   createSave: (body: {
     worldPackId?: string;
@@ -511,13 +540,16 @@ export const api = {
       initialWeather?: string;
     };
   }) =>
-    req<{ meta: SaveMeta; worldPackMeta: WorldPackMeta; turns: TurnRecord[]; state: LiveWorldState; branches: BranchSummary[] }>(
-      '/api/saves',
-      {
-        method: 'POST',
-        body: JSON.stringify(body),
-      },
-    ),
+    req<{
+      meta: SaveMeta;
+      worldPackMeta: WorldPackMeta;
+      turns: TurnRecord[];
+      state: LiveWorldState;
+      uiState: SaveUiStateRecord;
+    }>('/api/saves', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   switchSaveOpening: (saveId: string, body: { openingId: string; updateTitle?: boolean }) =>
     req<SaveDetailPayload>(`/api/saves/${encodeURIComponent(saveId)}/opening`, {
       method: 'PATCH',
@@ -575,15 +607,33 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ presetId }),
     }),
-  forkSave: (saveId: string, turnId: string, branchName: string) =>
-    req<SaveDetailPayload>(`/api/saves/${encodeURIComponent(saveId)}/fork`, {
-      method: 'POST',
-      body: JSON.stringify({ turnId, branchName }),
+  deleteTurn: (saveId: string, turnId: string, expectedRevision?: number) =>
+    req<{
+      removedTurnIds: string[];
+      removedCount: number;
+      restoredDraft: { text: string; directorNote: string };
+      timelineRevision: number;
+      detail: SaveDetailPayload;
+    }>(`/api/saves/${encodeURIComponent(saveId)}/turns/${encodeURIComponent(turnId)}`, {
+      method: 'DELETE',
+      body: JSON.stringify(expectedRevision !== undefined ? { expectedRevision } : {}),
     }),
-  checkoutTurn: (saveId: string, turnId: string, branchId?: string) =>
-    req<SaveDetailPayload>(`/api/saves/${encodeURIComponent(saveId)}/checkout`, {
+  forkSave: (saveId: string, turnId: string, title?: string) =>
+    req<{
+      newSaveId: string;
+      title: string;
+      targetTurnId: string;
+      detail: SaveDetailPayload;
+    }>(`/api/saves/${encodeURIComponent(saveId)}/fork`, {
       method: 'POST',
-      body: JSON.stringify({ turnId, branchId }),
+      body: JSON.stringify({ turnId, ...(title?.trim() ? { title: title.trim() } : {}) }),
+    }),
+  getSaveUiState: (saveId: string) =>
+    req<{ uiState: SaveUiStateRecord }>(`/api/saves/${encodeURIComponent(saveId)}/ui-state`),
+  patchSaveUiState: (saveId: string, patch: SaveUiStatePatch) =>
+    req<{ uiState: SaveUiStateRecord }>(`/api/saves/${encodeURIComponent(saveId)}/ui-state`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
     }),
   listMemories: (saveId: string, filter?: { q?: string; arcTag?: string; entity?: string }) => {
     const qs = new URLSearchParams();
@@ -835,13 +885,21 @@ async function openSseResponse(
   if (!res.ok || !res.body) {
     const raw = await res.text().catch(() => '');
     let msg = `${label} HTTP ${res.status}`;
+    let code: string | undefined;
+    let currentRevision: number | undefined;
     try {
-      const parsed = JSON.parse(raw) as { error?: string };
+      const parsed = JSON.parse(raw) as {
+        error?: string;
+        code?: string;
+        currentRevision?: number;
+      };
       if (parsed?.error) msg = parsed.error;
+      if (parsed?.code) code = parsed.code;
+      if (typeof parsed?.currentRevision === 'number') currentRevision = parsed.currentRevision;
     } catch {
       if (raw.trim()) msg = `${msg}: ${raw.slice(0, 200)}`;
     }
-    throw new Error(msg);
+    throw new ApiHttpError(msg, res.status, code, currentRevision);
   }
   return res;
 }
@@ -894,7 +952,7 @@ async function readSseStream(
  */
 export async function streamTurn(
   saveId: string,
-  actionIntent: ActionIntent,
+  actionIntent: ActionIntent & { expectedRevision?: number },
   onEvent: (ev: TurnSSEEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -907,10 +965,33 @@ export async function streamTurn(
   await readSseStream(res, (event, data) => onEvent({ event, data } as TurnSSEEvent));
 }
 
+/**
+ * 订阅回合重续 SSE 流（基于父回合重新生成；成功后原子覆盖旧第 N..M 回）
+ */
+export async function streamRegenerateTurn(
+  saveId: string,
+  body: {
+    targetTurnId: string;
+    directorMode?: DirectorMode;
+    directorNote?: string;
+    expectedRevision?: number;
+  },
+  onEvent: (ev: TurnSSEEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await openSseResponse(
+    `/api/saves/${encodeURIComponent(saveId)}/regenerate/stream`,
+    body,
+    signal,
+    '重续流式请求失败',
+  );
+  await readSseStream(res, (event, data) => onEvent({ event, data } as TurnSSEEvent));
+}
+
 /** 外置大脑：发起一轮戏外研讨（只读主线，SSE 流式） */
 export async function streamCopilotChat(
   saveId: string,
-  body: { topicId: string; question: string } & CopilotChatOptions,
+  body: { topicId: string; question: string; expectedRevision?: number } & CopilotChatOptions,
   onEvent: (ev: CopilotSSEEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -927,7 +1008,7 @@ export async function streamCopilotChat(
 export async function retryCopilotMessage(
   saveId: string,
   messageId: string,
-  body: CopilotChatOptions,
+  body: CopilotChatOptions & { expectedRevision?: number },
   onEvent: (ev: CopilotSSEEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -944,7 +1025,7 @@ export async function retryCopilotMessage(
 export async function editResendCopilotMessage(
   saveId: string,
   messageId: string,
-  body: { question: string } & CopilotChatOptions,
+  body: { question: string; expectedRevision?: number } & CopilotChatOptions,
   onEvent: (ev: CopilotSSEEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {

@@ -133,8 +133,6 @@ function createFallbackInlineSnapshot(colorMode: UiColorMode): DreamForgeWidgetS
     version: DREAMFORGE_WIDGET_SDK_VERSION,
     saveId: 'preview',
     saveTitle: '预览模式',
-    branchId: 'main',
-    branchName: '预览',
     headTurnId: 'preview',
     turnIndex: 0,
     streaming: false,

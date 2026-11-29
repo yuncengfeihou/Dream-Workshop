@@ -89,8 +89,6 @@ export type WidgetToHostMessage =
 export function buildWidgetSnapshot(params: {
   saveId: string;
   saveTitle: string;
-  branchId: string;
-  branchName: string;
   headTurnId: string;
   streaming: boolean;
   worldPackMeta: WorldPackMeta;
@@ -104,8 +102,6 @@ export function buildWidgetSnapshot(params: {
   const {
     saveId,
     saveTitle,
-    branchId,
-    branchName,
     headTurnId,
     streaming,
     worldPackMeta,
@@ -123,8 +119,6 @@ export function buildWidgetSnapshot(params: {
     version: DREAMFORGE_WIDGET_SDK_VERSION,
     saveId,
     saveTitle,
-    branchId,
-    branchName,
     headTurnId,
     turnIndex: latestTurn?.turnIndex ?? 0,
     streaming,

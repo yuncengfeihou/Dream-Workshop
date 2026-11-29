@@ -9,7 +9,7 @@
 
 1. **历史覆盖完备性**：对于任意待生成回合（或外置大脑会话）的父血统 `[0..parent]`，送入模型的历史载体必须满足 `effectiveL2 ∪ gapBridgeTurns ∪ windowTurns === [0..parent]`（除非对应回合的记忆被玩家显式以 `suppress` 模式抹除）。任何滑窗档位切换、任意回合数均**严禁出现 1 回合及以上的内容真空**。
 2. **层间严格互斥性**：同一回合在同一时刻不得既作为已归档 L2 卷宗又作为 L1 滑窗原稿重复注入；由 `computeMemoryPartition()` 与 `filterL2VolumesBeforeWindow()` 共同保障。
-3. **血统物理隔离性**：所有历史检索（包括 Pass 0 `searchLineageMemoriesBatch` 与检索抽屉 `searchProse(scope:'lineage')`）、L2 卷宗过滤、状态投影与位置追溯，必须在数据源查询层（SQL `WITH RECURSIVE` CTE 或严格等价血统绑定）即锁死当前血统；**严禁“先全局 `LIMIT` 截断再在内存中按血统过滤”**，防止旁支命中挤出当前血统核心记忆。
+3. **血统与线性时间线隔离性**：单存档仅维护一条单根单链线性时间线（`turns.parent_id UNIQUE` + `uq_turns_single_root`），全部派生表（`domain_events` / `memory_l1` / `memory_l2_volumes.to_turn_id UNIQUE` / `turn_routing_cache` / `turn_inspect_snapshots` / `bookmarks` / `copilot_topics` / `copilot_messages`）均通过外键 `ON DELETE CASCADE` 与删除触发器（`trg_turns_after_delete` 同时清理 `turns_prose_fts` 与 `memory_l1_fts`）聚合到 `turns`；所有历史检索（Pass 0 `searchLineageMemoriesBatch`、`searchProse(targetTurnId)`）、L2 卷宗过滤、状态投影与位置追溯必须在 SQL CTE 前缀锁死当前血统（重续期间严格只读 `parent(N)` 前缀 `[0..N-1]`），严禁泄露未来或已删回合；平行分支仅通过 `VACUUM INTO` 物理克隆为独立存档文件实现 100% 物理隔离。
 4. **非空落库与消息交替协议性**：
    - 主笔正文在经过 `on_store` 规则清洗后，只要 `!cleaned.trim()` 即必须拦截报错、**严禁落库、严禁入队 Pass 3**；同时**严禁设置全局固定字数下限（如 200 字）**，短句型原创 WorldPack 必须正常放行；
    - 组装历史对话时若遇历史遗留空正文须补安全占位（保障严格 Anthropic 网关不报 HTTP 400）；
@@ -35,6 +35,9 @@
 | **更换 Embedding 模型** | 不变 | 不变 | 暂保留旧向量 BLOB | 不变 | `cosineSimilarity` 遇到异维向量严格返回 `0` 并日志告警，干净降级由 FTS5/实体接管 |
 | **SSE 流式中止 / 异常断流** | 若已落盘则保留，未落盘则无孤儿 | 仅跟随已落盘回合 | 仅跟随已落盘回合 | 同左 | 前端无论是否收到 `prose_done` 均静默校准一次存档，消除假回滚错觉 |
 | **Pass 3 后台长耗时（>135s）** | 不变 | 服务端继续运行至收敛 | 服务端继续运行至收敛 | 服务端继续运行至收敛 | 前端轮询依 `busy` 持续（退避至收敛，独立错误计数），不在 135s 强行吞状态 |
+| **删除 / 物理回滚回合（`turnIndex >= 1`）** | 移 `HEAD` 到 `parent(N)`、`timeline_revision +1`、单语句 `DELETE turns WHERE turn_index >= N`（序幕不可删） | 随外键 `ON DELETE CASCADE` 清理 `>= N`；`HEAD` 投影回滚至 `N-1` | 随外键与 `trg_turns_after_delete` 同步清空 `>= N` 与 `memory_l1_fts` | `to_turn_id` 指向 `>= N` 的整卷级联删除 | `save_ui_state` 同事务切换阅读定位到父节点、草稿还原被删输入与导演纸条；Copilot 锚定 `>= N` 话题/消息级联删除并刷新 `timelineRevision` |
+| **覆盖重续回合（`turnIndex >= 1`）** | 先严格基于 `parent(N)` 生成；**成功**后单事务替换 `>= N` 并插入新第 `N` 回；**失败/中止/冲突旧时间线无损保留** | 成功时旧 `>= N` 清零并入队重跑；失败时原样保留 | 成功时旧 `>= N` 清零并入队重跑；失败时原样保留 | 成功时级联删除 `to_turn_index >= N` 旧卷；失败无损 | `SaveMutationCoordinator` 锁死同档写，祖先场记收敛后生成，提交前 `abortCopilotForSave` + `cancelTurnsFromIndex` 并清空草稿；`timeline_revision +1` |
+| **分叉为独立存档（`VACUUM INTO`）** | 原存档只读不变；新 `.sqlite` 截断并固定 `HEAD = targetTurn`、`timeline_revision = 0`、写入 `forked_from_*` | 原档不变；新档保留 `<= targetTurn` | 原档不变；新档保留 `<= targetTurn` | 原档不变；新档保留 `to_turn_index <= targetTurn` | 新档 `save_ui_state` 置阅读定位为 `targetTurn`、草稿清空；前端自动切入新档并在列表标注来源徽记 |
 
 ---
 
@@ -57,8 +60,13 @@
 
 ## 四、LLM 输出边界与端点参数契约
 
-1. **结构化输出防脆闸门**：所有调用大模型返回的 JSON（深谋导演、场记、上帝指令）在进入下游消费前必须经过字段归一化与数值范围钳制（禁止裸 `as Type` 断言导致上游偶发缺键击穿无 try/catch 保护的下游阶段）。
+1. **结构化输出防脆闸门**：所有调用大模型返回的 JSON（深谋导演、场记、卷宗压缩、上帝指令）在进入下游消费前必须经过字段归一化、边界校验与数值范围钳制（`droppedEvents` 须经 `onNotice` 上报，L2 摘要拒绝空/短内容；禁止裸 `as Type` 断言或静默丢弃导致下游写脏库）。
 2. **逻辑模型强度统一**：`cfg.logic` 下所有调用（导演、场记、卷宗压缩、Copilot、护栏精修、上帝指令）统一通过 `effort` / `fastEffort` 控制思考预算，清理并禁止引入未消费的死配置字段。
+3. **v0.6 生命周期原子化铁律补充**：
+   - **四类封闭写策略模板**（`SaveLifecycleService`）：`appendOrReplaceTimeline` / `truncateTimeline` / `snapshotClone` / `mutateContentInPlace`（外加整档删除 `deleteSaveCompletely`）；禁止路由层散写锁、Copilot 中止或场记队列取消顺序；分叉与导出仅 `waitForSaveIdle` 绝不误杀原档在途 Pass 3；
+   - **唯一实体编译核**：全部 7 处准入判断与渲染收口到 `context/entity-gate.ts`、`context/entity-renderer.ts`、`context/context-frame.ts`；`EntityCanonicalizer` 仅索引 `category === 'character'`；
+   - **`domain_events.layer`（0/1/2）与强约束**：`system_rule → 0`、`chronicler → 1`、`user_edit → 2`，按 `(layer ASC, seq ASC)` 投影，重同步只替换 `layer IN (0, 1)`，永不覆盖手工 `layer = 2` 修正；`allowChroniclerDecrease === false` 保护槽在 Pass 3 与 `state-projector.ts` 双层拦阻 `delta < 0` 与向下 `setValue`；
+   - **前端单调合入网关**：`reduceActiveSave` 强制校验 `saveId` 与 `timelineRevision`/`contentRevision` 单调递增；`uiState.ts` 单飞保留 `inFlightPatch` 并在失败时合并重试或 409 拉新同步。
 
 ---
 
@@ -67,6 +75,6 @@
 每次修改涉及上下文、记忆、路由、状态投影、导演或 WorldPack 的源码前，必须自查：
 1. 是否破坏第一节 6 条数学不变量中的任意一条？
 2. `Pass 2` 主推演与 `Copilot` 外置大脑这两条同源链路是否同步修改？
-3. 在「多分支切换 / 回卷重续 / 滑窗切档 / 编辑与删改记忆」四种状态下是否依然自洽？
-4. 若大模型吐出空串、纯思考标签、残缺 JSON、超长字数、未登记地名，或客户端毫秒级中止，是否会写入脏数据或崩溃？
-5. 改动后是否依然保持 `SAVE_SCHEMA_VERSION` 承诺、全仓零作品硬编码，且全部 WorldPack 通过 `lint:worldpack` 与 `test:invariants`？
+3. 在「线性时间线 / 物理回滚 / 覆盖重续 / 物理分叉 / 滑窗切档 / 编辑与删改记忆 / `save_ui_state` CAS / 前端 `timelineRevision` 单调合并」场景下是否依然自洽无孤儿？
+4. 若大模型吐出空串、纯思考标签、残缺 JSON、超长字数、未登记地名，或客户端毫秒级中止，是否会写入脏数据或破坏现有时间线？
+5. 改动后是否依然保持当前 `SAVE_SCHEMA_VERSION = 7` 守卫、`SaveLifecycleService` 唯一收口、全仓零作品硬编码，且全部 WorldPack 通过 `lint:worldpack`、`test:lifecycle`、`test:rollback` 与 `test:invariants`？

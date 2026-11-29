@@ -404,7 +404,6 @@ async function main() {
     const directStore = new SaveStore(path.join(SAVES_DIR, `${createdSaveId}.sqlite`));
     const t1 = directStore.appendTurn({
       parentId: createdSave.meta.headTurnId,
-      branchId: 'main',
       userInput: '测试查询旧港账本',
       actionIntent: { text: '测试查询旧港账本' },
       proseText: '林栖翻开了旧港酒馆的加密账本。',

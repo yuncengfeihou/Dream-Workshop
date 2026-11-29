@@ -447,7 +447,7 @@ const CLASSIC_SCROLL_PANEL_HTML = `<!doctype html>
       + '<div class="scroll-era">' + esc(st.world.eraDate) + ' · ' + esc(st.world.weather) + '</div>'
       + '<div class="scroll-loc">' + esc(st.world.location) + '（已历 ' + esc(snap.age.elapsedYears) + ' 年 / ' + esc(snap.age.elapsedDays) + ' 日）</div>'
       + '</div>'
-      + '<div class="seal">第' + esc(snap.turnIndex) + '回<br/>' + esc(snap.branchName || '主线') + '</div>'
+      + '<div class="seal">第' + esc(snap.turnIndex) + '回<br/>主线</div>'
       + '</div>'
 
       + '<div class="section">'
@@ -837,7 +837,7 @@ const MODERN_INTEL_TERMINAL_HTML = `<!doctype html>
       + '<div class="app-title">随身情报终端</div>'
       + '<div class="app-sub">' + esc(st.world.location) + (metersSummary ? ' · ' + esc(metersSummary) : '') + '</div>'
       + '</div>'
-      + '<div class="turn-badge">' + esc(snap.branchName) + ' #' + esc(snap.turnIndex) + '</div>'
+      + '<div class="turn-badge">第 ' + esc(snap.turnIndex) + ' 回</div>'
       + '</div>'
       + '<div class="tab-bar">'
       + '<button class="tab-btn ' + (activeTab === 'feed' ? 'active' : '') + '" data-tab="feed">密讯流</button>'

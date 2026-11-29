@@ -10,6 +10,7 @@ data/assets/
 data/tmp/
 data/ai-context/
 data/saves/
+data/backups/
 data/benchmarks/
 data/worldpacks/*.sqlite
 data/worldpacks/*.sqlite-wal

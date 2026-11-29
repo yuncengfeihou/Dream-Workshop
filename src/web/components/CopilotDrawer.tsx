@@ -38,6 +38,7 @@ import { ThinkingBlock } from './ThinkingBlock.js';
 
 interface Props {
   saveId: string;
+  timelineRevision: number;
   saveTitle?: string;
   protagonistName?: string;
   companionName?: string;
@@ -47,6 +48,7 @@ interface Props {
   enterToSend?: boolean;
   onClose: () => void;
   onNotice?: (notice: PipelineNotice) => void;
+  onRevisionConflict?: () => void;
   onFillDirectorNote: (note: string) => void;
 }
 
@@ -104,6 +106,7 @@ function formatCompactMetaBadge(msg: CopilotMessageRecord): string | null {
 
 export const CopilotDrawer: React.FC<Props> = ({
   saveId,
+  timelineRevision,
   saveTitle,
   protagonistName,
   companionName,
@@ -113,6 +116,7 @@ export const CopilotDrawer: React.FC<Props> = ({
   enterToSend = false,
   onClose,
   onNotice,
+  onRevisionConflict,
   onFillDirectorNote,
 }) => {
   const [topics, setTopics] = useState<CopilotTopicRecord[]>([]);
@@ -156,6 +160,7 @@ export const CopilotDrawer: React.FC<Props> = ({
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const thinkingStartedAtRef = useRef<number | null>(null);
+  const skipNextTopicLoadRef = useRef<string | null>(null);
 
   const activeTopic = useMemo(
     () => topics.find((t) => t.id === activeTopicId) || null,
@@ -239,11 +244,16 @@ export const CopilotDrawer: React.FC<Props> = ({
       cancelled = true;
       abortRef.current?.abort();
     };
-  }, [saveId, pushErrorNotice]);
+  }, [saveId, timelineRevision, pushErrorNotice]);
 
   useEffect(() => {
     if (!activeTopicId) {
       setMessages([]);
+      setLoadingMessages(false);
+      return;
+    }
+    if (skipNextTopicLoadRef.current === activeTopicId) {
+      skipNextTopicLoadRef.current = null;
       setLoadingMessages(false);
       return;
     }
@@ -355,11 +365,14 @@ export const CopilotDrawer: React.FC<Props> = ({
           if (ev.data.errorMessage) {
             setMessages((prev) => [...prev, ev.data.errorMessage!]);
           }
+          if (ev.data.code === 'REVISION_CONFLICT') {
+            onRevisionConflict?.();
+          }
           pushErrorNotice('陪聊搭子回复失败', ev.data.message);
           break;
       }
     },
-    [saveId, pushErrorNotice],
+    [saveId, pushErrorNotice, onRevisionConflict],
   );
 
   const runRequest = useCallback(
@@ -384,6 +397,9 @@ export const CopilotDrawer: React.FC<Props> = ({
       try {
         await runner((ev) => applyStreamEvent(ev, requestTopicId), ctrl.signal);
       } catch (err) {
+        if ((err as { code?: string })?.code === 'REVISION_CONFLICT') {
+          onRevisionConflict?.();
+        }
         if (!ctrl.signal.aborted) pushErrorNotice('外置大脑请求失败', err);
       } finally {
         if (abortRef.current === ctrl) abortRef.current = null;
@@ -396,7 +412,7 @@ export const CopilotDrawer: React.FC<Props> = ({
         thinkingStartedAtRef.current = null;
       }
     },
-    [sending, applyStreamEvent, pushErrorNotice],
+    [sending, applyStreamEvent, pushErrorNotice, onRevisionConflict],
   );
 
   const sendQuestion = useCallback(
@@ -408,6 +424,7 @@ export const CopilotDrawer: React.FC<Props> = ({
         try {
           const created = await api.createCopilotTopic(saveId);
           if (saveIdRef.current !== saveId) return;
+          skipNextTopicLoadRef.current = created.topic.id;
           setTopics((prev) => [created.topic, ...prev]);
           setActiveTopicId(created.topic.id);
           activeTopicIdRef.current = created.topic.id;
@@ -419,10 +436,15 @@ export const CopilotDrawer: React.FC<Props> = ({
       }
       setInput('');
       await runRequest(topicId, (onEvent, signal) =>
-        streamCopilotChat(saveId, { topicId, question, ...options }, onEvent, signal),
+        streamCopilotChat(
+          saveId,
+          { topicId, question, expectedRevision: timelineRevision, ...options },
+          onEvent,
+          signal,
+        ),
       );
     },
-    [sending, activeTopicId, saveId, options, runRequest, pushErrorNotice],
+    [sending, activeTopicId, saveId, timelineRevision, options, runRequest, pushErrorNotice],
   );
 
   const handleSend = useCallback(() => {
@@ -517,10 +539,16 @@ export const CopilotDrawer: React.FC<Props> = ({
       if (sending) return;
       setMessages((prev) => prev.filter((m) => m.id !== msg.id));
       await runRequest(msg.topicId, (onEvent, signal) =>
-        retryCopilotMessage(saveId, msg.id, options, onEvent, signal),
+        retryCopilotMessage(
+          saveId,
+          msg.id,
+          { ...options, expectedRevision: timelineRevision },
+          onEvent,
+          signal,
+        ),
       );
     },
-    [sending, saveId, options, runRequest],
+    [sending, saveId, timelineRevision, options, runRequest],
   );
 
   const handleEditResend = useCallback(
@@ -533,10 +561,16 @@ export const CopilotDrawer: React.FC<Props> = ({
       setEditingId(null);
       setConfirmEditId(null);
       await runRequest(msg.topicId, (onEvent, signal) =>
-        editResendCopilotMessage(saveId, msg.id, { question, ...options }, onEvent, signal),
+        editResendCopilotMessage(
+          saveId,
+          msg.id,
+          { question, expectedRevision: timelineRevision, ...options },
+          onEvent,
+          signal,
+        ),
       );
     },
-    [sending, saveId, options, runRequest],
+    [sending, saveId, timelineRevision, options, runRequest],
   );
 
   const copyText = useCallback(async (msgId: string, text: string) => {

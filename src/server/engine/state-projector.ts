@@ -102,6 +102,9 @@ export function projectWorldState(
           if (!Number.isFinite(deltaVal)) break;
           next = cur + deltaVal;
         }
+        if (ev.source === 'chronicler' && def?.allowChroniclerDecrease === false && next < cur) {
+          next = cur;
+        }
         if (def?.min !== undefined) next = Math.max(def.min, next);
         else next = Math.max(0, next);
         if (def?.max !== undefined) next = Math.min(def.max, next);

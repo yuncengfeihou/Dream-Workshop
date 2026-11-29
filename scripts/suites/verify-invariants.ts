@@ -32,15 +32,16 @@ import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
 import { assembleCopilotPrompt } from '../../src/server/engine/copilot-context.js';
+import { reconcileDeepDirectorCast } from '../../src/server/engine/context/entity-renderer.js';
 import {
   buildLiveScopedDirectory,
   resolveStickyCurrentRegion,
   runPass0Compiler,
-  supplementLiveEntitiesForPresentNames,
   type CompiledTurnContext,
 } from '../../src/server/engine/pass0-compiler.js';
 import {
   clampDirectorTargetMinChars,
+  normalizeDeepDirectorPresentCharacters,
   normalizeDirectorBeats,
   normalizeStringArray,
 } from '../../src/server/engine/pass1-director.js';
@@ -325,7 +326,7 @@ async function runTests() {
           openingId: 'op_1', openingProse: '序幕文本', initialState: initState,
         });
         const emptyTurn = s.appendTurn({
-          parentId: rootTurn.id, branchId: 'main', userInput: '试探提问', actionIntent: null,
+          parentId: rootTurn.id, userInput: '试探提问', actionIntent: null,
           proseText: '', directorSheet: null, activatedLoreIds: [], metrics: {},
         });
         const compiled = await runPass0Compiler({
@@ -392,7 +393,7 @@ async function runTests() {
           openingId: 'op_1', openingProse: '序幕', initialState: initState,
         });
         const t1 = s.appendTurn({
-          parentId: rootTurn.id, branchId: 'main', userInput: '翻暗格', actionIntent: null,
+          parentId: rootTurn.id, userInput: '翻暗格', actionIntent: null,
           proseText: '第1回原正文：沈砚在暗格中发现了刻有特殊暗纹的旧玉玺印泥。',
           directorSheet: null, activatedLoreIds: [], metrics: {},
         });
@@ -438,41 +439,38 @@ async function runTests() {
           id: 't3', title: 't3', worldPackId: meta.id, presetId: preset.id,
           openingId: 'op_1', openingProse: '序幕', initialState: initState,
         });
-        // 主分支 200 回全含 "玄铁密档"
-        let mainParent = rootTurn.id;
-        for (let i = 1; i <= 200; i += 1) {
-          const t = s.appendTurn({
-            parentId: mainParent, branchId: 'main', userInput: `主支${i}`, actionIntent: null,
-            proseText: `第${i}回主分支正文：清点玄铁密档第${i}箱卷宗。`, directorSheet: null, activatedLoreIds: [], metrics: {},
-          });
-          mainParent = t.id;
-          s.upsertFloorMemory({
-            turnId: t.id, turnIndex: i, eraDate: '元年', elapsedDays: i, location: '北境',
-            summary: `主支第${i}回玄铁密档记录。`, presentEntities: ['沈砚'],
-            mentionedEntities: [], locations: [], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
-          });
-        }
-        // 侧分支 B 从序幕分叉 20 回，仅第 1 回含 "玄铁密档"
-        s.forkFromTurn(rootTurn.id, 'BranchB');
-        let bParent = rootTurn.id;
-        let bHead = rootTurn.id;
+        // 先写入 20 回前缀，第 1 回含核心线索，再往后延伸 200 回含重名噪音（验证前缀目标过滤不被后续 200 回挤出）
+        let parent = rootTurn.id;
+        let head20 = rootTurn.id;
         for (let i = 1; i <= 20; i += 1) {
           const t = s.appendTurn({
-            parentId: bParent, branchId: s.getMeta().activeBranchId, userInput: `侧支${i}`, actionIntent: null,
-            proseText: i === 1 ? '侧分支第1回关键正文：陆青偷偷交来玄铁密档半枚铜钥。' : `侧支第${i}回普通赶路。`,
+            parentId: parent, userInput: `前缀${i}`, actionIntent: null,
+            proseText: i === 1 ? '第1回关键正文：陆青偷偷交来玄铁密档半枚铜钥。' : `前缀第${i}回普通赶路。`,
             directorSheet: null, activatedLoreIds: [], metrics: {},
           });
-          bParent = t.id;
-          bHead = t.id;
+          parent = t.id;
+          if (i === 20) head20 = t.id;
           s.upsertFloorMemory({
             turnId: t.id, turnIndex: i, eraDate: '元年', elapsedDays: i, location: '北境',
-            summary: i === 1 ? '陆青交来玄铁密档铜钥。' : `侧支第${i}回赶路。`, presentEntities: ['沈砚'],
+            summary: i === 1 ? '陆青交来玄铁密档铜钥。' : `前缀第${i}回赶路。`, presentEntities: ['沈砚'],
             mentionedEntities: [], locations: [], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
           });
         }
-        const excludeRecent = new Set(s.getLineageTurnIds(bHead).slice(-6).map((x) => x.id));
+        for (let i = 21; i <= 220; i += 1) {
+          const t = s.appendTurn({
+            parentId: parent, userInput: `后续${i}`, actionIntent: null,
+            proseText: `第${i}回后续正文：清点玄铁密档第${i}箱卷宗。`, directorSheet: null, activatedLoreIds: [], metrics: {},
+          });
+          parent = t.id;
+          s.upsertFloorMemory({
+            turnId: t.id, turnIndex: i, eraDate: '元年', elapsedDays: i, location: '北境',
+            summary: `后续第${i}回玄铁密档记录。`, presentEntities: ['沈砚'],
+            mentionedEntities: [], locations: [], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
+          });
+        }
+        const excludeRecent = new Set(s.getLineageTurnIds(head20).slice(-6).map((x) => x.id));
         const p0Hits = s.searchLineageMemoriesBatch({
-          targetTurnId: bHead,
+          targetTurnId: head20,
           excludeRecentTurnIds: excludeRecent,
           queries: [{ queryText: '玄铁密档', ftsPriorityText: '玄铁密档', queryEmbedding: null, limit: 8 }],
           finalLimit: 8,
@@ -480,12 +478,12 @@ async function runTests() {
         assert.equal(
           p0Hits.some((h) => h.record.turnIndex === 1 && h.record.summary.includes('铜钥')),
           true,
-          'T3: Pass 0 searchLineageMemoriesBatch 必须召回当前分支第 1 回玄铁密档（不被 200 旁支挤出）',
+          'T3: Pass 0 searchLineageMemoriesBatch 必须召回第 1 回玄铁密档（不被后续 200 回挤出或泄露）',
         );
-        const proseSearch = s.searchProse({ q: '玄铁密档', scope: 'lineage', limit: 30, targetTurnId: bHead });
-        assert.equal(proseSearch.hits.length, 1, 'T3: searchProse(lineage) 命中当前分支 1 条');
+        const proseSearch = s.searchProse({ q: '玄铁密档', scope: 'lineage', limit: 30, targetTurnId: head20 });
+        assert.equal(proseSearch.hits.length, 1, 'T3: searchProse(targetTurnId=20) 严格命中第 1 回 1 条，0 未来泄露');
         assert.equal(proseSearch.hits[0].turnIndex, 1);
-        console.log('✅ T3 (A3) SQL CTE 血统前置 FTS 彻底消灭 200 旁支挤出假阴性 PASSED');
+        console.log('✅ T3 (A3) SQL CTE 血统前置 FTS 彻底消灭 200 未来噪音挤出与泄露 PASSED');
       } finally {
         s.close();
       }
@@ -560,7 +558,7 @@ async function runTests() {
         const turns: TurnRecord[] = [rootTurn];
         for (let i = 1; i <= 8; i += 1) {
           const t = s.appendTurn({
-            parentId: turns[turns.length - 1].id, branchId: 'main', userInput: `行动${i}`, actionIntent: null,
+            parentId: turns[turns.length - 1].id, userInput: `行动${i}`, actionIntent: null,
             proseText: `第${i}回：陆青在驿站核对账簿。`, directorSheet: null, activatedLoreIds: [], metrics: {},
           });
           turns.push(t);
@@ -598,9 +596,9 @@ async function runTests() {
     {
       const checkSchedule = (label: string, totalTurns: number, switchAtParent: number, fromOpt: { minWindowTurns: number; batchSize: number }, toOpt: { minWindowTurns: number; batchSize: number }) => {
         const turns: TurnRecord[] = Array.from({ length: totalTurns + 1 }, (_, i) => ({
-          id: `t_${i}`, parentId: i === 0 ? null : `t_${i - 1}`, branchId: 'main', turnIndex: i,
+          id: `t_${i}`, parentId: i === 0 ? null : `t_${i - 1}`, turnIndex: i,
           proseVersion: 1, userInput: `u${i}`, actionIntent: null, proseText: `第${i}回正文`,
-          directorSheet: null, options: [], guardrailAlerts: [], activatedLoreIds: [], metrics: {}, createdAt: i,
+          directorSheet: null, options: [], guardrailAlerts: [], activatedLoreIds: [], metrics: {}, aftermathStatus: 'complete', createdAt: i,
         }));
         const volumes: Array<{ volumeIndex: number; fromTurnIndex: number; toTurnIndex: number; summaryText: string }> = [];
         for (let genTurn = 1; genTurn <= totalTurns; genTurn += 1) {
@@ -669,7 +667,7 @@ async function runTests() {
       console.log('✅ T7 (B2) 多区自由地名粘性回退 + 单区全域放行 PASSED');
     }
 
-    // ==================== T8 (B3): 深谋导演输出归一化 + 合法 hidden 补全档案 ====================
+    // ==================== T8 (B3): 深谋导演输出归一化 + reconcileDeepDirectorCast 同源同步 + trigger 门槛拦阻 ====================
     {
       const dirtyBeats = normalizeDirectorBeats([
         'bad_string',
@@ -682,8 +680,43 @@ async function runTests() {
       assert.equal(clampDirectorTargetMinChars(10, 1200, undefined), 1200);
       assert.deepEqual(normalizeStringArray([1, ' 注意防备 ', null, '']), ['注意防备']);
 
-      const supp = supplementLiveEntitiesForPresentNames({
-        presentList: ['沈砚', '星尘'],
+      const triggerHiddenEntity: WorldPackEntity = {
+        id: 'ent_trigger_blocked_star',
+        comment: 'L1-【角色】霜刃',
+        category: 'character',
+        entityScope: 'single',
+        minPhase: 1,
+        maxPhase: null,
+        mvuNames: ['霜刃'],
+        aliases: ['霜刃'],
+        keywords: ['霜刃'],
+        card: '霜刃摘要',
+        content: '霜刃详卡：需经过 99 天才能解锁。',
+        constant: false,
+        activationPolicy: 'semantic',
+        directoryVisibility: 'hidden',
+        region: '北境',
+        attachedLocations: [],
+        priority: 85,
+        triggers: { minElapsedDays: 99 },
+      };
+      const extendedEntities = [...baseEntities, triggerHiddenEntity];
+
+      const normalizedCast = normalizeDeepDirectorPresentCharacters({
+        rawList: ['沈砚', '星尘', '霜刃'],
+        fallback: ['沈砚'],
+        state: initState,
+        currentRegion: '北境',
+        meta,
+        allEntities: extendedEntities,
+      });
+      assert.deepEqual(
+        normalizedCast,
+        ['沈砚', '星尘'],
+        'T8: triggers 未满足的 hidden 角色「霜刃」必须被深谋导演在场名单拒绝，合规「星尘」保留',
+      );
+
+      const supp = reconcileDeepDirectorCast({
         compiled: {
           ageReport: { protagonistAge: 22, protagonistAppearanceNote: '', elapsedYears: 0, benchmarksText: '', childAgeText: '', generationPrompt: '' },
           overusedMotifs: [],
@@ -691,6 +724,7 @@ async function runTests() {
           activatedEntityIds: [],
           entityDetailLevels: {},
           presentCharacterHints: ['沈砚'],
+          cseLinkedNames: [],
           activeRelations: [],
           activeOpenLoops: [],
           dueOpenLoops: [],
@@ -714,13 +748,27 @@ async function runTests() {
           memoryDiagnostics: [],
           latencyMs: 0,
         },
-        allEntities: baseEntities,
+        directorSheet: {
+          generatedBy: 'deep_director',
+          sceneSummary: '深谋测试分镜',
+          presentCharacters: ['沈砚', '星尘', '霜刃'],
+          beats: dirtyBeats,
+          skillDecision: { allowed: false, skillId: null, cost: 0 },
+          freeSystemLines: [],
+          antiComplianceNotes: [],
+          safetyNails: [],
+          handoffHook: '交权留钩',
+          targetMinChars: 1200,
+        },
+        worldPack: wp,
+        allEntities: extendedEntities,
         state: initState,
         meta,
       });
       assert.equal(supp.activatedEntityIds.includes('ent_shadow_star'), true, 'T8: 深谋引入合法阶段 hidden 角色不应拦截');
+      assert.equal(supp.activatedEntityIds.includes('ent_trigger_blocked_star'), false, 'T8: 深谋引入 triggers 未满足角色必须被统一裁判拒绝');
       assert.equal(supp.liveEntitiesText.includes('星尘详卡正文'), true, 'T8: 应自动补齐档案卡');
-      console.log('✅ T8 (B3) 深谋导演归一化 + hidden 合法入场补全档案 PASSED');
+      console.log('✅ T8 (B3) 深谋导演归一化 + hidden 合法入场同步与 trigger 门槛拦阻 PASSED');
     }
 
     // ==================== T9 (B4): Embedding 异维严拒混算 ====================
@@ -953,7 +1001,7 @@ async function runTests() {
         const totalTurns = limit + 2;
         for (let i = 1; i <= totalTurns; i += 1) {
           const t = s.appendTurn({
-            parentId, branchId: 'main', userInput: `追问旧事${i}`, actionIntent: null,
+            parentId, userInput: `追问旧事${i}`, actionIntent: null,
             proseText: `第${i}回原正文：沈砚翻检旧档，提起第${i}桩旧约与暗格线索。`,
             directorSheet: null, activatedLoreIds: [], metrics: {},
           });

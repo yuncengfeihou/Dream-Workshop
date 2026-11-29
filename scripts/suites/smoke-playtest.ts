@@ -18,7 +18,7 @@ async function main() {
   const savePath = path.join(SAVES_DIR, `${saveId}.sqlite`);
   const store = new SaveStore(savePath);
 
-  console.log('🚀 开始「造梦工坊 v0.4.3」极速两段式端到端实机冒烟测试...\n');
+  console.log('🚀 开始「造梦工坊 v0.6.0」极速两段式端到端实机冒烟测试...\n');
 
   try {
     const init = store.initNewSave({
@@ -42,6 +42,7 @@ async function main() {
       let alerts: Array<{ label: string; score: number }> = [];
       let optionsCount = 0;
       let deltaCount = 0;
+      let droppedEventsCount = 0;
 
       await executeTurnPipeline({
         worldPack: wp,
@@ -69,20 +70,24 @@ async function main() {
               `         纯正文=${m.proseChars}字 | 台词数=${m.dialogueCount} | 台词中位=${m.dialogueMedianChars}字 | 去冒号率=${Math.round(m.noColonRate * 100)}%`,
             );
             console.log(
-              `         Tokens: in=${turn.metrics.writerInputTokens} | cacheRead=${turn.metrics.writerCacheReadTokens} | cacheCreate=${turn.metrics.writerCacheCreateTokens} | out=${turn.metrics.writerOutputTokens}`,
+              `         Tokens: in=${turn.metrics.writerInputTokens} | cacheRead=${turn.metrics.writerCacheReadTokens} | cacheCreate=${turn.metrics.writerCacheCreateTokens} | out=${turn.metrics.writerOutputTokens} | l0Cold=${turn.metrics.layerSummary?.l0ColdEstTokens ?? 0}`,
             );
           } else if (ev.event === 'aftermath_done') {
             events = ev.data.events;
             stateAfter = ev.data.state;
             alerts = ev.data.guardrailAlerts;
             optionsCount = ev.data.options.length;
+            droppedEventsCount = ev.data.droppedEventsCount ?? 0;
             console.log(
-              `[Pass 3] 异步收尾完成 | 事件=${events.length}条 | 选项=${optionsCount}个 | 护栏=${alerts.length}条 | 积分=${stateAfter.protagonist.meters.points} | OpenLoops=${stateAfter.openLoops.length}`,
+              `[Pass 3] 异步收尾完成 | 事件=${events.length}条 | dropped=${droppedEventsCount} | 选项=${optionsCount}个 | 护栏=${alerts.length}条 | 积分=${stateAfter.protagonist.meters.points} | OpenLoops=${stateAfter.openLoops.length}`,
             );
           }
         },
       });
-      return { turn: turn!, events, stateAfter: stateAfter! };
+      if (droppedEventsCount !== 0) {
+        throw new Error(`${label} droppedEventsCount 断言失败：期望 0，实际 ${droppedEventsCount}`);
+      }
+      return { turn: turn!, events, stateAfter: stateAfter!, droppedEventsCount };
     };
 
     const r1 = await runOne('R1 · 显式技能(-1分) + 试探同伴反顺从', {
@@ -104,19 +109,44 @@ async function main() {
     }
     console.log('✅ R2 严禁擅自扣分校验通过 (保持 2)');
 
-    const forked = store.forkFromTurn(r1.turn.id, '平行线测试');
-    const stateAtFork = store.projectStateAt(forked.headTurnId, wpMeta);
-    console.log(`✅ 从 R1 分叉成功 (${forked.name}) | 分叉点积分=${stateAtFork.protagonist.meters.points}`);
+    const r1L0 = r1.turn.metrics.layerSummary?.l0ColdEstTokens ?? 0;
+    const r2L0 = r2.turn.metrics.layerSummary?.l0ColdEstTokens ?? 0;
+    if (r1L0 <= 0 || r1L0 !== r2L0) {
+      throw new Error(`L0 冷前缀稳定性断言失败：R1=${r1L0}, R2=${r2L0}`);
+    }
+    console.log(
+      `✅ L0 冷前缀稳定性校验通过 (R1=${r1L0} tok === R2=${r2L0} tok | R2 cacheRead=${r2.turn.metrics.writerCacheReadTokens})`,
+    );
+
+    const forkTmp = `${savePath}.fork.tmp`;
+    store.vacuumInto(forkTmp);
+    const forkStore = new SaveStore(forkTmp);
+    const { meta: forkMeta } = forkStore.configureForkedClone({
+      newSaveId: 'fork_smoke_1',
+      title: '平行线测试',
+      targetTurnId: r1.turn.id,
+      sourceSaveId: store.getMeta().id,
+      sourceTitle: store.getMeta().title,
+    });
+    const stateAtFork = forkStore.projectStateAt(forkMeta.headTurnId, wpMeta);
+    console.log(`✅ 从 R1 分叉成功 (${forkMeta.title}) | 分叉点积分=${stateAtFork.protagonist.meters.points}`);
 
     const deductEv = r1.events.find((e) => e.payload.type === 'METER_CHANGED' && e.payload.delta < 0);
     if (deductEv) {
-      store.toggleEventEnabled(deductEv.id, false);
-      const afterToggle = store.projectStateAt(forked.headTurnId, wpMeta);
+      forkStore.toggleEventEnabled(deductEv.id, false);
+      const afterToggle = forkStore.projectStateAt(forkMeta.headTurnId, wpMeta);
       if (afterToggle.protagonist.meters.points !== 3) {
         throw new Error(`软撤销校验失败：期望 3，实际 ${afterToggle.protagonist.meters.points}`);
       }
-      console.log('✅ 软撤销扣分事件后积分瞬间恢复: 3');
-      store.toggleEventEnabled(deductEv.id, true);
+      const sourceUnchanged = store.projectStateAt(r1.turn.id, wpMeta);
+      if (sourceUnchanged.protagonist.meters.points !== 2) {
+        throw new Error(`分叉隔离失败：源档积分意外变化为 ${sourceUnchanged.protagonist.meters.points}`);
+      }
+      console.log('✅ 分叉库软撤销后积分瞬间恢复 3 且源档保持 2（物理隔离）');
+    }
+    forkStore.close();
+    for (const ext of ['', '-wal', '-shm']) {
+      if (fs.existsSync(forkTmp + ext)) fs.unlinkSync(forkTmp + ext);
     }
 
     console.log('\n🎉 造梦工坊 v0.4.3 冒烟压测通过！');

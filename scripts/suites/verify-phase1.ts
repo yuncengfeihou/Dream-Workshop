@@ -34,7 +34,6 @@ function makeFakeLineage(playedTurns: number): TurnRecord[] {
     out.push({
       id: `t_${i}`,
       parentId: i === 0 ? null : `t_${i - 1}`,
-      branchId: 'main',
       turnIndex: i,
       proseVersion: 1,
       userInput: i === 0 ? '' : `玩家行动_${i}`,
@@ -45,6 +44,7 @@ function makeFakeLineage(playedTurns: number): TurnRecord[] {
       guardrailAlerts: [],
       activatedLoreIds: [],
       metrics: {},
+      aftermathStatus: 'complete',
       createdAt: i,
     });
   }
@@ -137,7 +137,6 @@ async function testCanonicalizerAndOptimisticLock(): Promise<void> {
     // 往同一回合写入含别名的事件，验证投影后 0 分裂
     const t1 = store.appendTurn({
       parentId: rootTurn.id,
-      branchId: 'main',
       userInput: '测试别名事件',
       actionIntent: { text: '测试别名事件', directorMode: 'turbo' },
       proseText: '初始正文 v1',
@@ -352,7 +351,6 @@ async function testFull21TurnPhase1Acceptance(): Promise<void> {
       const s = turnsSpec[i];
       const tr = store.appendTurn({
         parentId: prevId,
-        branchId: 'main',
         userInput: s.ui,
         actionIntent: { text: s.ui, directorMode: 'turbo' },
         proseText: s.prose,

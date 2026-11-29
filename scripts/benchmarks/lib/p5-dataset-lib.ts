@@ -1827,7 +1827,6 @@ export async function buildAndPersist1000TurnSave(params: {
       const t = turns[i];
       const rec = store.appendTurn({
         parentId: prevId,
-        branchId: 'main',
         userInput: t.userInput,
         actionIntent: { text: t.userInput, directorMode: 'turbo' },
         proseText: t.proseText,
@@ -1886,9 +1885,9 @@ export async function buildAndPersist1000TurnSave(params: {
       const fromIdx = volCount === 1 ? 0 : toIdx - 3;
       const slice = turns.filter((t) => t.turnIndex >= Math.max(1, fromIdx) && t.turnIndex <= toIdx);
       const { title, summaryText } = buildSyntheticL2VolumeText(volCount, slice);
-      const anchorTurnId = turnIdByIndex.get(anchorIdx)!;
+      const toTurnId = turnIdByIndex.get(toIdx)!;
       store.appendL2Volume({
-        anchorTurnId,
+        toTurnId,
         volumeIndex: volCount,
         fromTurnIndex: fromIdx,
         toTurnIndex: toIdx,

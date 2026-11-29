@@ -2518,7 +2518,6 @@ export async function buildAndPersistR2Save(params: {
       totalProseChars += t.proseText.length;
       const rec = store.appendTurn({
         parentId: prevId,
-        branchId: 'main',
         userInput: t.userInput,
         actionIntent: { text: t.userInput, directorMode: 'turbo' },
         proseText: t.proseText,
@@ -2579,9 +2578,9 @@ export async function buildAndPersistR2Save(params: {
       const fromIdx = volCount === 1 ? 0 : toIdx - 5;
       const slice = turns.filter((t) => t.turnIndex >= Math.max(1, fromIdx) && t.turnIndex <= toIdx);
       const { title, summaryText } = buildR2L2VolumeText(volCount, slice);
-      const anchorTurnId = turnIdByIndex.get(anchorIdx)!;
+      const toTurnId = turnIdByIndex.get(toIdx)!;
       store.appendL2Volume({
-        anchorTurnId,
+        toTurnId,
         volumeIndex: volCount,
         fromTurnIndex: fromIdx,
         toTurnIndex: toIdx,

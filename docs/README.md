@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
-> **引擎版本**：`DreamForge v0.4.9`（`SAVE_SCHEMA_VERSION = 5`，服务端口 `127.0.0.1:3789`）  
-> **当前状态**：`CONTEXT_AND_WORLDPACK_CONTRACT.md` 产品契约、WorldPack 静态契约体检器（`lint:worldpack`）、对抗不变量套件（`test:invariants` T1–T14）及 **v0.4.8 全量审查修复（16 项实修）+ v0.4.9 复审缺陷修复（R1–R5）已全部实施并验收**；新增长档 `adaptive` 快模型改写恢复、`user_edit` 复活清墓碑/死亡 CSE、第 0 回序幕空正文占位、非头回合重抽并发时序加固与归一化器当前态复用。  
+> **引擎版本**：`DreamForge v0.6.0`（`SAVE_SCHEMA_VERSION = 7`，服务端口 `127.0.0.1:3789`）  
+> **当前状态**：**v0.6.0 上下文生命周期原子化工程加固全量验收通过**——`SaveLifecycleService` 4 类封闭写策略内核、唯一实体准入/渲染核（`entity-gate.ts` / `entity-renderer.ts` / `context-frame.ts`）、Schema v7 `domain_events.layer`（0/1/2 分层防覆盖）+ `memory_l2_volumes` 非空 `CHECK` + 受保护数值槽双层防线、前端 `saveStateReducer.ts` 单调状态机 + 无损单飞 `uiState.ts`；全量通过 `typecheck`、`build`、`lint:worldpack`、`test:lifecycle`（H-1–H-12 12/12）、`test:rollback`（R-T1–R-T9）、`test:invariants`（T1–T14）、`test:v2`（19/19）、`test:quick`、`playtest`、`test:lifecycle-live -- --with-http`、`test:phase1`–`phase5` 及实机浏览器全链路 E2E。详见 [v0.6.0 上下文生命周期原子化工程加固验收报告](./reports/v0.6.0上下文生命周期原子化工程加固验收报告.md)。  
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -23,8 +23,12 @@
     │   ├── 造梦工坊v0.4.4全栈缺陷修复与体验升级精确方案.md # 【定稿·全部 [√]】v0.4.4 分批次全栈修复、性能分页、XML 上下文、书架氛围与 6C 外置大脑精确方案
     │   ├── 造梦工坊v0.4.5体验打磨与思维链全链路方案.md # 【定稿·全部 [√]】v0.4.5 Schema v5、ThinkingBlock、外置大脑简约化、移动端 Bottom Sheet、滚动模式与第 0 回切开场白
     │   ├── 造梦工坊v0.4.8全量审查缺陷修复精确方案.md # 【定稿·全部 [√]】基于 v0.4.7 统一审查终稿的零破档分批修复精确方案（Batch A1–A5、B1–B4、C1–C6、D1 共 16 项实修 + 4 项 YAGNI 拒做）
-    │   └── 造梦工坊v0.4.9复审缺陷精确修复方案.md     # 【定稿·全部 [√]】整合 v0.4.8 复审与源码交叉复核结论（R1–R5 零破档修复 + 过度审查驳回清单 + T1 扩展与 T12–T14 回归）
+    │   ├── 造梦工坊v0.4.9复审缺陷精确修复方案.md     # 【定稿·全部 [√]】整合 v0.4.8 复审与源码交叉复核结论（R1–R5 零破档修复 + 过度审查驳回清单 + T1 扩展与 T12–T14 回归）
+    │   ├── 造梦工坊v0.5线性时间线与回合聚合重构方案.md # 【定稿·v0.5.0】线性时间线 Schema v6、回合聚合级联、物理回滚/覆盖重续/独立分叉、SaveMutationCoordinator 与 UI State 入库方案
+    │   └── 造梦工坊v0.6上下文生命周期原子化工程加固方案.md # 【定稿·全部 [√]】v0.6.0 原子化工程加固蓝图（Schema v7 / SaveLifecycleService / 唯一实体准入渲染核 / 前端单调状态机 / H-1–H-12 对抗门禁）
     └── reports/
+        ├── v0.6.0上下文生命周期原子化工程加固验收报告.md # 【v0.6.0 主报告】全量离线/千轮/真模型/实机浏览器 E2E 验收（含 H-1–H-12 对抗结果与已实测/未覆盖清单）
+        ├── v0.5.0上下文生命周期二次复测与门禁盲区审查报告.md # 【v0.5.0 二次复测】turbo↔deep 模式切换、L2/回滚链路、P2-1 deep trigger 硬门控绕过、P2-2 头回合 user_edit 反序与门禁盲区审计（只读，未改源码）
         ├── v0.4.8源码复审与聊天上下文生命周期专项报告.md # 【v0.4.8 复审主报告】主笔链路无系统性污染；P2-1 复活墓碑孤岛、P2-2 非头重抽并发、P3-1~P3-6 边界项与回卷/删除语义核验
         ├── v0.4.7全量源码审查与聊天上下文生命周期统一审查报告.md # 【v0.4.7 唯一主报告】合并初版 33 项审查 → 13 项执行文档 → 最终复核 + 第二意见独立复核；以第二意见结论为准
         ├── v0.4.5体验打磨与思维链验收报告.md     # 【主报告】v0.4.5 Batch 7 全量离线回归与桌面/移动端实机浏览器验收
@@ -43,8 +47,11 @@
 | :--- | :--- | :---: | :--- |
 | `pnpm run typecheck` | — | ~2s / 无 API | 全量 TS 类型检查（覆盖 `src/` 与 `scripts/`） |
 | `pnpm run build` | — | ~4s / 无 API | Vite 前端打包 + TS 校验 |
-| `pnpm run test:quick` | `scripts/suites/*` | ~30s / 无主笔费 | **推荐日常门禁**：v2 记忆回归 + Phase 3 CRUD + Phase 4 沙盒/ST 零污染 + Phase 5 千轮检索与 0 硬编码（Phase 5 需先 `pnpm run bench:build` 重建基准库） |
-| `pnpm run test:v2` | [verify-memory-v2.ts](../scripts/suites/verify-memory-v2.ts) | ~5s / 无模型费 | Schema v5 守卫、`#1–#9`、隐患 `A–E`、Batch 6A/6B/6C + Batch 7 + v0.4.7 审查修复 **19/19** |
+| `pnpm run test:quick` | `scripts/suites/*` | ~45s / 无主笔费 | **推荐日常门禁**：H-1–H-12 加固对抗 + v2 记忆回归 + Phase 3 CRUD + Phase 4 沙盒/ST 零污染 + Phase 5 千轮检索与 0 硬编码（Phase 5 需先 `pnpm run bench:build` 重建基准库） |
+| `pnpm run test:lifecycle` | [verify-lifecycle-hardening.ts](../scripts/suites/verify-lifecycle-hardening.ts) | ~15s / 无模型费 | **v0.6.0 生命周期加固对抗套件 H-1–H-12**：HTTP 并发锁/分叉/回滚、受保护槽防 `setValue`、7 入口统一准入、Deep Cast 同步、`domain_events.layer`、L2 非空与 abort 截断、Turn-0 切开篇全清、前端单调 reducer 与无损单飞 `uiState` |
+| `pnpm run test:v2` | [verify-memory-v2.ts](../scripts/suites/verify-memory-v2.ts) | ~5s / 无模型费 | Schema v7 守卫、`#1–#9`、隐患 `A–E`、Batch 6A/6B/6C + Batch 7 + v0.4.7 审查修复 + 互斥锁 **19/19** |
+| `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
+| `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
 | `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~4s / 无主笔费 | **v0.4.9 核心契约对抗测试 T1–T14**（空正文与第0回序幕占位、墓碑防复活与复活清墓碑/CSE、200旁支FTS、Copilot隔离、`mvuNames`防剧透、全方向切档0缺口、区域粘性回退、异维Embedding、长档adaptive改写、场记整档等待与中止等） |
 | `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack 8 项静态契约体检门禁（零硬编码检查现有与导入世界包；`error=0` 方可通过） |
 
@@ -117,3 +124,36 @@
 - **实修清单**：R1 恢复默认 `adaptive` 模式长档（>36 归档记忆）快模型 Query Rewrite；R2 `user_edit` 复活同步清墓碑与死亡 CSE/delta，非人工复活墓碑彻底拦截；R3 第 0 回序幕空正文 Pass 2 / Copilot 同源安全占位；R4 非头回合重抽与发新回/Copilot 全档场记收敛等待（支持 `AbortSignal`）+ 编辑/重抽写接口 `turnPipelineGate` 守卫 + 重抽期前端禁发；R5 `/manual-event` 与深谋导演归一化回调复用当前 `state`。
 - **回归门禁（6/6 退出码 0）**：`typecheck`、`test:invariants`（T1–T14 全绿）、`test:v2`（19/19）、`lint:worldpack`（《姜大人》0 error / 0 warn / 4 info）、`test:phase3`（4/4，70 源码文件 0 硬编码）、`test:phase4`（5/5，外部历史归档零污染）；`pnpm run build` 通过后已重启 `127.0.0.1:3789` 并核验 `GET /api/health` 返回 `v0.4.9`。
 - **明确不做**：召回排除切档 `gapTurnIds`（P3-3）、回卷自动清空 Copilot 历史（P3-1）、`<due_events>` 剔除 `openLoops`（P3-4 后半）、单条记忆 160K 裁剪（P3-5）与其余 4 处 `projectStateAt` 前置构造（P3-6）均按方案驳回清单保持原状。
+
+---
+
+## 七、v0.5.0 线性时间线、物理回滚、覆盖重续与独立分叉重构（2026-11-29）
+
+- **方案文档**：[v0.5 线性时间线与回合聚合重构方案](./design/造梦工坊v0.5线性时间线与回合聚合重构方案.md)（`SAVE_SCHEMA_VERSION = 6`，原 v5 存档已热备至 `data/backups/v049/`）。
+- **核心架构演进**：
+  1. **单根单链聚合根**：彻底移除 `branches` 表、`activeBranchId`、`branchId`、同库多分支与兄弟版本 `< 1/2 >` 切换；`turns` 经 `parent_id UNIQUE ON DELETE NO ACTION DEFERRABLE` + `uq_turns_single_root` 保障单线连续性，派生表全部外键 `ON DELETE CASCADE` 并由 `trg_turns_after_delete` 同时清理 `turns_prose_fts` 与 `memory_l1_fts`。
+  2. **三项核心操作**：① **删除/回滚**（`DELETE /api/saves/:id/turns/:turnId`）硬删 `turn_index >= N` 并将 `userInput` / `directorNote` 同事务还原进 `ActionDock`；② **覆盖重续**（`POST /api/saves/:id/regenerate/stream`）先严格基于 `parent(N)` 生成，成功后再原子替换 `>= N`，失败/中止/冲突旧线无损保留；③ **独立分叉**（`POST /api/saves/:id/fork`）以 `VACUUM INTO` + `configureForkedClone` + WAL checkpoint 克隆为独立 `.sqlite` 并自动切入。
+  3. **并发与 UI State CAS**：服务端统一 `SaveMutationCoordinator` 互斥锁返回 HTTP 409 `SAVE_BUSY`；`save_meta.timeline_revision` 守卫并发与 Copilot 上下文失效；存档级阅读锚点与草稿迁入 SQLite `save_ui_state (id=1)` 并由 `baseTimelineRevision` 防旧竞态覆盖。
+- **全量门禁与真模型闭环验收（2026-11-29 深度审查收尾）**：验收结果已并入 [二次复测报告](./reports/v0.5.0上下文生命周期二次复测与门禁盲区审查报告.md)。完成 8 项边界并发实修（`BEGIN IMMEDIATE` 写事务、切开篇清 Turn 0 Copilot、`user`/`user_deleted` 人工记忆防覆写、L2 重叠/Abort 防线、Copilot `abortAndWait` 排空、写端点 `409 SAVE_BUSY` / `waitForSaveIdle`、前端同 revision 刷新与首问建题防覆盖），并通过全部 12 项自动化与全真模型套件（`typecheck`、`build`、`test:rollback` R-T1–R-T9、`test:invariants` T1–T14、`test:v2` 19/19、`lint:worldpack`、`test:phase1`–`phase5`、`playtest`、`test:lifecycle-live -- --with-http`）及 `http://127.0.0.1:3789` 真实回合浏览器 E2E。
+
+---
+
+## 八、v0.5.0 上下文生命周期二次复测与门禁盲区审查（2026-11-29）
+
+- **二次复测报告**：[v0.5.0上下文生命周期二次复测与门禁盲区审查报告.md](./reports/v0.5.0上下文生命周期二次复测与门禁盲区审查报告.md)（只读审查，未改源码；临时夹具与临时存档已清理）。
+- **补充实测**：`typecheck`、`build`、`test:rollback` R-T1–R-T9、`test:invariants` T1–T14、`test:v2` 19/19、`test:phase1`–`phase5`、`test:lifecycle-live`、`playtest`（R1 通过，R2 真模型空正文）、HTTP 现场 400/409/SAVE_BUSY 探针、专项 L2 + turbo↔deep live、`lint:worldpack`。
+- **总体结论**：未发现 P0/P1；主链路无未来/删除回合泄露。新增 **2 个条件性 P2**：deep `presentCharacters` 绕过实体 `triggers` 硬门控；头回合“重场记”让手动 `user_edit` 事件被新 chronicler 事件反序覆盖。另有 L2 空摘要、Pass3 缺字段事件静默丢弃、deep cast 同步不完整、前端旧 revision 回写/草稿耐久性等 P3。
+- **deep→turbo 补测（2026-11-29）**：真实 deep 正常追加 → turbo 在默认 6→12 边界（11 合成回 + L2[0..6]）通过；deep 增删 cast 的 Inspector/routing 缺口实测；trigger 门控角色在 deep 当回合真机泄密，turbo 续场仅在场名单残留、卡片/激活仍被 P0 挡住；deep 回合物理回滚状态等价。
+- **门禁限制**：Live 仅 3 回合且无 L2；Turn 3 Pass3 超时降级仍全绿；deep JSON 失败回退未被断言；Phase1 为 20 合成 + 1 真、Phase5 为 1000 合成 + 1 真；Playtest R2 真实空正文；trigger/mode/L2 边界已由本轮补测覆盖，仍需补 12 回合真实自动归档、浏览器端长档与 deep 移除 cast 高分回拉。
+
+---
+
+## 九、v0.6 上下文生命周期原子化工程加固方案（已定稿，待下个会话开工）
+
+- **方案文档**：[造梦工坊v0.6上下文生命周期原子化工程加固方案.md](./design/造梦工坊v0.6上下文生命周期原子化工程加固方案.md)（当前仅定稿落盘，**未修改任何源码、测试脚本或数据库 Schema**；线上仍运行 `DreamForge v0.5.0` / `SAVE_SCHEMA_VERSION = 6`）。
+- **收口范围（14 项问题 + 5 道工程闸门）**：整合二次复测 9 项（P2-1/P2-2/P3-1–P3-7）与深度复审新发现 5 项（`fork` 与 `DELETE` 误杀在途 Pass 3、`METER_CHANGED.setValue` 绕过保护槽、`EntityCanonicalizer` 未限 `character`、队列提前删追踪项与 `uiState.ts` 飞行中积压不续发），以下个会话一次性推进 5 道闸门与 `SAVE_SCHEMA_VERSION = 7`：
+  1. `SaveLifecycleService` 四类封闭写策略模板 + `AftermathQueueManager` 闭环；
+  2. 唯一实体准入/渲染/上下文帧核（`src/server/engine/context/`）+ `EntityCanonicalizer` 仅限角色；
+  3. Schema v7（`domain_events.layer` 分层主键、`content_revision`、L2 非空 `CHECK`）+ 投影器与 LLM 边界闸门；
+  4. 前端单调 `saveStateReducer.ts` + 无损单飞 `uiState.ts` 刷盘状态机；
+  5. 新增 H-1–H-12 离线 HTTP 并发与负例对抗套件（`test:lifecycle`）及补强 `test:lifecycle-live` / `playtest`。

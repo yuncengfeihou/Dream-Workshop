@@ -14,7 +14,8 @@ import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import { callAnthropicJson } from '../llm/anthropic.js';
 import { formatRecalledMemoriesWithBudget, wrapXmlSection } from '../llm/retrieval.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
-import { resolveCurrentRegion, type CompiledTurnContext } from './pass0-compiler.js';
+import { evaluateCharacterPresence } from './context/entity-gate.js';
+import type { CompiledTurnContext } from './pass0-compiler.js';
 
 export function clampDirectorTargetMinChars(
   raw: unknown,
@@ -80,6 +81,54 @@ const NEUTRAL_FALLBACK_ENTROPY = [
 
 export function normalizeDirectorMode(raw?: ActionIntent['directorMode']): DirectorMode {
   return raw === 'deep' ? 'deep' : 'turbo';
+}
+
+export function normalizeDeepDirectorPresentCharacters(params: {
+  rawList: unknown;
+  fallback: string[];
+  state: LiveWorldState;
+  currentRegion: string;
+  meta: WorldPackMeta;
+  allEntities: WorldPackEntity[];
+  canonicalizeName?: (n: string) => string;
+}): string[] {
+  const { rawList, fallback, state, currentRegion, meta, allEntities, canonicalizeName } = params;
+  if (!Array.isArray(rawList)) return fallback.slice(0, 16);
+
+  const charEntByName = new Map<string, WorldPackEntity>();
+  for (const e of allEntities) {
+    if (e.category !== 'character') continue;
+    for (const mn of e.mvuNames) {
+      if (mn && !charEntByName.has(mn)) charEntByName.set(mn, e);
+    }
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const name = canonicalizeName ? canonicalizeName(trimmed) : trimmed;
+    if (!name || seen.has(name)) continue;
+    const access = evaluateCharacterPresence(name, state, currentRegion, {
+      meta,
+      allEntities,
+      charEntityByName: charEntByName,
+    });
+    if (!access.allowed) continue;
+    seen.add(name);
+    out.push(name);
+  }
+
+  // 先判空再补主角，防止全无效/空数组被 unshift(protagonist) 洗白导致回退变成死代码
+  if (out.length === 0) {
+    return fallback.slice(0, 16);
+  }
+  if (!seen.has(meta.protagonistName)) {
+    out.unshift(meta.protagonistName);
+  }
+  return out.slice(0, 16);
 }
 
 /**
@@ -395,73 +444,42 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
 
     const activeRegion = params.currentRegion ?? compiled.currentRegion;
     const allEntities = params.allEntities || [];
-    const charEntByName = new Map<string, WorldPackEntity>();
-    for (const e of allEntities) {
-      if (e.category !== 'character') continue;
-      for (const mn of e.mvuNames) {
-        if (mn && !charEntByName.has(mn)) charEntByName.set(mn, e);
-      }
-    }
 
-    const normalizePresentList = (rawList: unknown): string[] => {
-      if (!Array.isArray(rawList)) return compiled.presentCharacterHints;
-      const out: string[] = [];
-      const seen = new Set<string>();
-      for (const item of rawList) {
-        if (typeof item !== 'string') continue;
-        const trimmed = item.trim();
-        if (!trimmed) continue;
-        const name = params.canonicalizeName ? params.canonicalizeName(trimmed) : trimmed;
-        if (!name || seen.has(name)) continue;
-        const live = state.characters[name];
-        const st = live?.status;
-        if (st === '已故' || st === '未登场' || st === '外放退场') continue;
-        if (state.tombstones.some((t) => t === name || t.startsWith(`${name}（`) || t.startsWith(`${name}(`))) {
-          continue;
-        }
-        // 合规阶段/大区校验（允许合规阶段的 hidden 角色由深谋导演安排登场）
-        const wpEnt = charEntByName.get(name);
-        if (wpEnt && (wpEnt.minPhase > state.world.phase || (wpEnt.maxPhase !== null && wpEnt.maxPhase < state.world.phase))) {
-          continue;
-        }
-        if (activeRegion && !(wpEnt?.directoryVisibility === 'always')) {
-          const dynReg = live?.location ? resolveCurrentRegion(live.location, meta, allEntities) : '';
-          const effReg = dynReg || wpEnt?.region || '';
-          if (effReg && effReg !== '通用' && effReg !== activeRegion) continue;
-        }
-        seen.add(name);
-        out.push(name);
-      }
-      if (!seen.has(meta.protagonistName)) {
-        out.unshift(meta.protagonistName);
-      }
-      return out.length > 0 ? out : compiled.presentCharacterHints;
-    };
-
-    const normalizedFreeLines = normalizeStringArray(res.data.freeSystemLines);
-    const normalizedAntiNotes = normalizeStringArray(res.data.antiComplianceNotes);
-    const normalizedSafetyNails = normalizeStringArray(res.data.safetyNails);
+    const normalizedFreeLines = normalizeStringArray(res.data.freeSystemLines).slice(0, 6);
+    const normalizedAntiNotes = normalizeStringArray(res.data.antiComplianceNotes).slice(0, 8);
+    const normalizedSafetyNails = normalizeStringArray(res.data.safetyNails).slice(0, 12);
+    const sceneSummary =
+      typeof res.data.sceneSummary === 'string' && res.data.sceneSummary.trim()
+        ? res.data.sceneSummary.trim().slice(0, 400)
+        : '承接上回推进剧情';
+    const handoffHook =
+      typeof res.data.handoffHook === 'string' && res.data.handoffHook.trim()
+        ? res.data.handoffHook.trim().slice(0, 400)
+        : '在关键定策或表态前自然留钩交权给玩家';
 
     return {
       directorMode: 'deep',
       latencyMs: res.latencyMs,
       sheet: {
         generatedBy: 'deep_director',
-        sceneSummary:
-          typeof res.data.sceneSummary === 'string' && res.data.sceneSummary.trim()
-            ? res.data.sceneSummary.trim()
-            : '承接上回推进剧情',
-        presentCharacters: normalizePresentList(res.data.presentCharacters),
-        beats: normalizeDirectorBeats(res.data.beats),
+        sceneSummary,
+        presentCharacters: normalizeDeepDirectorPresentCharacters({
+          rawList: res.data.presentCharacters,
+          fallback: compiled.presentCharacterHints,
+          state,
+          currentRegion: activeRegion,
+          meta,
+          allEntities,
+          canonicalizeName: params.canonicalizeName,
+        }),
+        beats: normalizeDirectorBeats(res.data.beats).slice(0, 5),
         skillDecision,
         freeSystemLines: normalizedFreeLines,
         antiComplianceNotes:
-          normalizedAntiNotes.length > 0 ? normalizedAntiNotes : defaultAntiCompliance,
-        safetyNails: normalizedSafetyNails.length > 0 ? normalizedSafetyNails : defaultSafetyNails,
-        handoffHook:
-          typeof res.data.handoffHook === 'string' && res.data.handoffHook.trim()
-            ? res.data.handoffHook.trim()
-            : '在关键定策或表态前自然留钩交权给玩家',
+          normalizedAntiNotes.length > 0 ? normalizedAntiNotes : defaultAntiCompliance.slice(0, 8),
+        safetyNails:
+          normalizedSafetyNails.length > 0 ? normalizedSafetyNails : defaultSafetyNails.slice(0, 12),
+        handoffHook,
         targetMinChars: clampDirectorTargetMinChars(
           res.data.targetMinChars,
           targetMinChars,

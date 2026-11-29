@@ -22,6 +22,7 @@ import {
   type FullProseTurnPayload,
   type GapBridgeTurnItem,
 } from '../llm/retrieval.js';
+import { evaluateEntityAccess, resolveCurrentRegion } from './context/entity-gate.js';
 import type { CompiledTurnContext } from './pass0-compiler.js';
 
 /**
@@ -117,7 +118,18 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
   const sanitize = (text: string): string => applyTextRules(text || '', mergedRules, 'for_prompt');
 
   // ==================== systemBlocks[0]：角色提示词 + Layer 0 静态设定 ====================
+  const copilotRegion =
+    compiled?.currentRegion || resolveCurrentRegion(state.world.location, meta, constantEntities);
   const constantLoreText = constantEntities
+    .filter(
+      (e) =>
+        evaluateEntityAccess(e, state, copilotRegion, {
+          purpose: 'constant',
+          meta,
+          allEntities: constantEntities,
+          unlockHiddenLore,
+        }).allowed,
+    )
     .map((e) => `### ${e.comment}\n${e.content}`)
     .join('\n\n');
   const coldSections: string[] = [

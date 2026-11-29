@@ -202,8 +202,6 @@ async function main() {
   const snap = buildWidgetSnapshot({
     saveId: 'sv1',
     saveTitle: '测试档',
-    branchId: 'main',
-    branchName: '主时间线',
     headTurnId: 'turn_1',
     streaming: false,
     worldPackMeta: dummyMeta,
@@ -339,11 +337,10 @@ async function main() {
     createdSaveId = createdSave.meta.id;
     const rootTurnId = createdSave.meta.headTurnId;
 
-    // 写入 Turn 1A (花费 100 CR 去往码头) 与同父节点平行重骰 Turn 1B (赚取 300 CR 留在安全屋)
+    // 写入 Turn 1A (花费 100 CR 去往码头)，并从 root 分叉为独立存档后写入 Turn 1B (赚取 300 CR 留在安全屋)
     const directStore = new SaveStore(path.join(SAVES_DIR, `${createdSaveId}.sqlite`));
     const t1a = directStore.appendTurn({
       parentId: rootTurnId,
-      branchId: 'main',
       userInput: '前往四号码头取货',
       actionIntent: { text: '前往四号码头取货' },
       proseText: '林栖潜入四号码头。<intel_phone sender="零号" channel="暗频 #09">货已到手，快撤！</intel_phone>',
@@ -367,10 +364,19 @@ async function main() {
         source: 'chronicler',
       },
     ]);
+    directStore.close();
 
-    const t1b = directStore.appendTurn({
+    // 验证独立分叉 /api/saves/:id/fork 与双档物理隔离
+    const forkedRes = await reqJson<{ newSaveId: string; detail: { state: LiveWorldState } }>(
+      `${baseUrl}/api/saves/${createdSaveId}/fork`,
+      { method: 'POST', body: JSON.stringify({ turnId: rootTurnId, title: 'P4 分叉独立档' }) },
+    );
+    const forkedSaveId = forkedRes.newSaveId;
+    assert.equal(forkedRes.detail.state.protagonist.meters.credits, 500);
+
+    const forkedDirectStore = new SaveStore(path.join(SAVES_DIR, `${forkedSaveId}.sqlite`));
+    const t1b = forkedDirectStore.appendTurn({
       parentId: rootTurnId,
-      branchId: 'main',
       userInput: '反向敲诈中间商',
       actionIntent: { text: '反向敲诈中间商' },
       proseText: '林栖反手截获了中间商的加密密钥，净赚三百信用点。',
@@ -378,7 +384,7 @@ async function main() {
       activatedLoreIds: [],
       metrics: { proseChars: 24 },
     });
-    directStore.appendDomainEvents(t1b.id, [
+    forkedDirectStore.appendDomainEvents(t1b.id, [
       {
         payload: {
           type: 'CLOCK_ADVANCED',
@@ -394,23 +400,21 @@ async function main() {
         source: 'chronicler',
       },
     ]);
-    directStore.close();
+    forkedDirectStore.close();
 
-    // 验证 Swipe 1B -> 1A -> root 原子切换
-    const detailB = await reqJson<{ state: LiveWorldState; siblingsByTurn: Record<string, string[]> }>(
-      `${baseUrl}/api/saves/${createdSaveId}/checkout`,
-      { method: 'POST', body: JSON.stringify({ turnId: t1b.id }) },
+    const detailForked = await reqJson<{ state: LiveWorldState }>(
+      `${baseUrl}/api/saves/${forkedSaveId}`,
     );
-    assert.equal(detailB.state.protagonist.meters.credits, 800);
-    assert.equal(detailB.state.world.location, '浮空塔·观景廊');
-    assert.equal(detailB.siblingsByTurn[t1b.id]?.length, 2);
+    assert.equal(detailForked.state.protagonist.meters.credits, 800);
+    assert.equal(detailForked.state.world.location, '浮空塔·观景廊');
 
-    const detailA = await reqJson<{ state: LiveWorldState }>(
-      `${baseUrl}/api/saves/${createdSaveId}/checkout`,
-      { method: 'POST', body: JSON.stringify({ turnId: t1a.id }) },
+    const detailMain = await reqJson<{ state: LiveWorldState }>(
+      `${baseUrl}/api/saves/${createdSaveId}`,
     );
-    assert.equal(detailA.state.protagonist.meters.credits, 400);
-    assert.equal(detailA.state.world.location, '下城九区·四号码头');
+    assert.equal(detailMain.state.protagonist.meters.credits, 400);
+    assert.equal(detailMain.state.world.location, '下城九区·四号码头');
+
+    await reqJson(`${baseUrl}/api/saves/${forkedSaveId}`, { method: 'DELETE' });
 
     // 验证导出 Markdown 对 inline_widget 标签优雅降级
     const exportRes = await fetch(`${baseUrl}/api/saves/${createdSaveId}/export`);

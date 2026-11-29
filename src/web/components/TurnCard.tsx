@@ -11,6 +11,7 @@ import {
   GitBranch,
   RefreshCw,
   Star,
+  Trash2,
   Wrench,
 } from 'lucide-react';
 import type {
@@ -117,7 +118,6 @@ const TurnProseEditor: React.FC<TurnProseEditorProps> = React.memo(({
 export interface TurnCardProps {
   turn: TurnRecord;
   events: StoredDomainEvent[];
-  siblings: string[];
   isDegradedMemory: boolean;
   protagonistName: string;
   terminology: Required<UiTerminology>;
@@ -138,10 +138,10 @@ export interface TurnCardProps {
   switchingOpening?: boolean;
   onSwitchOpening?: (openingId: string) => void;
   onToggleBookmark?: (turnId: string) => void;
-  onCheckoutTurn: (turnId: string) => Promise<void>;
+  onDeleteTurn: (turn: TurnRecord) => void;
   onResyncAftermath: (turnId: string) => Promise<void>;
   onRegenerateTurn: (turn: TurnRecord) => void;
-  onForkTurn: (turnId: string, branchName: string) => Promise<void>;
+  onForkTurn: (turnId: string, saveTitle: string) => Promise<void>;
   onSaveProseEdit: (turnId: string, proseText: string, alsoResync: boolean) => Promise<void>;
   onRepairTurn: (turnId: string) => Promise<void>;
   onToggleEvent: (eventId: string, enabled: boolean) => Promise<void>;
@@ -156,7 +156,6 @@ export interface TurnCardProps {
 export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   turn,
   events,
-  siblings,
   isDegradedMemory,
   protagonistName,
   terminology,
@@ -177,7 +176,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   switchingOpening = false,
   onSwitchOpening,
   onToggleBookmark,
-  onCheckoutTurn,
+  onDeleteTurn,
   onResyncAftermath,
   onRegenerateTurn,
   onForkTurn,
@@ -205,7 +204,6 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
     : 0;
   const currentOpening = canSwitchOpening ? worldPackOpenings![currentOpeningIdx] : null;
 
-  const sibIdx = siblings.indexOf(turn.id);
   const totalWriterIn =
     (turn.metrics.writerInputTokens || 0) +
     (turn.metrics.writerCacheReadTokens || 0) +
@@ -370,36 +368,18 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
             </div>
           )}
 
-          {siblings.length > 1 && (
-            <div
-              className="df-pill h-6 gap-0.5 px-1.5 text-[11px]"
-              style={{ background: 'var(--accent-primary-soft)' }}
-              title="切换到该平行版本节点（当前进度会回退到此回合，原分支后续回合仍完整保留在时间线树中）"
+          {turn.aftermathStatus === 'failed' && (
+            <span
+              className="df-pill h-6 gap-1 px-2 text-[10.5px]"
+              style={{
+                background: 'var(--accent-danger-soft, rgba(220,38,38,0.12))',
+                color: 'var(--accent-danger)',
+              }}
+              title="本回后台场记上次写入失败，可点击右侧「重场记」补同步"
             >
-              <button
-                type="button"
-                disabled={sibIdx <= 0 || streaming}
-                onClick={() => sibIdx > 0 && void onCheckoutTurn(siblings[sibIdx - 1])}
-                className="inline-flex h-4 w-4 items-center justify-center rounded-full transition-opacity disabled:opacity-30"
-                style={{ color: 'var(--accent-primary)' }}
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <span className="df-tabular px-1 font-mono text-[10.5px]" style={{ color: 'var(--accent-primary)' }}>
-                {sibIdx + 1}/{siblings.length}
-              </span>
-              <button
-                type="button"
-                disabled={sibIdx >= siblings.length - 1 || streaming}
-                onClick={() =>
-                  sibIdx < siblings.length - 1 && void onCheckoutTurn(siblings[sibIdx + 1])
-                }
-                className="inline-flex h-4 w-4 items-center justify-center rounded-full transition-opacity disabled:opacity-30"
-                style={{ color: 'var(--accent-primary)' }}
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
+              <AlertTriangle className="h-3 w-3" />
+              场记待补抽
+            </span>
           )}
         </div>
 
@@ -457,10 +437,10 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           {turn.turnIndex > 0 && (
             <button
               type="button"
-              disabled={streaming}
+              disabled={streaming || isResyncing}
               onClick={() => onRegenerateTurn(turn)}
               className="df-btn-ghost h-7 px-2 text-[11.5px]"
-              title="保留当前版本，在同父节点下重骰新版本"
+              title="基于父节点重新生成；成功后原子替换本回及全部后续，失败则保留旧时间线"
             >
               <RefreshCw className="h-3 w-3" />
               <span>重续</span>
@@ -468,19 +448,33 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           )}
           <button
             type="button"
-            disabled={streaming}
+            disabled={streaming || isResyncing}
             onClick={() => {
               const name = window.prompt(
-                `从第 ${turn.turnIndex} ${terminology.turnUnit}开辟平行分支：`,
-                `平行线@${turn.turnIndex}${terminology.turnUnit}`,
+                `从第 ${turn.turnIndex} ${terminology.turnUnit}克隆为独立平行存档（原存档与后续完全隔离）：`,
+                `${widgetSnapshot.saveTitle || '存档'} · 平行线@第${turn.turnIndex}回`,
               );
               if (name?.trim()) void onForkTurn(turn.id, name.trim());
             }}
             className="df-btn-ghost h-7 px-2 text-[11.5px]"
+            title="克隆至当前回合为全新独立存档"
           >
             <GitBranch className="h-3 w-3" />
             <span>分叉</span>
           </button>
+          {turn.turnIndex > 0 && (
+            <button
+              type="button"
+              disabled={streaming || isResyncing}
+              onClick={() => onDeleteTurn(turn)}
+              className="df-btn-ghost h-7 px-2 text-[11.5px]"
+              style={{ color: 'var(--accent-danger)' }}
+              title="删除本回及全部后续回合，并将该回合输入恢复至底部输入框"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>删除</span>
+            </button>
+          )}
         </div>
       </div>
 

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
@@ -15,6 +16,7 @@ import type {
   ActionIntent,
   CopilotMessageRecord,
   CopilotPersona,
+  DirectorMode,
   FloorMemoryRecord,
   LiveWorldState,
   MemoryRerankMode,
@@ -38,6 +40,7 @@ import {
   getEngineConfig,
   getGlobalTextRules,
   getMaskedModelsSummary,
+  PRESETS_DIR,
   probeModelConnectivity,
   PROJECT_ROOT,
   SAVES_DIR,
@@ -55,16 +58,22 @@ import {
   ASSET_MAX_BYTES,
   ASSET_MIME_EXT,
   ASSET_SCOPE_RE,
+  type SaveUiStatePatch,
 } from '../shared/ui-state.js';
-import { dropUiStateForSave, dropUiStateForWorldPack, patchUiState, readUiState } from './ui-state.js';
+import { dropUiStateForWorldPack, patchUiState, readUiState } from './ui-state.js';
 import { CanonRagStore } from './db/canon-rag.js';
-import { SaveStore } from './db/save-store.js';
+import { RevisionConflictError, SaveStore } from './db/save-store.js';
 import { SchemaVersionError } from './db/schema-version.js';
 import { WorldPackStore } from './db/worldpack.js';
-import { aftermathQueue } from './engine/aftermath-queue.js';
+import { aftermathQueue, type AftermathQueueManager } from './engine/aftermath-queue.js';
 import { runCopilotTurn } from './engine/copilot-chat.js';
 import { EntityCanonicalizer } from './engine/entity-canonicalizer.js';
-import { executeTurnPipeline, TurnAbortedError, turnPipelineGate } from './engine/orchestrator.js';
+import {
+  SaveBusyError,
+  saveMutationCoordinator,
+  type SaveMutationCoordinator,
+  TurnAbortedError,
+} from './engine/orchestrator.js';
 import { buildLiveScopedDirectory, resolveCurrentRegion, resolveStickyCurrentRegion } from './engine/pass0-compiler.js';
 import {
   parseManualStateInstruction,
@@ -72,6 +81,7 @@ import {
   repairProseWithCritic,
   resyncTurnAftermath,
 } from './engine/pass3-aftermath.js';
+import { SaveLifecycleHttpError, SaveLifecycleService } from './engine/save-lifecycle.js';
 import { embedSingle, getLastEmbeddingError } from './llm/embedding.js';
 import { estimateTokens } from './llm/retrieval.js';
 import { buildDiagnosticReport } from './diagnostics.js';
@@ -102,12 +112,34 @@ import {
 import { buildDefaultNativePreset, PresetEngine } from './preset/preset-engine.js';
 import { importSillyTavernPreset, StPresetValidationError, validateStPresetRaw } from './preset/st-importer.js';
 
-const ENGINE_VERSION = 'v0.4.9';
+export const ENGINE_VERSION = 'v0.6.0';
 
-installProcessHooks();
-pruneOldLogs();
+export interface CreateAppOptions {
+  savesDir?: string;
+  worldPacksDir?: string;
+  presetsDir?: string;
+  assetsDir?: string;
+  tmpDir?: string;
+  aftermathQueue?: AftermathQueueManager;
+  coordinator?: SaveMutationCoordinator;
+  skipProcessHooks?: boolean;
+}
 
-const app = new Hono();
+export function createAppContext(options: CreateAppOptions = {}) {
+  const savesDir = options.savesDir ?? SAVES_DIR;
+  const worldPacksDir = options.worldPacksDir ?? WORLDPACKS_DIR;
+  const presetsDir = options.presetsDir ?? PRESETS_DIR;
+  const assetsDir = options.assetsDir ?? ASSETS_DIR;
+  const tmpDir = options.tmpDir ?? TMP_DIR;
+  const queue = options.aftermathQueue ?? aftermathQueue;
+  const coordinator = options.coordinator ?? saveMutationCoordinator;
+
+  if (!options.skipProcessHooks) {
+    installProcessHooks();
+    pruneOldLogs();
+  }
+
+  const app = new Hono();
 const dfAllowedOrigins = (process.env.DF_CORS_ORIGIN || '')
   .split(',')
   .map((s) => s.trim())
@@ -190,9 +222,25 @@ app.use('/api/*', async (c, next) => {
 
 app.onError((err, c) => {
   const message = err instanceof Error ? err.message : String(err);
+  if (err instanceof SaveLifecycleHttpError) {
+    return c.json(
+      {
+        error: message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.currentRevision !== undefined ? { currentRevision: err.currentRevision } : {}),
+      },
+      err.status,
+    );
+  }
   if (err instanceof SchemaVersionError) {
     log.error('db.schema_mismatch', message, { filePath: err.filePath, found: err.found, expected: err.expected });
     return c.json({ error: message, code: 'SCHEMA_VERSION_MISMATCH', filePath: err.filePath }, 409);
+  }
+  if (err instanceof SaveBusyError) {
+    return c.json({ error: message, code: 'SAVE_BUSY', operation: err.operation }, 409);
+  }
+  if (err instanceof RevisionConflictError) {
+    return c.json({ error: message, code: 'REVISION_CONFLICT', currentRevision: err.currentRevision }, 409);
   }
   const status = /not found/i.test(message) ? 404 : 400;
   log.error('http.exception', `${c.req.method} ${new URL(c.req.url).pathname}：${message}`, err);
@@ -311,16 +359,16 @@ app.delete('/api/logs', (c) => {
   return c.json({ ok: true, ...res });
 });
 
-const presetEngine = new PresetEngine();
+const presetEngine = new PresetEngine(presetsDir);
 const worldPackCache = new Map<string, WorldPackStore>();
 const canonRagCache = new Map<string, CanonRagStore | null>();
 const saveStoreCache = new Map<string, SaveStore>();
 
 function ensureDirectories(): void {
-  fs.mkdirSync(WORLDPACKS_DIR, { recursive: true });
-  fs.mkdirSync(SAVES_DIR, { recursive: true });
-  fs.mkdirSync(ASSETS_DIR, { recursive: true });
-  fs.mkdirSync(TMP_DIR, { recursive: true });
+  fs.mkdirSync(worldPacksDir, { recursive: true });
+  fs.mkdirSync(savesDir, { recursive: true });
+  fs.mkdirSync(assetsDir, { recursive: true });
+  fs.mkdirSync(tmpDir, { recursive: true });
 }
 
 function safeWorldPackKey(id: string): string {
@@ -342,8 +390,8 @@ function sanitizeAssetScope(raw: string): string {
 
 function resolveAssetPath(scope: string, file: string): string | null {
   if (!ASSET_SCOPE_RE.test(scope) || !ASSET_FILE_RE.test(file)) return null;
-  const fp = path.join(ASSETS_DIR, scope, file);
-  if (!fp.startsWith(ASSETS_DIR)) return null;
+  const fp = path.join(assetsDir, scope, file);
+  if (!fp.startsWith(assetsDir)) return null;
   return fp;
 }
 
@@ -521,9 +569,9 @@ function buildBlankWorldPackBundle(params: {
 }
 
 function listAvailableWorldPackIds(): string[] {
-  if (!fs.existsSync(WORLDPACKS_DIR)) return [];
+  if (!fs.existsSync(worldPacksDir)) return [];
   return fs
-    .readdirSync(WORLDPACKS_DIR)
+    .readdirSync(worldPacksDir)
     .filter((f) => f.endsWith('.worldpack.sqlite'))
     .map((f) => f.replace(/\.worldpack\.sqlite$/, ''));
 }
@@ -531,7 +579,7 @@ function listAvailableWorldPackIds(): string[] {
 function openWorldPack(id: string): WorldPackStore {
   const safe = safeWorldPackKey(id);
   if (!worldPackCache.has(safe)) {
-    const fp = path.join(WORLDPACKS_DIR, `${safe}.worldpack.sqlite`);
+    const fp = path.join(worldPacksDir, `${safe}.worldpack.sqlite`);
     if (!fs.existsSync(fp)) throw new Error(`WorldPack not found: ${id}`);
     worldPackCache.set(safe, new WorldPackStore(fp));
   }
@@ -544,7 +592,7 @@ function openWorldPack(id: string): WorldPackStore {
 function openOptionalReferenceCanon(worldPackId: string): CanonRagStore | null {
   const safe = safeWorldPackKey(worldPackId);
   if (!canonRagCache.has(safe)) {
-    const fp = path.join(WORLDPACKS_DIR, `${safe}.canon.sqlite`);
+    const fp = path.join(worldPacksDir, `${safe}.canon.sqlite`);
     canonRagCache.set(safe, fs.existsSync(fp) ? new CanonRagStore(fp) : null);
   }
   return canonRagCache.get(safe) || null;
@@ -553,12 +601,34 @@ function openOptionalReferenceCanon(worldPackId: string): CanonRagStore | null {
 function openSave(id: string): SaveStore {
   const safe = safeSaveKey(id);
   if (!saveStoreCache.has(safe)) {
-    const fp = path.join(SAVES_DIR, `${safe}.sqlite`);
+    const fp = path.join(savesDir, `${safe}.sqlite`);
     if (!fs.existsSync(fp)) throw new Error(`Save not found: ${id}`);
     saveStoreCache.set(safe, new SaveStore(fp));
   }
   return saveStoreCache.get(safe)!;
 }
+
+function closeAndEvictSave(id: string): void {
+  const safe = safeSaveKey(id);
+  const existing = saveStoreCache.get(safe);
+  if (existing) {
+    try {
+      existing.close();
+    } catch {
+      // ignore close failure
+    }
+    saveStoreCache.delete(safe);
+  }
+}
+
+const lifecycle = new SaveLifecycleService({
+  openSave,
+  closeAndEvictSave,
+  getSavesDir: () => savesDir,
+  unlinkWithRetry,
+  coordinator,
+  aftermathQueue: queue,
+});
 
 function projectCanonicalState(store: SaveStore, wp: WorldPackStore, targetTurnId?: string) {
   const wpMeta = wp.getMeta();
@@ -585,7 +655,7 @@ function buildSaveDetailResponse(
   const turns = store.getTurnsByIds(targetIds);
   const state = projectCanonicalState(store, wp, meta.headTurnId);
   const eventsByTurn = store.getTurnEventsBatch(turns.map((t) => t.id));
-  const aftermathStatus = aftermathQueue.getSaveStatus(meta.id);
+  const aftermathStatus = lifecycle.getAftermathStatus(meta.id);
   const degradedMemoryTurnIds = store.getDegradedOrMissingMemoryTurnIds(
     meta.headTurnId,
     new Set(aftermathStatus.pendingTurnIds),
@@ -606,7 +676,6 @@ function buildSaveDetailResponse(
     hasReferenceCanon: openOptionalReferenceCanon(meta.worldPackId) !== null,
     turns,
     eventsByTurn,
-    siblingsByTurn: store.getSiblingsMap(turns),
     totalTurns,
     hasMoreBefore: sliceStart > 0,
     hasMoreAfter: false,
@@ -614,7 +683,7 @@ function buildSaveDetailResponse(
     newestLoadedTurnIndex,
     currentRegion,
     state,
-    branches: store.listBranches(),
+    uiState: store.getSaveUiState(),
     ...(options?.includeTree ? { tree: store.getAllTurnsTree() } : {}),
     l2Volumes: store.getLineageL2Volumes(meta.headTurnId),
     recentFloorMemories: store.getLineageFloorMemories(meta.headTurnId, 30),
@@ -626,43 +695,23 @@ function buildSaveDetailResponse(
 // ==================== Batch 6C 外置大脑（单向只读陪聊搭子） ====================
 
 const copilotInFlight = new Set<string>();
-const copilotStreams = new Map<
-  string,
-  Set<{ controller: AbortController; done: Promise<void> }>
->();
 
-function registerCopilotStream(
+function registerCopilotStreamDone(
   saveId: string,
   controller: AbortController,
-): { done: Promise<void>; finish: () => void } {
+): { finish: () => void; unregister: () => void } {
   let resolveDone!: () => void;
   const done = new Promise<void>((resolve) => {
     resolveDone = resolve;
   });
-  const entry = { controller, done };
-  let set = copilotStreams.get(saveId);
-  if (!set) {
-    set = new Set();
-    copilotStreams.set(saveId, set);
-  }
-  set.add(entry);
-  const activeSet = set;
+  const unregister = coordinator.registerCopilotAbort(saveId, controller, done);
   return {
-    done,
     finish: () => {
       resolveDone();
-      activeSet.delete(entry);
-      if (activeSet.size === 0) copilotStreams.delete(saveId);
+      unregister();
     },
+    unregister,
   };
-}
-
-async function abortCopilotStreamsForSave(saveId: string): Promise<void> {
-  const set = copilotStreams.get(saveId);
-  if (!set) return;
-  const entries = [...set];
-  for (const entry of entries) entry.controller.abort();
-  await Promise.allSettled(entries.map((e) => e.done));
 }
 
 function readCopilotPersona(raw: unknown): CopilotPersona {
@@ -681,6 +730,7 @@ interface CopilotSseParams {
   persona: CopilotPersona;
   unlockHiddenLore: boolean;
   deepPass0: boolean;
+  expectedRevision?: number;
   userMessage?: CopilotMessageRecord | null;
 }
 
@@ -696,7 +746,7 @@ async function respondCopilotSse(c: Context, params: CopilotSseParams): Promise<
     const wp = openWorldPack(meta.worldPackId);
     return await streamSSE(c, async (stream) => {
       const abortController = new AbortController();
-      const streamEntry = registerCopilotStream(meta.id, abortController);
+      const streamEntry = registerCopilotStreamDone(meta.id, abortController);
       try {
         const abortRun = () => abortController.abort();
         if (c.req.raw.signal.aborted) abortRun();
@@ -721,7 +771,10 @@ async function respondCopilotSse(c: Context, params: CopilotSseParams): Promise<
             persona: params.persona,
             unlockHiddenLore: params.unlockHiddenLore,
             deepPass0: params.deepPass0,
+            expectedRevision: params.expectedRevision,
             signal: abortController.signal,
+            coordinator,
+            aftermathQueue: queue,
             onStatus: (stage) => emit('status', { stage }),
             onThinkingDelta: (text) => emit('thinking_delta', { text }),
             onDelta: (text) => emit('delta', { text }),
@@ -730,15 +783,22 @@ async function respondCopilotSse(c: Context, params: CopilotSseParams): Promise<
           emit('done', { message: result.assistantMessage, topic: result.topic });
           await lastWrite;
         } catch (err) {
-          if (abortController.signal.aborted) {
+          if (abortController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
             log.info('copilot.aborted', `外置大脑已中止 save=${params.saveId} topic=${params.topicId}`);
             return;
           }
           const message = err instanceof Error ? err.message : String(err);
           const errorMessage =
             (err as { copilotMessage?: CopilotMessageRecord | null }).copilotMessage || null;
+          const isRevisionConflict = err instanceof RevisionConflictError;
           log.error('copilot.failed', `外置大脑回复失败 save=${params.saveId} topic=${params.topicId}：${message}`);
-          emit('error', { message, errorMessage });
+          emit('error', {
+            message,
+            errorMessage,
+            ...(isRevisionConflict
+              ? { code: 'REVISION_CONFLICT', currentRevision: err.currentRevision }
+              : {}),
+          });
           await lastWrite;
         }
       } finally {
@@ -879,7 +939,7 @@ app.post('/api/assets/:scope', async (c) => {
     return c.json({ error: '仅支持 png / jpg / webp / avif / gif 图片' }, 400);
   }
   const name = `img_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
-  const dir = path.join(ASSETS_DIR, scope);
+  const dir = path.join(assetsDir, scope);
   fs.mkdirSync(dir, { recursive: true });
   const fp = path.join(dir, name);
   fs.writeFileSync(fp, Buffer.from(await blob.arrayBuffer()));
@@ -917,7 +977,7 @@ app.post('/api/worldpacks', async (c) => {
     protagonistName: String(body.protagonistName || ''),
     companionName: body.companionName ? String(body.companionName) : undefined,
   });
-  const fp = path.join(WORLDPACKS_DIR, `${id}.worldpack.sqlite`);
+  const fp = path.join(worldPacksDir, `${id}.worldpack.sqlite`);
   const store = new WorldPackStore(fp);
   try {
     store.writeBundle({
@@ -933,27 +993,11 @@ app.post('/api/worldpacks', async (c) => {
   return c.json({ id, meta: bundle.meta }, 201);
 });
 
-async function deleteSaveCompletely(rawId: string): Promise<void> {
-  const id = rawId.replace(/[^a-zA-Z0-9_\-]/g, '_');
-  await abortCopilotStreamsForSave(id);
-  await turnPipelineGate.abortAndWaitForSave(id);
-  aftermathQueue.cancelAllForSave(id);
-  await aftermathQueue.waitForSaveIdle(id);
-  const existing = saveStoreCache.get(id);
-  if (existing) {
-    existing.close();
-    saveStoreCache.delete(id);
-  }
-  for (const ext of ['.sqlite', '.sqlite-wal', '.sqlite-shm']) {
-    await unlinkWithRetry(path.join(SAVES_DIR, `${id}${ext}`));
-  }
-}
-
 app.delete('/api/worldpacks/:id', async (c) => {
   const id = safeWorldPackKey(c.req.param('id'));
   const deletedSaveIds: string[] = [];
-  if (fs.existsSync(SAVES_DIR)) {
-    for (const f of fs.readdirSync(SAVES_DIR).filter((x) => x.endsWith('.sqlite'))) {
+  if (fs.existsSync(savesDir)) {
+    for (const f of fs.readdirSync(savesDir).filter((x) => x.endsWith('.sqlite'))) {
       const saveId = f.replace(/\.sqlite$/, '');
       try {
         const meta = openSave(saveId).getMeta();
@@ -966,7 +1010,7 @@ app.delete('/api/worldpacks/:id', async (c) => {
     }
   }
   for (const saveId of deletedSaveIds) {
-    await deleteSaveCompletely(saveId);
+    await lifecycle.deleteSaveCompletely(saveId);
   }
   closeWorldPackCaches(id);
   for (const ext of [
@@ -977,9 +1021,9 @@ app.delete('/api/worldpacks/:id', async (c) => {
     '.canon.sqlite-wal',
     '.canon.sqlite-shm',
   ]) {
-    await unlinkWithRetry(path.join(WORLDPACKS_DIR, `${id}${ext}`));
+    await unlinkWithRetry(path.join(worldPacksDir, `${id}${ext}`));
   }
-  const assetDir = path.join(ASSETS_DIR, sanitizeAssetScope(id));
+  const assetDir = path.join(assetsDir, sanitizeAssetScope(id));
   if (fs.existsSync(assetDir)) {
     try {
       fs.rmSync(assetDir, { recursive: true, force: true });
@@ -987,16 +1031,16 @@ app.delete('/api/worldpacks/:id', async (c) => {
       // ignore non-fatal asset dir cleanup failure
     }
   }
-  dropUiStateForWorldPack(id, deletedSaveIds);
+  dropUiStateForWorldPack(id);
   return c.json({ ok: true, deletedSaveIds });
 });
 
 app.get('/api/worldpacks/:id/export', (c) => {
   const id = safeWorldPackKey(c.req.param('id'));
-  const src = path.join(WORLDPACKS_DIR, `${id}.worldpack.sqlite`);
+  const src = path.join(worldPacksDir, `${id}.worldpack.sqlite`);
   if (!fs.existsSync(src)) return c.json({ error: 'WorldPack not found' }, 404);
   const meta = openWorldPack(id).getMeta();
-  const tmp = path.join(TMP_DIR, `${id}-${Date.now()}.worldpack.sqlite`);
+  const tmp = path.join(tmpDir, `${id}-${Date.now()}.worldpack.sqlite`);
   try {
     vacuumInto(src, tmp);
     const buf = fs.readFileSync(tmp);
@@ -1023,7 +1067,7 @@ app.post('/api/worldpacks/import', async (c) => {
     return c.json({ error: '仅支持导入原生 .worldpack.sqlite' }, 400);
   }
   if (blob.size > 512 * 1024 * 1024) return c.json({ error: '文件过大' }, 413);
-  const tmp = path.join(TMP_DIR, `import-wp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.sqlite`);
+  const tmp = path.join(tmpDir, `import-wp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.sqlite`);
   fs.writeFileSync(tmp, Buffer.from(await blob.arrayBuffer()));
   let probe: WorldPackStore | null = null;
   try {
@@ -1033,10 +1077,10 @@ app.post('/api/worldpacks/import', async (c) => {
     probe = null;
     const base = safeWorldPackKey(meta.id) || makeLocalId('wp');
     let id = base;
-    if (fs.existsSync(path.join(WORLDPACKS_DIR, `${id}.worldpack.sqlite`))) {
+    if (fs.existsSync(path.join(worldPacksDir, `${id}.worldpack.sqlite`))) {
       id = `${base}_import_${Date.now().toString(36)}`;
     }
-    const final = path.join(WORLDPACKS_DIR, `${id}.worldpack.sqlite`);
+    const final = path.join(worldPacksDir, `${id}.worldpack.sqlite`);
     vacuumInto(tmp, final);
     let finalMeta: WorldPackMeta = {
       ...meta,
@@ -1090,7 +1134,7 @@ app.get('/api/worldpacks', (c) => {
           : 0;
       if (!createdAt) {
         try {
-          const st = fs.statSync(path.join(WORLDPACKS_DIR, `${id}.worldpack.sqlite`));
+          const st = fs.statSync(path.join(worldPacksDir, `${id}.worldpack.sqlite`));
           createdAt = Math.round(st.birthtimeMs || st.ctimeMs || st.mtimeMs || 0);
         } catch {
           createdAt = 0;
@@ -1601,8 +1645,8 @@ app.post('/api/presets/import-st', async (c) => {
 // ==================== Saves & Git-like Branches ====================
 
 app.get('/api/saves', (c) => {
-  const files = fs.existsSync(SAVES_DIR)
-    ? fs.readdirSync(SAVES_DIR).filter((f) => f.endsWith('.sqlite'))
+  const files = fs.existsSync(savesDir)
+    ? fs.readdirSync(savesDir).filter((f) => f.endsWith('.sqlite'))
     : [];
   const list = files
     .map((f) => {
@@ -1668,7 +1712,7 @@ app.post('/api/saves', async (c) => {
 
   const presetId = body.presetId || presetEngine.list()[0]?.id || 'default';
   const saveId = `save_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
-  const fp = path.join(SAVES_DIR, `${saveId}.sqlite`);
+  const fp = path.join(savesDir, `${saveId}.sqlite`);
   const store = new SaveStore(fp);
   saveStoreCache.set(saveId, store);
 
@@ -1689,7 +1733,7 @@ app.post('/api/saves', async (c) => {
     worldPackMeta: wpMeta,
     turns: [rootTurn],
     state: store.projectStateAt(rootTurn.id, wpMeta),
-    branches: store.listBranches(),
+    uiState: store.getSaveUiState(),
   });
 });
 
@@ -1757,19 +1801,19 @@ app.get('/api/saves/:id/turns', (c) => {
   const targetSlice = lineageIds.slice(sliceStart, sliceEnd);
   const turns = store.getTurnsByIds(targetSlice.map((n) => n.id));
   const eventsByTurn = store.getTurnEventsBatch(turns.map((t) => t.id));
-  const siblingsByTurn = store.getSiblingsMap(turns);
   const oldestLoadedTurnIndex = turns.length > 0 ? turns[0].turnIndex : 0;
   const newestLoadedTurnIndex = turns.length > 0 ? turns[turns.length - 1].turnIndex : 0;
 
   return c.json({
     turns,
     eventsByTurn,
-    siblingsByTurn,
     totalTurns,
     hasMoreBefore: sliceStart > 0,
     hasMoreAfter: sliceEnd < lineageIds.length,
     oldestLoadedTurnIndex,
     newestLoadedTurnIndex,
+    timelineRevision: meta.timelineRevision,
+    contentRevision: meta.contentRevision,
   });
 });
 
@@ -1819,7 +1863,6 @@ app.get('/api/saves/:id/bookmarks/export', (c) => {
 });
 
 app.post('/api/saves/:id/bookmarks', async (c) => {
-  const store = openSave(c.req.param('id'));
   const body = (await c.req.json().catch(() => ({}))) as {
     turnId?: string;
     note?: string;
@@ -1827,37 +1870,80 @@ app.post('/api/saves/:id/bookmarks', async (c) => {
   };
   const turnId = String(body.turnId || '').trim();
   if (!turnId) return c.json({ error: '缺少 turnId' }, 400);
-  if (!store.getTurn(turnId)) return c.json({ error: 'Turn not found' }, 404);
-  if (store.getBookmarkByTurnId(turnId)) return c.json({ error: '该回已收藏' }, 409);
-  const bookmark = store.createBookmark(turnId, body.note, body.tags);
-  return c.json({ bookmark }, 201);
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '创建收藏',
+    drain: { kind: 'none' },
+    abortCopilot: false,
+    run: (store) => {
+      if (!store.getTurn(turnId)) return c.json({ error: 'Turn not found' }, 404);
+      if (store.getBookmarkByTurnId(turnId)) return c.json({ error: '该回已收藏' }, 409);
+      const bookmark = store.createBookmark(turnId, body.note, body.tags);
+      return c.json({ bookmark }, 201);
+    },
+  });
 });
 
 app.patch('/api/saves/:id/bookmarks/:bookmarkId', async (c) => {
-  const store = openSave(c.req.param('id'));
+  const bookmarkId = c.req.param('bookmarkId');
   const body = (await c.req.json().catch(() => ({}))) as { note?: string | null; tags?: string[] };
-  const bookmark = store.updateBookmark(c.req.param('bookmarkId'), {
-    note: body.note,
-    tags: body.tags,
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '修改收藏',
+    drain: { kind: 'none' },
+    abortCopilot: false,
+    run: (store) => {
+      const bookmark = store.updateBookmark(bookmarkId, {
+        note: body.note,
+        tags: body.tags,
+      });
+      if (!bookmark) return c.json({ error: 'Bookmark not found' }, 404);
+      return c.json({ bookmark });
+    },
   });
-  if (!bookmark) return c.json({ error: 'Bookmark not found' }, 404);
-  return c.json({ bookmark });
 });
 
 app.delete('/api/saves/:id/bookmarks/by-turn/:turnId', (c) => {
-  const store = openSave(c.req.param('id'));
-  const deleted = store.deleteBookmarkByTurnId(c.req.param('turnId'));
-  return c.json({ ok: true, deleted });
+  const turnId = c.req.param('turnId');
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '移除收藏',
+    drain: { kind: 'none' },
+    abortCopilot: false,
+    run: (store) => {
+      const deleted = store.deleteBookmarkByTurnId(turnId);
+      return c.json({ ok: true, deleted });
+    },
+  });
 });
 
 app.delete('/api/saves/:id/bookmarks/:bookmarkId', (c) => {
-  const store = openSave(c.req.param('id'));
-  const deleted = store.deleteBookmark(c.req.param('bookmarkId'));
-  if (!deleted) return c.json({ error: 'Bookmark not found' }, 404);
-  return c.json({ ok: true });
+  const bookmarkId = c.req.param('bookmarkId');
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '删除收藏',
+    drain: { kind: 'none' },
+    abortCopilot: false,
+    run: (store) => {
+      const deleted = store.deleteBookmark(bookmarkId);
+      if (!deleted) return c.json({ error: 'Bookmark not found' }, 404);
+      return c.json({ ok: true });
+    },
+  });
 });
 
 // ==================== Batch 6C 外置大脑：话题 / 消息 / 只读研讨 ====================
+
+function rejectIfSaveBusy(c: Context, saveId: string): Response | null {
+  if (!lifecycle.isBusy(saveId)) return null;
+  return c.json(
+    {
+      error: `存档正在执行「${lifecycle.getActiveOperation(saveId) || '操作'}」，请稍候再操作外置大脑`,
+      code: 'SAVE_BUSY',
+    },
+    409,
+  );
+}
 
 app.get('/api/saves/:id/copilot/topics', (c) => {
   const store = openSave(c.req.param('id'));
@@ -1868,10 +1954,11 @@ app.post('/api/saves/:id/copilot/topics', async (c) => {
   const store = openSave(c.req.param('id'));
   const body = (await c.req.json().catch(() => ({}))) as { title?: unknown };
   const meta = store.getMeta();
+  const busy = rejectIfSaveBusy(c, meta.id);
+  if (busy) return busy;
   const topic = store.createCopilotTopic({
     title: body.title,
     anchorTurnId: meta.headTurnId,
-    branchId: meta.activeBranchId,
   });
   return c.json({ topic }, 201);
 });
@@ -1879,6 +1966,8 @@ app.post('/api/saves/:id/copilot/topics', async (c) => {
 app.patch('/api/saves/:id/copilot/topics/:topicId', async (c) => {
   const store = openSave(c.req.param('id'));
   const body = (await c.req.json().catch(() => ({}))) as { title?: unknown };
+  const busy = rejectIfSaveBusy(c, store.getMeta().id);
+  if (busy) return busy;
   const topic = store.renameCopilotTopic(c.req.param('topicId'), body.title);
   if (!topic) return c.json({ error: 'Topic not found' }, 404);
   return c.json({ topic });
@@ -1886,8 +1975,11 @@ app.patch('/api/saves/:id/copilot/topics/:topicId', async (c) => {
 
 app.delete('/api/saves/:id/copilot/topics/:topicId', (c) => {
   const store = openSave(c.req.param('id'));
+  const meta = store.getMeta();
+  const busy = rejectIfSaveBusy(c, meta.id);
+  if (busy) return busy;
   const topicId = c.req.param('topicId');
-  if (copilotInFlight.has(`${store.getMeta().id}::${topicId}`)) {
+  if (copilotInFlight.has(`${meta.id}::${topicId}`)) {
     return c.json({ error: '该话题正在生成回复，请先中止或等待完成' }, 409);
   }
   const deleted = store.deleteCopilotTopic(topicId);
@@ -1897,8 +1989,11 @@ app.delete('/api/saves/:id/copilot/topics/:topicId', (c) => {
 
 app.delete('/api/saves/:id/copilot/topics/:topicId/messages', (c) => {
   const store = openSave(c.req.param('id'));
+  const meta = store.getMeta();
+  const busy = rejectIfSaveBusy(c, meta.id);
+  if (busy) return busy;
   const topicId = c.req.param('topicId');
-  if (copilotInFlight.has(`${store.getMeta().id}::${topicId}`)) {
+  if (copilotInFlight.has(`${meta.id}::${topicId}`)) {
     return c.json({ error: '该话题正在生成回复，请先中止或等待完成' }, 409);
   }
   const deleted = store.clearCopilotMessages(topicId);
@@ -1914,6 +2009,8 @@ app.get('/api/saves/:id/copilot/topics/:topicId/messages', (c) => {
 
 app.delete('/api/saves/:id/copilot/messages/:messageId', (c) => {
   const store = openSave(c.req.param('id'));
+  const busy = rejectIfSaveBusy(c, store.getMeta().id);
+  if (busy) return busy;
   const deleted = store.deleteCopilotMessage(c.req.param('messageId'));
   if (!deleted) return c.json({ error: 'Message not found' }, 404);
   return c.json({ ok: true, message: deleted });
@@ -1928,6 +2025,22 @@ app.post('/api/saves/:id/copilot/chat', async (c) => {
   const question = readCopilotQuestion(body.question);
   if (!question) return c.json({ error: '请输入你的问题' }, 400);
   const meta = store.getMeta();
+  const busy = rejectIfSaveBusy(c, meta.id);
+  if (busy) return busy;
+  const expectedRevision =
+    typeof body.expectedRevision === 'number' && Number.isFinite(body.expectedRevision)
+      ? Math.floor(body.expectedRevision)
+      : undefined;
+  if (expectedRevision !== undefined && meta.timelineRevision !== expectedRevision) {
+    return c.json(
+      {
+        error: '时间线已变更，请先同步最新进度再提问',
+        code: 'REVISION_CONFLICT',
+        currentRevision: meta.timelineRevision,
+      },
+      409,
+    );
+  }
   if (copilotInFlight.has(`${meta.id}::${topicId}`)) {
     return c.json({ error: '该话题正在生成回复，请稍候或先中止上一条' }, 409);
   }
@@ -1940,17 +2053,17 @@ app.post('/api/saves/:id/copilot/chat', async (c) => {
     content: question,
   });
   if (topic.title === '新话题' && !all.some((m) => m.role === 'user')) {
-    store.renameCopilotTopic(topicId, question.slice(0, 24));
+    store.renameCopilotTopic(topicId, question.slice(0, 24), meta.headTurnId);
   }
   return respondCopilotSse(c, {
     saveId: meta.id,
     topicId,
     question,
     history,
-    
     persona: readCopilotPersona(body.persona),
     unlockHiddenLore: body.unlockHiddenLore === true,
     deepPass0: body.deepPass0 !== false,
+    expectedRevision: meta.timelineRevision,
     userMessage,
   });
 });
@@ -1963,7 +2076,24 @@ app.post('/api/saves/:id/copilot/messages/:messageId/retry', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const topic = store.getCopilotTopic(message.topicId);
   if (!topic) return c.json({ error: 'Topic not found' }, 404);
-  const saveId = store.getMeta().id;
+  const meta = store.getMeta();
+  const saveId = meta.id;
+  const busy = rejectIfSaveBusy(c, saveId);
+  if (busy) return busy;
+  const expectedRevision =
+    typeof body.expectedRevision === 'number' && Number.isFinite(body.expectedRevision)
+      ? Math.floor(body.expectedRevision)
+      : undefined;
+  if (expectedRevision !== undefined && meta.timelineRevision !== expectedRevision) {
+    return c.json(
+      {
+        error: '时间线已变更，请先同步最新进度再重试',
+        code: 'REVISION_CONFLICT',
+        currentRevision: meta.timelineRevision,
+      },
+      409,
+    );
+  }
   if (copilotInFlight.has(`${saveId}::${message.topicId}`)) {
     return c.json({ error: '该话题正在生成回复，请稍候或先中止上一条' }, 409);
   }
@@ -1977,16 +2107,18 @@ app.post('/api/saves/:id/copilot/messages/:messageId/retry', async (c) => {
     }
   }
   if (lastUserIdx < 0) return c.json({ error: '没有可重试的问题' }, 400);
-  const lastUser = all[lastUserIdx];
+  const lastUser = store.updateCopilotMessage(all[lastUserIdx].id, {
+    anchorTurnId: meta.headTurnId,
+  }) || all[lastUserIdx];
   return respondCopilotSse(c, {
     saveId,
     topicId: message.topicId,
     question: lastUser.content,
     history: all.slice(0, lastUserIdx).filter((m) => m.role !== 'error'),
-    
     persona: readCopilotPersona(body.persona),
     unlockHiddenLore: body.unlockHiddenLore === true,
     deepPass0: body.deepPass0 !== false,
+    expectedRevision: meta.timelineRevision,
   });
 });
 
@@ -1998,81 +2130,128 @@ app.post('/api/saves/:id/copilot/messages/:messageId/edit-resend', async (c) => 
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const question = readCopilotQuestion(body.question);
   if (!question) return c.json({ error: '请输入你的问题' }, 400);
-  const saveId = store.getMeta().id;
+  const meta = store.getMeta();
+  const saveId = meta.id;
+  const busy = rejectIfSaveBusy(c, saveId);
+  if (busy) return busy;
+  const expectedRevision =
+    typeof body.expectedRevision === 'number' && Number.isFinite(body.expectedRevision)
+      ? Math.floor(body.expectedRevision)
+      : undefined;
+  if (expectedRevision !== undefined && meta.timelineRevision !== expectedRevision) {
+    return c.json(
+      {
+        error: '时间线已变更，请先同步最新进度再编辑重发',
+        code: 'REVISION_CONFLICT',
+        currentRevision: meta.timelineRevision,
+      },
+      409,
+    );
+  }
   if (copilotInFlight.has(`${saveId}::${message.topicId}`)) {
     return c.json({ error: '该话题正在生成回复，请稍候或先中止上一条' }, 409);
   }
   const all = store.listCopilotMessages(message.topicId);
   const idx = all.findIndex((m) => m.id === message.id);
   const history = idx >= 0 ? all.slice(0, idx).filter((m) => m.role !== 'error') : [];
-  const updated = store.updateCopilotMessage(message.id, { content: question, meta: null })!;
+  const updated = store.updateCopilotMessage(message.id, {
+    content: question,
+    meta: null,
+    anchorTurnId: meta.headTurnId,
+  })!;
   store.truncateCopilotMessagesAfter(message.topicId, message.id);
   return respondCopilotSse(c, {
     saveId,
     topicId: message.topicId,
     question,
     history,
-    
     persona: readCopilotPersona(body.persona),
     unlockHiddenLore: body.unlockHiddenLore === true,
     deepPass0: body.deepPass0 !== false,
+    expectedRevision: meta.timelineRevision,
     userMessage: updated,
   });
 });
 
-app.patch('/api/saves/:id', async (c) => {
+app.get('/api/saves/:id/ui-state', (c) => {
   const store = openSave(c.req.param('id'));
+  return c.json({ uiState: store.getSaveUiState() });
+});
+
+app.patch('/api/saves/:id/ui-state', async (c) => {
+  const store = openSave(c.req.param('id'));
+  const patch = (await c.req.json().catch(() => ({}))) as SaveUiStatePatch;
+  const uiState = store.patchSaveUiState(patch);
+  return c.json({ uiState });
+});
+
+app.patch('/api/saves/:id', async (c) => {
   const body = (await c.req.json()) as { title?: string; presetId?: string };
-  if (body.title !== undefined) {
-    store.renameSave(body.title);
-  }
-  if (body.presetId !== undefined) {
-    store.updatePresetId(body.presetId);
-  }
-  return c.json({ meta: store.getMeta() });
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '修改存档信息',
+    drain: { kind: 'none' },
+    abortCopilot: false,
+    run: (store) => {
+      if (body.title !== undefined) {
+        store.renameSave(body.title);
+      }
+      if (body.presetId !== undefined) {
+        store.updatePresetId(body.presetId);
+      }
+      return c.json({ meta: store.getMeta() });
+    },
+  });
 });
 
 app.patch('/api/saves/:id/opening', async (c) => {
-  const store = openSave(c.req.param('id'));
-  const meta = store.getMeta();
-  if (store.getAllTurnsTree().length !== 1) {
-    return c.json({ error: '仅在序幕阶段（尚未开始第 1 回合）支持切换开场白' }, 409);
-  }
   const body = (await c.req.json().catch(() => ({}))) as {
     openingId?: string;
     updateTitle?: boolean;
+    expectedRevision?: number;
   };
   const openingId = String(body.openingId || '').trim();
   if (!openingId) return c.json({ error: '请指定开场白 openingId' }, 400);
+  const expectedRevision =
+    typeof body.expectedRevision === 'number' && Number.isFinite(body.expectedRevision)
+      ? Math.floor(body.expectedRevision)
+      : undefined;
 
-  const wp = openWorldPack(meta.worldPackId);
-  const wpMeta = wp.getMeta();
-  const chosenOpening = wp.listOpenings().find((o) => o.id === openingId);
-  if (!chosenOpening) return c.json({ error: '未找到指定开场白' }, 404);
+  const { store } = await lifecycle.switchOpening({
+    rawSaveId: c.req.param('id'),
+    expectedRevision,
+    prepare: (_store, meta) => {
+      const wp = openWorldPack(meta.worldPackId);
+      const wpMeta = wp.getMeta();
+      const chosenOpening = wp.listOpenings().find((o) => o.id === openingId);
+      if (!chosenOpening) {
+        throw new SaveLifecycleHttpError('未找到指定开场白', 404);
+      }
 
-  const initialState = wp.getInitialState();
-  if (chosenOpening.initialLocation) initialState.world.location = chosenOpening.initialLocation;
-  if (chosenOpening.initialWeather) initialState.world.weather = chosenOpening.initialWeather;
+      const initialState = wp.getInitialState();
+      if (chosenOpening.initialLocation) initialState.world.location = chosenOpening.initialLocation;
+      if (chosenOpening.initialWeather) initialState.world.weather = chosenOpening.initialWeather;
 
-  const cleanTitlePrefix = wpMeta.title.split(/[（(]/)[0].trim().slice(0, 14) || wpMeta.title.slice(0, 14);
-  const cleanOpeningPrefix =
-    chosenOpening.title.split(/[（(]/)[0].trim().slice(0, 12) || chosenOpening.title.slice(0, 12);
-  const shouldUpdateTitle =
-    body.updateTitle !== false && meta.title.startsWith(`${cleanTitlePrefix} · `);
+      const cleanTitlePrefix = wpMeta.title.split(/[（(]/)[0].trim().slice(0, 14) || wpMeta.title.slice(0, 14);
+      const cleanOpeningPrefix =
+        chosenOpening.title.split(/[（(]/)[0].trim().slice(0, 12) || chosenOpening.title.slice(0, 12);
+      const shouldUpdateTitle =
+        body.updateTitle !== false && meta.title.startsWith(`${cleanTitlePrefix} · `);
 
-  store.switchOpening({
-    openingId: chosenOpening.id,
-    openingProse: chosenOpening.content,
-    initialState,
-    ...(shouldUpdateTitle ? { title: `${cleanTitlePrefix} · ${cleanOpeningPrefix}` } : {}),
+      return {
+        openingId: chosenOpening.id,
+        openingProse: chosenOpening.content,
+        initialState,
+        ...(shouldUpdateTitle ? { title: `${cleanTitlePrefix} · ${cleanOpeningPrefix}` } : {}),
+      };
+    },
   });
   return c.json(buildSaveDetailResponse(store));
 });
 
 app.delete('/api/saves/:id', async (c) => {
   const id = c.req.param('id').replace(/[^a-zA-Z0-9_\-]/g, '_');
-  await deleteSaveCompletely(id);
-  dropUiStateForSave(id);
+  await lifecycle.deleteSaveCompletely(id);
   return c.json({ ok: true });
 });
 
@@ -2089,134 +2268,174 @@ app.get('/api/saves/:id/memories', (c) => {
 });
 
 app.patch('/api/saves/:id/memories/:memoryId', async (c) => {
-  const store = openSave(c.req.param('id'));
   const memoryId = c.req.param('memoryId');
   const body = (await c.req.json()) as Partial<FloorMemoryRecord>;
-  const updated = store.patchFloorMemory(memoryId, body, { markAsUser: true });
-  if (!updated) return c.json({ error: 'Memory not found' }, 404);
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '修改记忆卡片',
+    drain: { kind: 'save_idle' },
+    abortCopilot: true,
+    validate: (store) => {
+      if (!store.getFloorMemoryById(memoryId)) {
+        throw new SaveLifecycleHttpError('Memory not found', 404);
+      }
+    },
+    run: async (store) => {
+      const updated = store.patchFloorMemory(memoryId, body, { markAsUser: true });
+      if (!updated) return c.json({ error: 'Memory not found' }, 404);
 
-  const memSurface = [
-    `[第${updated.turnIndex}回·${updated.eraDate}·${updated.location}]${updated.arcTag ? ` 〔事件弧:${updated.arcTag}〕` : ''} ${updated.summary}`,
-    updated.presentEntities.length > 0 ? `在场：${updated.presentEntities.join('、')}` : '',
-    updated.keyActions.length > 0
-      ? `动作：${updated.keyActions.map((a) => `${a.actor}${a.target ? `→${a.target}` : ''}:${a.action}(${a.outcome})`).join('；')}`
-      : '',
-    updated.exactQuotes.length > 0
-      ? `原话：${updated.exactQuotes.map((q) => `${q.speaker}“${q.quote}”`).join('；')}`
-      : '',
-    updated.commitments.length > 0 ? `承诺悬念：${updated.commitments.join('；')}` : '',
-    updated.infoTransfers.length > 0
-      ? `信息传递：${updated.infoTransfers.map((t) => `${t.from}→${t.to}:${t.content}`).join('；')}`
-      : '',
-    updated.notableDetails && updated.notableDetails.length > 0
-      ? `微细节：${updated.notableDetails.join('；')}`
-      : '',
-    updated.privateNotes ? `私密算计：${updated.privateNotes}` : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+      const memSurface = [
+        `[第${updated.turnIndex}回·${updated.eraDate}·${updated.location}]${updated.arcTag ? ` 〔事件弧:${updated.arcTag}〕` : ''} ${updated.summary}`,
+        updated.presentEntities.length > 0 ? `在场：${updated.presentEntities.join('、')}` : '',
+        updated.keyActions.length > 0
+          ? `动作：${updated.keyActions.map((a) => `${a.actor}${a.target ? `→${a.target}` : ''}:${a.action}(${a.outcome})`).join('；')}`
+          : '',
+        updated.exactQuotes.length > 0
+          ? `原话：${updated.exactQuotes.map((q) => `${q.speaker}“${q.quote}”`).join('；')}`
+          : '',
+        updated.commitments.length > 0 ? `承诺悬念：${updated.commitments.join('；')}` : '',
+        updated.infoTransfers.length > 0
+          ? `信息传递：${updated.infoTransfers.map((t) => `${t.from}→${t.to}:${t.content}`).join('；')}`
+          : '',
+        updated.notableDetails && updated.notableDetails.length > 0
+          ? `微细节：${updated.notableDetails.join('；')}`
+          : '',
+        updated.privateNotes ? `私密算计：${updated.privateNotes}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
 
-  const emb = await embedSingle(memSurface);
-  if (emb) {
-    const finalMem = store.patchFloorMemory(memoryId, {}, { embedding: emb, markAsUser: true }) || updated;
-    return c.json({ memory: finalMem });
-  }
-  if (getEngineConfig().embedding.apiKey) {
-    const notice: PipelineNotice = {
-      id: `ntc_mem_${Date.now().toString(36)}`,
-      level: 'warn',
-      stage: '记忆纠错 · 向量更新',
-      title: `第 ${updated.turnIndex} 回人工记忆已保存并锁定，但向量重算失败（暂保留旧向量）`,
-      detail: getLastEmbeddingError() || undefined,
-      turnId: updated.turnId,
-      turnIndex: updated.turnIndex,
-      createdAt: Date.now(),
-    };
-    return c.json({ memory: updated, notice });
-  }
-  return c.json({ memory: updated });
+      const emb = await embedSingle(memSurface);
+      if (emb) {
+        if (!store.getFloorMemoryById(memoryId)) {
+          return c.json({ error: 'Memory not found' }, 404);
+        }
+        const finalMem = store.patchFloorMemory(memoryId, {}, { embedding: emb, markAsUser: true }) || updated;
+        return c.json({ memory: finalMem });
+      }
+      if (getEngineConfig().embedding.apiKey) {
+        const notice: PipelineNotice = {
+          id: `ntc_mem_${Date.now().toString(36)}`,
+          level: 'warn',
+          stage: '记忆纠错 · 向量更新',
+          title: `第 ${updated.turnIndex} 回人工记忆已保存并锁定，但向量重算失败（暂保留旧向量）`,
+          detail: getLastEmbeddingError() || undefined,
+          turnId: updated.turnId,
+          turnIndex: updated.turnIndex,
+          createdAt: Date.now(),
+        };
+        return c.json({ memory: updated, notice });
+      }
+      return c.json({ memory: updated });
+    },
+  });
 });
 
 app.delete('/api/saves/:id/memories/:memoryId', (c) => {
-  const store = openSave(c.req.param('id'));
+  const memoryId = c.req.param('memoryId');
   const rawMode = c.req.query('mode');
   const mode: 'suppress' | 'purge' = rawMode === 'purge' ? 'purge' : 'suppress';
-  const ok = store.deleteFloorMemory(c.req.param('memoryId'), mode);
-  if (!ok) return c.json({ error: 'Memory not found' }, 404);
-  return c.json({ ok: true, mode });
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '删除记忆卡片',
+    drain: { kind: 'save_idle' },
+    abortCopilot: true,
+    validate: (store) => {
+      if (!store.getFloorMemoryById(memoryId)) {
+        throw new SaveLifecycleHttpError('Memory not found', 404);
+      }
+    },
+    run: (store) => {
+      const ok = store.deleteFloorMemory(memoryId, mode);
+      if (!ok) return c.json({ error: 'Memory not found' }, 404);
+      return c.json({ ok: true, mode });
+    },
+  });
 });
 
 app.post('/api/saves/:id/open-loops', async (c) => {
-  const store = openSave(c.req.param('id'));
-  const meta = store.getMeta();
-  const wp = openWorldPack(meta.worldPackId);
   const body = (await c.req.json()) as Partial<OpenLoopItem>;
   if (!body.title?.trim()) return c.json({ error: '事项标题不能为空' }, 400);
-  const loopId = body.loopId?.trim() || `loop_${crypto.randomBytes(4).toString('hex')}`;
-  const inserted = store.appendDomainEvents(meta.headTurnId, [
-    {
-      source: 'user_edit',
-      payload: {
-        type: 'OPEN_LOOP_UPSERTED',
-        loopId,
-        kind: body.kind || 'task',
-        title: body.title.trim(),
-        detail: body.detail?.trim() || body.title.trim(),
-        owner: body.owner?.trim() || undefined,
-        counterparty: body.counterparty?.trim() || undefined,
-        dueHint: body.dueHint?.trim() || undefined,
-        triggerAfterDay:
-          typeof body.triggerAfterDay === 'number' && Number.isFinite(body.triggerAfterDay)
-            ? Math.max(0, Math.round(body.triggerAfterDay))
-            : undefined,
-        exactQuote: body.exactQuote?.trim() || undefined,
-        status: body.status || 'open',
-        resolutionNote: body.resolutionNote?.trim() || undefined,
-      },
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '新增伏笔事项',
+    drain: { kind: 'save_idle' },
+    abortCopilot: true,
+    run: (store, meta) => {
+      const wp = openWorldPack(meta.worldPackId);
+      const loopId = body.loopId?.trim() || `loop_${crypto.randomBytes(4).toString('hex')}`;
+      const inserted = store.appendDomainEvents(meta.headTurnId, [
+        {
+          source: 'user_edit',
+          payload: {
+            type: 'OPEN_LOOP_UPSERTED',
+            loopId,
+            kind: body.kind || 'task',
+            title: body.title!.trim(),
+            detail: body.detail?.trim() || body.title!.trim(),
+            owner: body.owner?.trim() || undefined,
+            counterparty: body.counterparty?.trim() || undefined,
+            dueHint: body.dueHint?.trim() || undefined,
+            triggerAfterDay:
+              typeof body.triggerAfterDay === 'number' && Number.isFinite(body.triggerAfterDay)
+                ? Math.max(0, Math.round(body.triggerAfterDay))
+                : undefined,
+            exactQuote: body.exactQuote?.trim() || undefined,
+            status: body.status || 'open',
+            resolutionNote: body.resolutionNote?.trim() || undefined,
+          },
+        },
+      ]);
+      const state = projectCanonicalState(store, wp, meta.headTurnId);
+      return c.json({ event: inserted[0], openLoops: state.openLoops, state }, 201);
     },
-  ]);
-  const state = projectCanonicalState(store, wp, meta.headTurnId);
-  return c.json({ event: inserted[0], openLoops: state.openLoops, state }, 201);
+  });
 });
 
 app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
-  const store = openSave(c.req.param('id'));
   const loopId = c.req.param('loopId');
-  const meta = store.getMeta();
-  const wp = openWorldPack(meta.worldPackId);
-  const curState = projectCanonicalState(store, wp, meta.headTurnId);
-  const existing = curState.openLoops.find((l) => l.loopId === loopId);
-  if (!existing) return c.json({ error: `OpenLoop not found: ${loopId}` }, 404);
-
   const body = (await c.req.json()) as Partial<OpenLoopItem>;
-  const inserted = store.appendDomainEvents(meta.headTurnId, [
-    {
-      source: 'user_edit',
-      payload: {
-        type: 'OPEN_LOOP_UPSERTED',
-        loopId,
-        kind: body.kind ?? existing.kind,
-        title: body.title !== undefined ? body.title.trim() || existing.title : existing.title,
-        detail: body.detail !== undefined ? body.detail.trim() || existing.detail : existing.detail,
-        owner: body.owner !== undefined ? body.owner.trim() || undefined : existing.owner,
-        counterparty:
-          body.counterparty !== undefined ? body.counterparty.trim() || undefined : existing.counterparty,
-        dueHint: body.dueHint !== undefined ? body.dueHint.trim() || undefined : existing.dueHint,
-        triggerAfterDay:
-          body.triggerAfterDay !== undefined
-            ? typeof body.triggerAfterDay === 'number' && Number.isFinite(body.triggerAfterDay)
-              ? Math.max(0, Math.round(body.triggerAfterDay))
-              : undefined
-            : existing.triggerAfterDay,
-        exactQuote: body.exactQuote !== undefined ? body.exactQuote.trim() || undefined : existing.exactQuote,
-        status: body.status ?? existing.status,
-        resolutionNote:
-          body.resolutionNote !== undefined ? body.resolutionNote.trim() || undefined : existing.resolutionNote,
-      },
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '更新伏笔事项',
+    drain: { kind: 'save_idle' },
+    abortCopilot: true,
+    run: (store, meta) => {
+      const wp = openWorldPack(meta.worldPackId);
+      const curState = projectCanonicalState(store, wp, meta.headTurnId);
+      const existing = curState.openLoops.find((l) => l.loopId === loopId);
+      if (!existing) return c.json({ error: `OpenLoop not found: ${loopId}` }, 404);
+
+      const inserted = store.appendDomainEvents(meta.headTurnId, [
+        {
+          source: 'user_edit',
+          payload: {
+            type: 'OPEN_LOOP_UPSERTED',
+            loopId,
+            kind: body.kind ?? existing.kind,
+            title: body.title !== undefined ? body.title.trim() || existing.title : existing.title,
+            detail: body.detail !== undefined ? body.detail.trim() || existing.detail : existing.detail,
+            owner: body.owner !== undefined ? body.owner.trim() || undefined : existing.owner,
+            counterparty:
+              body.counterparty !== undefined ? body.counterparty.trim() || undefined : existing.counterparty,
+            dueHint: body.dueHint !== undefined ? body.dueHint.trim() || undefined : existing.dueHint,
+            triggerAfterDay:
+              body.triggerAfterDay !== undefined
+                ? typeof body.triggerAfterDay === 'number' && Number.isFinite(body.triggerAfterDay)
+                  ? Math.max(0, Math.round(body.triggerAfterDay))
+                  : undefined
+                : existing.triggerAfterDay,
+            exactQuote: body.exactQuote !== undefined ? body.exactQuote.trim() || undefined : existing.exactQuote,
+            status: body.status ?? existing.status,
+            resolutionNote:
+              body.resolutionNote !== undefined ? body.resolutionNote.trim() || undefined : existing.resolutionNote,
+          },
+        },
+      ]);
+      const state = projectCanonicalState(store, wp, meta.headTurnId);
+      return c.json({ event: inserted[0], openLoops: state.openLoops, state });
     },
-  ]);
-  const state = projectCanonicalState(store, wp, meta.headTurnId);
-  return c.json({ event: inserted[0], openLoops: state.openLoops, state });
+  });
 });
 
 app.get('/api/saves/:id/inspect/list', (c) => {
@@ -2226,35 +2445,64 @@ app.get('/api/saves/:id/inspect/list', (c) => {
 });
 
 app.post('/api/saves/:id/preset', async (c) => {
-  const store = openSave(c.req.param('id'));
   const { presetId } = (await c.req.json()) as { presetId: string };
-  store.updatePresetId(presetId);
-  return c.json({ meta: store.getMeta() });
-});
-
-// ==================== Git-style Time Travel & Fork ====================
-
-app.post('/api/saves/:id/fork', async (c) => {
-  const store = openSave(c.req.param('id'));
-  if (turnPipelineGate.isBusy(store.getMeta().id)) {
-    return c.json({ error: '当前回合正在推演中，请先中止或等待完成后再切换分支' }, 409);
-  }
-  const { turnId, branchName } = (await c.req.json()) as { turnId: string; branchName?: string };
-  const branch = store.forkFromTurn(turnId, branchName || '平行分支');
-  return c.json({
-    branch,
-    ...buildSaveDetailResponse(store),
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '切换叙事预设',
+    drain: { kind: 'none' },
+    abortCopilot: false,
+    run: (store) => {
+      store.updatePresetId(presetId);
+      return c.json({ meta: store.getMeta() });
+    },
   });
 });
 
-app.post('/api/saves/:id/checkout', async (c) => {
-  const store = openSave(c.req.param('id'));
-  if (turnPipelineGate.isBusy(store.getMeta().id)) {
-    return c.json({ error: '当前回合正在推演中，请先中止或等待完成后再切换分支' }, 409);
-  }
-  const { turnId, branchId } = (await c.req.json()) as { turnId: string; branchId?: string };
-  store.checkoutTurn(turnId, branchId);
-  return c.json(buildSaveDetailResponse(store));
+// ==================== 物理回滚 / 克隆分叉 / 原子重续 ====================
+
+app.delete('/api/saves/:id/turns/:turnId', async (c) => {
+  const rawSaveId = c.req.param('id');
+  const turnId = c.req.param('turnId');
+  const rawQueryRev = c.req.query('expectedRevision');
+  const body = (await c.req.json().catch(() => ({}))) as { expectedRevision?: number };
+  const expectedRevision =
+    typeof body.expectedRevision === 'number' && Number.isFinite(body.expectedRevision)
+      ? Math.floor(body.expectedRevision)
+      : rawQueryRev !== undefined && rawQueryRev !== '' && Number.isFinite(Number(rawQueryRev))
+        ? Math.floor(Number(rawQueryRev))
+        : undefined;
+
+  const { store, result } = await lifecycle.deleteTurn({
+    rawSaveId,
+    turnId,
+    expectedRevision,
+  });
+  return c.json({
+    removedTurnIds: result.removedTurnIds,
+    removedCount: result.removedCount,
+    restoredDraft: result.restoredDraft,
+    timelineRevision: result.meta.timelineRevision,
+    detail: buildSaveDetailResponse(store),
+  });
+});
+
+app.post('/api/saves/:id/fork', async (c) => {
+  const rawSaveId = c.req.param('id');
+  const body = (await c.req.json().catch(() => ({}))) as { turnId?: string; title?: string };
+  const turnId = String(body.turnId || '').trim();
+  if (!turnId) return c.json({ error: '请指定分叉目标 turnId' }, 400);
+
+  const forked = await lifecycle.forkSave({
+    rawSaveId,
+    turnId,
+    title: body.title,
+  });
+  return c.json({
+    newSaveId: forked.newSaveId,
+    title: forked.title,
+    targetTurnId: forked.targetTurnId,
+    detail: buildSaveDetailResponse(forked.newStore),
+  });
 });
 
 // ==================== Inline Prose Edit, Export Markdown, Manual State & Manual Dictionary ====================
@@ -2276,83 +2524,133 @@ app.get('/api/saves/:id/turns/:turnId/inspect', (c) => {
 
 app.get('/api/saves/:id/aftermath-status', (c) => {
   const id = c.req.param('id').replace(/[^a-zA-Z0-9_\-]/g, '_');
-  return c.json({ aftermathStatus: aftermathQueue.getSaveStatus(id) });
+  return c.json({ aftermathStatus: lifecycle.getAftermathStatus(id) });
 });
 
 app.patch('/api/saves/:id/turns/:turnId', async (c) => {
-  const saveId = c.req.param('id');
+  const rawSaveId = c.req.param('id');
   const turnId = c.req.param('turnId');
-  const store = openSave(saveId);
-  if (turnPipelineGate.isBusy(store.getMeta().id)) {
-    return c.json({ error: '当前回合正在推演中，请稍候再操作' }, 409);
-  }
   const { proseText } = (await c.req.json()) as { proseText: string };
-  // 玩家润色正文时立即作废该回在途旧场记任务，并递增 proseVersion 触发乐观锁防写脏数据
-  aftermathQueue.cancelForTurn(saveId, turnId);
-  const updated = store.updateTurnProse(turnId, String(proseText || ''));
-  if (!updated) return c.json({ error: 'Turn not found' }, 404);
-  return c.json({ turn: updated });
+  return lifecycle.mutateContentInPlace({
+    rawSaveId,
+    label: '编辑回合正文',
+    drain: { kind: 'turn', turnId },
+    abortCopilot: true,
+    validate: (store, meta) => {
+      if (!store.getTurn(turnId)) {
+        throw new SaveLifecycleHttpError('Turn not found', 404);
+      }
+      const wpMeta = openWorldPack(meta.worldPackId).getMeta();
+      const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+      const textRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
+      const cleaned = applyTextRules(String(proseText || ''), textRules, 'on_store');
+      if (!cleaned.trim()) {
+        throw new SaveLifecycleHttpError('正文经清洗后为空（不能只包含空白或控制标签）', 400);
+      }
+      return cleaned;
+    },
+    run: (store, _meta, cleaned) => {
+      const updated = store.updateTurnProse(turnId, cleaned);
+      if (!updated) return c.json({ error: 'Turn not found' }, 404);
+      return c.json({ turn: updated });
+    },
+  });
 });
 
 app.post('/api/saves/:id/turns/:turnId/resync-aftermath', async (c) => {
-  const saveId = c.req.param('id');
+  const rawSaveId = c.req.param('id');
   const turnId = c.req.param('turnId');
   const body = (await c.req.json().catch(() => ({}))) as { forceOverwriteUserMemory?: boolean };
-  const store = openSave(saveId);
-  if (turnPipelineGate.isBusy(store.getMeta().id)) {
-    return c.json({ error: '当前回合正在推演中，请稍候再操作' }, 409);
-  }
-  const meta = store.getMeta();
-  const wp = openWorldPack(meta.worldPackId);
-  const wpMeta = wp.getMeta();
-  const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
-  if (!preset) return c.json({ error: 'Preset not found' }, 404);
-  const turn = store.getTurn(turnId);
-  if (!turn || !turn.parentId) return c.json({ error: 'Turn not found or cannot resync prologue' }, 404);
-
-  aftermathQueue.cancelForTurn(saveId, turnId);
-  let resynced: Awaited<ReturnType<typeof resyncTurnAftermath>> | null = null;
-  await aftermathQueue.enqueue({
-    saveId,
-    turnId,
-    proseVersion: turn.proseVersion,
-    task: async (signal) => {
-      resynced = await resyncTurnAftermath({
-        meta: wpMeta,
-        worldPackEntities: wp.listEntities(),
-        preset,
-        presetEngine,
-        saveStore: store,
+  return lifecycle.mutateContentInPlace({
+    rawSaveId,
+    label: '重同步回合场记',
+    drain: { kind: 'turn', turnId },
+    abortCopilot: true,
+    validate: (store, meta) => {
+      const wp = openWorldPack(meta.worldPackId);
+      const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+      if (!preset) {
+        throw new SaveLifecycleHttpError('Preset not found', 404);
+      }
+      const turn = store.getTurn(turnId);
+      if (!turn || !turn.parentId) {
+        throw new SaveLifecycleHttpError('Turn not found or cannot resync prologue', 404);
+      }
+      return { wp, preset, turn };
+    },
+    run: async (store, meta, validated) => {
+      const saveId = meta.id;
+      const { wp, preset, turn } = validated;
+      const wpMeta = wp.getMeta();
+      let resynced: Awaited<ReturnType<typeof resyncTurnAftermath>> | null = null;
+      await lifecycle.enqueueAndWaitTurnResync({
+        saveId,
         turnId,
-        forceOverwriteUserMemory: Boolean(body?.forceOverwriteUserMemory),
-        onNotice: (n) => aftermathQueue.addNotice(saveId, turnId, n),
-        signal,
+        turnIndex: turn.turnIndex,
+        proseVersion: turn.proseVersion,
+        task: async (signal) => {
+          resynced = await resyncTurnAftermath({
+            meta: wpMeta,
+            worldPackEntities: wp.listEntities(),
+            preset,
+            presetEngine,
+            saveStore: store,
+            turnId,
+            forceOverwriteUserMemory: Boolean(body?.forceOverwriteUserMemory),
+            onNotice: (n) => lifecycle.addNoticeForTurn(saveId, turnId, n),
+            signal,
+          });
+          return resynced?.aborted ? { aborted: true } : undefined;
+        },
+        onTurnFailed: (tid) => {
+          store.markTurnAftermathFailed(tid);
+        },
+      });
+
+      if (!resynced || (resynced as { aborted?: boolean }).aborted) {
+        return c.json({ error: '重同步期间正文再次发生变动，已自动取消过期写入' }, 409);
+      }
+      const finalRes = resynced as Awaited<ReturnType<typeof resyncTurnAftermath>>;
+      return c.json({
+        ok: true,
+        turn: finalRes.turn,
+        events: finalRes.events,
+        state: projectCanonicalState(store, wp, meta.headTurnId),
+        floorMemorySummary: finalRes.floorMemorySummary,
+        l2VolumeCreated: finalRes.l2VolumeCreated,
+        preservedUserMemory: finalRes.preservedUserMemory,
+        degraded: finalRes.degraded,
+        notices: finalRes.notices,
       });
     },
-  });
-
-  if (!resynced || (resynced as { aborted?: boolean }).aborted) {
-    return c.json({ error: '重同步期间正文再次发生变动，已自动取消过期写入' }, 409);
-  }
-  const finalRes = resynced as Awaited<ReturnType<typeof resyncTurnAftermath>>;
-  return c.json({
-    ok: true,
-    turn: finalRes.turn,
-    events: finalRes.events,
-    state: projectCanonicalState(store, wp, meta.headTurnId),
-    floorMemorySummary: finalRes.floorMemorySummary,
-    l2VolumeCreated: finalRes.l2VolumeCreated,
-    preservedUserMemory: finalRes.preservedUserMemory,
-    degraded: finalRes.degraded,
-    notices: finalRes.notices,
   });
 });
 
 app.post('/api/saves/:id/volumes/:volumeId/rebuild', async (c) => {
-  const store = openSave(c.req.param('id'));
   const volumeId = c.req.param('volumeId');
-  const volume = await rebuildL2VolumeById({ saveStore: store, volumeId });
-  return c.json({ ok: true, volume });
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '重建阶段卷宗',
+    drain: { kind: 'save_idle' },
+    abortCopilot: true,
+    validate: (store) => {
+      if (!store.getL2VolumeById(volumeId)) {
+        throw new SaveLifecycleHttpError(`L2 Volume not found: ${volumeId}`, 404);
+      }
+    },
+    run: async (store, meta) => {
+      const wpMeta = openWorldPack(meta.worldPackId).getMeta();
+      const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+      const textRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
+      const volume = await rebuildL2VolumeById({
+        saveStore: store,
+        volumeId,
+        textRules,
+        signal: c.req.raw.signal,
+      });
+      return c.json({ ok: true, volume });
+    },
+  });
 });
 
 app.get('/api/saves/:id/export', (c) => {
@@ -2368,24 +2666,17 @@ app.get('/api/saves/:id/export', (c) => {
   });
 });
 
-app.get('/api/saves/:id/backup', (c) => {
+app.get('/api/saves/:id/backup', async (c) => {
   const id = safeSaveKey(c.req.param('id'));
-  const store = openSave(id);
-  const meta = store.getMeta();
-  const tmp = path.join(TMP_DIR, `${id}-${Date.now()}.sqlite`);
-  try {
-    vacuumInto(store.filePath, tmp);
-    const buf = fs.readFileSync(tmp);
-    const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
-    return c.body(ab, 200, {
-      'content-type': 'application/x-sqlite3',
-      'content-disposition': `attachment; filename="${encodeURIComponent(meta.title)}.sqlite"`,
-      'content-length': String(buf.byteLength),
-      'cache-control': 'no-store',
-    });
-  } finally {
-    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
-  }
+  const tmp = path.join(tmpDir, `${id}-${Date.now()}.sqlite`);
+  const { title, buffer: buf } = await lifecycle.backupSave({ rawSaveId: id, tmpPath: tmp });
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+  return c.body(ab, 200, {
+    'content-type': 'application/x-sqlite3',
+    'content-disposition': `attachment; filename="${encodeURIComponent(title)}.sqlite"`,
+    'content-length': String(buf.byteLength),
+    'cache-control': 'no-store',
+  });
 });
 
 app.post('/api/saves/import', async (c) => {
@@ -2399,13 +2690,13 @@ app.post('/api/saves/import', async (c) => {
     return c.json({ error: '仅支持导入 .sqlite 存档备份' }, 400);
   }
   if (blob.size > 1024 * 1024 * 1024) return c.json({ error: '文件过大' }, 413);
-  const tmp = path.join(TMP_DIR, `import-save-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.sqlite`);
+  const tmp = path.join(tmpDir, `import-save-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.sqlite`);
   fs.writeFileSync(tmp, Buffer.from(await blob.arrayBuffer()));
   let probe: SaveStore | null = null;
   try {
     probe = new SaveStore(tmp);
     const meta = probe.getMeta();
-    if (!fs.existsSync(path.join(WORLDPACKS_DIR, `${safeWorldPackKey(meta.worldPackId)}.worldpack.sqlite`))) {
+    if (!fs.existsSync(path.join(worldPacksDir, `${safeWorldPackKey(meta.worldPackId)}.worldpack.sqlite`))) {
       return c.json({ error: `该存档依赖的作品「${meta.worldPackId}」不存在，请先导入作品` }, 400);
     }
     const newId = makeLocalId('save');
@@ -2413,9 +2704,9 @@ app.post('/api/saves/import', async (c) => {
       id: newId,
       title: `${meta.title}（导入）`.slice(0, 120),
     });
-    probe.close();
+    probe.checkpointAndPrepareForMove();
     probe = null;
-    const final = path.join(SAVES_DIR, `${newId}.sqlite`);
+    const final = path.join(savesDir, `${newId}.sqlite`);
     fs.renameSync(tmp, final);
     for (const ext of ['-wal', '-shm']) {
       const fp = `${tmp}${ext}`;
@@ -2447,32 +2738,38 @@ app.post('/api/saves/import', async (c) => {
 });
 
 app.post('/api/saves/:id/manual-event', async (c) => {
-  const store = openSave(c.req.param('id'));
   const { instruction } = (await c.req.json()) as { instruction: string };
   if (!instruction?.trim()) return c.json({ error: '请输入修改指令' }, 400);
-  const meta = store.getMeta();
-  const wp = openWorldPack(meta.worldPackId);
-  const wpMeta = wp.getMeta();
-  const curState = projectCanonicalState(store, wp, meta.headTurnId);
-  const payloads = await parseManualStateInstruction({
-    instruction: instruction.trim(),
-    state: curState,
-    meta: wpMeta,
-  });
-  if (payloads.length === 0) {
-    return c.json({ error: '未能从指令中解析出有效状态变动，请写得更具体些' }, 400);
-  }
-  const canon = new EntityCanonicalizer({
-    entities: wp.listEntities(),
-    state: curState,
-  });
-  const inserted = store.appendDomainEvents(
-    meta.headTurnId,
-    payloads.map((p) => ({ payload: canon.canonicalizeEvent(p), source: 'user_edit' as const })),
-  );
-  return c.json({
-    events: inserted,
-    state: projectCanonicalState(store, wp, meta.headTurnId),
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '手工修正世界状态',
+    drain: { kind: 'save_idle' },
+    abortCopilot: true,
+    run: async (store, meta) => {
+      const wp = openWorldPack(meta.worldPackId);
+      const wpMeta = wp.getMeta();
+      const curState = projectCanonicalState(store, wp, meta.headTurnId);
+      const payloads = await parseManualStateInstruction({
+        instruction: instruction.trim(),
+        state: curState,
+        meta: wpMeta,
+      });
+      if (payloads.length === 0) {
+        return c.json({ error: '未能从指令中解析出有效状态变动，请写得更具体些' }, 400);
+      }
+      const canon = new EntityCanonicalizer({
+        entities: wp.listEntities(),
+        state: curState,
+      });
+      const inserted = store.appendDomainEvents(
+        meta.headTurnId,
+        payloads.map((p) => ({ payload: canon.canonicalizeEvent(p), source: 'user_edit' as const })),
+      );
+      return c.json({
+        events: inserted,
+        state: projectCanonicalState(store, wp, meta.headTurnId),
+      });
+    },
   });
 });
 
@@ -2491,28 +2788,38 @@ app.get('/api/canon/search', async (c) => {
 // ==================== Event Toggle ("上帝微调胶囊") ====================
 
 app.patch('/api/saves/:id/events/:eventId', async (c) => {
-  const store = openSave(c.req.param('id'));
+  const eventId = c.req.param('eventId');
   const { enabled } = (await c.req.json()) as { enabled: boolean };
-  store.toggleEventEnabled(c.req.param('eventId'), Boolean(enabled));
-  const meta = store.getMeta();
-  const wp = openWorldPack(meta.worldPackId);
-  return c.json({
-    ok: true,
-    state: projectCanonicalState(store, wp, meta.headTurnId),
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '切换事件开关',
+    drain: { kind: 'save_idle' },
+    abortCopilot: true,
+    run: (store, meta) => {
+      store.toggleEventEnabled(eventId, Boolean(enabled));
+      const wp = openWorldPack(meta.worldPackId);
+      return c.json({
+        ok: true,
+        state: projectCanonicalState(store, wp, meta.headTurnId),
+      });
+    },
   });
 });
 
-// ==================== Core Streaming Turn Execution (SSE) ====================
+// ==================== Core Streaming Turn Execution & Atomic Regenerate (SSE) ====================
 
 app.post('/api/saves/:id/turns/stream', async (c) => {
-  const store = openSave(c.req.param('id'));
-  const meta = store.getMeta();
-  const wp = openWorldPack(meta.worldPackId);
-  const actionIntent = (await c.req.json()) as ActionIntent;
+  const body = (await c.req.json()) as ActionIntent & { expectedRevision?: number };
+  const { expectedRevision, ...actionIntent } = body || ({} as ActionIntent & { expectedRevision?: number });
 
   if (!actionIntent?.text?.trim()) {
     return c.json({ error: '请输入行动内容' }, 400);
   }
+  const { store, meta } = lifecycle.prepareAppendStream({
+    rawSaveId: c.req.param('id'),
+    expectedRevision,
+  });
+  const wp = openWorldPack(meta.worldPackId);
 
   return streamSSE(c, async (stream) => {
     const abortController = new AbortController();
@@ -2524,8 +2831,6 @@ app.post('/api/saves/:id/turns/stream', async (c) => {
     }
     stream.onAbort(abortPipeline);
 
-    // 最后一条 prose_done 常常是管线返回前一刻才发出：必须等待写入真正落盘再关流，
-    // 否则 stream.close() 会与 writeSSE 的异步编码竞态，导致前端永远收不到收尾事件。
     let lastWrite: Promise<unknown> = Promise.resolve();
     const emitToStream = (event: string, data: unknown): void => {
       if (abortController.signal.aborted) return;
@@ -2533,12 +2838,12 @@ app.post('/api/saves/:id/turns/stream', async (c) => {
     };
 
     try {
-      await executeTurnPipeline({
+      await lifecycle.runAppendStream({
         worldPack: wp,
-        saveStore: store,
+        store,
         presetEngine,
         actionIntent,
-        backgroundAftermath: true,
+        expectedRevision,
         signal: abortController.signal,
         emit: (ev) => emitToStream(ev.event, ev.data),
       });
@@ -2553,7 +2858,88 @@ app.post('/api/saves/:id/turns/stream', async (c) => {
       await stream
         .writeSSE({
           event: 'error',
-          data: JSON.stringify({ message: err instanceof Error ? err.message : String(err) }),
+          data: JSON.stringify({
+            message: err instanceof Error ? err.message : String(err),
+            ...(err instanceof SaveBusyError
+              ? { code: 'SAVE_BUSY' }
+              : err instanceof RevisionConflictError
+                ? { code: 'REVISION_CONFLICT', currentRevision: err.currentRevision }
+                : {}),
+            timelineRevision: store.getMeta().timelineRevision,
+          }),
+        })
+        .catch(() => undefined);
+    }
+  });
+});
+
+app.post('/api/saves/:id/regenerate/stream', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    targetTurnId?: string;
+    directorMode?: DirectorMode;
+    directorNote?: string;
+    expectedRevision?: number;
+  };
+  const targetTurnId = String(body.targetTurnId || '').trim();
+  if (!targetTurnId) {
+    return c.json({ error: '缺少重续目标 targetTurnId' }, 400);
+  }
+  const { store, meta } = lifecycle.prepareReplaceStream({
+    rawSaveId: c.req.param('id'),
+    targetTurnId,
+    expectedRevision: body.expectedRevision,
+  });
+  const wp = openWorldPack(meta.worldPackId);
+
+  return streamSSE(c, async (stream) => {
+    const abortController = new AbortController();
+    const abortPipeline = () => abortController.abort();
+    if (c.req.raw.signal.aborted) {
+      abortPipeline();
+    } else {
+      c.req.raw.signal.addEventListener('abort', abortPipeline, { once: true });
+    }
+    stream.onAbort(abortPipeline);
+
+    let lastWrite: Promise<unknown> = Promise.resolve();
+    const emitToStream = (event: string, data: unknown): void => {
+      if (abortController.signal.aborted) return;
+      lastWrite = stream.writeSSE({ event, data: JSON.stringify(data) }).catch(() => undefined);
+    };
+
+    try {
+      await lifecycle.runReplaceStream({
+        worldPack: wp,
+        store,
+        presetEngine,
+        targetTurnId,
+        directorMode: body.directorMode,
+        directorNote: body.directorNote,
+        expectedRevision: body.expectedRevision ?? meta.timelineRevision,
+        signal: abortController.signal,
+        emit: (ev) => emitToStream(ev.event, ev.data),
+      });
+      await lastWrite;
+    } catch (err) {
+      if (err instanceof TurnAbortedError || abortController.signal.aborted) {
+        log.info('turn.regenerate_aborted', `客户端已断开，保留旧时间线 save=${meta.id} target=${targetTurnId}`);
+        return;
+      }
+      log.error('turn.regenerate_error', `重续失败已保留旧时间线 save=${meta.id}：${err instanceof Error ? err.message : String(err)}`, err);
+      await lastWrite;
+      await stream
+        .writeSSE({
+          event: 'error',
+          data: JSON.stringify({
+            message: err instanceof Error ? err.message : String(err),
+            preservedOldTimeline: true,
+            ...(err instanceof SaveBusyError
+              ? { code: 'SAVE_BUSY' }
+              : err instanceof RevisionConflictError
+                ? { code: 'REVISION_CONFLICT', currentRevision: err.currentRevision }
+                : {}),
+            timelineRevision: store.getMeta().timelineRevision,
+          }),
         })
         .catch(() => undefined);
     }
@@ -2563,38 +2949,42 @@ app.post('/api/saves/:id/turns/stream', async (c) => {
 // ==================== One-Click Guardrail Repair ====================
 
 app.post('/api/saves/:id/turns/:turnId/repair', async (c) => {
-  const store = openSave(c.req.param('id'));
-  const meta = store.getMeta();
-  if (turnPipelineGate.isBusy(meta.id)) {
-    return c.json({ error: '当前存档正在推演新回合，请稍后再精修' }, 409);
-  }
-  const turn = store.getTurn(c.req.param('turnId'));
-  if (!turn) return c.json({ error: 'Turn not found' }, 404);
-  const wpMeta = openWorldPack(meta.worldPackId).getMeta();
-  const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
-  if (!preset) return c.json({ error: 'Preset not found' }, 404);
-
-  const repaired = await repairProseWithCritic({
-    meta: wpMeta,
-    preset,
-    presetEngine,
-    proseText: turn.proseText,
-    alerts: turn.guardrailAlerts,
+  const turnId = c.req.param('turnId');
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '护栏精修正文',
+    drain: { kind: 'none' },
+    abortCopilot: false,
+    validate: (store, meta) => {
+      const turn = store.getTurn(turnId);
+      if (!turn) throw new SaveLifecycleHttpError('Turn not found', 404);
+      const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+      if (!preset) throw new SaveLifecycleHttpError('Preset not found', 404);
+      const wpMeta = openWorldPack(meta.worldPackId).getMeta();
+      return { turn, preset, wpMeta };
+    },
+    run: async (store, meta, validated) => {
+      const { turn, preset, wpMeta } = validated;
+      const repaired = await repairProseWithCritic({
+        meta: wpMeta,
+        preset,
+        presetEngine,
+        proseText: turn.proseText,
+        alerts: turn.guardrailAlerts,
+      });
+      const textRules = mergeTextRules(getGlobalTextRules(), preset.textRules, wpMeta.textRules);
+      const cleanRepaired = applyTextRules(repaired, textRules, 'on_store');
+      const origLen = turn.proseText.trim().length;
+      const newLen = cleanRepaired.trim().length;
+      if (origLen >= 300 && newLen < Math.max(80, Math.floor(origLen * 0.4))) {
+        return c.json({ error: '精修返回正文疑似异常截断，已保留原正文与护栏告警' }, 502);
+      }
+      await lifecycle.drainTurnBeforeCommit(meta.id, turn.id);
+      const updated = store.updateTurnProse(turn.id, cleanRepaired, { clearGuardrailAlerts: true });
+      if (!updated) return c.json({ error: 'Turn not found' }, 404);
+      return c.json({ turn: updated });
+    },
   });
-  const textRules = mergeTextRules(getGlobalTextRules(), preset.textRules, wpMeta.textRules);
-  const cleanRepaired = applyTextRules(repaired, textRules, 'on_store');
-  const origLen = turn.proseText.trim().length;
-  const newLen = cleanRepaired.trim().length;
-  if (origLen >= 300 && newLen < Math.max(80, Math.floor(origLen * 0.4))) {
-    return c.json({ error: '精修返回正文疑似异常截断，已保留原正文与护栏告警' }, 502);
-  }
-  if (turnPipelineGate.isBusy(meta.id)) {
-    return c.json({ error: '精修期间存档开始推演新回合，已取消覆盖' }, 409);
-  }
-  aftermathQueue.cancelForTurn(meta.id, turn.id);
-  const updated = store.updateTurnProse(turn.id, cleanRepaired, { clearGuardrailAlerts: true });
-  if (!updated) return c.json({ error: 'Turn not found' }, 404);
-  return c.json({ turn: updated });
 });
 
 // ==================== Production Static Web Serving ====================
@@ -2606,25 +2996,77 @@ if (fs.existsSync(distWebDir)) {
   app.use('/*', serveStatic({ root: rel }));
 }
 
-const cfg = getEngineConfig();
-const port = cfg.port;
-// 自用引擎：仅监听本机回环，避免局域网内任何人无鉴权访问 /api/settings 与消耗模型额度。
-// 如需局域网访问请显式设置环境变量 DF_HOST。
-const bindHost = process.env.DF_HOST || '127.0.0.1';
-console.log(`🏮 造梦工坊 DreamForge ${ENGINE_VERSION} 引擎启动于 http://${bindHost}:${port}`);
-console.log(`   - 默认管线: 极速两段式 (Pass 0 ${cfg.retrieval.routerProvider} → Pass 2 ${cfg.writer.model} → 串行队列 Pass 3 ${cfg.logic.model})`);
-console.log(`   - 记忆精排: ${cfg.retrieval.memoryRerankMode} | Query改写: ${cfg.retrieval.queryRewriteMode}`);
-const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost });
-httpServer.on('error', (err: Error) => {
-  log.error('server.listen_error', `监听端口 ${port} 失败：${err.message}`, err);
-  console.error(`监听端口 ${port} 失败：${err.message}（端口可能已被旧进程占用）`);
-  process.exit(1);
-});
-log.info('server.start', `造梦工坊引擎启动 port=${port}`, {
-  pid: process.pid,
-  node: process.version,
-  cwd: process.cwd(),
-  distWeb: fs.existsSync(distWebDir),
-  logDir: LOG_DIR,
-  worldpacks: listAvailableWorldPackIds(),
-});
+const closeAll = () => {
+  for (const s of saveStoreCache.values()) {
+    try {
+      s.close();
+    } catch {
+      // ignore
+    }
+  }
+  saveStoreCache.clear();
+  for (const wp of worldPackCache.values()) {
+    try {
+      wp.close();
+    } catch {
+      // ignore
+    }
+  }
+  worldPackCache.clear();
+  for (const canon of canonRagCache.values()) {
+    if (!canon) continue;
+    try {
+      canon.close();
+    } catch {
+      // ignore
+    }
+  }
+  canonRagCache.clear();
+};
+
+return {
+  app,
+  lifecycle,
+  closeAll,
+  listAvailableWorldPackIds,
+};
+}
+
+export function createApp(options: CreateAppOptions = {}): Hono {
+  return createAppContext(options).app;
+}
+
+export function startServer(options: CreateAppOptions = {}) {
+  const { app, listAvailableWorldPackIds } = createAppContext(options);
+  const cfg = getEngineConfig();
+  const port = cfg.port;
+  // 自用引擎：仅监听本机回环，避免局域网内任何人无鉴权访问 /api/settings 与消耗模型额度。
+  // 如需局域网访问请显式设置环境变量 DF_HOST。
+  const bindHost = process.env.DF_HOST || '127.0.0.1';
+  console.log(`🏮 造梦工坊 DreamForge ${ENGINE_VERSION} 引擎启动于 http://${bindHost}:${port}`);
+  console.log(`   - 默认管线: 极速两段式 (Pass 0 ${cfg.retrieval.routerProvider} → Pass 2 ${cfg.writer.model} → 串行队列 Pass 3 ${cfg.logic.model})`);
+  console.log(`   - 记忆精排: ${cfg.retrieval.memoryRerankMode} | Query改写: ${cfg.retrieval.queryRewriteMode}`);
+  const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost });
+  httpServer.on('error', (err: Error) => {
+    log.error('server.listen_error', `监听端口 ${port} 失败：${err.message}`, err);
+    console.error(`监听端口 ${port} 失败：${err.message}（端口可能已被旧进程占用）`);
+    process.exit(1);
+  });
+  log.info('server.start', `造梦工坊引擎启动 port=${port}`, {
+    pid: process.pid,
+    node: process.version,
+    cwd: process.cwd(),
+    distWeb: fs.existsSync(path.join(PROJECT_ROOT, 'dist', 'web')),
+    logDir: LOG_DIR,
+    worldpacks: listAvailableWorldPackIds(),
+  });
+  return { app, httpServer };
+}
+
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
+
+if (isMainModule) {
+  startServer();
+}

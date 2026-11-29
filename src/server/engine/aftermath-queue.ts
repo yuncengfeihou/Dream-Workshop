@@ -4,6 +4,7 @@ import { log } from '../logger.js';
 export interface AftermathJobStatus {
   saveId: string;
   turnId: string;
+  turnIndex: number;
   proseVersion: number;
   state: 'queued' | 'running' | 'done' | 'aborted' | 'failed';
   /** 运行中的具体阶段（场记抽取 / 记忆向量化 等） */
@@ -21,66 +22,87 @@ interface ActiveJobEntry {
 }
 
 /**
- * P1.4 Per-Save 串行后台场记队列（绑定 turnId + proseVersion 乐观锁 + AbortController）：
+ * P1.4 Per-Save 串行后台场记队列（绑定 turnId + turnIndex + proseVersion 乐观锁 + AbortController）：
  * - prose_done 后立刻入队执行，前端 0ms 解锁输入/润色/分叉；
  * - 同一 saveId 内部严格串行，杜绝并发写 SQLite 乱序；
- * - 若玩家中途润色正文、重续或触发重场记，自动 abort 旧任务并通过 proseVersion 乐观锁杜绝写脏数据；
- * - 若玩家在同一父节点连续发送下一轮，可 waitForSaveIdle(saveId, signal) 等待整档在途场记收敛后再投影状态。
+ * - 回滚/重续按 turnIndex >= N 精准作废与等待，已删除回合静默 aborted；
+ * - 即使后台任务与主线并发，外键与乐观锁仍阻止任何孤儿数据写入。
  */
 export class AftermathQueueManager {
   private readonly saveTails = new Map<string, Promise<void>>();
-  private readonly activeByTurn = new Map<string, ActiveJobEntry>();
+  private readonly activeByTurn = new Map<string, Set<ActiveJobEntry>>();
   private readonly latestStatusBySave = new Map<string, AftermathJobStatus>();
 
   private turnKey(saveId: string, turnId: string): string {
     return `${saveId}::${turnId}`;
   }
 
+  private getLatestEntry(saveId: string, turnId: string): ActiveJobEntry | undefined {
+    const set = this.activeByTurn.get(this.turnKey(saveId, turnId));
+    if (!set || set.size === 0) return undefined;
+    let latest: ActiveJobEntry | undefined;
+    for (const entry of set) {
+      if (!entry.controller.signal.aborted) return entry;
+      latest = entry;
+    }
+    return latest;
+  }
+
   public enqueue(params: {
     saveId: string;
     turnId: string;
+    turnIndex?: number;
     proseVersion: number;
-    task: (signal: AbortSignal) => Promise<void>;
+    task: (signal: AbortSignal) => Promise<{ aborted?: boolean } | void>;
+    onTurnFailed?: (turnId: string) => void;
   }): Promise<void> {
-    const { saveId, turnId, proseVersion, task } = params;
+    const { saveId, turnId, proseVersion, task, onTurnFailed } = params;
+    const turnIndex = Math.max(0, Math.floor(params.turnIndex ?? 0));
     const key = this.turnKey(saveId, turnId);
 
-    // 若同 turnId 已有旧任务在排队或执行，先中止旧任务
+    // 若同 turnId 已有旧任务在排队或执行，先触发中止（不提前移出 activeByTurn，待其 finally 退出时自清理）
     this.cancelForTurn(saveId, turnId);
 
     const controller = new AbortController();
     const status: AftermathJobStatus = {
       saveId,
       turnId,
+      turnIndex,
       proseVersion,
       state: 'queued',
       startedAt: Date.now(),
     };
     this.latestStatusBySave.set(saveId, status);
 
+    let entry!: ActiveJobEntry;
     const prevTail = this.saveTails.get(saveId) || Promise.resolve();
     const runPromise = prevTail
       .catch(() => {})
       .then(async () => {
-        if (controller.signal.aborted) {
-          status.state = 'aborted';
-          status.finishedAt = Date.now();
-          return;
-        }
-        status.state = 'running';
         try {
-          await task(controller.signal);
           if (controller.signal.aborted) {
+            status.state = 'aborted';
+            return;
+          }
+          status.state = 'running';
+          const result = await task(controller.signal);
+          if (controller.signal.aborted || (result && result.aborted)) {
             status.state = 'aborted';
           } else {
             status.state = 'done';
           }
         } catch (err) {
-          if (controller.signal.aborted) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const isDeletedTurn =
+            controller.signal.aborted ||
+            errMsg.includes('L2_TURN_DELETED') ||
+            errMsg.includes('Turn not found') ||
+            errMsg.includes('FOREIGN KEY constraint failed');
+          if (isDeletedTurn) {
             status.state = 'aborted';
           } else {
             status.state = 'failed';
-            status.error = err instanceof Error ? err.message : String(err);
+            status.error = errMsg;
             status.notices = [
               ...(status.notices || []),
               {
@@ -93,6 +115,11 @@ export class AftermathQueueManager {
                 createdAt: Date.now(),
               },
             ];
+            try {
+              onTurnFailed?.(turnId);
+            } catch {
+              // ignore mark-failed error if save closed/deleted
+            }
             console.warn(`[AftermathQueue ${saveId}/${turnId}] failed:`, status.error);
             log.error('aftermath.failed', `后台场记失败 save=${saveId} turn=${turnId}：${status.error}`, err);
           }
@@ -101,30 +128,42 @@ export class AftermathQueueManager {
           if (status.state !== 'failed') {
             log.info('aftermath.finish', `场记 ${status.state} save=${saveId} turn=${turnId} (${status.finishedAt - status.startedAt}ms)`);
           }
-          const current = this.activeByTurn.get(key);
-          if (current?.controller === controller) {
-            this.activeByTurn.delete(key);
+          const set = this.activeByTurn.get(key);
+          if (set) {
+            set.delete(entry);
+            if (set.size === 0) {
+              this.activeByTurn.delete(key);
+            }
+          }
+          if (this.saveTails.get(saveId) === runPromise) {
+            this.saveTails.delete(saveId);
           }
         }
       });
 
-    this.activeByTurn.set(key, {
+    entry = {
       status,
       controller,
       donePromise: runPromise,
-    });
+    };
+    let set = this.activeByTurn.get(key);
+    if (!set) {
+      set = new Set();
+      this.activeByTurn.set(key, set);
+    }
+    set.add(entry);
     this.saveTails.set(saveId, runPromise);
 
     return runPromise;
   }
 
   public setStage(saveId: string, turnId: string, stage: string): void {
-    const entry = this.activeByTurn.get(this.turnKey(saveId, turnId));
+    const entry = this.getLatestEntry(saveId, turnId);
     if (entry) entry.status.stage = stage;
   }
 
   public addNotice(saveId: string, turnId: string, notice: PipelineNotice): void {
-    const entry = this.activeByTurn.get(this.turnKey(saveId, turnId));
+    const entry = this.getLatestEntry(saveId, turnId);
     if (entry) {
       entry.status.notices = [...(entry.status.notices || []), notice];
       return;
@@ -135,29 +174,117 @@ export class AftermathQueueManager {
     }
   }
 
+  public hasActiveJobForTurn(saveId: string, turnId: string): boolean {
+    const set = this.activeByTurn.get(this.turnKey(saveId, turnId));
+    return Boolean(set && set.size > 0);
+  }
+
   public cancelForTurn(saveId: string, turnId: string): boolean {
+    const set = this.activeByTurn.get(this.turnKey(saveId, turnId));
+    if (!set || set.size === 0) return false;
+    let signalled = false;
+    for (const entry of set) {
+      if (!entry.controller.signal.aborted) {
+        entry.controller.abort();
+        signalled = true;
+      }
+    }
+    return signalled;
+  }
+
+  public async cancelAndWaitForTurn(saveId: string, turnId: string): Promise<number> {
     const key = this.turnKey(saveId, turnId);
-    const entry = this.activeByTurn.get(key);
-    if (!entry) return false;
-    entry.controller.abort();
-    entry.status.state = 'aborted';
-    entry.status.finishedAt = Date.now();
-    this.activeByTurn.delete(key);
-    return true;
+    let cancelled = 0;
+    while (true) {
+      const set = this.activeByTurn.get(key);
+      if (!set || set.size === 0) return cancelled;
+      const entries = Array.from(set);
+      for (const entry of entries) {
+        if (!entry.controller.signal.aborted) {
+          entry.controller.abort();
+          cancelled += 1;
+        }
+      }
+      await Promise.allSettled(entries.map((e) => e.donePromise));
+    }
   }
 
   public cancelAllForSave(saveId: string): number {
     const prefix = `${saveId}::`;
     let cancelled = 0;
-    for (const [key, entry] of Array.from(this.activeByTurn.entries())) {
+    for (const [key, set] of this.activeByTurn.entries()) {
       if (!key.startsWith(prefix)) continue;
-      entry.controller.abort();
-      entry.status.state = 'aborted';
-      entry.status.finishedAt = Date.now();
-      this.activeByTurn.delete(key);
-      cancelled += 1;
+      for (const entry of set) {
+        if (!entry.controller.signal.aborted) {
+          entry.controller.abort();
+          cancelled += 1;
+        }
+      }
     }
     return cancelled;
+  }
+
+  /**
+   * 仅等待 turnIndex < beforeTurnIndex 的祖先回合场记收敛（含正在退场尚未进入 finally 的条目）。
+   */
+  public async waitForAncestorsIdle(
+    saveId: string,
+    beforeTurnIndex: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const throwIfAborted = (): void => {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    };
+    throwIfAborted();
+    while (true) {
+      const pending: ActiveJobEntry[] = [];
+      for (const set of this.activeByTurn.values()) {
+        for (const entry of set) {
+          if (entry.status.saveId === saveId && entry.status.turnIndex < beforeTurnIndex) {
+            pending.push(entry);
+          }
+        }
+      }
+      if (pending.length === 0) return;
+      let onAbort: (() => void) | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending.map((e) => e.donePromise)),
+          new Promise<never>((_, reject) => {
+            if (!signal) return;
+            onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+            signal.addEventListener('abort', onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort);
+        }
+      }
+      throwIfAborted();
+    }
+  }
+
+  /**
+   * 回滚 / 重续提交前调用：中止并等待 turnIndex >= minTurnIndex 的全部旧后缀场记完全退出。
+   */
+  public async cancelTurnsFromIndex(saveId: string, minTurnIndex: number): Promise<number> {
+    let cancelled = 0;
+    while (true) {
+      const matching: ActiveJobEntry[] = [];
+      for (const set of this.activeByTurn.values()) {
+        for (const entry of set) {
+          if (entry.status.saveId !== saveId || entry.status.turnIndex < minTurnIndex) continue;
+          if (!entry.controller.signal.aborted) {
+            entry.controller.abort();
+            cancelled += 1;
+          }
+          matching.push(entry);
+        }
+      }
+      if (matching.length === 0) return cancelled;
+      await Promise.allSettled(matching.map((e) => e.donePromise));
+    }
   }
 
   /**
@@ -209,17 +336,35 @@ export class AftermathQueueManager {
     pendingTurnIds: string[];
     latest: AftermathJobStatus | null;
   } {
-    const pendingTurnIds: string[] = [];
-    for (const entry of this.activeByTurn.values()) {
-      if (entry.status.saveId === saveId && (entry.status.state === 'queued' || entry.status.state === 'running')) {
-        pendingTurnIds.push(entry.status.turnId);
+    const pendingSet = new Set<string>();
+    for (const set of this.activeByTurn.values()) {
+      for (const entry of set) {
+        if (
+          entry.status.saveId === saveId &&
+          !entry.controller.signal.aborted &&
+          (entry.status.state === 'queued' || entry.status.state === 'running')
+        ) {
+          pendingSet.add(entry.status.turnId);
+        }
       }
     }
+    const pendingTurnIds = Array.from(pendingSet);
     return {
       busy: pendingTurnIds.length > 0,
       pendingTurnIds,
       latest: this.latestStatusBySave.get(saveId) || null,
     };
+  }
+
+  public clearStatusForSave(saveId: string): void {
+    this.latestStatusBySave.delete(saveId);
+  }
+
+  public clearStatusFromTurnIndex(saveId: string, minTurnIndex: number): void {
+    const latest = this.latestStatusBySave.get(saveId);
+    if (latest && latest.turnIndex >= minTurnIndex) {
+      this.latestStatusBySave.delete(saveId);
+    }
   }
 }
 

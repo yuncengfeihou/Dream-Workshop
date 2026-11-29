@@ -8,7 +8,6 @@ import type {
   ActionIntent,
   BookmarkListEntry,
   BookmarkRecord,
-  BranchSummary,
   CopilotMessageMeta,
   CopilotMessageRecord,
   CopilotMessageRole,
@@ -28,27 +27,51 @@ import type {
   StoredDomainEvent,
   TextTransformRule,
   TokenUsageSummary,
+  TurnAftermathStatus,
   TurnInspectSnapshot,
   TurnOptionsItem,
   TurnRecord,
   WorldPackMeta,
 } from '../../shared/types.js';
+import {
+  clampReadingOffset,
+  sanitizeDraftNote,
+  sanitizeDraftText,
+  type SaveUiStatePatch,
+  type SaveUiStateRecord,
+} from '../../shared/ui-state.js';
 import { projectWorldState } from '../engine/state-projector.js';
 import { runSchemaInitWithVersionGuard, SAVE_SCHEMA_VERSION } from './schema-version.js';
 import { bufferToFloat32, cosineSimilarity, float32ToBuffer } from '../llm/embedding.js';
 
 export type MemoryL1Record = FloorMemoryRecord;
 
+export function getDomainEventLayer(source: StoredDomainEvent['source']): 0 | 1 | 2 {
+  if (source === 'system_rule') return 0;
+  if (source === 'user_edit') return 2;
+  return 1;
+}
+
 export interface MemoryL2Volume {
   id: string;
-  branchRootTurnId: string;
-  anchorTurnId: string;
+  toTurnId: string;
   volumeIndex: number;
   fromTurnIndex: number;
   toTurnIndex: number;
   title: string;
   summaryText: string;
   createdAt: number;
+}
+
+export class RevisionConflictError extends Error {
+  public readonly code = 'REVISION_CONFLICT';
+  public readonly currentRevision: number;
+
+  constructor(message: string, currentRevision: number) {
+    super(message);
+    this.name = 'RevisionConflictError';
+    this.currentRevision = currentRevision;
+  }
 }
 
 export class SaveStore {
@@ -97,31 +120,12 @@ export class SaveStore {
 
   private initSchema(): void {
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS save_meta (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        world_pack_id TEXT NOT NULL,
-        preset_id TEXT NOT NULL,
-        active_branch_id TEXT NOT NULL,
-        head_turn_id TEXT NOT NULL,
-        opening_id TEXT NOT NULL,
-        initial_state_json TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS branches (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        head_turn_id TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
+      PRAGMA foreign_keys = ON;
 
       CREATE TABLE IF NOT EXISTS turns (
         id TEXT PRIMARY KEY,
-        parent_id TEXT,
-        branch_id TEXT NOT NULL,
-        turn_index INTEGER NOT NULL,
+        parent_id TEXT UNIQUE REFERENCES turns(id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
+        turn_index INTEGER NOT NULL UNIQUE CHECK (turn_index >= 0),
         prose_version INTEGER NOT NULL DEFAULT 1,
         user_input TEXT NOT NULL,
         action_intent_json TEXT,
@@ -133,26 +137,51 @@ export class SaveStore {
         guardrail_json TEXT NOT NULL DEFAULT '[]',
         activated_lore_json TEXT NOT NULL DEFAULT '[]',
         metrics_json TEXT NOT NULL DEFAULT '{}',
+        aftermath_status TEXT NOT NULL DEFAULT 'pending'
+          CHECK (aftermath_status IN ('pending', 'complete', 'failed')),
         created_at INTEGER NOT NULL
       );
 
-      CREATE INDEX IF NOT EXISTS idx_turns_parent ON turns(parent_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_turns_single_root
+        ON turns((1)) WHERE parent_id IS NULL;
+
+      CREATE TABLE IF NOT EXISTS save_meta (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        world_pack_id TEXT NOT NULL,
+        preset_id TEXT NOT NULL,
+        head_turn_id TEXT NOT NULL
+          REFERENCES turns(id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED,
+        timeline_revision INTEGER NOT NULL DEFAULT 0,
+        content_revision INTEGER NOT NULL DEFAULT 0,
+        opening_id TEXT NOT NULL,
+        initial_state_json TEXT NOT NULL,
+        forked_from_save_id TEXT,
+        forked_from_title TEXT,
+        forked_from_turn_index INTEGER,
+        forked_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
 
       CREATE TABLE IF NOT EXISTS domain_events (
         id TEXT PRIMARY KEY,
-        turn_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+        layer INTEGER NOT NULL CHECK (layer IN (0, 1, 2)),
         seq INTEGER NOT NULL,
         payload_json TEXT NOT NULL,
-        enabled INTEGER NOT NULL DEFAULT 1,
-        source TEXT NOT NULL DEFAULT 'chronicler',
-        created_at INTEGER NOT NULL
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        source TEXT NOT NULL DEFAULT 'chronicler'
+          CHECK (source IN ('system_rule', 'chronicler', 'user_edit')),
+        created_at INTEGER NOT NULL,
+        UNIQUE(turn_id, layer, seq)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_events_turn ON domain_events(turn_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_events_turn ON domain_events(turn_id, layer, seq);
 
       CREATE TABLE IF NOT EXISTS memory_l1 (
         id TEXT PRIMARY KEY,
-        turn_id TEXT NOT NULL UNIQUE,
+        turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
         turn_index INTEGER NOT NULL,
         era_date TEXT NOT NULL,
         elapsed_days INTEGER NOT NULL DEFAULT 0,
@@ -186,29 +215,29 @@ export class SaveStore {
 
       CREATE TABLE IF NOT EXISTS memory_l2_volumes (
         id TEXT PRIMARY KEY,
-        anchor_turn_id TEXT NOT NULL,
-        volume_index INTEGER NOT NULL,
-        from_turn_index INTEGER NOT NULL,
-        to_turn_index INTEGER NOT NULL,
-        title TEXT NOT NULL,
-        summary_text TEXT NOT NULL,
+        to_turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
+        volume_index INTEGER NOT NULL UNIQUE,
+        from_turn_index INTEGER NOT NULL CHECK (from_turn_index >= 0),
+        to_turn_index INTEGER NOT NULL CHECK (to_turn_index >= from_turn_index),
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        summary_text TEXT NOT NULL CHECK (length(trim(summary_text)) > 0),
         created_at INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS turn_routing_cache (
-        turn_id TEXT PRIMARY KEY,
+        turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
         scores_json TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS turn_inspect_snapshots (
-        turn_id TEXT PRIMARY KEY,
+        turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
         snapshot_json TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS bookmarks (
         id TEXT PRIMARY KEY,
-        turn_id TEXT NOT NULL UNIQUE,
+        turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
         note TEXT,
         tags_json TEXT NOT NULL DEFAULT '[]',
         created_at INTEGER NOT NULL
@@ -219,8 +248,7 @@ export class SaveStore {
       CREATE TABLE IF NOT EXISTS copilot_topics (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
-        anchor_turn_id TEXT,
-        branch_id TEXT,
+        anchor_turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -229,8 +257,8 @@ export class SaveStore {
 
       CREATE TABLE IF NOT EXISTS copilot_messages (
         id TEXT PRIMARY KEY,
-        topic_id TEXT NOT NULL,
-        anchor_turn_id TEXT,
+        topic_id TEXT NOT NULL REFERENCES copilot_topics(id) ON DELETE CASCADE,
+        anchor_turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
         role TEXT NOT NULL,
         content TEXT NOT NULL,
         thinking_text TEXT,
@@ -240,8 +268,61 @@ export class SaveStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_copilot_topic ON copilot_messages(topic_id, created_at ASC);
-    `);
 
+      CREATE TABLE IF NOT EXISTS save_ui_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        reading_turn_id TEXT REFERENCES turns(id) ON DELETE SET NULL,
+        reading_offset INTEGER NOT NULL DEFAULT 0,
+        reading_at_bottom INTEGER NOT NULL DEFAULT 1,
+        draft_text TEXT NOT NULL DEFAULT '',
+        draft_director_note TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TRIGGER IF NOT EXISTS trg_turns_after_delete
+      AFTER DELETE ON turns BEGIN
+        DELETE FROM turns_prose_fts WHERE turn_id = OLD.id;
+        DELETE FROM memory_l1_fts WHERE turn_id = OLD.id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_memory_l1_after_delete
+      AFTER DELETE ON memory_l1 BEGIN
+        DELETE FROM memory_l1_fts WHERE memory_id = OLD.id;
+      END;
+    `);
+  }
+
+  public checkForeignKeys(): Array<Record<string, unknown>> {
+    return this.db.prepare('PRAGMA foreign_key_check').all() as Array<Record<string, unknown>>;
+  }
+
+  private assertForeignKeysCleanNoTx(): void {
+    const violations = this.checkForeignKeys();
+    if (violations.length > 0) {
+      throw new Error(`Foreign key integrity check failed: ${JSON.stringify(violations[0])}`);
+    }
+  }
+
+  public assertLinearTimeline(): { headTurnId: string; turnCount: number; revision: number } {
+    const meta = this.getMeta();
+    const totalRow = this.db.prepare('SELECT COUNT(*) AS c FROM turns').get() as { c: number };
+    const total = Number(totalRow?.c || 0);
+    const lineage = this.getLineageTurnIds(meta.headTurnId);
+    if (lineage.length !== total) {
+      throw new Error(`Linear timeline violation: turns=${total}, lineage(${meta.headTurnId})=${lineage.length}`);
+    }
+    for (let i = 0; i < lineage.length; i += 1) {
+      if (lineage[i].turnIndex !== i) {
+        throw new Error(`Linear timeline index gap at step ${i}: got ${lineage[i].turnIndex}`);
+      }
+      if (i === 0 && lineage[i].parentId !== null) {
+        throw new Error('Root turn must have parentId = null');
+      }
+      if (i > 0 && lineage[i].parentId !== lineage[i - 1].id) {
+        throw new Error(`Broken parent link at turnIndex=${i}`);
+      }
+    }
+    return { headTurnId: meta.headTurnId, turnCount: total, revision: meta.timelineRevision };
   }
 
 
@@ -250,6 +331,12 @@ export class SaveStore {
     this.db
       .prepare('INSERT INTO turns_prose_fts (turn_id, bigrams) VALUES (?, ?)')
       .run(turnId, toChineseBigrams(`${userInput || ''}\n${proseText || ''}`));
+  }
+
+  private bumpContentRevisionNoTx(now = Date.now()): void {
+    this.db
+      .prepare('UPDATE save_meta SET content_revision = content_revision + 1, updated_at = ?')
+      .run(now);
   }
 
   public initNewSave(params: {
@@ -262,24 +349,32 @@ export class SaveStore {
     initialState: LiveWorldState;
   }): { meta: SaveMeta; rootTurn: TurnRecord } {
     const now = Date.now();
-    const branchId = 'main';
     const rootTurnId = `turn_${crypto.randomBytes(6).toString('hex')}`;
 
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db
         .prepare(
+          `INSERT INTO turns (
+            id, parent_id, turn_index, user_input, action_intent_json,
+            prose_text, director_json, options_json, guardrail_json,
+            activated_lore_json, metrics_json, aftermath_status, created_at
+          ) VALUES (?, NULL, 0, '', NULL, ?, NULL, '[]', '[]', '[]', '{}', 'complete', ?)`,
+        )
+        .run(rootTurnId, params.openingProse, now);
+
+      this.db
+        .prepare(
           `INSERT INTO save_meta (
-            id, title, world_pack_id, preset_id, active_branch_id, head_turn_id,
+            id, title, world_pack_id, preset_id, head_turn_id, timeline_revision, content_revision,
             opening_id, initial_state_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
         )
         .run(
           params.id,
           params.title,
           params.worldPackId,
           params.presetId,
-          branchId,
           rootTurnId,
           params.openingId,
           JSON.stringify(params.initialState),
@@ -288,21 +383,15 @@ export class SaveStore {
         );
 
       this.db
-        .prepare('INSERT INTO branches (id, name, head_turn_id, created_at) VALUES (?, ?, ?, ?)')
-        .run(branchId, '主时间线', rootTurnId, now);
-
-      this.db
         .prepare(
-          `INSERT INTO turns (
-            id, parent_id, branch_id, turn_index, user_input, action_intent_json,
-            prose_text, director_json, options_json, guardrail_json,
-            activated_lore_json, metrics_json, created_at
-          ) VALUES (?, NULL, ?, 0, '', NULL, ?, NULL, '[]', '[]', '[]', '{}', ?)`,
+          `INSERT INTO save_ui_state (
+            id, reading_turn_id, reading_offset, reading_at_bottom, draft_text, draft_director_note, updated_at
+          ) VALUES (1, ?, 0, 1, '', '', ?)`,
         )
-        .run(rootTurnId, branchId, params.openingProse, now);
+        .run(rootTurnId, now);
 
       this.syncTurnProseFts(rootTurnId, '', params.openingProse);
-
+      this.assertForeignKeysCleanNoTx();
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -323,9 +412,17 @@ export class SaveStore {
       title: String(r.title),
       worldPackId: String(r.world_pack_id),
       presetId: String(r.preset_id),
-      activeBranchId: String(r.active_branch_id),
       headTurnId: String(r.head_turn_id),
+      timelineRevision: Number(r.timeline_revision ?? 0),
+      contentRevision: Number(r.content_revision ?? 0),
       openingId: String(r.opening_id),
+      forkedFromSaveId: r.forked_from_save_id ? String(r.forked_from_save_id) : null,
+      forkedFromTitle: r.forked_from_title ? String(r.forked_from_title) : null,
+      forkedFromTurnIndex:
+        r.forked_from_turn_index !== null && r.forked_from_turn_index !== undefined
+          ? Number(r.forked_from_turn_index)
+          : null,
+      forkedAt: r.forked_at !== null && r.forked_at !== undefined ? Number(r.forked_at) : null,
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };
@@ -365,9 +462,20 @@ export class SaveStore {
     openingProse: string;
     initialState: LiveWorldState;
     title?: string;
+    expectedRevision?: number;
   }): { meta: SaveMeta; rootTurn: TurnRecord } {
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
+      const curMeta = this.getMeta();
+      if (
+        params.expectedRevision !== undefined &&
+        curMeta.timelineRevision !== params.expectedRevision
+      ) {
+        throw new RevisionConflictError(
+          `时间线已变更（期望 revision=${params.expectedRevision}，当前=${curMeta.timelineRevision}）`,
+          curMeta.timelineRevision,
+        );
+      }
       const countRow = this.db.prepare('SELECT COUNT(*) AS c FROM turns').get() as { c: number };
       if (Number(countRow?.c || 0) !== 1) {
         throw new Error('仅在序幕阶段（尚未开始第 1 回合）支持切换开场白');
@@ -382,18 +490,31 @@ export class SaveStore {
       if (params.title?.trim()) {
         this.db
           .prepare(
-            'UPDATE save_meta SET opening_id = ?, initial_state_json = ?, title = ?, updated_at = ?',
+            'UPDATE save_meta SET opening_id = ?, initial_state_json = ?, title = ?, timeline_revision = timeline_revision + 1, content_revision = content_revision + 1, updated_at = ?',
           )
           .run(params.openingId, JSON.stringify(params.initialState), params.title.trim(), now);
       } else {
         this.db
-          .prepare('UPDATE save_meta SET opening_id = ?, initial_state_json = ?, updated_at = ?')
+          .prepare(
+            'UPDATE save_meta SET opening_id = ?, initial_state_json = ?, timeline_revision = timeline_revision + 1, content_revision = content_revision + 1, updated_at = ?',
+          )
           .run(params.openingId, JSON.stringify(params.initialState), now);
       }
+      // 切换开场白等价于重置第 0 回起点：清空锚定在旧序幕上的状态事件、记忆、收藏、Copilot 话题及草稿
+      this.db.prepare('DELETE FROM domain_events WHERE turn_id = ?').run(root.id);
+      this.db.prepare('DELETE FROM bookmarks WHERE turn_id = ?').run(root.id);
+      this.db.prepare('DELETE FROM memory_l1 WHERE turn_id = ?').run(root.id);
+      this.db.prepare('DELETE FROM copilot_topics WHERE anchor_turn_id = ?').run(root.id);
+      this.db
+        .prepare(
+          "UPDATE save_ui_state SET reading_turn_id = ?, reading_offset = 0, reading_at_bottom = 1, draft_text = '', draft_director_note = '', updated_at = ? WHERE id = 1",
+        )
+        .run(root.id, now);
       this.db
         .prepare('UPDATE turns SET prose_text = ?, prose_version = prose_version + 1 WHERE id = ?')
         .run(params.openingProse, root.id);
       this.syncTurnProseFts(root.id, '', params.openingProse);
+      this.assertForeignKeysCleanNoTx();
       this.db.exec('COMMIT');
       return { meta: this.getMeta(), rootTurn: this.getTurn(root.id)! };
     } catch (err) {
@@ -411,10 +532,12 @@ export class SaveStore {
   }
 
   private mapTurnRow(r: Record<string, unknown>): TurnRecord {
+    const rawStatus = String(r.aftermath_status || 'pending');
+    const aftermathStatus: TurnAftermathStatus =
+      rawStatus === 'complete' || rawStatus === 'failed' ? rawStatus : 'pending';
     return {
       id: String(r.id),
       parentId: r.parent_id ? String(r.parent_id) : null,
-      branchId: String(r.branch_id),
       turnIndex: Number(r.turn_index),
       proseVersion: Number(r.prose_version || 1),
       userInput: String(r.user_input || ''),
@@ -429,6 +552,7 @@ export class SaveStore {
       guardrailAlerts: JSON.parse(String(r.guardrail_json || '[]')) as GuardrailAlert[],
       activatedLoreIds: JSON.parse(String(r.activated_lore_json || '[]')) as string[],
       metrics: JSON.parse(String(r.metrics_json || '{}')) as TokenUsageSummary,
+      aftermathStatus,
       createdAt: Number(r.created_at),
     };
   }
@@ -545,17 +669,18 @@ export class SaveStore {
       (chunk, ph) =>
         this.db
           .prepare(
-            `SELECT turn_id, seq, json_extract(payload_json, '$.location') AS loc
+            `SELECT turn_id, layer, seq, json_extract(payload_json, '$.location') AS loc
              FROM domain_events
              WHERE turn_id IN (${ph})
                AND enabled = 1
                AND json_extract(payload_json, '$.type') = 'CLOCK_ADVANCED'`,
           )
-          .all(...chunk) as Array<{ turn_id: string; seq: number; loc: unknown }>,
+          .all(...chunk) as Array<{ turn_id: string; layer: number; seq: number; loc: unknown }>,
     );
     rows.sort(
       (a, b) =>
         (orderByTurnId.get(String(a.turn_id)) ?? 0) - (orderByTurnId.get(String(b.turn_id)) ?? 0) ||
+        Number(a.layer || 0) - Number(b.layer || 0) ||
         Number(a.seq || 0) - Number(b.seq || 0),
     );
     return rows
@@ -571,15 +696,15 @@ export class SaveStore {
   public getAllTurnsTree(): Array<{
     id: string;
     parentId: string | null;
-    branchId: string;
     turnIndex: number;
+    aftermathStatus: TurnAftermathStatus;
     userInputPreview: string;
     prosePreview: string;
     createdAt: number;
   }> {
     const rows = this.db
       .prepare(
-        `SELECT id, parent_id, branch_id, turn_index,
+        `SELECT id, parent_id, turn_index, aftermath_status,
                 substr(user_input, 1, 60) AS user_input_preview,
                 substr(prose_text, 1, 120) AS prose_preview,
                 created_at
@@ -587,46 +712,17 @@ export class SaveStore {
          ORDER BY turn_index ASC, created_at ASC`,
       )
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      parentId: r.parent_id ? String(r.parent_id) : null,
-      branchId: String(r.branch_id),
-      turnIndex: Number(r.turn_index),
-      userInputPreview: String(r.user_input_preview || ''),
-      prosePreview: String(r.prose_preview || '').replace(/\s+/g, ' ').slice(0, 80),
-      createdAt: Number(r.created_at),
-    }));
-  }
-
-  public listBranches(): BranchSummary[] {
-    const branchRows = this.db
-      .prepare('SELECT id, name, head_turn_id, created_at FROM branches ORDER BY created_at ASC')
-      .all() as Array<Record<string, unknown>>;
-    if (branchRows.length === 0) return [];
-
-    const turnParentRows = this.db
-      .prepare('SELECT id, parent_id FROM turns')
-      .all() as Array<{ id: string; parent_id: string | null }>;
-    const parentById = new Map<string, string | null>();
-    for (const r of turnParentRows) {
-      parentById.set(String(r.id), r.parent_id ? String(r.parent_id) : null);
-    }
-
-    return branchRows.map((r) => {
-      const headTurnId = String(r.head_turn_id);
-      let depth = 0;
-      let cur: string | null = headTurnId;
-      const guard = new Set<string>();
-      while (cur && parentById.has(cur) && !guard.has(cur)) {
-        guard.add(cur);
-        depth += 1;
-        cur = parentById.get(cur) ?? null;
-      }
+    return rows.map((r) => {
+      const rawStatus = String(r.aftermath_status || 'pending');
+      const aftermathStatus: TurnAftermathStatus =
+        rawStatus === 'complete' || rawStatus === 'failed' ? rawStatus : 'pending';
       return {
         id: String(r.id),
-        name: String(r.name),
-        headTurnId,
-        turnCount: Math.max(0, depth - 1),
+        parentId: r.parent_id ? String(r.parent_id) : null,
+        turnIndex: Number(r.turn_index),
+        aftermathStatus,
+        userInputPreview: String(r.user_input_preview || ''),
+        prosePreview: String(r.prose_preview || '').replace(/\s+/g, ' ').slice(0, 80),
         createdAt: Number(r.created_at),
       };
     });
@@ -634,7 +730,6 @@ export class SaveStore {
 
   public appendTurn(params: {
     parentId: string;
-    branchId: string;
     userInput: string;
     actionIntent: ActionIntent | null;
     proseText: string;
@@ -643,12 +738,13 @@ export class SaveStore {
     directorSheet: DirectorBeatSheet | null;
     activatedLoreIds: string[];
     metrics: TokenUsageSummary;
+    routingScores?: Record<string, number>;
+    inspectSnapshot?: TurnInspectSnapshot;
+    expectedRevision?: number;
+    clearDraft?: boolean;
   }): TurnRecord {
-    const parent = this.getTurn(params.parentId);
-    if (!parent) throw new Error(`Parent turn not found: ${params.parentId}`);
     const id = `turn_${crypto.randomBytes(6).toString('hex')}`;
     const now = Date.now();
-    const turnIndex = parent.turnIndex + 1;
     const thinkingText = params.thinkingText?.trim()
       ? params.thinkingText.slice(0, 200_000)
       : null;
@@ -657,20 +753,36 @@ export class SaveStore {
         ? Math.max(0, Math.round(params.thinkingMs))
         : null;
 
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
+      const meta = this.getMeta();
+      if (params.expectedRevision !== undefined && meta.timelineRevision !== params.expectedRevision) {
+        throw new RevisionConflictError(
+          `时间线已变更（期望 revision=${params.expectedRevision}，当前=${meta.timelineRevision}）`,
+          meta.timelineRevision,
+        );
+      }
+      if (meta.headTurnId !== params.parentId) {
+        throw new RevisionConflictError(
+          `仅允许从当前末端回合（HEAD=${meta.headTurnId}）继续推进（传入 parentId=${params.parentId}）`,
+          meta.timelineRevision,
+        );
+      }
+      const parent = this.getTurn(params.parentId);
+      if (!parent) throw new Error(`Parent turn not found: ${params.parentId}`);
+      const turnIndex = parent.turnIndex + 1;
+
       this.db
         .prepare(
           `INSERT INTO turns (
-            id, parent_id, branch_id, turn_index, user_input, action_intent_json,
+            id, parent_id, turn_index, user_input, action_intent_json,
             prose_text, thinking_text, thinking_ms, director_json, options_json, guardrail_json,
-            activated_lore_json, metrics_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?)`,
+            activated_lore_json, metrics_json, aftermath_status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, 'pending', ?)`,
         )
         .run(
           id,
           params.parentId,
-          params.branchId,
           turnIndex,
           params.userInput,
           params.actionIntent ? JSON.stringify(params.actionIntent) : null,
@@ -684,12 +796,43 @@ export class SaveStore {
         );
 
       this.syncTurnProseFts(id, params.userInput, params.proseText);
+      if (params.routingScores) {
+        this.db
+          .prepare(
+            'INSERT INTO turn_routing_cache (turn_id, scores_json) VALUES (?, ?) ON CONFLICT(turn_id) DO UPDATE SET scores_json = excluded.scores_json',
+          )
+          .run(id, JSON.stringify(params.routingScores));
+      }
+      if (params.inspectSnapshot) {
+        const syncedSnapshot: TurnInspectSnapshot = { ...params.inspectSnapshot, turnId: id };
+        this.db
+          .prepare(
+            'INSERT INTO turn_inspect_snapshots (turn_id, snapshot_json, created_at) VALUES (?, ?, ?) ON CONFLICT(turn_id) DO UPDATE SET snapshot_json = excluded.snapshot_json, created_at = excluded.created_at',
+          )
+          .run(id, JSON.stringify(syncedSnapshot), syncedSnapshot.createdAt || now);
+      }
 
-      this.db.prepare('UPDATE branches SET head_turn_id = ? WHERE id = ?').run(id, params.branchId);
       this.db
-        .prepare('UPDATE save_meta SET active_branch_id = ?, head_turn_id = ?, updated_at = ?')
-        .run(params.branchId, id, now);
+        .prepare(
+          'UPDATE save_meta SET head_turn_id = ?, timeline_revision = timeline_revision + 1, content_revision = content_revision + 1, updated_at = ?',
+        )
+        .run(id, now);
 
+      if (params.clearDraft !== false) {
+        this.db
+          .prepare(
+            "UPDATE save_ui_state SET reading_turn_id = ?, reading_offset = 0, reading_at_bottom = 1, draft_text = '', draft_director_note = '', updated_at = ? WHERE id = 1",
+          )
+          .run(id, now);
+      } else {
+        this.db
+          .prepare(
+            'UPDATE save_ui_state SET reading_turn_id = ?, reading_offset = 0, reading_at_bottom = 1, updated_at = ? WHERE id = 1',
+          )
+          .run(id, now);
+      }
+
+      this.assertForeignKeysCleanNoTx();
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -704,23 +847,20 @@ export class SaveStore {
     patch: {
       options?: TurnOptionsItem[];
       guardrailAlerts?: GuardrailAlert[];
-      proseText?: string;
+      aftermathStatus?: TurnAftermathStatus;
     },
   ): void {
     const cur = this.getTurn(turnId);
     if (!cur) return;
-    const nextProse = patch.proseText ?? cur.proseText;
+    const nextStatus = patch.aftermathStatus ?? cur.aftermathStatus;
     this.db
-      .prepare('UPDATE turns SET options_json = ?, guardrail_json = ?, prose_text = ? WHERE id = ?')
+      .prepare('UPDATE turns SET options_json = ?, guardrail_json = ?, aftermath_status = ? WHERE id = ?')
       .run(
         JSON.stringify(patch.options ?? cur.options),
         JSON.stringify(patch.guardrailAlerts ?? cur.guardrailAlerts),
-        nextProse,
+        nextStatus,
         turnId,
       );
-    if (patch.proseText !== undefined) {
-      this.syncTurnProseFts(turnId, cur.userInput, nextProse);
-    }
   }
 
   public updateTurnAftermath(
@@ -728,12 +868,13 @@ export class SaveStore {
     patch: {
       options?: TurnOptionsItem[];
       guardrailAlerts?: GuardrailAlert[];
-      proseText?: string;
+      aftermathStatus?: TurnAftermathStatus;
     },
   ): void {
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       this.updateTurnAftermathNoTx(turnId, patch);
+      this.bumpContentRevisionNoTx();
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -741,45 +882,423 @@ export class SaveStore {
     }
   }
 
-  public forkFromTurn(turnId: string, branchName: string): BranchSummary {
-    const target = this.getTurn(turnId);
-    if (!target) throw new Error(`Turn not found: ${turnId}`);
-    const branchId = `br_${crypto.randomBytes(4).toString('hex')}`;
+  public markTurnAftermathFailed(turnId: string): void {
+    this.db
+      .prepare("UPDATE turns SET aftermath_status = 'failed' WHERE id = ?")
+      .run(turnId);
+  }
+
+  /**
+   * 唯一时间线后缀截断内核（必须在已开启的写事务内调用）：
+   * 先切 HEAD 与 UI reading/draft 状态，再单语句 DELETE FROM turns WHERE turn_index >= cutTurnIndex，
+   * 依靠 turns.parent_id NO ACTION DEFERRABLE + 派生表 CASCADE + FTS AFTER DELETE 触发器统一清理。
+   */
+  private truncateTimelineFromTurnTxn(params: {
+    cutTurnIndex: number;
+    newHeadTurnId: string;
+    nextRevision: number;
+    readingTurnId: string | null;
+    restoreDraft?: { text: string; directorNote: string };
+    clearDraft?: boolean;
+    now: number;
+  }): string[] {
+    const toRemoveRows = this.db
+      .prepare('SELECT id FROM turns WHERE turn_index >= ? ORDER BY turn_index ASC')
+      .all(params.cutTurnIndex) as Array<{ id: string }>;
+    const removedTurnIds = toRemoveRows.map((r) => String(r.id));
+
+    this.db
+      .prepare(
+        'UPDATE save_meta SET head_turn_id = ?, timeline_revision = ?, content_revision = content_revision + 1, updated_at = ?',
+      )
+      .run(params.newHeadTurnId, params.nextRevision, params.now);
+
+    if (params.restoreDraft) {
+      this.db
+        .prepare(
+          'UPDATE save_ui_state SET reading_turn_id = ?, reading_offset = 0, reading_at_bottom = 1, draft_text = ?, draft_director_note = ?, updated_at = ? WHERE id = 1',
+        )
+        .run(
+          params.readingTurnId,
+          sanitizeDraftText(params.restoreDraft.text),
+          sanitizeDraftNote(params.restoreDraft.directorNote),
+          params.now,
+        );
+    } else if (params.clearDraft) {
+      this.db
+        .prepare(
+          "UPDATE save_ui_state SET reading_turn_id = ?, reading_offset = 0, reading_at_bottom = 1, draft_text = '', draft_director_note = '', updated_at = ? WHERE id = 1",
+        )
+        .run(params.readingTurnId, params.now);
+    } else {
+      this.db
+        .prepare(
+          'UPDATE save_ui_state SET reading_turn_id = ?, reading_offset = 0, reading_at_bottom = 1, updated_at = ? WHERE id = 1',
+        )
+        .run(params.readingTurnId, params.now);
+    }
+
+    if (removedTurnIds.length > 0) {
+      this.db.prepare('DELETE FROM turns WHERE turn_index >= ?').run(params.cutTurnIndex);
+    }
+
+    return removedTurnIds;
+  }
+
+  public deleteTurnAndDescendants(params: {
+    turnId: string;
+    expectedRevision?: number;
+  }): {
+    removedTurnIds: string[];
+    removedCount: number;
+    restoredDraft: { text: string; directorNote: string };
+    meta: SaveMeta;
+    uiState: SaveUiStateRecord;
+  } {
     const now = Date.now();
-    this.db.exec('BEGIN');
+    let removedTurnIds: string[] = [];
+    let restoredDraft = { text: '', directorNote: '' };
+
+    this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db
-        .prepare('INSERT INTO branches (id, name, head_turn_id, created_at) VALUES (?, ?, ?, ?)')
-        .run(branchId, branchName || `分支@${target.turnIndex}回`, turnId, now);
-      this.db
-        .prepare('UPDATE save_meta SET active_branch_id = ?, head_turn_id = ?, updated_at = ?')
-        .run(branchId, turnId, now);
+      const meta = this.getMeta();
+      if (params.expectedRevision !== undefined && meta.timelineRevision !== params.expectedRevision) {
+        throw new RevisionConflictError(
+          `时间线已变更（期望 revision=${params.expectedRevision}，当前=${meta.timelineRevision}）`,
+          meta.timelineRevision,
+        );
+      }
+      const target = this.getTurn(params.turnId);
+      if (!target) throw new Error(`Turn not found: ${params.turnId}`);
+      if (target.turnIndex < 1 || !target.parentId) {
+        throw new Error('第 0 回序幕不可删除');
+      }
+      const parent = this.getTurn(target.parentId);
+      if (!parent) throw new Error(`Parent turn not found: ${target.parentId}`);
+
+      restoredDraft = {
+        text: sanitizeDraftText(target.userInput),
+        directorNote: sanitizeDraftNote(target.actionIntent?.directorNote ?? ''),
+      };
+
+      removedTurnIds = this.truncateTimelineFromTurnTxn({
+        cutTurnIndex: target.turnIndex,
+        newHeadTurnId: parent.id,
+        nextRevision: meta.timelineRevision + 1,
+        readingTurnId: parent.id,
+        restoreDraft: restoredDraft,
+        now,
+      });
+
+      this.assertForeignKeysCleanNoTx();
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
     }
-    return this.listBranches().find((b) => b.id === branchId)!;
+
+    this.assertLinearTimeline();
+    return {
+      removedTurnIds,
+      removedCount: removedTurnIds.length,
+      restoredDraft,
+      meta: this.getMeta(),
+      uiState: this.getSaveUiState(),
+    };
   }
 
-  public checkoutTurn(turnId: string, branchId?: string): SaveMeta {
-    const target = this.getTurn(turnId);
-    if (!target) throw new Error(`Turn not found: ${turnId}`);
+  public replaceTurnSuffixAtomic(params: {
+    targetTurnId: string;
+    expectedParentId: string;
+    expectedRevision: number;
+    userInput: string;
+    actionIntent: ActionIntent | null;
+    proseText: string;
+    thinkingText?: string;
+    thinkingMs?: number;
+    directorSheet: DirectorBeatSheet | null;
+    activatedLoreIds: string[];
+    metrics: TokenUsageSummary;
+    routingScores?: Record<string, number>;
+    inspectSnapshot?: TurnInspectSnapshot;
+  }): {
+    newTurn: TurnRecord;
+    removedTurnIds: string[];
+    meta: SaveMeta;
+    uiState: SaveUiStateRecord;
+  } {
+    const newId = `turn_${crypto.randomBytes(6).toString('hex')}`;
+    const now = Date.now();
+    const thinkingText = params.thinkingText?.trim()
+      ? params.thinkingText.slice(0, 200_000)
+      : null;
+    const thinkingMs =
+      thinkingText && typeof params.thinkingMs === 'number' && Number.isFinite(params.thinkingMs)
+        ? Math.max(0, Math.round(params.thinkingMs))
+        : null;
+    let removedTurnIds: string[] = [];
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const meta = this.getMeta();
+      if (meta.timelineRevision !== params.expectedRevision) {
+        throw new RevisionConflictError(
+          `重续期间时间线已被修改（期望 revision=${params.expectedRevision}，当前=${meta.timelineRevision}）`,
+          meta.timelineRevision,
+        );
+      }
+      const target = this.getTurn(params.targetTurnId);
+      if (!target) {
+        throw new Error(`重续目标回合已不存在: ${params.targetTurnId}`);
+      }
+      if (target.turnIndex < 1 || target.parentId !== params.expectedParentId) {
+        throw new RevisionConflictError('重续目标的父回合与预期不一致', meta.timelineRevision);
+      }
+      const parent = this.getTurn(params.expectedParentId);
+      if (!parent) throw new Error(`Parent turn not found: ${params.expectedParentId}`);
+
+      removedTurnIds = this.truncateTimelineFromTurnTxn({
+        cutTurnIndex: target.turnIndex,
+        newHeadTurnId: parent.id,
+        nextRevision: meta.timelineRevision,
+        readingTurnId: parent.id,
+        clearDraft: true,
+        now,
+      });
+
+      this.db
+        .prepare(
+          `INSERT INTO turns (
+            id, parent_id, turn_index, user_input, action_intent_json,
+            prose_text, thinking_text, thinking_ms, director_json, options_json, guardrail_json,
+            activated_lore_json, metrics_json, aftermath_status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, 'pending', ?)`,
+        )
+        .run(
+          newId,
+          parent.id,
+          target.turnIndex,
+          params.userInput,
+          params.actionIntent ? JSON.stringify(params.actionIntent) : null,
+          params.proseText,
+          thinkingText,
+          thinkingMs,
+          params.directorSheet ? JSON.stringify(params.directorSheet) : null,
+          JSON.stringify(params.activatedLoreIds),
+          JSON.stringify(params.metrics),
+          now,
+        );
+
+      this.syncTurnProseFts(newId, params.userInput, params.proseText);
+      if (params.routingScores) {
+        this.db
+          .prepare(
+            'INSERT INTO turn_routing_cache (turn_id, scores_json) VALUES (?, ?) ON CONFLICT(turn_id) DO UPDATE SET scores_json = excluded.scores_json',
+          )
+          .run(newId, JSON.stringify(params.routingScores));
+      }
+      if (params.inspectSnapshot) {
+        const syncedSnapshot: TurnInspectSnapshot = { ...params.inspectSnapshot, turnId: newId };
+        this.db
+          .prepare(
+            'INSERT INTO turn_inspect_snapshots (turn_id, snapshot_json, created_at) VALUES (?, ?, ?) ON CONFLICT(turn_id) DO UPDATE SET snapshot_json = excluded.snapshot_json, created_at = excluded.created_at',
+          )
+          .run(newId, JSON.stringify(syncedSnapshot), syncedSnapshot.createdAt || now);
+      }
+
+      this.db
+        .prepare(
+          'UPDATE save_meta SET head_turn_id = ?, timeline_revision = ?, content_revision = content_revision + 1, updated_at = ?',
+        )
+        .run(newId, meta.timelineRevision + 1, now);
+
+      this.db
+        .prepare(
+          "UPDATE save_ui_state SET reading_turn_id = ?, reading_offset = 0, reading_at_bottom = 1, draft_text = '', draft_director_note = '', updated_at = ? WHERE id = 1",
+        )
+        .run(newId, now);
+
+      this.assertForeignKeysCleanNoTx();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    this.assertLinearTimeline();
+    return {
+      newTurn: this.getTurn(newId)!,
+      removedTurnIds,
+      meta: this.getMeta(),
+      uiState: this.getSaveUiState(),
+    };
+  }
+
+  public vacuumInto(destPath: string): void {
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+    const escaped = destPath.split("'").join("''");
+    this.db.exec(`VACUUM INTO '${escaped}'`);
+  }
+
+  public configureForkedClone(params: {
+    newSaveId: string;
+    title: string;
+    targetTurnId: string;
+    sourceSaveId: string;
+    sourceTitle: string;
+  }): { meta: SaveMeta; targetTurnIndex: number } {
+    const now = Date.now();
+    let targetTurnIndex = 0;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const target = this.getTurn(params.targetTurnId);
+      if (!target) throw new Error(`Fork target turn not found: ${params.targetTurnId}`);
+      targetTurnIndex = target.turnIndex;
+
+      this.db
+        .prepare(
+          `UPDATE save_meta SET
+            id = ?,
+            title = ?,
+            forked_from_save_id = ?,
+            forked_from_title = ?,
+            forked_from_turn_index = ?,
+            forked_at = ?,
+            updated_at = ?`,
+        )
+        .run(
+          params.newSaveId,
+          params.title,
+          params.sourceSaveId,
+          params.sourceTitle,
+          targetTurnIndex,
+          now,
+          now,
+        );
+
+      this.truncateTimelineFromTurnTxn({
+        cutTurnIndex: targetTurnIndex + 1,
+        newHeadTurnId: target.id,
+        nextRevision: 0,
+        readingTurnId: target.id,
+        clearDraft: true,
+        now,
+      });
+      this.db.prepare('UPDATE save_meta SET content_revision = 0').run();
+
+      this.assertForeignKeysCleanNoTx();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    this.assertLinearTimeline();
+    return { meta: this.getMeta(), targetTurnIndex };
+  }
+
+  public checkpointAndPrepareForMove(): void {
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;');
+    this.db.close();
+  }
+
+  public getSaveUiState(): SaveUiStateRecord {
     const meta = this.getMeta();
-    const targetBranch = branchId || target.branchId || meta.activeBranchId;
-    const now = Date.now();
-    this.db.exec('BEGIN');
-    try {
-      this.db.prepare('UPDATE branches SET head_turn_id = ? WHERE id = ?').run(turnId, targetBranch);
+    const row = this.db.prepare('SELECT * FROM save_ui_state WHERE id = 1').get() as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) {
+      const now = Date.now();
       this.db
-        .prepare('UPDATE save_meta SET active_branch_id = ?, head_turn_id = ?, updated_at = ?')
-        .run(targetBranch, turnId, now);
+        .prepare(
+          `INSERT OR IGNORE INTO save_ui_state (
+            id, reading_turn_id, reading_offset, reading_at_bottom, draft_text, draft_director_note, updated_at
+          ) VALUES (1, ?, 0, 1, '', '', ?)`,
+        )
+        .run(meta.headTurnId, now);
+      return {
+        readingTurnId: meta.headTurnId,
+        readingOffset: 0,
+        readingAtBottom: true,
+        draftText: '',
+        draftDirectorNote: '',
+        timelineRevision: meta.timelineRevision,
+        updatedAt: now,
+      };
+    }
+    const rawTurnId = row.reading_turn_id ? String(row.reading_turn_id) : null;
+    const validTurnId = rawTurnId && this.getTurn(rawTurnId) ? rawTurnId : meta.headTurnId;
+    return {
+      readingTurnId: validTurnId,
+      readingOffset: clampReadingOffset(row.reading_offset),
+      readingAtBottom: Number(row.reading_at_bottom ?? 1) === 1,
+      draftText: sanitizeDraftText(row.draft_text),
+      draftDirectorNote: sanitizeDraftNote(row.draft_director_note),
+      timelineRevision: meta.timelineRevision,
+      updatedAt: Number(row.updated_at || meta.updatedAt),
+    };
+  }
+
+  public patchSaveUiState(patch: SaveUiStatePatch): SaveUiStateRecord {
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const meta = this.getMeta();
+      if (
+        patch.baseTimelineRevision !== undefined &&
+        patch.baseTimelineRevision !== meta.timelineRevision
+      ) {
+        throw new RevisionConflictError(
+          `UI 状态写入已过期（期望 revision=${patch.baseTimelineRevision}，当前=${meta.timelineRevision}）`,
+          meta.timelineRevision,
+        );
+      }
+
+      const cur = this.getSaveUiState();
+      let nextReadingTurnId = cur.readingTurnId;
+      if (patch.readingTurnId !== undefined) {
+        if (patch.readingTurnId === null) {
+          nextReadingTurnId = meta.headTurnId;
+        } else {
+          const exists = this.getTurn(patch.readingTurnId);
+          nextReadingTurnId = exists ? patch.readingTurnId : meta.headTurnId;
+        }
+      }
+      const nextOffset =
+        patch.readingOffset !== undefined ? clampReadingOffset(patch.readingOffset) : cur.readingOffset;
+      const nextAtBottom =
+        patch.readingAtBottom !== undefined ? Boolean(patch.readingAtBottom) : cur.readingAtBottom;
+      const nextDraftText =
+        patch.draftText !== undefined ? sanitizeDraftText(patch.draftText) : cur.draftText;
+      const nextDraftNote =
+        patch.draftDirectorNote !== undefined
+          ? sanitizeDraftNote(patch.draftDirectorNote)
+          : cur.draftDirectorNote;
+
+      this.db
+        .prepare(
+          `INSERT INTO save_ui_state (
+            id, reading_turn_id, reading_offset, reading_at_bottom, draft_text, draft_director_note, updated_at
+          ) VALUES (1, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            reading_turn_id = excluded.reading_turn_id,
+            reading_offset = excluded.reading_offset,
+            reading_at_bottom = excluded.reading_at_bottom,
+            draft_text = excluded.draft_text,
+            draft_director_note = excluded.draft_director_note,
+            updated_at = excluded.updated_at`,
+        )
+        .run(nextReadingTurnId, nextOffset, nextAtBottom ? 1 : 0, nextDraftText, nextDraftNote, now);
+
+      this.assertForeignKeysCleanNoTx();
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
     }
-    return this.getMeta();
+    return this.getSaveUiState();
   }
 
   private appendDomainEventsNoTx(
@@ -787,22 +1306,35 @@ export class SaveStore {
     events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>,
   ): StoredDomainEvent[] {
     if (events.length === 0) return [];
-    const maxRow = this.db
-      .prepare('SELECT COALESCE(MAX(seq), 0) as m FROM domain_events WHERE turn_id = ?')
-      .get(turnId) as { m: number };
-    let seq = Number(maxRow?.m || 0);
+    const maxRows = this.db
+      .prepare('SELECT layer, COALESCE(MAX(seq), 0) AS m FROM domain_events WHERE turn_id = ? GROUP BY layer')
+      .all(turnId) as Array<{ layer: number; m: number }>;
+    const seqByLayer = new Map<0 | 1 | 2, number>([
+      [0, 0],
+      [1, 0],
+      [2, 0],
+    ]);
+    for (const r of maxRows) {
+      const l = Number(r.layer) as 0 | 1 | 2;
+      if (l === 0 || l === 1 || l === 2) {
+        seqByLayer.set(l, Number(r.m || 0));
+      }
+    }
     const now = Date.now();
     const inserted: StoredDomainEvent[] = [];
     const stmt = this.db.prepare(
-      'INSERT INTO domain_events (id, turn_id, seq, payload_json, enabled, source, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
+      'INSERT INTO domain_events (id, turn_id, layer, seq, payload_json, enabled, source, created_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
     );
     for (const ev of events) {
-      seq += 1;
+      const layer = getDomainEventLayer(ev.source);
+      const seq = (seqByLayer.get(layer) ?? 0) + 1;
+      seqByLayer.set(layer, seq);
       const id = `ev_${crypto.randomBytes(5).toString('hex')}`;
-      stmt.run(id, turnId, seq, JSON.stringify(ev.payload), ev.source, now);
+      stmt.run(id, turnId, layer, seq, JSON.stringify(ev.payload), ev.source, now);
       inserted.push({
         id,
         turnId,
+        layer,
         seq,
         payload: ev.payload,
         enabled: true,
@@ -818,9 +1350,10 @@ export class SaveStore {
     events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>,
   ): StoredDomainEvent[] {
     if (events.length === 0) return [];
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       const inserted = this.appendDomainEventsNoTx(turnId, events);
+      this.bumpContentRevisionNoTx();
       this.db.exec('COMMIT');
       return inserted;
     } catch (err) {
@@ -830,9 +1363,12 @@ export class SaveStore {
   }
 
   private mapDomainEventRow(r: Record<string, unknown>): StoredDomainEvent {
+    const rawLayer = Number(r.layer);
+    const layer: 0 | 1 | 2 = rawLayer === 0 || rawLayer === 2 ? rawLayer : 1;
     return {
       id: String(r.id),
       turnId: String(r.turn_id),
+      layer,
       seq: Number(r.seq),
       payload: JSON.parse(String(r.payload_json)) as DomainEventPayload,
       enabled: Number(r.enabled) === 1,
@@ -843,7 +1379,7 @@ export class SaveStore {
 
   public getTurnEvents(turnId: string): StoredDomainEvent[] {
     const rows = this.db
-      .prepare('SELECT * FROM domain_events WHERE turn_id = ? ORDER BY seq ASC')
+      .prepare('SELECT * FROM domain_events WHERE turn_id = ? ORDER BY layer ASC, seq ASC')
       .all(turnId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapDomainEventRow(r));
   }
@@ -859,7 +1395,9 @@ export class SaveStore {
     const enabledFilter = options?.enabledOnly ? ' AND enabled = 1' : '';
     const rows = this.queryInChunks(uniqueIds, (chunk, ph) =>
       this.db
-        .prepare(`SELECT * FROM domain_events WHERE turn_id IN (${ph})${enabledFilter} ORDER BY seq ASC`)
+        .prepare(
+          `SELECT * FROM domain_events WHERE turn_id IN (${ph})${enabledFilter} ORDER BY layer ASC, seq ASC`,
+        )
         .all(...chunk) as Array<Record<string, unknown>>,
     );
     for (const r of rows) {
@@ -900,50 +1438,34 @@ export class SaveStore {
   }
 
   public toggleEventEnabled(eventId: string, enabled: boolean): void {
-    this.db.prepare('UPDATE domain_events SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, eventId);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('UPDATE domain_events SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, eventId);
+      this.bumpContentRevisionNoTx();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   private replaceTurnAftermathEventsNoTx(
     turnId: string,
     events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>,
   ): StoredDomainEvent[] {
-    const now = Date.now();
-    const inserted: StoredDomainEvent[] = [];
-    // 保留玩家手写 user_edit，仅原子替换 chronicler / system_rule / world_tick 产出
-    this.db
-      .prepare("DELETE FROM domain_events WHERE turn_id = ? AND source != 'user_edit'")
-      .run(turnId);
-    const maxRow = this.db
-      .prepare('SELECT COALESCE(MAX(seq), 0) as m FROM domain_events WHERE turn_id = ?')
-      .get(turnId) as { m: number };
-    let seq = Number(maxRow?.m || 0);
-    const stmt = this.db.prepare(
-      'INSERT INTO domain_events (id, turn_id, seq, payload_json, enabled, source, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
-    );
-    for (const ev of events) {
-      seq += 1;
-      const id = `ev_${crypto.randomBytes(5).toString('hex')}`;
-      stmt.run(id, turnId, seq, JSON.stringify(ev.payload), ev.source, now);
-      inserted.push({
-        id,
-        turnId,
-        seq,
-        payload: ev.payload,
-        enabled: true,
-        source: ev.source,
-        createdAt: now,
-      });
-    }
-    return inserted;
+    // 严格按分层删除：仅替换 layer IN (0, 1)（system_rule / chronicler），永不触碰 layer=2 的玩家手写 user_edit
+    this.db.prepare('DELETE FROM domain_events WHERE turn_id = ? AND layer IN (0, 1)').run(turnId);
+    return this.appendDomainEventsNoTx(turnId, events);
   }
 
   public replaceTurnAftermathEvents(
     turnId: string,
     events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>,
   ): StoredDomainEvent[] {
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       const inserted = this.replaceTurnAftermathEventsNoTx(turnId, events);
+      this.bumpContentRevisionNoTx();
       this.db.exec('COMMIT');
       return inserted;
     } catch (err) {
@@ -978,7 +1500,7 @@ export class SaveStore {
   ): TurnRecord | null {
     const cur = this.getTurn(turnId);
     if (!cur) return null;
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       if (options?.clearGuardrailAlerts) {
         this.db
@@ -992,7 +1514,7 @@ export class SaveStore {
           .run(proseText, turnId);
       }
       this.syncTurnProseFts(turnId, cur.userInput, proseText);
-      this.db.prepare('UPDATE save_meta SET updated_at = ?').run(Date.now());
+      this.bumpContentRevisionNoTx();
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -1001,45 +1523,14 @@ export class SaveStore {
     return this.getTurn(turnId);
   }
 
-  public getSiblingsMapBatch(parentIds: string[]): Record<string, string[]> {
-    const out: Record<string, string[]> = {};
-    const uniqueParents = Array.from(new Set(parentIds.filter(Boolean)));
-    if (uniqueParents.length === 0) return out;
-    const rows = this.queryInChunks(uniqueParents, (chunk, ph) =>
-      this.db
-        .prepare(
-          `SELECT id, parent_id FROM turns WHERE parent_id IN (${ph}) ORDER BY created_at ASC, rowid ASC`,
-        )
-        .all(...chunk) as Array<{ id: string; parent_id: string }>,
-    );
-    for (const r of rows) {
-      const pid = String(r.parent_id);
-      if (!out[pid]) out[pid] = [];
-      out[pid].push(String(r.id));
-    }
-    return out;
-  }
-
-  public getSiblingsMap(
-    lineageTurns: Array<{ id: string; parentId: string | null }>,
-  ): Record<string, string[]> {
-    const parentIds = lineageTurns.map((t) => t.parentId).filter((pid): pid is string => Boolean(pid));
-    const byParent = this.getSiblingsMapBatch(parentIds);
-    const map: Record<string, string[]> = {};
-    for (const t of lineageTurns) {
-      map[t.id] = t.parentId ? byParent[t.parentId] || [t.id] : [t.id];
-    }
-    return map;
-  }
-
   /**
-   * Batch 6A：档内全文检索。
+   * Batch 6A：档内全文检索（v0.5 线性时间线，支持按 targetTurnId 祖先前缀隔离）。
    * 单走 turns_prose_fts（bigram AND 粗筛 → 零命中回退 OR；单字查询回表 instr 兜底），
    * 命中后回表原文用 indexOf 计算高亮区间，绝不直接输出 FTS5 snippet()。
    */
   public searchProse(params: {
     q: string;
-    scope: 'lineage' | 'all';
+    scope?: 'lineage' | 'all';
     limit: number;
     targetTurnId?: string;
   }): ProseSearchResult {
@@ -1047,7 +1538,7 @@ export class SaveStore {
     const tokens = Array.from(
       new Set(rawQuery.split(/\s+/).map((t) => t.trim()).filter(Boolean)),
     ).slice(0, 6);
-    const scope: ProseSearchResult['scope'] = params.scope === 'all' ? 'all' : 'lineage';
+    const scope: ProseSearchResult['scope'] = 'lineage';
     const limit = Math.max(1, Math.min(100, Math.floor(params.limit || 30)));
     if (tokens.length === 0) {
       return { query: rawQuery, scope, total: 0, hasMore: false, hits: [] };
@@ -1062,63 +1553,43 @@ export class SaveStore {
     const hasMultiCharToken = tokens.some((t) => Array.from(t).length >= 2);
     if (!hasMultiCharToken) {
       const anchorToken = tokens[0];
-      if (scope === 'lineage') {
-        const rows = this.db
-          .prepare(
-            `WITH RECURSIVE lineage(id, parent_id) AS (
-               SELECT id, parent_id FROM turns WHERE id = ?
-               UNION ALL
-               SELECT t.id, t.parent_id FROM turns t JOIN lineage l ON t.id = l.parent_id
-             )
-             SELECT turns.id
-             FROM turns
-             INNER JOIN lineage l ON l.id = turns.id
-             WHERE instr(turns.user_input, ?) > 0 OR instr(turns.prose_text, ?) > 0`,
-          )
-          .all(headId, anchorToken, anchorToken) as Array<{ id: string }>;
-        candidateIds = rows.map((r) => String(r.id));
-      } else {
-        const rows = this.db
-          .prepare(
-            `SELECT id FROM turns
-             WHERE instr(user_input, ?) > 0 OR instr(prose_text, ?) > 0
-             LIMIT 1200`,
-          )
-          .all(anchorToken, anchorToken) as Array<{ id: string }>;
-        candidateIds = rows.map((r) => String(r.id));
-      }
+      const rows = this.db
+        .prepare(
+          `WITH RECURSIVE lineage(id, parent_id) AS (
+             SELECT id, parent_id FROM turns WHERE id = ?
+             UNION ALL
+             SELECT t.id, t.parent_id FROM turns t JOIN lineage l ON t.id = l.parent_id
+           )
+           SELECT turns.id
+           FROM turns
+           INNER JOIN lineage l ON l.id = turns.id
+           WHERE instr(turns.user_input, ?) > 0 OR instr(turns.prose_text, ?) > 0`,
+        )
+        .all(headId, anchorToken, anchorToken) as Array<{ id: string }>;
+      candidateIds = rows.map((r) => String(r.id));
     } else {
       const bigrams = Array.from(
         new Set(tokens.flatMap((t) => toChineseBigrams(t).split(/\s+/).filter(Boolean))),
       ).slice(0, 64);
       if (bigrams.length > 0) {
         const candidateLimit = Math.min(600, Math.max(limit * 8, 80));
-        const matchStmt =
-          scope === 'lineage'
-            ? this.db.prepare(
-                `WITH RECURSIVE lineage(id, parent_id) AS (
-                   SELECT id, parent_id FROM turns WHERE id = ?
-                   UNION ALL
-                   SELECT t.id, t.parent_id FROM turns t JOIN lineage l ON t.id = l.parent_id
-                 )
-                 SELECT turns_prose_fts.turn_id
-                 FROM turns_prose_fts
-                 INNER JOIN lineage l ON l.id = turns_prose_fts.turn_id
-                 WHERE turns_prose_fts MATCH ?
-                 ORDER BY bm25(turns_prose_fts)
-                 LIMIT ?`,
-              )
-            : this.db.prepare(
-                'SELECT turn_id FROM turns_prose_fts WHERE turns_prose_fts MATCH ? ORDER BY bm25(turns_prose_fts) LIMIT ?',
-              );
+        const matchStmt = this.db.prepare(
+          `WITH RECURSIVE lineage(id, parent_id) AS (
+             SELECT id, parent_id FROM turns WHERE id = ?
+             UNION ALL
+             SELECT t.id, t.parent_id FROM turns t JOIN lineage l ON t.id = l.parent_id
+           )
+           SELECT turns_prose_fts.turn_id
+           FROM turns_prose_fts
+           INNER JOIN lineage l ON l.id = turns_prose_fts.turn_id
+           WHERE turns_prose_fts MATCH ?
+           ORDER BY bm25(turns_prose_fts)
+           LIMIT ?`,
+        );
         const runMatch = (op: 'AND' | 'OR'): Array<{ turn_id: string }> => {
           const query = bigrams.map((t) => `"${t.replace(/"/g, '')}"`).join(` ${op} `);
           try {
-            return (
-              scope === 'lineage'
-                ? matchStmt.all(headId, query, candidateLimit)
-                : matchStmt.all(query, candidateLimit)
-            ) as Array<{ turn_id: string }>;
+            return matchStmt.all(headId, query, candidateLimit) as Array<{ turn_id: string }>;
           } catch {
             return [];
           }
@@ -1129,10 +1600,9 @@ export class SaveStore {
       }
     }
 
-    const branchNameById = new Map(this.listBranches().map((b) => [b.id, b.name]));
     const scored: Array<{ exact: number; hit: ProseSearchHit }> = [];
     for (const turn of this.getTurnsByIds(candidateIds)) {
-      if (scope === 'lineage' && !lineageSet.has(turn.id)) continue;
+      if (!lineageSet.has(turn.id)) continue;
       const userHay = turn.userInput || '';
       const proseHay = turn.proseText || '';
       const userAll = tokens.every((t) => this.indexOfForSearch(userHay, t) >= 0);
@@ -1155,9 +1625,6 @@ export class SaveStore {
         hit: {
           turnId: turn.id,
           turnIndex: turn.turnIndex,
-          branchId: turn.branchId,
-          branchName: branchNameById.get(turn.branchId) || turn.branchId,
-          isCurrentLineage: lineageSet.has(turn.id),
           matchSource,
           snippet,
           highlightRanges,
@@ -1265,26 +1732,24 @@ export class SaveStore {
   public listBookmarksWithTurn(targetTurnId?: string): BookmarkListEntry[] {
     const headId = targetTurnId || this.getMeta().headTurnId;
     const lineageSet = new Set(this.getLineageTurnIds(headId).map((n) => n.id));
-    const branchNameById = new Map(this.listBranches().map((b) => [b.id, b.name]));
     const rows = this.db
       .prepare(
         `SELECT b.id, b.turn_id, b.note, b.tags_json, b.created_at,
-                t.turn_index, t.branch_id,
+                t.turn_index,
                 substr(t.user_input, 1, 80) AS user_input_preview,
                 substr(t.prose_text, 1, 120) AS prose_preview
          FROM bookmarks b JOIN turns t ON t.id = b.turn_id
          ORDER BY b.created_at DESC`,
       )
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      ...this.mapBookmarkRow(r),
-      turnIndex: Number(r.turn_index),
-      branchId: String(r.branch_id),
-      branchName: branchNameById.get(String(r.branch_id)) || String(r.branch_id),
-      isCurrentLineage: lineageSet.has(String(r.turn_id)),
-      userInputPreview: String(r.user_input_preview || ''),
-      prosePreview: String(r.prose_preview || '').replace(/\s+/g, ' ').slice(0, 100),
-    }));
+    return rows
+      .filter((r) => lineageSet.has(String(r.turn_id)))
+      .map((r) => ({
+        ...this.mapBookmarkRow(r),
+        turnIndex: Number(r.turn_index),
+        userInputPreview: String(r.user_input_preview || ''),
+        prosePreview: String(r.prose_preview || '').replace(/\s+/g, ' ').slice(0, 100),
+      }));
   }
 
   public createBookmark(turnId: string, note?: unknown, tags?: unknown): BookmarkRecord {
@@ -1352,10 +1817,7 @@ export class SaveStore {
     for (const entry of entries) {
       const turn = byId.get(entry.turnId);
       if (!turn) continue;
-      const branchNote = entry.isCurrentLineage ? '' : `（非当前时间线 · ${entry.branchName}）`;
-      lines.push(
-        turn.turnIndex === 0 ? `## 序幕${branchNote}` : `## 第 ${turn.turnIndex} 回${branchNote}`,
-      );
+      lines.push(turn.turnIndex === 0 ? '## 序幕' : `## 第 ${turn.turnIndex} 回`);
       lines.push('');
       if (turn.userInput.trim()) {
         lines.push(`> ${turn.userInput.replace(/\s+/g, ' ').trim()}`, '');
@@ -1401,18 +1863,14 @@ export class SaveStore {
     return lines.join('\n');
   }
 
-  // ==================== Batch 6C：外置大脑（Schema v4） ====================
+  // ==================== Batch 6C：外置大脑（Schema v6 聚合外键约束） ====================
 
   private mapCopilotTopicRow(r: Record<string, unknown>): CopilotTopicRecord {
     return {
       id: String(r.id),
       title: String(r.title),
-      anchorTurnId: r.anchor_turn_id ? String(r.anchor_turn_id) : null,
-      anchorTurnIndex:
-        r.anchor_turn_index !== null && r.anchor_turn_index !== undefined
-          ? Number(r.anchor_turn_index)
-          : null,
-      branchId: r.branch_id ? String(r.branch_id) : null,
+      anchorTurnId: String(r.anchor_turn_id),
+      anchorTurnIndex: Number(r.anchor_turn_index ?? 0),
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };
@@ -1430,7 +1888,7 @@ export class SaveStore {
     return {
       id: String(r.id),
       topicId: String(r.topic_id),
-      anchorTurnId: r.anchor_turn_id ? String(r.anchor_turn_id) : null,
+      anchorTurnId: String(r.anchor_turn_id),
       role: String(r.role) as CopilotMessageRole,
       content: String(r.content || ''),
       ...(r.thinking_text ? { thinkingText: String(r.thinking_text) } : {}),
@@ -1451,10 +1909,10 @@ export class SaveStore {
   public listCopilotTopics(): CopilotTopicRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT cp.id, cp.title, cp.anchor_turn_id, cp.branch_id, cp.created_at, cp.updated_at,
+        `SELECT cp.id, cp.title, cp.anchor_turn_id, cp.created_at, cp.updated_at,
                 t.turn_index AS anchor_turn_index
          FROM copilot_topics cp
-         LEFT JOIN turns t ON t.id = cp.anchor_turn_id
+         INNER JOIN turns t ON t.id = cp.anchor_turn_id
          ORDER BY cp.updated_at DESC, cp.rowid DESC`,
       )
       .all() as Array<Record<string, unknown>>;
@@ -1464,10 +1922,10 @@ export class SaveStore {
   public getCopilotTopic(topicId: string): CopilotTopicRecord | null {
     const r = this.db
       .prepare(
-        `SELECT cp.id, cp.title, cp.anchor_turn_id, cp.branch_id, cp.created_at, cp.updated_at,
+        `SELECT cp.id, cp.title, cp.anchor_turn_id, cp.created_at, cp.updated_at,
                 t.turn_index AS anchor_turn_index
          FROM copilot_topics cp
-         LEFT JOIN turns t ON t.id = cp.anchor_turn_id
+         INNER JOIN turns t ON t.id = cp.anchor_turn_id
          WHERE cp.id = ?`,
       )
       .get(topicId) as Record<string, unknown> | undefined;
@@ -1477,41 +1935,48 @@ export class SaveStore {
   public createCopilotTopic(params?: {
     title?: unknown;
     anchorTurnId?: string | null;
-    branchId?: string | null;
   }): CopilotTopicRecord {
     const id = `cp_${crypto.randomBytes(6).toString('hex')}`;
     const now = Date.now();
     const title = this.sanitizeCopilotTitle(params?.title);
-    const anchorTurnId = params?.anchorTurnId?.trim() || null;
-    const branchId = params?.branchId?.trim() || null;
+    const requestedAnchor = params?.anchorTurnId?.trim() || this.getMeta().headTurnId;
+    const anchorTurnId = this.getTurn(requestedAnchor)?.id || this.getMeta().headTurnId;
     this.db
       .prepare(
-        'INSERT INTO copilot_topics (id, title, anchor_turn_id, branch_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO copilot_topics (id, title, anchor_turn_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
       )
-      .run(id, title, anchorTurnId, branchId, now, now);
+      .run(id, title, anchorTurnId, now, now);
     return this.getCopilotTopic(id)!;
   }
 
-  public renameCopilotTopic(topicId: string, title: unknown): CopilotTopicRecord | null {
+  public renameCopilotTopic(topicId: string, title: unknown, anchorTurnId?: string): CopilotTopicRecord | null {
     const cur = this.getCopilotTopic(topicId);
     if (!cur) return null;
+    if (anchorTurnId?.trim() && this.getTurn(anchorTurnId.trim())) {
+      this.db
+        .prepare('UPDATE copilot_topics SET title = ?, anchor_turn_id = ?, updated_at = ? WHERE id = ?')
+        .run(this.sanitizeCopilotTitle(title), anchorTurnId.trim(), Date.now(), topicId);
+    } else {
+      this.db
+        .prepare('UPDATE copilot_topics SET title = ?, updated_at = ? WHERE id = ?')
+        .run(this.sanitizeCopilotTitle(title), Date.now(), topicId);
+    }
+    return this.getCopilotTopic(topicId);
+  }
+
+  public updateCopilotTopicAnchor(topicId: string, anchorTurnId: string): CopilotTopicRecord | null {
+    const cur = this.getCopilotTopic(topicId);
+    if (!cur) return null;
+    if (!this.getTurn(anchorTurnId)) throw new Error(`Anchor turn not found: ${anchorTurnId}`);
     this.db
-      .prepare('UPDATE copilot_topics SET title = ?, updated_at = ? WHERE id = ?')
-      .run(this.sanitizeCopilotTitle(title), Date.now(), topicId);
+      .prepare('UPDATE copilot_topics SET anchor_turn_id = ?, updated_at = ? WHERE id = ?')
+      .run(anchorTurnId, Date.now(), topicId);
     return this.getCopilotTopic(topicId);
   }
 
   public deleteCopilotTopic(topicId: string): boolean {
-    this.db.exec('BEGIN');
-    try {
-      this.db.prepare('DELETE FROM copilot_messages WHERE topic_id = ?').run(topicId);
-      const res = this.db.prepare('DELETE FROM copilot_topics WHERE id = ?').run(topicId);
-      this.db.exec('COMMIT');
-      return Number(res.changes || 0) > 0;
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    const res = this.db.prepare('DELETE FROM copilot_topics WHERE id = ?').run(topicId);
+    return Number(res.changes || 0) > 0;
   }
 
   public clearCopilotMessages(topicId: string): number {
@@ -1552,9 +2017,14 @@ export class SaveStore {
     thinkingMs?: number;
     meta?: CopilotMessageMeta;
   }): CopilotMessageRecord {
-    if (!this.getCopilotTopic(params.topicId)) throw new Error(`Copilot topic not found: ${params.topicId}`);
+    const topic = this.getCopilotTopic(params.topicId);
+    if (!topic) throw new Error(`Copilot topic not found: ${params.topicId}`);
     const id = `cm_${crypto.randomBytes(6).toString('hex')}`;
     const now = Date.now();
+    const anchorTurnId = params.anchorTurnId?.trim() || topic.anchorTurnId || this.getMeta().headTurnId;
+    if (!this.getTurn(anchorTurnId)) {
+      throw new Error(`Copilot message anchor turn not found: ${anchorTurnId}`);
+    }
     const content = String(params.content || '').slice(0, 200_000);
     const thinkingText = params.thinkingText?.trim()
       ? params.thinkingText.slice(0, 200_000)
@@ -1571,7 +2041,7 @@ export class SaveStore {
       .run(
         id,
         params.topicId,
-        params.anchorTurnId?.trim() || null,
+        anchorTurnId,
         params.role,
         content,
         thinkingText,
@@ -1585,12 +2055,16 @@ export class SaveStore {
 
   public updateCopilotMessage(
     messageId: string,
-    patch: { content?: string; meta?: CopilotMessageMeta | null },
+    patch: { content?: string; meta?: CopilotMessageMeta | null; anchorTurnId?: string },
   ): CopilotMessageRecord | null {
     const cur = this.getCopilotMessage(messageId);
     if (!cur) return null;
     const content =
       patch.content !== undefined ? String(patch.content).slice(0, 200_000) : cur.content;
+    const nextAnchor = patch.anchorTurnId?.trim() || cur.anchorTurnId;
+    if (patch.anchorTurnId?.trim() && !this.getTurn(nextAnchor)) {
+      throw new Error(`Anchor turn not found: ${nextAnchor}`);
+    }
     const metaJson =
       patch.meta === undefined
         ? cur.meta
@@ -1600,8 +2074,10 @@ export class SaveStore {
           ? null
           : JSON.stringify(patch.meta).slice(0, 200_000);
     this.db
-      .prepare('UPDATE copilot_messages SET content = ?, thinking_text = NULL, thinking_ms = NULL, meta_json = ? WHERE id = ?')
-      .run(content, metaJson, messageId);
+      .prepare(
+        'UPDATE copilot_messages SET content = ?, anchor_turn_id = ?, thinking_text = NULL, thinking_ms = NULL, meta_json = ? WHERE id = ?',
+      )
+      .run(content, nextAnchor, metaJson, messageId);
     this.touchCopilotTopic(cur.topicId);
     return this.getCopilotMessage(messageId);
   }
@@ -1725,9 +2201,10 @@ export class SaveStore {
       embedding?: Float32Array | null;
     },
   ): FloorMemoryRecord {
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       const out = this.upsertFloorMemoryNoTx(rec);
+      this.bumpContentRevisionNoTx();
       this.db.exec('COMMIT');
       return out;
     } catch (err) {
@@ -1744,6 +2221,7 @@ export class SaveStore {
     turnId: string;
     expectedProseVersion: number;
     replaceExisting: boolean;
+    forceOverwriteUserMemory?: boolean;
     events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>;
     options: TurnOptionsItem[];
     guardrailAlerts: GuardrailAlert[];
@@ -1752,15 +2230,23 @@ export class SaveStore {
       source?: FloorMemorySource;
       embedding?: Float32Array | null;
     };
-  }): { committed: boolean; events: StoredDomainEvent[] } {
+  }): {
+    committed: boolean;
+    reason?: 'turn_deleted' | 'version_mismatch';
+    events: StoredDomainEvent[];
+  } {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const row = this.db
         .prepare('SELECT prose_version FROM turns WHERE id = ?')
         .get(params.turnId) as { prose_version: number } | undefined;
-      if (!row || Number(row.prose_version || 1) !== params.expectedProseVersion) {
+      if (!row) {
         this.db.exec('ROLLBACK');
-        return { committed: false, events: [] };
+        return { committed: false, reason: 'turn_deleted', events: [] };
+      }
+      if (Number(row.prose_version || 1) !== params.expectedProseVersion) {
+        this.db.exec('ROLLBACK');
+        return { committed: false, reason: 'version_mismatch', events: [] };
       }
 
       const storedEvents = params.replaceExisting
@@ -1769,10 +2255,20 @@ export class SaveStore {
       this.updateTurnAftermathNoTx(params.turnId, {
         options: params.options,
         guardrailAlerts: params.guardrailAlerts,
+        aftermathStatus: 'complete',
       });
       if (params.floorMemory) {
-        this.upsertFloorMemoryNoTx(params.floorMemory);
+        // 事务内再次核查人工记忆锁，防止 Pass 3 与玩家手动编辑/抹除并发时覆盖人工记忆
+        const curMem = this.db
+          .prepare('SELECT source FROM memory_l1 WHERE turn_id = ?')
+          .get(params.turnId) as { source: string } | undefined;
+        const isUserProtected = curMem?.source === 'user' || curMem?.source === 'user_deleted';
+        if (!isUserProtected || params.forceOverwriteUserMemory === true) {
+          this.upsertFloorMemoryNoTx(params.floorMemory);
+        }
       }
+      this.bumpContentRevisionNoTx();
+      this.assertForeignKeysCleanNoTx();
       this.db.exec('COMMIT');
       return { committed: true, events: storedEvents };
     } catch (err) {
@@ -2004,7 +2500,7 @@ export class SaveStore {
     const hasNewEmbedding = options?.embedding !== undefined && options.embedding !== null;
     const embBuf = hasNewEmbedding ? float32ToBuffer(options!.embedding!) : null;
 
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       if (hasNewEmbedding) {
         this.db
@@ -2104,6 +2600,7 @@ export class SaveStore {
       this.db
         .prepare('INSERT INTO memory_l1_fts (memory_id, turn_id, bigrams) VALUES (?, ?, ?)')
         .run(memoryId, next.turnId, toChineseBigrams(searchText));
+      this.bumpContentRevisionNoTx();
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -2114,11 +2611,12 @@ export class SaveStore {
   }
 
   public deleteFloorMemory(memoryId: string, mode: 'suppress' | 'purge' = 'suppress'): boolean {
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM memory_l1_fts WHERE memory_id = ?').run(memoryId);
       if (mode === 'purge') {
         const res = this.db.prepare('DELETE FROM memory_l1 WHERE id = ?').run(memoryId);
+        if (Number(res.changes || 0) > 0) this.bumpContentRevisionNoTx();
         this.db.exec('COMMIT');
         return Number(res.changes || 0) > 0;
       }
@@ -2142,6 +2640,7 @@ export class SaveStore {
           WHERE id = ?`,
         )
         .run(memoryId);
+      if (Number(res.changes || 0) > 0) this.bumpContentRevisionNoTx();
       this.db.exec('COMMIT');
       return Number(res.changes || 0) > 0;
     } catch (err) {
@@ -2598,11 +3097,10 @@ export class SaveStore {
       .prepare('SELECT * FROM memory_l2_volumes ORDER BY volume_index ASC, created_at ASC')
       .all() as Array<Record<string, unknown>>;
     return rows
-      .filter((r) => lineageIds.has(String(r.anchor_turn_id)))
+      .filter((r) => lineageIds.has(String(r.to_turn_id)))
       .map((r) => ({
         id: String(r.id),
-        branchRootTurnId: lineage[0]?.id || '',
-        anchorTurnId: String(r.anchor_turn_id),
+        toTurnId: String(r.to_turn_id),
         volumeIndex: Number(r.volume_index),
         fromTurnIndex: Number(r.from_turn_index),
         toTurnIndex: Number(r.to_turn_index),
@@ -2619,8 +3117,7 @@ export class SaveStore {
     if (!r) return null;
     return {
       id: String(r.id),
-      branchRootTurnId: '',
-      anchorTurnId: String(r.anchor_turn_id),
+      toTurnId: String(r.to_turn_id),
       volumeIndex: Number(r.volume_index),
       fromTurnIndex: Number(r.from_turn_index),
       toTurnIndex: Number(r.to_turn_index),
@@ -2634,32 +3131,78 @@ export class SaveStore {
     volumeId: string,
     patch: { title: string; summaryText: string },
   ): MemoryL2Volume | null {
-    const res = this.db
-      .prepare('UPDATE memory_l2_volumes SET title = ?, summary_text = ? WHERE id = ?')
-      .run(patch.title, patch.summaryText, volumeId);
-    if (Number(res.changes || 0) === 0) return null;
+    const title = String(patch.title || '').trim();
+    const summaryText = String(patch.summaryText || '').trim();
+    if (!title) throw new Error('L2_EMPTY_TITLE: 卷宗标题不能为空');
+    if (!summaryText) throw new Error('L2_EMPTY_SUMMARY: 卷宗摘要不能为空');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const res = this.db
+        .prepare('UPDATE memory_l2_volumes SET title = ?, summary_text = ? WHERE id = ?')
+        .run(title, summaryText, volumeId);
+      if (Number(res.changes || 0) === 0) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      this.bumpContentRevisionNoTx();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
     return this.getL2VolumeById(volumeId);
   }
 
-  public appendL2Volume(vol: Omit<MemoryL2Volume, 'id' | 'branchRootTurnId' | 'createdAt'>): MemoryL2Volume {
+  public appendL2Volume(
+    vol: Omit<MemoryL2Volume, 'id' | 'createdAt'>,
+    options?: { sourceTurnId?: string },
+  ): MemoryL2Volume {
+    const title = String(vol.title || '').trim();
+    const summaryText = String(vol.summaryText || '').trim();
+    if (!title) throw new Error('L2_EMPTY_TITLE: 卷宗标题不能为空');
+    if (!summaryText) throw new Error('L2_EMPTY_SUMMARY: 卷宗摘要不能为空');
     const id = `vol_${crypto.randomBytes(5).toString('hex')}`;
     const now = Date.now();
-    this.db
-      .prepare(
-        `INSERT INTO memory_l2_volumes (id, anchor_turn_id, volume_index, from_turn_index, to_turn_index, title, summary_text, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        vol.anchorTurnId,
-        vol.volumeIndex,
-        vol.fromTurnIndex,
-        vol.toTurnIndex,
-        vol.title,
-        vol.summaryText,
-        now,
-      );
-    return { ...vol, id, branchRootTurnId: '', createdAt: now };
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const toTurn = this.getTurn(vol.toTurnId);
+      if (!toTurn || toTurn.turnIndex !== vol.toTurnIndex) {
+        throw new Error(`L2_TURN_DELETED: ${vol.toTurnId}`);
+      }
+      if (options?.sourceTurnId && !this.getTurn(options.sourceTurnId)) {
+        throw new Error(`L2_TURN_DELETED: source turn deleted (${options.sourceTurnId})`);
+      }
+      const overlap = this.db
+        .prepare(
+          'SELECT id FROM memory_l2_volumes WHERE NOT (to_turn_index < ? OR from_turn_index > ?) LIMIT 1',
+        )
+        .get(vol.fromTurnIndex, vol.toTurnIndex) as { id: string } | undefined;
+      if (overlap) {
+        throw new Error(`L2_VOLUME_OVERLAP: ${vol.fromTurnIndex}-${vol.toTurnIndex}`);
+      }
+      this.db
+        .prepare(
+          `INSERT INTO memory_l2_volumes (id, to_turn_id, volume_index, from_turn_index, to_turn_index, title, summary_text, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          vol.toTurnId,
+          vol.volumeIndex,
+          vol.fromTurnIndex,
+          vol.toTurnIndex,
+          title,
+          summaryText,
+          now,
+        );
+      this.bumpContentRevisionNoTx(now);
+      this.assertForeignKeysCleanNoTx();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return { ...vol, title, summaryText, id, createdAt: now };
   }
 
   public saveRoutingScores(turnId: string, scores: Record<string, number>): void {

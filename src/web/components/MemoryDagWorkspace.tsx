@@ -47,8 +47,8 @@ interface Props {
   onSaveMutated: () => Promise<void>;
   onResyncTurn?: (turnId: string) => Promise<void>;
   onNotice?: (notice: PipelineNotice) => void;
-  onCheckout: (turnId: string, branchId?: string) => Promise<void>;
-  onFork: (turnId: string, branchName: string) => Promise<void>;
+  onFork: (turnId: string, saveTitle: string) => Promise<void>;
+  onDeleteTurn?: (turnId: string) => Promise<void>;
   onToggleEvent: (eventId: string, enabled: boolean) => Promise<void>;
 }
 
@@ -99,8 +99,8 @@ export const MemoryDagWorkspace: React.FC<Props> = ({
   onSaveMutated,
   onResyncTurn,
   onNotice,
-  onCheckout,
   onFork,
+  onDeleteTurn,
   onToggleEvent,
 }) => {
   const [tab, setTab] = useState<ArchiveTab>('memories');
@@ -423,7 +423,7 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
     { id: 'loops', label: '伏笔与秘密', icon: ListChecks, count: activeLoopsCount },
     { id: 'cse', label: '角色变化', icon: Users, count: charEntries.length },
     { id: 'volumes', label: '阶段卷宗', icon: BookMarked, count: activeSave.l2Volumes.length },
-    { id: 'dag', label: '时间线', icon: GitBranch, count: activeSave.branches.length },
+    { id: 'dag', label: '时间线', icon: GitBranch, count: activeSave.totalTurns + 1 },
   ];
 
   return (
@@ -1442,72 +1442,10 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
         </div>
       )}
 
-      {/* ==================== TAB 5: 时间线与变更记录 ==================== */}
+      {/* ==================== TAB 5: 线性时间线与变更记录 ==================== */}
       {tab === 'dag' && (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden sm:flex-row">
-          {/* 桌面左侧分支列表 */}
-          {!isMobile && (
-            <div
-              className="w-64 shrink-0 space-y-2 overflow-y-auto border-r p-3.5"
-              style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-            >
-              <div className="text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>
-                平行时间线（{activeSave.branches.length}）
-              </div>
-              {activeSave.branches.map((b) => {
-                const active = b.id === activeSave.meta.activeBranchId;
-                return (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => void onCheckout(b.headTurnId, b.id)}
-                    className="w-full rounded-xl p-3 text-left text-xs transition-colors"
-                    style={{
-                      background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
-                    }}
-                  >
-                    <div className="font-semibold" style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}>
-                      {b.name}
-                    </div>
-                    <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      已演进 {b.turnCount} {terminology.turnUnit}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* 右侧/主区节点或状态变更记录 */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {isMobile && (
-              <div
-                className="df-hscroll flex shrink-0 items-center gap-1.5 border-b px-3 py-2 text-[11px]"
-                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-              >
-                <span className="shrink-0 font-medium" style={{ color: 'var(--text-muted)' }}>
-                  分支：
-                </span>
-                {activeSave.branches.map((b) => {
-                  const active = b.id === activeSave.meta.activeBranchId;
-                  return (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => void onCheckout(b.headTurnId, b.id)}
-                      className="df-pill h-7 shrink-0 px-2.5 text-[11px] font-medium"
-                      style={{
-                        background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
-                        color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      {b.name} ({b.turnCount})
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
             <div
               className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2.5 text-xs sm:px-5"
               style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
@@ -1521,7 +1459,7 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                     color: dagMode === 'tree' ? 'var(--accent-primary)' : 'var(--text-muted)',
                   }}
                 >
-                  时间线节点 ({dagTreeLoaded ? dagTree.length : activeSave.totalTurns + 1})
+                  线性时间线 ({dagTreeLoaded ? dagTree.length : activeSave.totalTurns + 1})
                 </button>
                 <button
                   onClick={() => setDagMode('events')}
@@ -1535,7 +1473,9 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                 </button>
               </div>
               <span className="hidden text-[11px] md:inline" style={{ color: 'var(--text-muted)' }}>
-                随时回溯节点、开辟平行分支或撤销某条状态变动
+                {activeSave.meta.forkedFromTitle
+                  ? `分叉自《${activeSave.meta.forkedFromTitle}》第 ${activeSave.meta.forkedFromTurnIndex ?? 0} 回 · 独立平行线`
+                  : '单链线性时间线 · 支持任意节点克隆为独立平行存档或物理回滚'}
               </span>
             </div>
 
@@ -1550,8 +1490,6 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                     <>
                       {visibleDagTree.map((node) => {
                         const isHead = node.id === activeSave.meta.headTurnId;
-                        const branchName =
-                          activeSave.branches.find((b) => b.id === node.branchId)?.name || node.branchId;
                         return (
                           <div
                             key={node.id}
@@ -1568,12 +1506,17 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                                     ? terminology.prologueLabel
                                     : `第 ${node.turnIndex} ${terminology.turnUnit}`}
                                 </span>
-                                <span
-                                  className="rounded px-1.5 py-0.5 text-[10px]"
-                                  style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
-                                >
-                                  {branchName}
-                                </span>
+                                {node.aftermathStatus === 'failed' && (
+                                  <span
+                                    className="rounded px-1.5 py-0.5 text-[10px]"
+                                    style={{
+                                      background: 'var(--accent-danger-soft, rgba(220,38,38,0.12))',
+                                      color: 'var(--accent-danger)',
+                                    }}
+                                  >
+                                    场记待补抽
+                                  </span>
+                                )}
                                 {isHead && (
                                   <span
                                     className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
@@ -1595,20 +1538,11 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                             </div>
 
                             <div className="flex shrink-0 flex-col gap-1.5">
-                              {!isHead && (
-                                <button
-                                  onClick={() => void onCheckout(node.id, node.branchId)}
-                                  className="df-btn px-2.5 py-1 text-[11px]"
-                                >
-                                  <History className="h-3 w-3" />
-                                  <span>回到此处</span>
-                                </button>
-                              )}
                               <button
                                 onClick={() => {
                                   const name = window.prompt(
-                                    `从第 ${node.turnIndex} ${terminology.turnUnit}开辟平行分支：`,
-                                    `平行线@${node.turnIndex}${terminology.turnUnit}`,
+                                    `从第 ${node.turnIndex} ${terminology.turnUnit}克隆为独立平行存档：`,
+                                    `${activeSave.meta.title} · 平行线@第${node.turnIndex}回`,
                                   );
                                   if (name?.trim()) void onFork(node.id, name.trim());
                                 }}
@@ -1616,8 +1550,18 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                                 style={{ borderColor: 'var(--border-strong)', color: 'var(--accent-primary)' }}
                               >
                                 <GitBranch className="h-3 w-3" />
-                                <span>由此分叉</span>
+                                <span>分叉新档</span>
                               </button>
+                              {onDeleteTurn && node.turnIndex > 0 && (
+                                <button
+                                  onClick={() => void onDeleteTurn(node.id)}
+                                  className="df-btn px-2.5 py-1 text-[11px]"
+                                  style={{ color: 'var(--accent-danger)' }}
+                                  title="物理删除本回及全部后续"
+                                >
+                                  <span>删至上一回</span>
+                                </button>
+                              )}
                             </div>
                           </div>
                         );

@@ -40,6 +40,8 @@ export interface ExternalActionDraft {
   directorNote?: string;
   /** true（默认）时在已有纸条后换行追加，false 时覆盖 */
   appendDirectorNote?: boolean;
+  /** true 时强制完整替换 text 与 directorNote（含清空空纸条），用于撤销/回滚恢复 */
+  forceReplace?: boolean;
   /** 是否自动展开导演纸条栏（默认 true） */
   openNote?: boolean;
   skillId?: string;
@@ -59,7 +61,7 @@ interface Props {
   directorMode: DirectorMode;
   terminology: Required<UiTerminology>;
   externalDraft?: ExternalActionDraft | null;
-  draftSeed?: { saveId: string; text: string; directorNote: string } | null;
+  draftSeed?: { saveId: string; revision?: number; text: string; directorNote: string } | null;
   onDraftChange?: (patch: { text: string; directorNote: string }) => void;
   onDraftClear?: () => void;
   enterToSend?: boolean;
@@ -167,14 +169,16 @@ export const ActionDock: React.FC<Props> = ({
 
   useEffect(() => {
     if (!draftSeed) return;
+    textRef.current = draftSeed.text;
+    noteRef.current = draftSeed.directorNote;
     setText(draftSeed.text);
     setDirectorNote(draftSeed.directorNote);
     setSelectedSkillId('');
     setSkillTarget('');
     setSkillOpen(false);
     setDirectorMenuOpen(false);
-    setNoteOpen(false);
-    // 仅在切档时载入草稿，不覆盖当前输入
+    setNoteOpen(Boolean(draftSeed.directorNote.trim()));
+    // 仅在切档或版本加载切换种子时载入草稿
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftSeed?.saveId]);
 
@@ -292,28 +296,38 @@ export const ActionDock: React.FC<Props> = ({
   useEffect(() => {
     if (!externalDraft) return;
     let nextNote = noteRef.current;
-    if (externalDraft.directorNote !== undefined) {
-      const incoming = externalDraft.directorNote.trim();
-      const current = noteRef.current.trim();
-      if (!incoming) {
-        nextNote = current;
-      } else if (!current || current.includes(incoming)) {
-        nextNote = current || incoming;
-      } else if (externalDraft.appendDirectorNote === false) {
-        nextNote = incoming;
-      } else {
-        nextNote = `${current}\n${incoming}`;
-      }
+    if (externalDraft.forceReplace) {
+      const nextText = externalDraft.text ?? '';
+      nextNote = externalDraft.directorNote ?? '';
+      textRef.current = nextText;
       noteRef.current = nextNote;
+      setText(nextText);
       setDirectorNote(nextNote);
-      if (externalDraft.openNote !== false) setNoteOpen(true);
-    }
-    if (externalDraft.text !== undefined) {
-      textRef.current = externalDraft.text;
-      setText(externalDraft.text);
-      onDraftChange?.({ text: externalDraft.text, directorNote: nextNote });
-    } else if (externalDraft.directorNote !== undefined) {
-      onDraftChange?.({ text: textRef.current, directorNote: nextNote });
+      setNoteOpen(externalDraft.openNote !== undefined ? externalDraft.openNote : Boolean(nextNote.trim()));
+    } else {
+      if (externalDraft.directorNote !== undefined) {
+        const incoming = externalDraft.directorNote.trim();
+        const current = noteRef.current.trim();
+        if (!incoming) {
+          nextNote = current;
+        } else if (!current || current.includes(incoming)) {
+          nextNote = current || incoming;
+        } else if (externalDraft.appendDirectorNote === false) {
+          nextNote = incoming;
+        } else {
+          nextNote = `${current}\n${incoming}`;
+        }
+        noteRef.current = nextNote;
+        setDirectorNote(nextNote);
+        if (externalDraft.openNote !== false) setNoteOpen(true);
+      }
+      if (externalDraft.text !== undefined) {
+        textRef.current = externalDraft.text;
+        setText(externalDraft.text);
+        onDraftChange?.({ text: externalDraft.text, directorNote: nextNote });
+      } else if (externalDraft.directorNote !== undefined) {
+        onDraftChange?.({ text: textRef.current, directorNote: nextNote });
+      }
     }
     if (externalDraft.skillId !== undefined) setSelectedSkillId(externalDraft.skillId);
     if (externalDraft.skillTarget !== undefined) setSkillTarget(externalDraft.skillTarget);

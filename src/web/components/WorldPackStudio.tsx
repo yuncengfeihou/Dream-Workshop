@@ -561,8 +561,6 @@ export const WorldPackStudio: React.FC<Props> = ({
     return buildWidgetSnapshot({
       saveId: activeSaveId || 'studio_preview',
       saveTitle: '工坊实时预览',
-      branchId: 'main',
-      branchName: '预览时间线',
       headTurnId: 'preview_head',
       streaming: false,
       worldPackMeta: detail.meta,

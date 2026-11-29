@@ -345,8 +345,6 @@ export interface DreamForgeWidgetSnapshot {
   version: string;
   saveId: string;
   saveTitle: string;
-  branchId: string;
-  branchName: string;
   headTurnId: string;
   turnIndex: number;
   streaming: boolean;
@@ -727,6 +725,7 @@ export type DomainEventPayload = z.infer<typeof DomainEventSchema>;
 export interface StoredDomainEvent {
   id: string;
   turnId: string;
+  layer?: 0 | 1 | 2;
   seq: number;
   payload: DomainEventPayload;
   enabled: boolean;
@@ -742,7 +741,6 @@ export interface ActionIntent {
   text: string;
   directorMode?: DirectorMode | 'fast' | 'direct';
   directorNote?: string;
-  regenerateOfTurnId?: string;
   explicitSkill?: {
     skillId: string;
     targetName?: string;
@@ -955,10 +953,11 @@ export interface TokenUsageSummary {
   promptSegmentsCount?: number;
 }
 
+export type TurnAftermathStatus = 'pending' | 'complete' | 'failed';
+
 export interface TurnRecord {
   id: string;
   parentId: string | null;
-  branchId: string;
   turnIndex: number;
   proseVersion: number;
   userInput: string;
@@ -971,14 +970,7 @@ export interface TurnRecord {
   guardrailAlerts: GuardrailAlert[];
   activatedLoreIds: string[];
   metrics: TokenUsageSummary;
-  createdAt: number;
-}
-
-export interface BranchSummary {
-  id: string;
-  name: string;
-  headTurnId: string;
-  turnCount: number;
+  aftermathStatus: TurnAftermathStatus;
   createdAt: number;
 }
 
@@ -987,9 +979,14 @@ export interface SaveMeta {
   title: string;
   worldPackId: string;
   presetId: string;
-  activeBranchId: string;
   headTurnId: string;
+  timelineRevision: number;
+  contentRevision: number;
   openingId: string;
+  forkedFromSaveId?: string | null;
+  forkedFromTitle?: string | null;
+  forkedFromTurnIndex?: number | null;
+  forkedAt?: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -999,9 +996,6 @@ export interface SaveMeta {
 export interface ProseSearchHit {
   turnId: string;
   turnIndex: number;
-  branchId: string;
-  branchName: string;
-  isCurrentLineage: boolean;
   matchSource: 'user' | 'prose' | 'both';
   snippet: string;
   highlightRanges: Array<{ start: number; end: number }>;
@@ -1010,7 +1004,7 @@ export interface ProseSearchHit {
 
 export interface ProseSearchResult {
   query: string;
-  scope: 'lineage' | 'all';
+  scope: 'lineage';
   total: number;
   hasMore: boolean;
   hits: ProseSearchHit[];
@@ -1026,9 +1020,6 @@ export interface BookmarkRecord {
 
 export interface BookmarkListEntry extends BookmarkRecord {
   turnIndex: number;
-  branchId: string;
-  branchName: string;
-  isCurrentLineage: boolean;
   userInputPreview: string;
   prosePreview: string;
 }
@@ -1044,9 +1035,8 @@ export const COPILOT_HISTORY_WINDOW = 16;
 export interface CopilotTopicRecord {
   id: string;
   title: string;
-  anchorTurnId: string | null;
-  anchorTurnIndex: number | null;
-  branchId: string | null;
+  anchorTurnId: string;
+  anchorTurnIndex: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -1099,7 +1089,7 @@ export interface CopilotMessageMeta {
 export interface CopilotMessageRecord {
   id: string;
   topicId: string;
-  anchorTurnId: string | null;
+  anchorTurnId: string;
   role: CopilotMessageRole;
   content: string;
   thinkingText?: string;
@@ -1203,9 +1193,28 @@ export type TurnSSEEvent =
         outputTokens: number;
       };
     }
+  | {
+      event: 'replace_pending';
+      data: {
+        targetTurnId: string;
+        expectedRevision: number;
+      };
+    }
   | { event: 'thinking_delta'; data: { text: string } }
   | { event: 'prose_delta'; data: { text: string } }
-  | { event: 'prose_done'; data: { turn: TurnRecord; state: LiveWorldState; aftermathQueued?: boolean } }
+  | {
+      event: 'prose_done';
+      data: {
+        turn: TurnRecord;
+        state: LiveWorldState;
+        aftermathQueued?: boolean;
+        operation?: 'append' | 'replace';
+        replacedTurnId?: string;
+        removedTurnIds?: string[];
+        timelineRevision?: number;
+        contentRevision?: number;
+      };
+    }
   | {
       event: 'aftermath_done';
       data: {
@@ -1216,6 +1225,15 @@ export type TurnSSEEvent =
         state: LiveWorldState;
         floorMemorySummary?: string;
         l2VolumeCreated?: boolean;
+        droppedEventsCount?: number;
+        notices?: PipelineNotice[];
       };
     }
-  | { event: 'error'; data: { message: string } };
+  | {
+      event: 'error';
+      data: {
+        message: string;
+        preservedOldTimeline?: boolean;
+        timelineRevision?: number;
+      };
+    };

@@ -6,7 +6,6 @@ import {
   Check,
   Download,
   FileText,
-  GitBranch,
   List,
   Palette,
   PanelRight,
@@ -25,10 +24,10 @@ import {
   DEFAULT_UI_INPUT,
   DEFAULT_UI_SHELF,
   DEFAULT_UI_THEME_PREF,
+  type SaveUiStateRecord,
   type UiAmbienceSettings,
   type UiFeatureSettings,
   type UiInputSettings,
-  type UiSaveDraft,
   type UiShelfSettings,
 } from '../shared/ui-state.js';
 import type {
@@ -41,20 +40,24 @@ import type {
   TextTransformRule,
   ThemePresetId,
   TurnRecord,
+  TurnSSEEvent,
   TurnTraceStep,
   UiColorMode,
 } from '../shared/types.js';
 import {
   api,
   assetUrl,
+  streamRegenerateTurn,
   streamTurn,
   type EngineSettingsPayload,
   type SaveDetailPayload,
   type SaveListItem,
   type WorldPackListItem,
 } from './api.js';
+import { reduceActiveSave, type ActiveSaveMergeAction } from './saveStateReducer.js';
 import { clientLog, setLogContext } from './logger.js';
 import { AmbientBackdrop } from './components/AmbientBackdrop.js';
+import type { ExternalActionDraft } from './components/ActionDock.js';
 import { AppearancePanel } from './components/AppearancePanel.js';
 import { DfSelect } from './components/DfSelect.js';
 import {
@@ -78,10 +81,11 @@ import {
   type ThemeTransitionOrigin,
 } from './theme.js';
 import {
-  getDraft,
-  getReadingAnchor,
+  cancelSaveUiStatePending,
   loadUiState,
+  queueSaveUiStatePatch,
   queueUiStatePatch,
+  setSaveUiStateCache,
   setUiStateCache,
 } from './uiState.js';
 
@@ -169,15 +173,22 @@ export const App: React.FC = () => {
   const [scrollTarget, setScrollTarget] = useState<{
     saveId: string;
     turnIndex: number;
+    turnId?: string;
     offset: number;
     atBottom?: boolean;
     nonce: number;
   } | null>(null);
+  const [externalDraftOverride, setExternalDraftOverride] = useState<ExternalActionDraft | null>(null);
+  const [hasUnsentDraft, setHasUnsentDraft] = useState(false);
+  const externalDraftNonceRef = useRef(0);
 
   const [worldpacks, setWorldpacks] = useState<WorldPackListItem[]>([]);
   const [presets, setPresets] = useState<PresetDocument[]>([]);
   const [saves, setSaves] = useState<SaveListItem[]>([]);
   const [activeSave, setActiveSave] = useState<SaveDetailPayload | null>(null);
+  const dispatchActiveSave = useCallback((action: ActiveSaveMergeAction) => {
+    setActiveSave((prev) => reduceActiveSave(prev, action));
+  }, []);
   const [settings, setSettings] = useState<EngineSettingsPayload | null>(null);
   const [globalTextRules, setGlobalTextRules] = useState<TextTransformRule[]>(DEFAULT_GLOBAL_TEXT_RULES);
 
@@ -394,6 +405,110 @@ export const App: React.FC = () => {
     persistPref({ proseScale: scale });
   };
 
+  const resolveDetailAndReadingTarget = useCallback(
+    async (
+      saveId: string,
+      detail: SaveDetailPayload,
+      restoreReading: boolean,
+      isStillValid: () => boolean,
+    ): Promise<{
+      detail: SaveDetailPayload;
+      target: {
+        saveId: string;
+        turnIndex: number;
+        turnId?: string;
+        offset: number;
+        atBottom?: boolean;
+        nonce: number;
+      } | null;
+    }> => {
+      setSaveUiStateCache(saveId, detail.uiState);
+      if (!restoreReading) return { detail, target: null };
+      const ui = detail.uiState;
+      const headId = detail.meta.headTurnId;
+      if (ui.readingAtBottom || !ui.readingTurnId || ui.readingTurnId === headId) {
+        return {
+          detail,
+          target: {
+            saveId,
+            turnIndex: detail.totalTurns,
+            turnId: headId,
+            offset: 0,
+            atBottom: true,
+            nonce: Date.now(),
+          },
+        };
+      }
+      const inLoaded = detail.turns.find((t) => t.id === ui.readingTurnId);
+      if (inLoaded) {
+        return {
+          detail,
+          target: {
+            saveId,
+            turnIndex: inLoaded.turnIndex,
+            turnId: inLoaded.id,
+            offset: ui.readingOffset,
+            atBottom: false,
+            nonce: Date.now(),
+          },
+        };
+      }
+      try {
+        const treeRes = await api.getSaveTree(saveId);
+        if (!isStillValid()) return { detail, target: null };
+        const matched = treeRes.tree.find((n) => n.id === ui.readingTurnId);
+        if (matched) {
+          const page = await api.getSaveTurns(saveId, {
+            aroundTurnIndex: matched.turnIndex,
+            radius: 15,
+          });
+          if (!isStillValid() || page.timelineRevision !== detail.meta.timelineRevision) {
+            return { detail, target: null };
+          }
+          const pagedDetail: SaveDetailPayload = {
+            ...detail,
+            meta: {
+              ...detail.meta,
+              contentRevision: Math.max(detail.meta.contentRevision, page.contentRevision),
+            },
+            turns: page.turns,
+            eventsByTurn: page.eventsByTurn,
+            totalTurns: page.totalTurns,
+            hasMoreBefore: page.hasMoreBefore,
+            hasMoreAfter: page.hasMoreAfter,
+            oldestLoadedTurnIndex: page.oldestLoadedTurnIndex,
+            newestLoadedTurnIndex: page.newestLoadedTurnIndex,
+          };
+          return {
+            detail: pagedDetail,
+            target: {
+              saveId,
+              turnIndex: matched.turnIndex,
+              turnId: matched.id,
+              offset: ui.readingOffset,
+              atBottom: false,
+              nonce: Date.now(),
+            },
+          };
+        }
+      } catch {
+        // 阅读锚点定位失败时回退至 HEAD
+      }
+      return {
+        detail,
+        target: {
+          saveId,
+          turnIndex: detail.totalTurns,
+          turnId: headId,
+          offset: 0,
+          atBottom: true,
+          nonce: Date.now(),
+        },
+      };
+    },
+    [],
+  );
+
   const refreshActiveSave = useCallback(
     async (
       saveId: string,
@@ -423,98 +538,27 @@ export const App: React.FC = () => {
         const [detail, svRes] = await Promise.all([api.getSave(saveId), api.listSaves()]);
         if (seq !== saveReqSeqRef.current) return;
         if (onlyIfCurrent && activeSaveIdRef.current !== saveId) return;
-        const readingAnchor = options?.restoreReading ? getReadingAnchor(saveId) : null;
-        let nextDetail = detail;
-        if (
-          readingAnchor &&
-          !readingAnchor.atBottom &&
-          detail.turns.length > 0 &&
-          (readingAnchor.turnIndex < detail.oldestLoadedTurnIndex ||
-            readingAnchor.turnIndex > detail.newestLoadedTurnIndex)
-        ) {
-          try {
-            const page = await api.getSaveTurns(saveId, {
-              aroundTurnIndex: readingAnchor.turnIndex,
-              radius: 15,
-            });
-            if (seq !== saveReqSeqRef.current) return;
-            if (onlyIfCurrent && activeSaveIdRef.current !== saveId) return;
-            nextDetail = {
-              ...detail,
-              turns: page.turns,
-              eventsByTurn: page.eventsByTurn,
-              siblingsByTurn: page.siblingsByTurn,
-              totalTurns: page.totalTurns,
-              hasMoreBefore: page.hasMoreBefore,
-              hasMoreAfter: page.hasMoreAfter,
-              oldestLoadedTurnIndex: page.oldestLoadedTurnIndex,
-              newestLoadedTurnIndex: page.newestLoadedTurnIndex,
-            };
-          } catch {
-            // 阅读锚点定位失败时退回默认最新窗口
-          }
-        }
+
+        const resolved = await resolveDetailAndReadingTarget(
+          saveId,
+          detail,
+          Boolean(options?.restoreReading),
+          () => seq === saveReqSeqRef.current && (!onlyIfCurrent || activeSaveIdRef.current === saveId),
+        );
+        if (seq !== saveReqSeqRef.current) return;
         if (onlyIfCurrent && activeSaveIdRef.current !== saveId) return;
+        const nextDetail = resolved.detail;
         if (options?.restoreReading) {
-          setScrollTarget(
-            readingAnchor
-              ? {
-                  saveId,
-                  turnIndex: readingAnchor.turnIndex,
-                  offset: readingAnchor.offset,
-                  atBottom: readingAnchor.atBottom,
-                  nonce: Date.now(),
-                }
-              : null,
-          );
+          setScrollTarget(resolved.target);
         }
-        setActiveSave((prev) => {
-          if (onlyIfCurrent && prev?.meta.id !== saveId) return prev;
-          if (
-            options?.preserveWindow &&
-            prev &&
-            prev.meta.id === nextDetail.meta.id &&
-            prev.hasMoreAfter &&
-            prev.newestLoadedTurnIndex < nextDetail.oldestLoadedTurnIndex
-          ) {
-            return {
-              ...nextDetail,
-              turns: prev.turns,
-              eventsByTurn: prev.eventsByTurn,
-              siblingsByTurn: prev.siblingsByTurn,
-              hasMoreBefore: prev.hasMoreBefore,
-              hasMoreAfter: prev.hasMoreAfter,
-              oldestLoadedTurnIndex: prev.oldestLoadedTurnIndex,
-              newestLoadedTurnIndex: prev.newestLoadedTurnIndex,
-            };
-          }
-          if (
-            options?.preserveWindow &&
-            prev &&
-            prev.meta.id === nextDetail.meta.id &&
-            prev.meta.activeBranchId === nextDetail.meta.activeBranchId &&
-            prev.oldestLoadedTurnIndex < nextDetail.oldestLoadedTurnIndex &&
-            nextDetail.turns.length > 0
-          ) {
-            const detailIds = new Set(nextDetail.turns.map((t) => t.id));
-            const olderTurns = prev.turns.filter(
-              (t) => t.turnIndex < nextDetail.oldestLoadedTurnIndex && !detailIds.has(t.id),
-            );
-            if (
-              olderTurns.length > 0 &&
-              olderTurns[olderTurns.length - 1].id === nextDetail.turns[0].parentId
-            ) {
-              return {
-                ...nextDetail,
-                turns: [...olderTurns, ...nextDetail.turns],
-                eventsByTurn: { ...prev.eventsByTurn, ...nextDetail.eventsByTurn },
-                siblingsByTurn: { ...(prev.siblingsByTurn || {}), ...(nextDetail.siblingsByTurn || {}) },
-                hasMoreBefore: prev.hasMoreBefore,
-                oldestLoadedTurnIndex: olderTurns[0].turnIndex,
-              };
-            }
-          }
-          return nextDetail;
+        setHasUnsentDraft(
+          Boolean(nextDetail.uiState.draftText.trim() || nextDetail.uiState.draftDirectorNote.trim()),
+        );
+        if (onlyIfCurrent && activeSaveIdRef.current !== saveId) return;
+        dispatchActiveSave({
+          type: 'REPLACE_DETAIL',
+          detail: nextDetail,
+          preserveWindow: Boolean(options?.preserveWindow),
         });
         setSaves(svRes.saves);
       } finally {
@@ -523,7 +567,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [],
+    [dispatchActiveSave, resolveDetailAndReadingTarget],
   );
 
   const handleLoadOlderTurns = useCallback(
@@ -539,28 +583,7 @@ export const App: React.FC = () => {
         const page = await api.getSaveTurns(saveId, { beforeTurnIndex: beforeIdx, limit: 30 });
         if (activeSaveIdRef.current !== saveId || saveReqSeqRef.current !== reqSeq) return;
         onBeforeCommit?.();
-        setActiveSave((prev) => {
-          if (!prev || prev.meta.id !== saveId) return prev;
-          const existingIds = new Set(prev.turns.map((t) => t.id));
-          const prepended = page.turns.filter((t) => !existingIds.has(t.id));
-          if (prepended.length === 0) {
-            return {
-              ...prev,
-              hasMoreBefore: page.hasMoreBefore,
-              oldestLoadedTurnIndex: page.oldestLoadedTurnIndex,
-              totalTurns: page.totalTurns,
-            };
-          }
-          return {
-            ...prev,
-            turns: [...prepended, ...prev.turns],
-            eventsByTurn: { ...page.eventsByTurn, ...prev.eventsByTurn },
-            siblingsByTurn: { ...page.siblingsByTurn, ...(prev.siblingsByTurn || {}) },
-            hasMoreBefore: page.hasMoreBefore,
-            oldestLoadedTurnIndex: page.oldestLoadedTurnIndex,
-            totalTurns: page.totalTurns,
-          };
-        });
+        dispatchActiveSave({ type: 'MERGE_PAGE_BEFORE', saveId, page });
       } catch (err) {
         pushErrorNotice('历史分页加载', '加载更早章节失败', err);
       } finally {
@@ -568,7 +591,7 @@ export const App: React.FC = () => {
         setLoadingOlderTurns(false);
       }
     },
-    [pushErrorNotice],
+    [dispatchActiveSave, pushErrorNotice],
   );
 
   const handleLoadNewerTurns = useCallback(async () => {
@@ -582,27 +605,14 @@ export const App: React.FC = () => {
     try {
       const page = await api.getSaveTurns(saveId, { afterTurnIndex: afterIdx, limit: 30 });
       if (activeSaveIdRef.current !== saveId || saveReqSeqRef.current !== reqSeq) return;
-      setActiveSave((prev) => {
-        if (!prev || prev.meta.id !== saveId) return prev;
-        const existingIds = new Set(prev.turns.map((t) => t.id));
-        const appended = page.turns.filter((t) => !existingIds.has(t.id));
-        return {
-          ...prev,
-          turns: appended.length > 0 ? [...prev.turns, ...appended] : prev.turns,
-          eventsByTurn: { ...prev.eventsByTurn, ...page.eventsByTurn },
-          siblingsByTurn: { ...(prev.siblingsByTurn || {}), ...page.siblingsByTurn },
-          hasMoreAfter: page.hasMoreAfter,
-          newestLoadedTurnIndex: page.newestLoadedTurnIndex,
-          totalTurns: page.totalTurns,
-        };
-      });
+      dispatchActiveSave({ type: 'MERGE_PAGE_AFTER', saveId, page });
     } catch (err) {
       pushErrorNotice('历史分页加载', '加载更新章节失败', err);
     } finally {
       loadingNewerRef.current = false;
       setLoadingNewerTurns(false);
     }
-  }, [pushErrorNotice]);
+  }, [dispatchActiveSave, pushErrorNotice]);
 
   const handleJumpToTurn = useCallback(
     async (turnIndex: number, offset = 0, detailOverride?: SaveDetailPayload) => {
@@ -617,27 +627,13 @@ export const App: React.FC = () => {
       try {
         const page = await api.getSaveTurns(saveId, { aroundTurnIndex: turnIndex, radius: 15 });
         if (activeSaveIdRef.current !== saveId || saveReqSeqRef.current !== reqSeq) return;
-        setActiveSave((prev) =>
-          prev && prev.meta.id === saveId
-            ? {
-                ...prev,
-                turns: page.turns,
-                eventsByTurn: page.eventsByTurn,
-                siblingsByTurn: page.siblingsByTurn,
-                totalTurns: page.totalTurns,
-                hasMoreBefore: page.hasMoreBefore,
-                hasMoreAfter: page.hasMoreAfter,
-                oldestLoadedTurnIndex: page.oldestLoadedTurnIndex,
-                newestLoadedTurnIndex: page.newestLoadedTurnIndex,
-              }
-            : prev,
-        );
+        dispatchActiveSave({ type: 'REPLACE_PAGE_WINDOW', saveId, page });
         setScrollTarget({ saveId, turnIndex, offset, nonce: Date.now() });
       } catch (err) {
         pushErrorNotice('章节目录', '跳转到指定章节失败', err);
       }
     },
-    [pushErrorNotice],
+    [dispatchActiveSave, pushErrorNotice],
   );
 
   const refreshBookmarks = useCallback(
@@ -680,14 +676,9 @@ export const App: React.FC = () => {
         const { bookmark } = await api.createBookmark(saveId, { turnId });
         if (activeSaveIdRef.current !== saveId) return;
         const turn = activeSaveRef.current?.turns.find((t) => t.id === turnId);
-        const branchName =
-          activeSaveRef.current?.branches.find((b) => b.id === turn?.branchId)?.name || '主时间线';
         const entry: BookmarkListEntry = {
           ...bookmark,
           turnIndex: turn?.turnIndex ?? 0,
-          branchId: turn?.branchId ?? activeSaveRef.current?.meta.activeBranchId ?? 'main',
-          branchName,
-          isCurrentLineage: true,
           userInputPreview: (turn?.userInput || '').replace(/\s+/g, ' ').slice(0, 80),
           prosePreview: (turn?.proseText || '').replace(/\s+/g, ' ').slice(0, 100),
         };
@@ -739,54 +730,20 @@ export const App: React.FC = () => {
 
   const handleOpenSearchHit = useCallback(
     async (hit: ProseSearchHit) => {
-      const saveId = activeSaveIdRef.current;
-      if (!saveId) return;
-      let detail = activeSaveRef.current;
-      if (!hit.isCurrentLineage) {
-        if (streamingRef.current) {
-          notifyStreamingBlocked('检索跳转', '推演期间暂不可跨分支跳转');
-          return;
-        }
-        try {
-          const updated = await api.checkoutTurn(saveId, hit.turnId);
-          if (activeSaveIdRef.current !== saveId) return;
-          setActiveSave(updated);
-          detail = updated;
-          void refreshBookmarks(saveId);
-        } catch (err) {
-          pushErrorNotice('检索跳转', '切换命中所在分支失败', err, hit.turnId);
-          return;
-        }
-      }
-      await handleJumpToTurn(hit.turnIndex, 0, detail ?? undefined);
+      const detail = activeSaveRef.current;
+      if (!detail) return;
+      await handleJumpToTurn(hit.turnIndex, 0, detail);
     },
-    [handleJumpToTurn, notifyStreamingBlocked, pushErrorNotice, refreshBookmarks],
+    [handleJumpToTurn],
   );
 
   const handleOpenBookmark = useCallback(
     async (entry: BookmarkListEntry) => {
-      const saveId = activeSaveIdRef.current;
-      if (!saveId) return;
-      let detail = activeSaveRef.current;
-      if (!entry.isCurrentLineage) {
-        if (streamingRef.current) {
-          notifyStreamingBlocked('收藏跳转', '推演期间暂不可跨分支跳转');
-          return;
-        }
-        try {
-          const updated = await api.checkoutTurn(saveId, entry.turnId);
-          if (activeSaveIdRef.current !== saveId) return;
-          setActiveSave(updated);
-          detail = updated;
-          void refreshBookmarks(saveId);
-        } catch (err) {
-          pushErrorNotice('收藏跳转', '切换收藏所在分支失败', err, entry.turnId);
-          return;
-        }
-      }
-      await handleJumpToTurn(entry.turnIndex, 0, detail ?? undefined);
+      const detail = activeSaveRef.current;
+      if (!detail) return;
+      await handleJumpToTurn(entry.turnIndex, 0, detail);
     },
-    [handleJumpToTurn, notifyStreamingBlocked, pushErrorNotice, refreshBookmarks],
+    [handleJumpToTurn],
   );
 
   const refreshWorldPacksAndActive = useCallback(async () => {
@@ -834,15 +791,15 @@ export const App: React.FC = () => {
       } else if (curSaveId) {
         if (svRes.saves[0]) {
           const detail = await api.getSave(svRes.saves[0].id);
-          setActiveSave(detail);
+          dispatchActiveSave({ type: 'REPLACE_DETAIL', detail });
         } else {
-          setActiveSave(null);
+          dispatchActiveSave({ type: 'CLEAR' });
         }
       }
     } catch (err) {
       pushErrorNotice('作品书架', '刷新书架失败', err);
     }
-  }, [pushErrorNotice, refreshActiveSave]);
+  }, [dispatchActiveSave, pushErrorNotice, refreshActiveSave]);
 
   const watchBackgroundAftermath = useCallback(
     (saveId: string) => {
@@ -958,46 +915,19 @@ export const App: React.FC = () => {
 
     if (svRes.saves.length > 0) {
       const saveId = svRes.saves[0].id;
-      let detail = await api.getSave(saveId);
-      const anchor = getReadingAnchor(saveId);
-      if (
-        anchor &&
-        !anchor.atBottom &&
-        detail.turns.length > 0 &&
-        (anchor.turnIndex < detail.oldestLoadedTurnIndex ||
-          anchor.turnIndex > detail.newestLoadedTurnIndex)
-      ) {
-        try {
-          const page = await api.getSaveTurns(saveId, {
-            aroundTurnIndex: anchor.turnIndex,
-            radius: 15,
-          });
-          detail = {
-            ...detail,
-            turns: page.turns,
-            eventsByTurn: page.eventsByTurn,
-            siblingsByTurn: page.siblingsByTurn,
-            totalTurns: page.totalTurns,
-            hasMoreBefore: page.hasMoreBefore,
-            hasMoreAfter: page.hasMoreAfter,
-            oldestLoadedTurnIndex: page.oldestLoadedTurnIndex,
-            newestLoadedTurnIndex: page.newestLoadedTurnIndex,
-          };
-        } catch {
-          // 阅读锚点失效时退回最新窗口
-        }
+      const detail = await api.getSave(saveId);
+      const resolved = await resolveDetailAndReadingTarget(saveId, detail, true, () => true);
+      dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: resolved.detail });
+      setHasUnsentDraft(
+        Boolean(
+          resolved.detail.uiState.draftText.trim() ||
+            resolved.detail.uiState.draftDirectorNote.trim(),
+        ),
+      );
+      if (resolved.target) {
+        setScrollTarget(resolved.target);
       }
-      setActiveSave(detail);
-      if (anchor) {
-        setScrollTarget({
-          saveId,
-          turnIndex: anchor.turnIndex,
-          offset: anchor.offset,
-          atBottom: anchor.atBottom,
-          nonce: Date.now(),
-        });
-      }
-      if (detail.worldPackMeta.uiConfig?.sidebarLayout?.defaultDrawerOpen === false) {
+      if (resolved.detail.worldPackMeta.uiConfig?.sidebarLayout?.defaultDrawerOpen === false) {
         setDrawerOpen(false);
       }
     } else if (wpRes.worldpacks.length > 0) {
@@ -1007,7 +937,8 @@ export const App: React.FC = () => {
         presetId: prRes.presets[0]?.id,
       });
       const detail = await api.getSave(created.meta.id);
-      setActiveSave(detail);
+      setSaveUiStateCache(created.meta.id, detail.uiState);
+      dispatchActiveSave({ type: 'REPLACE_DETAIL', detail });
       const refreshed = await api.listSaves();
       setSaves(refreshed.saves);
     }
@@ -1032,10 +963,16 @@ export const App: React.FC = () => {
     streamAbortRef.current?.abort();
   }, []);
 
-  const handleSubmitTurn = useCallback(
-    async (intent: ActionIntent) => {
-      const saveId = activeSaveIdRef.current;
+  const executeTurnStream = useCallback(
+    async (params: {
+      saveId: string;
+      userInput: string;
+      mode: 'append' | 'replace';
+      run: (onEvent: (ev: TurnSSEEvent) => void, signal: AbortSignal) => Promise<void>;
+    }) => {
+      const { saveId, userInput, mode, run } = params;
       if (!saveId || streamingRef.current || resyncingTurnIdRef.current) return;
+      cancelSaveUiStatePending(saveId);
       streamingRef.current = true;
       const abortCtrl = new AbortController();
       streamAbortRef.current = abortCtrl;
@@ -1056,15 +993,15 @@ export const App: React.FC = () => {
       setLiveContext(null);
       setLiveUsage(null);
       setTraceSteps([]);
-      setStageMessage('启动上下文与记忆管线…');
-      setStreamingUserInput(intent.text);
+      setStageMessage(mode === 'replace' ? '重续中：启动上下文与记忆管线…' : '启动上下文与记忆管线…');
+      setStreamingUserInput(userInput);
       setStreamingThinking('');
       setStreamingThinkingStartedAt(null);
       setStreamingProse('');
 
       let streamedTurn: TurnRecord | null = null;
       try {
-        if (activeSaveRef.current?.hasMoreAfter) {
+        if (mode === 'append' && activeSaveRef.current?.hasMoreAfter) {
           try {
             await refreshActiveSave(saveId, { onlyIfCurrent: true });
           } catch {
@@ -1072,12 +1009,12 @@ export const App: React.FC = () => {
           }
           if (abortCtrl.signal.aborted || activeSaveIdRef.current !== saveId) return;
         }
-        await streamTurn(
-          saveId,
-          intent,
+        await run(
           (ev) => {
             if (abortCtrl.signal.aborted) return;
-            if (ev.event === 'step') {
+            if (ev.event === 'replace_pending') {
+              setStageMessage('重续中（基于父节点重算，成功后将替换后续）…');
+            } else if (ev.event === 'step') {
               const step = ev.data;
               setTraceSteps((prev) => {
                 const idx = prev.findIndex((s) => s.id === step.id);
@@ -1127,60 +1064,71 @@ export const App: React.FC = () => {
               setStreamingSaveId(null);
               setStageMessage('');
               if (activeSaveIdRef.current === saveId) {
+                saveReqSeqRef.current += 1;
                 const newTurn = ev.data.turn;
+                const isReplace = ev.data.operation === 'replace';
+                const removedSet = new Set(ev.data.removedTurnIds || []);
                 const curSave = activeSaveRef.current;
                 const parentMissingInWindow = Boolean(
                   newTurn.parentId && curSave && !curSave.turns.some((t) => t.id === newTurn.parentId),
                 );
-                const needsFullRefresh = Boolean(curSave?.hasMoreAfter || parentMissingInWindow);
+                const needsFullRefresh = Boolean((!isReplace && curSave?.hasMoreAfter) || parentMissingInWindow);
+                if (isReplace || removedSet.size > 0) {
+                  setQuickInspectTarget((cur) =>
+                    cur && (cur.turnIndex >= newTurn.turnIndex || removedSet.has(cur.turnId))
+                      ? null
+                      : cur,
+                  );
+                }
                 if (needsFullRefresh) {
                   void refreshActiveSave(saveId, { onlyIfCurrent: true }).catch((err) =>
                     pushErrorNotice('回合落盘', '刷新最新章节状态失败', err),
                   );
                 } else {
-                  setActiveSave((prev) => {
-                    if (!prev || prev.meta.id !== saveId) return prev;
-                    const parentIdx = newTurn.parentId
-                      ? prev.turns.findIndex((t) => t.id === newTurn.parentId)
-                      : -1;
-                    let nextTurns: TurnRecord[];
-                    if (parentIdx >= 0) {
-                      nextTurns = [...prev.turns.slice(0, parentIdx + 1), newTurn];
-                    } else if (!prev.turns.some((t) => t.id === newTurn.id)) {
-                      nextTurns = [...prev.turns, newTurn];
-                    } else {
-                      nextTurns = prev.turns.map((t) => (t.id === newTurn.id ? newTurn : t));
-                    }
-                    const nextEventsByTurn = {
-                      ...prev.eventsByTurn,
-                      [newTurn.id]: prev.eventsByTurn[newTurn.id] || [],
-                    };
-                    const existingSiblingTurn = newTurn.parentId
-                      ? prev.turns.find((t) => t.parentId === newTurn.parentId)
-                      : undefined;
-                    const prevSibs = existingSiblingTurn
-                      ? prev.siblingsByTurn?.[existingSiblingTurn.id] || [existingSiblingTurn.id]
-                      : [];
-                    const nextSibList = Array.from(new Set([...prevSibs, newTurn.id]));
-                    const nextSiblingsByTurn = { ...(prev.siblingsByTurn || {}) };
-                    for (const sid of nextSibList) {
-                      nextSiblingsByTurn[sid] = nextSibList;
-                    }
-                    return {
-                      ...prev,
-                      meta: {
-                        ...prev.meta,
-                        headTurnId: newTurn.id,
+                  const baseUiState = curSave?.meta.id === saveId ? curSave.uiState : undefined;
+                  const nextRevision =
+                    ev.data.timelineRevision ??
+                    (curSave?.meta.id === saveId ? curSave.meta.timelineRevision + 1 : 1);
+                  const nextUiState: SaveUiStateRecord | undefined = baseUiState
+                    ? {
+                        ...baseUiState,
+                        readingTurnId: newTurn.id,
+                        readingOffset: 0,
+                        readingAtBottom: true,
+                        draftText: '',
+                        draftDirectorNote: '',
+                        timelineRevision: nextRevision,
                         updatedAt: newTurn.createdAt,
-                      },
-                      turns: nextTurns,
-                      eventsByTurn: nextEventsByTurn,
-                      siblingsByTurn: nextSiblingsByTurn,
-                      totalTurns: Math.max(prev.totalTurns, newTurn.turnIndex),
-                      newestLoadedTurnIndex: newTurn.turnIndex,
-                      state: ev.data.state,
-                    };
+                      }
+                    : undefined;
+                  if (nextUiState) {
+                    setSaveUiStateCache(saveId, nextUiState);
+                  }
+                  if (isReplace) {
+                    setHasUnsentDraft(false);
+                  }
+                  dispatchActiveSave({
+                    type: 'APPLY_PROSE_DONE',
+                    saveId,
+                    turn: newTurn,
+                    isReplace,
+                    removedTurnIds: ev.data.removedTurnIds,
+                    state: ev.data.state,
+                    uiState: nextUiState,
+                    timelineRevision: ev.data.timelineRevision,
+                    contentRevision: ev.data.contentRevision,
                   });
+                }
+                if (isReplace) {
+                  externalDraftNonceRef.current += 1;
+                  setExternalDraftOverride({
+                    nonce: externalDraftNonceRef.current,
+                    text: '',
+                    directorNote: '',
+                    forceReplace: true,
+                    openNote: false,
+                  });
+                  void refreshBookmarks(saveId);
                 }
                 if (ev.data.aftermathQueued) {
                   watchBackgroundAftermath(saveId);
@@ -1206,8 +1154,12 @@ export const App: React.FC = () => {
               pushNotice({
                 id: `ntc_sse_err_${Date.now().toString(36)}`,
                 level: 'error',
-                stage: '回合推演',
-                title: '回合推演失败',
+                stage: mode === 'replace' ? '重续覆盖' : '回合推演',
+                title: ev.data.preservedOldTimeline
+                  ? '重续失败（旧时间线完整保留）'
+                  : mode === 'replace'
+                    ? '重续失败'
+                    : '回合推演失败',
                 detail: ev.data.message,
                 createdAt: Date.now(),
               });
@@ -1217,7 +1169,6 @@ export const App: React.FC = () => {
         );
       } catch (err) {
         if (abortCtrl.signal.aborted) {
-          // C2 (P3-2): 中止恰好发生在 appendTurn 后、prose_done 前时，无条件静默校准一次存档防假回滚
           if (activeSaveIdRef.current === saveId) {
             await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch(
               () => undefined,
@@ -1228,7 +1179,10 @@ export const App: React.FC = () => {
             id: `ntc_net_err_${Date.now().toString(36)}`,
             level: 'error',
             stage: 'SSE 请求',
-            title: '回合流式连接异常中断',
+            title:
+              mode === 'replace'
+                ? '重续中断（未完成覆盖时旧时间线完整保留）'
+                : '回合流式连接异常中断',
             detail: err instanceof Error ? err.message : String(err),
             createdAt: Date.now(),
           });
@@ -1266,6 +1220,7 @@ export const App: React.FC = () => {
           setStageMessage('');
         }
       }
+      void streamedTurn;
     },
     [
       pushNotice,
@@ -1275,22 +1230,106 @@ export const App: React.FC = () => {
       scheduleProseDelta,
       flushProseBuffer,
       refreshActiveSave,
+      refreshBookmarks,
       watchBackgroundAftermath,
     ],
   );
 
+  const handleSubmitTurn = useCallback(
+    async (intent: ActionIntent) => {
+      const saveId = activeSaveIdRef.current;
+      const expectedRevision = activeSaveRef.current?.meta.timelineRevision;
+      if (!saveId) return;
+      await executeTurnStream({
+        saveId,
+        userInput: intent.text,
+        mode: 'append',
+        run: (onEvent, signal) =>
+          streamTurn(saveId, { ...intent, expectedRevision }, onEvent, signal),
+      });
+    },
+    [executeTurnStream],
+  );
+
   const handleRegenerateTurn = useCallback(
     (turn: TurnRecord, note?: string) => {
-      if (!activeSaveIdRef.current || streamingRef.current || turn.turnIndex === 0) return;
-      const intent: ActionIntent = {
-        ...(turn.actionIntent || { text: turn.userInput }),
-        directorMode: directorModeRef.current,
-        regenerateOfTurnId: turn.id,
-        ...(note?.trim() ? { directorNote: note.trim() } : {}),
-      };
-      void handleSubmitTurn(intent);
+      const saveId = activeSaveIdRef.current;
+      const expectedRevision = activeSaveRef.current?.meta.timelineRevision;
+      if (!saveId || streamingRef.current || turn.turnIndex === 0) return;
+      void executeTurnStream({
+        saveId,
+        userInput: turn.userInput,
+        mode: 'replace',
+        run: (onEvent, signal) =>
+          streamRegenerateTurn(
+            saveId,
+            {
+              targetTurnId: turn.id,
+              directorMode: directorModeRef.current,
+              ...(note !== undefined ? { directorNote: note } : {}),
+              expectedRevision,
+            },
+            onEvent,
+            signal,
+          ),
+      });
     },
-    [handleSubmitTurn],
+    [executeTurnStream],
+  );
+
+  const handleDeleteTurn = useCallback(
+    async (turn: TurnRecord) => {
+      const saveId = activeSaveIdRef.current;
+      if (!saveId || streamingRef.current || turn.turnIndex < 1) return;
+      cancelSaveUiStatePending(saveId);
+      if (aftermathPollRef.current) {
+        window.clearTimeout(aftermathPollRef.current);
+        aftermathPollRef.current = null;
+      }
+      setAftermathSyncing(false);
+      setAftermathStage('');
+      const expectedRevision = activeSaveRef.current?.meta.timelineRevision;
+      try {
+        const res = await api.deleteTurn(saveId, turn.id, expectedRevision);
+        if (activeSaveIdRef.current !== saveId) return;
+        saveReqSeqRef.current += 1;
+        const removedSet = new Set(res.removedTurnIds);
+        setQuickInspectTarget((cur) =>
+          cur && (cur.turnIndex >= turn.turnIndex || removedSet.has(cur.turnId)) ? null : cur,
+        );
+        setSaveUiStateCache(saveId, res.detail.uiState);
+        dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: res.detail });
+        setHasUnsentDraft(
+          Boolean(res.restoredDraft.text.trim() || res.restoredDraft.directorNote.trim()),
+        );
+        externalDraftNonceRef.current += 1;
+        setExternalDraftOverride({
+          nonce: externalDraftNonceRef.current,
+          text: res.restoredDraft.text,
+          directorNote: res.restoredDraft.directorNote,
+          forceReplace: true,
+          openNote: Boolean(res.restoredDraft.directorNote.trim()),
+          toast: `已删除第 ${turn.turnIndex}${res.removedCount > 1 ? `–${turn.turnIndex + res.removedCount - 1}` : ''} 回并恢复该回输入到输入框`,
+        });
+        setScrollTarget({
+          saveId,
+          turnIndex: res.detail.totalTurns,
+          turnId: res.detail.meta.headTurnId,
+          offset: 0,
+          atBottom: true,
+          nonce: Date.now(),
+        });
+        void refreshBookmarks(saveId);
+        void api
+          .listSaves()
+          .then((svRes) => setSaves(svRes.saves))
+          .catch(() => undefined);
+      } catch (err) {
+        pushErrorNotice('删除并回滚', '删除指定回合及后续失败', err, turn.id);
+        await refreshActiveSave(saveId, { onlyIfCurrent: true }).catch(() => undefined);
+      }
+    },
+    [pushErrorNotice, refreshActiveSave, refreshBookmarks],
   );
 
   const handleResyncAftermath = useCallback(
@@ -1343,9 +1382,7 @@ export const App: React.FC = () => {
       try {
         const { turn } = await api.editTurnProse(saveId, turnId, proseText);
         if (activeSaveIdRef.current === saveId) {
-          setActiveSave((prev) =>
-            prev ? { ...prev, turns: prev.turns.map((t) => (t.id === turnId ? turn : t)) } : prev,
-          );
+          dispatchActiveSave({ type: 'APPLY_TURN_UPDATE', saveId, turn });
         }
         if (alsoResync && turn.turnIndex > 0) {
           await handleResyncAftermath(turnId);
@@ -1355,7 +1392,7 @@ export const App: React.FC = () => {
         throw err;
       }
     },
-    [handleResyncAftermath, pushErrorNotice],
+    [dispatchActiveSave, handleResyncAftermath, pushErrorNotice],
   );
 
   const handleToggleEvent = useCallback(
@@ -1365,21 +1402,12 @@ export const App: React.FC = () => {
       try {
         const { state } = await api.toggleEvent(saveId, eventId, enabled);
         if (activeSaveIdRef.current !== saveId) return;
-        setActiveSave((prev) => {
-          if (!prev) return prev;
-          const nextEventsByTurn = { ...prev.eventsByTurn };
-          for (const tid of Object.keys(nextEventsByTurn)) {
-            nextEventsByTurn[tid] = nextEventsByTurn[tid].map((e) =>
-              e.id === eventId ? { ...e, enabled } : e,
-            );
-          }
-          return { ...prev, eventsByTurn: nextEventsByTurn, state };
-        });
+        dispatchActiveSave({ type: 'TOGGLE_EVENT', saveId, eventId, enabled, state });
       } catch (err) {
         pushErrorNotice('状态事件开关', '切换事件生效状态失败', err);
       }
     },
-    [pushErrorNotice],
+    [dispatchActiveSave, pushErrorNotice],
   );
 
   const handleManualInstruction = useCallback(
@@ -1404,9 +1432,7 @@ export const App: React.FC = () => {
       try {
         const { turn } = await api.repairTurn(saveId, turnId);
         if (activeSaveIdRef.current === saveId) {
-          setActiveSave((prev) =>
-            prev ? { ...prev, turns: prev.turns.map((t) => (t.id === turnId ? turn : t)) } : prev,
-          );
+          dispatchActiveSave({ type: 'APPLY_TURN_UPDATE', saveId, turn });
         }
       } catch (err) {
         pushNotice({
@@ -1422,7 +1448,7 @@ export const App: React.FC = () => {
         setRepairingTurnId(null);
       }
     },
-    [pushNotice],
+    [dispatchActiveSave, pushNotice],
   );
 
   const openNewSaveModal = useCallback(
@@ -1486,11 +1512,24 @@ export const App: React.FC = () => {
     async (openingId: string) => {
       const saveId = activeSaveIdRef.current;
       if (!saveId || streamingRef.current || switchingOpening) return;
+      cancelSaveUiStatePending(saveId);
       setSwitchingOpening(true);
       try {
         const updated = await api.switchSaveOpening(saveId, { openingId });
         if (activeSaveIdRef.current === saveId) {
-          setActiveSave(updated);
+          saveReqSeqRef.current += 1;
+          cancelSaveUiStatePending(saveId);
+          setSaveUiStateCache(saveId, updated.uiState);
+          setHasUnsentDraft(false);
+          externalDraftNonceRef.current += 1;
+          setExternalDraftOverride({
+            nonce: externalDraftNonceRef.current,
+            text: '',
+            directorNote: '',
+            forceReplace: true,
+            openNote: false,
+          });
+          dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: updated });
           void api
             .listSaves()
             .then((svRes) => setSaves(svRes.saves))
@@ -1502,7 +1541,7 @@ export const App: React.FC = () => {
         setSwitchingOpening(false);
       }
     },
-    [switchingOpening, pushErrorNotice],
+    [dispatchActiveSave, switchingOpening, pushErrorNotice],
   );
 
   const handleQuickResolveLoop = useCallback(
@@ -1519,38 +1558,49 @@ export const App: React.FC = () => {
     [refreshActiveSave, pushErrorNotice],
   );
 
-  const handleCheckoutTurn = useCallback(
-    async (turnId: string) => {
-      const saveId = activeSaveIdRef.current;
-      if (!saveId || streamingRef.current) return;
-      try {
-        const updated = await api.checkoutTurn(saveId, turnId);
-        if (activeSaveIdRef.current === saveId) {
-          setActiveSave(updated);
-          void refreshBookmarks(saveId);
-        }
-      } catch (err) {
-        pushErrorNotice('切换版本', '切换平行版本节点失败', err, turnId);
-      }
-    },
-    [pushErrorNotice, refreshBookmarks],
-  );
-
   const handleForkTurn = useCallback(
-    async (turnId: string, branchName: string) => {
+    async (turnId: string, saveTitle: string) => {
       const saveId = activeSaveIdRef.current;
       if (!saveId || streamingRef.current) return;
+      cancelSaveUiStatePending(saveId);
+      if (aftermathPollRef.current) {
+        window.clearTimeout(aftermathPollRef.current);
+        aftermathPollRef.current = null;
+      }
+      setAftermathSyncing(false);
+      setAftermathStage('');
       try {
-        const updated = await api.forkSave(saveId, turnId, branchName);
-        if (activeSaveIdRef.current === saveId) {
-          setActiveSave(updated);
-          void refreshBookmarks(saveId);
-        }
+        const res = await api.forkSave(saveId, turnId, saveTitle);
+        if (activeSaveIdRef.current !== saveId) return;
+        saveReqSeqRef.current += 1;
+        pendingSwitchSaveIdRef.current = null;
+        setSaveUiStateCache(res.newSaveId, res.detail.uiState);
+        dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: res.detail });
+        setHasUnsentDraft(false);
+        setQuickInspectTarget(null);
+        setScrollTarget({
+          saveId: res.newSaveId,
+          turnIndex: res.detail.totalTurns,
+          turnId: res.detail.meta.headTurnId,
+          offset: 0,
+          atBottom: true,
+          nonce: Date.now(),
+        });
+        void refreshBookmarks(res.newSaveId);
+        void api
+          .listSaves()
+          .then((svRes) => setSaves(svRes.saves))
+          .catch(() => undefined);
+        externalDraftNonceRef.current += 1;
+        setExternalDraftOverride({
+          nonce: externalDraftNonceRef.current,
+          toast: `已进入平行线独立存档「${res.title}」（与原存档完全隔离）`,
+        });
       } catch (err) {
-        pushErrorNotice('开辟分支', '从指定回合分叉失败', err, turnId);
+        pushErrorNotice('分叉克隆', '克隆为独立平行存档失败', err, turnId);
       }
     },
-    [pushErrorNotice, refreshBookmarks],
+    [dispatchActiveSave, pushErrorNotice, refreshBookmarks],
   );
 
   const [studioWorldPackId, setStudioWorldPackId] = useState<string | null>(null);
@@ -1559,16 +1609,44 @@ export const App: React.FC = () => {
   const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
 
   const handleDraftChange = useCallback((saveId: string, draft: { text: string; directorNote: string }) => {
-    queueUiStatePatch({ drafts: { [saveId]: draft } });
+    setHasUnsentDraft(Boolean(draft.text.trim() || draft.directorNote.trim()));
+    queueSaveUiStatePatch(saveId, {
+      draftText: draft.text,
+      draftDirectorNote: draft.directorNote,
+      baseTimelineRevision:
+        activeSaveRef.current?.meta.id === saveId
+          ? activeSaveRef.current.meta.timelineRevision
+          : undefined,
+    });
   }, []);
 
   const handleDraftClear = useCallback((saveId: string) => {
-    queueUiStatePatch({ drafts: { [saveId]: null } });
+    setHasUnsentDraft(false);
+    queueSaveUiStatePatch(saveId, {
+      draftText: '',
+      draftDirectorNote: '',
+      baseTimelineRevision:
+        activeSaveRef.current?.meta.id === saveId
+          ? activeSaveRef.current.meta.timelineRevision
+          : undefined,
+    });
   }, []);
 
   const handleReadingAnchorChange = useCallback(
     (saveId: string, anchor: { turnIndex: number; turnId?: string; offset: number; atBottom?: boolean }) => {
-      queueUiStatePatch({ reading: { [saveId]: anchor } });
+      const resolvedTurnId =
+        anchor.turnId ??
+        activeSaveRef.current?.turns.find((t) => t.turnIndex === anchor.turnIndex)?.id ??
+        (activeSaveRef.current?.meta.id === saveId ? activeSaveRef.current.meta.headTurnId : undefined);
+      queueSaveUiStatePatch(saveId, {
+        readingTurnId: resolvedTurnId ?? null,
+        readingOffset: anchor.offset,
+        readingAtBottom: Boolean(anchor.atBottom),
+        baseTimelineRevision:
+          activeSaveRef.current?.meta.id === saveId
+            ? activeSaveRef.current.meta.timelineRevision
+            : undefined,
+      });
     },
     [],
   );
@@ -1681,10 +1759,11 @@ export const App: React.FC = () => {
         const svRes = await api.listSaves();
         setSaves(svRes.saves);
         if (activeSaveIdRef.current === saveId) {
+          saveReqSeqRef.current += 1;
           if (svRes.saves[0]) {
             await refreshActiveSave(svRes.saves[0].id, { restoreReading: true });
           } else {
-            setActiveSave(null);
+            dispatchActiveSave({ type: 'CLEAR' });
           }
           closeMenu();
         }
@@ -1694,7 +1773,7 @@ export const App: React.FC = () => {
         setDeletingSaveId(null);
       }
     },
-    [deletingSaveId, pushErrorNotice, refreshActiveSave],
+    [deletingSaveId, dispatchActiveSave, pushErrorNotice, refreshActiveSave],
   );
 
   const handleCommitRenameSaveFromHeader = useCallback(
@@ -1709,11 +1788,11 @@ export const App: React.FC = () => {
             s.id === saveId ? { ...s, title: meta.title, updatedAt: meta.updatedAt } : s,
           ),
         );
-        setActiveSave((prev) =>
-          prev && prev.meta.id === saveId
-            ? { ...prev, meta: { ...prev.meta, title: meta.title, updatedAt: meta.updatedAt } }
-            : prev,
-        );
+        dispatchActiveSave({
+          type: 'PATCH_META_FIELDS',
+          saveId,
+          patch: { title: meta.title, updatedAt: meta.updatedAt },
+        });
         setRenamingSaveId(null);
         setRenameSaveDraft('');
       } catch (err) {
@@ -1722,16 +1801,16 @@ export const App: React.FC = () => {
         setRenamingBusy(false);
       }
     },
-    [renameSaveDraft, renamingBusy, pushErrorNotice],
+    [dispatchActiveSave, renameSaveDraft, renamingBusy, pushErrorNotice],
   );
 
   const activeDraftSeed = useMemo(() => {
     if (!activeSave) return null;
-    const draft = getDraft(activeSave.meta.id);
     return {
       saveId: activeSave.meta.id,
-      text: draft?.text ?? '',
-      directorNote: draft?.directorNote ?? '',
+      revision: activeSave.meta.timelineRevision,
+      text: activeSave.uiState.draftText ?? '',
+      directorNote: activeSave.uiState.draftDirectorNote ?? '',
     };
   }, [activeSave?.meta.id]);
 
@@ -1800,8 +1879,6 @@ export const App: React.FC = () => {
   const isStreamingCurrentSave = streaming && streamingSaveId === activeSave?.meta.id;
   const activeOpenLoopsCount =
     activeSave?.state.openLoops.filter((l) => l.status === 'open' || l.status === 'progressed').length ?? 0;
-  const activeBranchName =
-    activeSave?.branches.find((b) => b.id === activeSave.meta.activeBranchId)?.name || '主时间线';
   const { terminology } = resolvedTheme;
 
   const handleSelectWorkspace = useCallback((ws: WorkspaceId) => {
@@ -1851,11 +1928,16 @@ export const App: React.FC = () => {
           saveMenuScope === 'all' && worldpacks.length > 1
             ? `${workTitleById.get(s.worldPackId) || ''} · `
             : '';
+        const forkOrigin = s.forkedFromTitle
+          ? `平行自《${s.forkedFromTitle}》第${s.forkedFromTurnIndex ?? 0}回 · `
+          : '';
         return {
           value: s.id,
           label: s.title,
-          badge: `${s.turnCount}${terminology.turnUnit}`,
-          description: `${workPrefix}${s.eraDate} · ${s.location}`,
+          badge: s.forkedFromTitle
+            ? `平行线 · ${s.turnCount}${terminology.turnUnit}`
+            : `${s.turnCount}${terminology.turnUnit}`,
+          description: `${forkOrigin}${workPrefix}${s.eraDate} · ${s.location}`,
         };
       }),
     [visibleHeaderSaves, saveMenuScope, worldpacks.length, workTitleById, terminology.turnUnit],
@@ -2293,18 +2375,6 @@ export const App: React.FC = () => {
               </a>
             )}
 
-            {!isMobile && activeSave && (
-              <button
-                type="button"
-                onClick={() => setWorkspace('memory')}
-                className="df-btn-ghost h-8 px-2.5 text-xs"
-                title="查看剧情档案与时间线分支"
-              >
-                <GitBranch className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-                <span className="max-w-28 truncate">{activeBranchName}</span>
-              </button>
-            )}
-
             {isMobile && workspace === 'play' && activeSave && features.copilot && (
               <button
                 type="button"
@@ -2423,13 +2493,19 @@ export const App: React.FC = () => {
             onSubmitTurn={handleSubmitTurnAction}
             onAbortTurn={handleAbortTurn}
             onRegenerateTurn={handleRegenerateTurn}
+            onDeleteTurn={handleDeleteTurn}
             onSaveProseEdit={handleSaveProseEdit}
             onResyncAftermath={handleResyncAftermath}
             onToggleEvent={handleToggleEvent}
             onManualInstruction={handleManualInstruction}
             onRepairTurn={handleRepairTurn}
-            onCheckoutTurn={handleCheckoutTurn}
             onForkTurn={handleForkTurn}
+            onRevisionConflict={() => {
+              if (activeSaveIdRef.current) {
+                void refreshActiveSave(activeSaveIdRef.current, { onlyIfCurrent: true });
+              }
+            }}
+            hasUnsentDraft={hasUnsentDraft}
             onQuickInspect={handleQuickInspect}
             onFullInspect={handleFullInspect}
             onQuickResolveLoop={handleQuickResolveLoop}
@@ -2440,6 +2516,7 @@ export const App: React.FC = () => {
             loadingNewerTurns={loadingNewerTurns}
             onLoadNewerTurns={handleLoadNewerTurns}
             scrollTarget={scrollTarget}
+            externalDraftOverride={externalDraftOverride}
             onReadingAnchorChange={handleReadingAnchorChange}
             onJumpToTurn={handleJumpToTurn}
             draftSeed={activeDraftSeed}
@@ -2526,7 +2603,11 @@ export const App: React.FC = () => {
               if (!activeSave) return;
               try {
                 await api.setSavePreset(activeSave.meta.id, presetId);
-                setActiveSave((prev) => (prev ? { ...prev, meta: { ...prev.meta, presetId } } : prev));
+                dispatchActiveSave({
+                  type: 'PATCH_META_FIELDS',
+                  saveId: activeSave.meta.id,
+                  patch: { presetId },
+                });
               } catch (err) {
                 pushErrorNotice('切换预设', '保存预设切换失败', err);
               }
@@ -2548,26 +2629,19 @@ export const App: React.FC = () => {
             onSaveMutated={() => refreshActiveSave(activeSave.meta.id, { onlyIfCurrent: true })}
             onResyncTurn={(turnId) => handleResyncAftermath(turnId)}
             onNotice={pushNotice}
-            onCheckout={async (turnId, branchId) => {
-              if (streamingRef.current) {
-                notifyStreamingBlocked('分支操作', '推演期间暂不可切换或开辟分支');
-                return;
-              }
-              const saveId = activeSave.meta.id;
-              const updated = await api.checkoutTurn(saveId, turnId, branchId);
-              if (activeSaveIdRef.current === saveId) {
-                setActiveSave(updated);
-              }
+            onFork={async (turnId, saveTitle) => {
+              await handleForkTurn(turnId, saveTitle);
             }}
-            onFork={async (turnId, branchName) => {
-              if (streamingRef.current) {
-                notifyStreamingBlocked('分支操作', '推演期间暂不可切换或开辟分支');
-                return;
-              }
-              const saveId = activeSave.meta.id;
-              const updated = await api.forkSave(saveId, turnId, branchName);
-              if (activeSaveIdRef.current === saveId) {
-                setActiveSave(updated);
+            onDeleteTurn={async (turnId) => {
+              const target =
+                activeSave.turns.find((t) => t.id === turnId) ||
+                ({ id: turnId, turnIndex: 1 } as TurnRecord);
+              if (
+                window.confirm(
+                  '将永久删除该回合及之后全部回合，时间线回退至其上一回。确认继续？',
+                )
+              ) {
+                await handleDeleteTurn(target);
               }
             }}
             onToggleEvent={handleToggleEvent}

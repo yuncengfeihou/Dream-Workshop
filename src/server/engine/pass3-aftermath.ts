@@ -21,7 +21,7 @@ import {
 } from '../../shared/types.js';
 import { applyTextRules, mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
-import type { MemoryL2Volume, SaveStore } from '../db/save-store.js';
+import { getDomainEventLayer, type MemoryL2Volume, type SaveStore } from '../db/save-store.js';
 import { callAnthropicJson, callAnthropicText } from '../llm/anthropic.js';
 import { embedSingle, getLastEmbeddingError } from '../llm/embedding.js';
 import { callJevBatch, type JevQuestion } from '../llm/jev.js';
@@ -57,11 +57,16 @@ interface ChroniclerOutput {
   }>;
 }
 
+export interface DroppedEventInfo {
+  type: string;
+  reason: string;
+}
+
 /**
  * 清洗 LLM 产出的原始 DomainEvent：剔除 null/undefined 可选字段、做常见字段别名兜底映射并温和转换数字字符串，
  * 彻底防止 Zod safeParse 因 null 或轻微键名偏移静默丢弃合法事件。
  */
-function sanitizeRawDomainEvent(raw: unknown): Record<string, unknown> | null {
+export function sanitizeRawDomainEvent(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const numericFields = new Set(['daysDelta', 'phase', 'delta', 'setValue', 'triggerAfterDay', 'delayDays', 'count']);
   const out: Record<string, unknown> = {};
@@ -138,8 +143,16 @@ function sanitizeRawDomainEvent(raw: unknown): Record<string, unknown> | null {
       out.tombstone = `${out.name}（${out.cause || '已故'}）`;
     }
   } else if (t === 'OPEN_LOOP_UPSERTED') {
-    if (!out.title) out.title = out.name || out.summary || out.topic;
-    if (!out.detail) out.detail = out.description || out.content || out.title;
+    if (!out.detail) {
+      out.detail =
+        out.description || out.content || out.title || out.name || out.summary || out.topic;
+    }
+    if (!out.title) {
+      const detailFallback =
+        typeof out.detail === 'string' ? out.detail.trim().slice(0, 32) : '';
+      out.title = out.name || out.summary || out.topic || detailFallback;
+    }
+    if (!out.detail && out.title) out.detail = out.title;
     if (!out.loopId) out.loopId = `loop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     if (typeof out.kind === 'string' && !validLoopKinds.has(out.kind)) out.kind = 'clue';
     if (typeof out.status === 'string' && !validLoopStatuses.has(out.status)) out.status = 'open';
@@ -296,7 +309,7 @@ export function buildChroniclerPromptInputs(params: {
   };
 }
 
-async function runChroniclerAndOptions(params: {
+export async function runChroniclerAndOptions(params: {
   meta: WorldPackMeta;
   preset: PresetDocument;
   presetEngine: PresetEngine;
@@ -309,6 +322,8 @@ async function runChroniclerAndOptions(params: {
   recentArcTags: string[];
   enableOptions: boolean;
   textRules?: TextTransformRule[];
+  currentMeters?: Record<string, number>;
+  deps?: { callAnthropicJson?: typeof callAnthropicJson };
   signal?: AbortSignal;
 }): Promise<{
   floorMemory: {
@@ -325,11 +340,13 @@ async function runChroniclerAndOptions(params: {
     privateNotes?: string;
   };
   events: DomainEventPayload[];
+  droppedEvents: DroppedEventInfo[];
   options: TurnOptionsItem[];
   degraded?: boolean;
   degradedReason?: string;
 }> {
   const cfg = getEngineConfig();
+  const callJsonFn = params.deps?.callAnthropicJson ?? callAnthropicJson;
   const {
     meta,
     preset,
@@ -343,6 +360,7 @@ async function runChroniclerAndOptions(params: {
     recentArcTags,
     enableOptions,
     textRules,
+    currentMeters,
     signal,
   } = params;
   const cleanProseText = sanitizeProseForPrompt(proseText, textRules ?? getGlobalTextRules());
@@ -391,7 +409,7 @@ async function runChroniclerAndOptions(params: {
 【八大铁律（防脏库、防人物分裂、防 JSON 报错、保千轮记忆）】
 1. **严格 JSON 语法**：禁止输出任何注释（不要写 //），所有字符串值内部引用对白一律使用中文弯引号“”或「」，严禁在字符串内部出现未转义的英文双引号！
 2. **严格使用规范人物名**：优先复用「已有档案人物」中的规范全名，严禁把已知人物改写成别称/官衔导致人物分裂；只记录正文里真实发生的变化，未变动的人物或账本绝不要重复发事件。
-3. **受保护数值槽防越权**：可用数值槽 [${meterSchemaDoc || '无'}]。标注禁止负数 delta 的槽位，付费消耗已由确定性引擎自动入账，严禁输出负数 delta！${meta.narrativeGuidance.chroniclerExtraRules ? `补充：${meta.narrativeGuidance.chroniclerExtraRules}` : ''}
+3. **受保护数值槽防越权**：可用数值槽 [${meterSchemaDoc || '无'}]。标注禁止负数 delta 的槽位，付费消耗已由确定性引擎自动入账，严禁输出负数 delta 或使用 \`setValue\` 向下覆写该槽位！${meta.narrativeGuidance.chroniclerExtraRules ? `补充：${meta.narrativeGuidance.chroniclerExtraRules}` : ''}
 4. **CSE 三层职责分离与增量更新（严禁盲覆写）**：对照下方人物当前 CSE 快照，\`cseAdaptive\` **仅记录人物自身的长期底色/创伤/格局目标转变**（请在原有 \`Adaptive\` 基础上做增量精炼合并 ≤120 字，切勿遗失旧底色）；**凡对特定他人的信任/防备/好恶态度一律写入 \`stances\` 数组**（支持同事件多对象，严禁塞进 \`cseAdaptive\`）；人物明确跨城/跨驻地迁徙时填写 \`location\`（尽量带大区前缀，如「北境·云州大营」）。稳固的 \`cseCore\` 若无重大颠覆请勿改动。
 5. **独立承诺与未决事项（OPEN_LOOP_UPSERTED）与事件弧（arcTag）**：新承诺/约定/暗号/伏笔/威胁发 \`open\`（若有明确未来触发天数可填 \`triggerAfterDay = 当前已历天数 + 延迟天数\`）；已有事项进展或完结务必沿用原 \`loopId\` 发 \`progressed/resolved/broken\`。若本回属于某条连续多轮事件线，请为 \`floorMemory.arcTag\` 复用或起一个 4–10 字简短事件弧标签（如「假银私铸案」），纯日常过渡留空串。
 6. **严禁凭空生造远方危机**：仅当本轮发生大跨度跳日（\`daysDelta >= 15\`）或玩家主动打听外部风声时，才顺手在已有未决线索中推进合理进展。
@@ -471,7 +489,7 @@ ${cleanProseText.slice(0, 16000)}
 注意：events 仅放本轮真实发生的 1-7 条有效事件（不要输出占位符模板）${optionsTailHint}`;
 
   try {
-    const res = await callAnthropicJson<ChroniclerOutput>({
+    const res = await callJsonFn<ChroniclerOutput>({
       endpoint: cfg.logic,
       system: [{ text: system, cache: true }],
       messages: [{ role: 'user', content: user }],
@@ -481,20 +499,51 @@ ${cleanProseText.slice(0, 16000)}
     });
 
     const validEvents: DomainEventPayload[] = [];
-    for (const rawEv of Array.isArray(res.data.events) ? res.data.events : []) {
+    const droppedEvents: DroppedEventInfo[] = [];
+    const allRawEvents = Array.isArray(res.data.events) ? res.data.events : [];
+    const rawEvents = allRawEvents.slice(0, 24);
+    if (allRawEvents.length > 24) {
+      droppedEvents.push({
+        type: 'OVERFLOW',
+        reason: `truncated_${allRawEvents.length - 24}_events_over_cap_24`,
+      });
+    }
+    for (const rawEv of rawEvents) {
+      const rawType =
+        rawEv && typeof rawEv === 'object' && !Array.isArray(rawEv) && typeof (rawEv as Record<string, unknown>).type === 'string'
+          ? String((rawEv as Record<string, unknown>).type)
+          : 'unknown';
       const cleaned = sanitizeRawDomainEvent(rawEv);
-      if (!cleaned) continue;
+      if (!cleaned) {
+        droppedEvents.push({ type: rawType, reason: 'invalid_event_object' });
+        continue;
+      }
       const parsed = DomainEventSchema.safeParse(cleaned);
       if (!parsed.success) {
+        const issueReason =
+          parsed.error.issues.map((i) => `${i.path.join('.') || 'root'}:${i.message}`).join('; ') ||
+          'schema_validation_failed';
         console.warn('[Pass3 dropped invalid event]', cleaned.type, parsed.error.issues[0]?.path, parsed.error.issues[0]?.message);
+        droppedEvents.push({ type: String(cleaned.type || rawType), reason: issueReason });
         continue;
       }
       if (
         parsed.data.type === 'METER_CHANGED' &&
-        protectedMeterKeys.has(parsed.data.meterKey) &&
-        parsed.data.delta < 0
+        protectedMeterKeys.has(parsed.data.meterKey)
       ) {
-        parsed.data.delta = 0;
+        if (parsed.data.delta < 0) {
+          parsed.data.delta = 0;
+        }
+        if (parsed.data.setValue !== undefined) {
+          const curVal = Number(
+            currentMeters?.[parsed.data.meterKey] ??
+              state.protagonist.meters[parsed.data.meterKey] ??
+              0,
+          );
+          if (!Number.isFinite(curVal) || parsed.data.setValue < curVal) {
+            delete parsed.data.setValue;
+          }
+        }
       }
       validEvents.push(parsed.data);
     }
@@ -504,13 +553,17 @@ ${cleanProseText.slice(0, 16000)}
       fm.summary ||
       res.data.l1Summary ||
       `${state.world.eraDate}于${state.world.location}：${directorSheet.sceneSummary}`
-    ).trim();
+    )
+      .trim()
+      .slice(0, 4000);
     const arcTag = typeof fm.arcTag === 'string' && fm.arcTag.trim() ? fm.arcTag.trim().slice(0, 24) : undefined;
-    const presentEntities = Array.isArray(fm.presentEntities)
-      ? fm.presentEntities.filter(Boolean)
-      : Array.isArray(res.data.entitiesInvolved)
-        ? res.data.entitiesInvolved.filter(Boolean)
-        : directorSheet.presentCharacters;
+    const presentEntities = (
+      Array.isArray(fm.presentEntities)
+        ? fm.presentEntities.filter(Boolean)
+        : Array.isArray(res.data.entitiesInvolved)
+          ? res.data.entitiesInvolved.filter(Boolean)
+          : directorSheet.presentCharacters
+    ).slice(0, 24);
     const mentionedEntities = Array.isArray(fm.mentionedEntities) ? fm.mentionedEntities.filter(Boolean) : [];
     const locations =
       Array.isArray(fm.locations) && fm.locations.length > 0
@@ -578,6 +631,7 @@ ${cleanProseText.slice(0, 16000)}
         privateNotes: fm.privateNotes?.trim() || undefined,
       },
       events: validEvents,
+      droppedEvents,
       options,
     };
   } catch (err) {
@@ -600,6 +654,7 @@ ${cleanProseText.slice(0, 16000)}
         notableDetails: [],
       },
       events: [],
+      droppedEvents: [],
       options: [],
     };
   }
@@ -644,6 +699,24 @@ export function buildL2SliceDigest(
     .join('\n\n---\n\n') || '[本卷所含回合的剧情记忆均已被玩家手动剔除]';
 }
 
+export function normalizeAndValidateL2Output(
+  raw: { title?: unknown; summaryText?: unknown },
+  fallbackTitle: string,
+  textRules?: TextTransformRule[],
+): { title: string; summaryText: string } {
+  const effectiveRules = textRules ?? getGlobalTextRules();
+  const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : '';
+  const sanitizedTitle = rawTitle ? sanitizeProseForPrompt(rawTitle, effectiveRules).trim() : '';
+  const title = (sanitizedTitle || fallbackTitle.trim() || '阶段纪略').slice(0, 80);
+
+  const rawSummary = typeof raw.summaryText === 'string' ? raw.summaryText.trim() : '';
+  const summaryText = rawSummary ? sanitizeProseForPrompt(rawSummary, effectiveRules).trim() : '';
+  if (summaryText.length < 20) {
+    throw new Error('L2_EMPTY_SUMMARY: 卷宗摘要为空或过短（<20字），已拒绝写入');
+  }
+  return { title, summaryText };
+}
+
 /**
  * P1.2 L2 不可变阶段卷宗归档器（单一真源 computeMemoryPartition 精确对齐 4→8 / 6→12 批处理滑窗）：
  * - 首次归档纳入 turnIndex=0 开场白背景锚点，彻底消灭 1 回错位与开场遗失；
@@ -657,9 +730,11 @@ export async function maybeCompressL2Volume(params: {
   force?: boolean;
   windowOptions?: { minWindowTurns?: number; batchSize?: number };
   textRules?: TextTransformRule[];
+  deps?: { callAnthropicJson?: typeof callAnthropicJson };
   signal?: AbortSignal;
 }): Promise<{ created: boolean; error?: string }> {
-  const { saveStore, lineageTurns, latestTurnId, force, windowOptions, textRules, signal } = params;
+  const { saveStore, lineageTurns, latestTurnId, force, windowOptions, textRules, deps, signal } = params;
+  const callJsonFn = deps?.callAnthropicJson ?? callAnthropicJson;
   const retrievalCfg = getEngineConfig().retrieval;
   const partition = computeMemoryPartition(lineageTurns, {
     minWindowTurns: windowOptions?.minWindowTurns ?? retrievalCfg.windowMinTurns,
@@ -686,7 +761,7 @@ export async function maybeCompressL2Volume(params: {
 
   const cfg = getEngineConfig();
   try {
-    const res = await callAnthropicJson<{ title: string; summaryText: string }>({
+    const res = await callJsonFn<{ title: string; summaryText: string }>({
       endpoint: cfg.logic,
       system: [
         {
@@ -698,19 +773,35 @@ export async function maybeCompressL2Volume(params: {
       timeoutMs: Math.max(120_000, Math.round((cfg.logic.timeoutMs || 180_000) * 0.7)),
       signal,
     });
-    saveStore.appendL2Volume({
-      anchorTurnId: latestTurnId,
-      volumeIndex: nextVolumeIndex,
-      fromTurnIndex: sliceTurns[0].turnIndex,
-      toTurnIndex: sliceTurns[sliceTurns.length - 1].turnIndex,
-      title:
-        res.data.title ||
-        `第${sliceTurns[0].turnIndex}–${sliceTurns[sliceTurns.length - 1].turnIndex}回纪略`,
-      summaryText: res.data.summaryText,
-    });
+    if (signal?.aborted) {
+      return { created: false };
+    }
+    const fallbackTitle = `第${sliceTurns[0].turnIndex}–${sliceTurns[sliceTurns.length - 1].turnIndex}回纪略`;
+    const validated = normalizeAndValidateL2Output(res.data || {}, fallbackTitle, textRules);
+    const targetToTurnId = sliceTurns[sliceTurns.length - 1].id;
+    saveStore.appendL2Volume(
+      {
+        toTurnId: targetToTurnId,
+        volumeIndex: nextVolumeIndex,
+        fromTurnIndex: sliceTurns[0].turnIndex,
+        toTurnIndex: sliceTurns[sliceTurns.length - 1].turnIndex,
+        title: validated.title,
+        summaryText: validated.summaryText,
+      },
+      { sourceTurnId: latestTurnId },
+    );
     return { created: true };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    if (
+      signal?.aborted ||
+      errMsg.includes('L2_TURN_DELETED') ||
+      errMsg.includes('L2_VOLUME_OVERLAP') ||
+      errMsg.includes('FOREIGN KEY constraint failed') ||
+      errMsg.includes('UNIQUE constraint failed')
+    ) {
+      return { created: false };
+    }
     console.warn('[L2 Volume compression failed]', errMsg);
     return { created: false, error: errMsg };
   }
@@ -723,13 +814,15 @@ export async function rebuildL2VolumeById(params: {
   saveStore: SaveStore;
   volumeId: string;
   textRules?: TextTransformRule[];
+  deps?: { callAnthropicJson?: typeof callAnthropicJson };
   signal?: AbortSignal;
 }): Promise<MemoryL2Volume> {
-  const { saveStore, volumeId, textRules, signal } = params;
+  const { saveStore, volumeId, textRules, deps, signal } = params;
+  const callJsonFn = deps?.callAnthropicJson ?? callAnthropicJson;
   const vol = saveStore.getL2VolumeById(volumeId);
   if (!vol) throw new Error(`L2 Volume not found: ${volumeId}`);
 
-  const lineage = saveStore.getLineageTurns(vol.anchorTurnId);
+  const lineage = saveStore.getLineageTurns(vol.toTurnId);
   const sliceTurns = lineage.filter(
     (t) => t.turnIndex >= vol.fromTurnIndex && t.turnIndex <= vol.toTurnIndex,
   );
@@ -745,7 +838,7 @@ export async function rebuildL2VolumeById(params: {
   const digest = buildL2SliceDigest(sliceTurns, floorMemMap, textRules);
 
   const cfg = getEngineConfig();
-  const res = await callAnthropicJson<{ title: string; summaryText: string }>({
+  const res = await callJsonFn<{ title: string; summaryText: string }>({
     endpoint: cfg.logic,
     system: [
       {
@@ -757,12 +850,15 @@ export async function rebuildL2VolumeById(params: {
     timeoutMs: Math.max(120_000, Math.round((cfg.logic.timeoutMs || 180_000) * 0.7)),
     signal,
   });
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
 
+  const fallbackTitle = `第${sliceTurns[0].turnIndex}–${sliceTurns[sliceTurns.length - 1].turnIndex}回纪略`;
+  const validated = normalizeAndValidateL2Output(res.data || {}, fallbackTitle, textRules);
   const updated = saveStore.updateL2Volume(volumeId, {
-    title:
-      res.data.title ||
-      `第${sliceTurns[0].turnIndex}–${sliceTurns[sliceTurns.length - 1].turnIndex}回纪略`,
-    summaryText: res.data.summaryText,
+    title: validated.title,
+    summaryText: validated.summaryText,
   });
   if (!updated) throw new Error(`更新 L2 卷宗失败: ${volumeId}`);
   return updated;
@@ -790,11 +886,12 @@ export async function runPass3Aftermath(params: {
   onStage?: (stage: string) => void;
   /** 报错或降级通知回调 */
   onNotice?: (notice: PipelineNotice) => void;
-  /** 可选依赖注入（供离线测试模拟向量失败或竞态中止） */
-  deps?: { embedSingle?: typeof embedSingle };
+  /** 可选依赖注入（供离线测试模拟向量失败、畸形事件、L2异常或竞态中止） */
+  deps?: { embedSingle?: typeof embedSingle; callAnthropicJson?: typeof callAnthropicJson };
 }): Promise<{
   aborted?: boolean;
   events: StoredDomainEvent[];
+  droppedEvents: DroppedEventInfo[];
   options: TurnOptionsItem[];
   guardrailAlerts: GuardrailAlert[];
   newState: LiveWorldState;
@@ -826,6 +923,7 @@ export async function runPass3Aftermath(params: {
   const retrievalCfg = getEngineConfig().retrieval;
   const textRules = mergeTextRules(getGlobalTextRules(), preset.textRules, meta.textRules);
   const embedFn = params.deps?.embedSingle ?? embedSingle;
+  const callJsonFn = params.deps?.callAnthropicJson;
   const canonicalizer = new EntityCanonicalizer({
     entities: worldPackEntities,
     state: stateBeforeTurn,
@@ -856,6 +954,7 @@ export async function runPass3Aftermath(params: {
     return {
       aborted: true,
       events: [],
+      droppedEvents: [],
       options: [],
       guardrailAlerts: [],
       newState: stateBeforeTurn,
@@ -893,6 +992,8 @@ export async function runPass3Aftermath(params: {
       recentArcTags,
       enableOptions: retrievalCfg.enableOptions,
       textRules,
+      currentMeters: stateBeforeTurn.protagonist.meters,
+      deps: callJsonFn ? { callAnthropicJson: callJsonFn } : undefined,
       signal,
     }),
   ]);
@@ -913,12 +1014,25 @@ export async function runPass3Aftermath(params: {
       detail: chronicler.degradedReason,
     });
   }
+  if (chronicler.droppedEvents.length > 0) {
+    const sample = chronicler.droppedEvents
+      .slice(0, 5)
+      .map((d) => `${d.type}(${d.reason})`)
+      .join('；');
+    emitNotice({
+      level: 'warn',
+      stage: 'Pass 3 · 事件校验',
+      title: `第 ${turn.turnIndex} 回有 ${chronicler.droppedEvents.length} 条畸形领域事件未通过 Schema 校验并已丢弃`,
+      detail: sample,
+    });
+  }
 
   // 写盘前乐观锁终检：若正文已被润色或任务已被中止，立即放弃落盘绝不写脏库
   if (isStale()) {
     return {
       aborted: true,
       events: [],
+      droppedEvents: chronicler.droppedEvents,
       options: [],
       guardrailAlerts: [],
       newState: stateBeforeTurn,
@@ -956,16 +1070,27 @@ export async function runPass3Aftermath(params: {
     });
   }
 
-  const syntheticEvents: StoredDomainEvent[] = toPersist.map((ev, idx) => ({
+  const syntheticNewEvents: StoredDomainEvent[] = toPersist.map((ev, idx) => ({
     id: `preview_${idx}`,
     turnId: turn.id,
+    layer: getDomainEventLayer(ev.source),
     seq: idx + 1,
     source: ev.source,
     enabled: true,
     payload: ev.payload,
     createdAt: Date.now(),
   }));
-  const previewState = projectWorldState(stateBeforeTurn, syntheticEvents, meta, (n) =>
+  const existingUserEdits = replaceExisting
+    ? saveStore
+        .getTurnEvents(turn.id)
+        .filter((ev) => ev.enabled && (ev.layer ?? getDomainEventLayer(ev.source)) === 2)
+    : [];
+  const previewEvents = [...syntheticNewEvents, ...existingUserEdits].sort(
+    (a, b) =>
+      (a.layer ?? getDomainEventLayer(a.source)) - (b.layer ?? getDomainEventLayer(b.source)) ||
+      a.seq - b.seq,
+  );
+  const previewState = projectWorldState(stateBeforeTurn, previewEvents, meta, (n) =>
     canonicalizer.canonicalizeName(n),
   );
 
@@ -1033,6 +1158,7 @@ export async function runPass3Aftermath(params: {
       return {
         aborted: true,
         events: [],
+        droppedEvents: chronicler.droppedEvents,
         options: [],
         guardrailAlerts: [],
         newState: stateBeforeTurn,
@@ -1068,6 +1194,7 @@ export async function runPass3Aftermath(params: {
     return {
       aborted: true,
       events: [],
+      droppedEvents: chronicler.droppedEvents,
       options: [],
       guardrailAlerts: [],
       newState: stateBeforeTurn,
@@ -1081,6 +1208,7 @@ export async function runPass3Aftermath(params: {
     turnId: turn.id,
     expectedProseVersion: expectedVersion,
     replaceExisting,
+    forceOverwriteUserMemory,
     events: toPersist,
     options,
     guardrailAlerts,
@@ -1090,6 +1218,7 @@ export async function runPass3Aftermath(params: {
     return {
       aborted: true,
       events: [],
+      droppedEvents: chronicler.droppedEvents,
       options: [],
       guardrailAlerts: [],
       newState: stateBeforeTurn,
@@ -1104,7 +1233,7 @@ export async function runPass3Aftermath(params: {
   // 5. 按单一真源分区触发 L2 不可变卷宗归档（已彻底移除随机 World Tick）；重同步历史旧回合不自动新建跨锚点卷宗
   let l2Res: { created: boolean; error?: string } = { created: false };
   const skipAutoL2ForNonHeadResync = replaceExisting && turn.id !== saveStore.getMeta().headTurnId;
-  if (!signal?.aborted && !skipAutoL2ForNonHeadResync) {
+  if (!isStale() && !skipAutoL2ForNonHeadResync) {
     onStage?.('L2 卷宗归档检查');
     const lineage = saveStore.getLineageTurns(turn.id);
     l2Res = await maybeCompressL2Volume({
@@ -1112,6 +1241,7 @@ export async function runPass3Aftermath(params: {
       lineageTurns: lineage,
       latestTurnId: turn.id,
       textRules,
+      deps: callJsonFn ? { callAnthropicJson: callJsonFn } : undefined,
       signal,
     });
   }
@@ -1126,6 +1256,7 @@ export async function runPass3Aftermath(params: {
 
   return {
     events: storedEvents,
+    droppedEvents: chronicler.droppedEvents,
     options,
     guardrailAlerts,
     newState,
@@ -1260,15 +1391,18 @@ export async function parseManualStateInstruction(params: {
   instruction: string;
   state: LiveWorldState;
   meta: WorldPackMeta;
+  onNotice?: (notice: PipelineNotice) => void;
+  deps?: { callAnthropicJson?: typeof callAnthropicJson };
 }): Promise<DomainEventPayload[]> {
-  const { instruction, state, meta } = params;
+  const { instruction, state, meta, onNotice, deps } = params;
+  const callJsonFn = deps?.callAnthropicJson ?? callAnthropicJson;
   const cfg = getEngineConfig();
   const daysPerYear = meta.calendarConfig.daysPerYear || 365;
   const meterKeys = meta.meters.map((m) => `${m.key}(${m.label})`).join('、');
   const bucketKeys = meta.buckets.map((b) => `${b.key}(${b.label})`).join('、');
   const listKeys = (meta.lists || []).map((l) => `${l.key}(${l.label})`).join('、');
 
-  const res = await callAnthropicJson<{ events: unknown[] }>({
+  const res = await callJsonFn<{ events: unknown[] }>({
     endpoint: cfg.logic,
     system: [
       {
@@ -1302,11 +1436,40 @@ export async function parseManualStateInstruction(params: {
   });
 
   const out: DomainEventPayload[] = [];
+  const droppedEvents: DroppedEventInfo[] = [];
   for (const raw of Array.isArray(res.data.events) ? res.data.events : []) {
+    const rawType =
+      raw && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as Record<string, unknown>).type === 'string'
+        ? String((raw as Record<string, unknown>).type)
+        : 'unknown';
     const cleaned = sanitizeRawDomainEvent(raw);
-    if (!cleaned) continue;
+    if (!cleaned) {
+      droppedEvents.push({ type: rawType, reason: 'invalid_event_object' });
+      continue;
+    }
     const parsed = DomainEventSchema.safeParse(cleaned);
-    if (parsed.success) out.push(parsed.data);
+    if (parsed.success) {
+      out.push(parsed.data);
+    } else {
+      const reason =
+        parsed.error.issues.map((i) => `${i.path.join('.') || 'root'}:${i.message}`).join('; ') ||
+        'schema_validation_failed';
+      console.warn('[ManualState dropped invalid event]', cleaned.type, parsed.error.issues[0]?.path, parsed.error.issues[0]?.message);
+      droppedEvents.push({ type: String(cleaned.type || rawType), reason });
+    }
+  }
+  if (droppedEvents.length > 0) {
+    onNotice?.({
+      id: `ntc_manual_${Date.now().toString(36)}`,
+      level: 'warn',
+      stage: '上帝指令 · 事件校验',
+      title: `上帝指令解析中有 ${droppedEvents.length} 条畸形事件未通过校验并已丢弃`,
+      detail: droppedEvents
+        .slice(0, 5)
+        .map((d) => `${d.type}(${d.reason})`)
+        .join('；'),
+      createdAt: Date.now(),
+    });
   }
   return out;
 }
