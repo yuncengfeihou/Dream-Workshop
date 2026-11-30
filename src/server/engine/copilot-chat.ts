@@ -128,6 +128,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
       l2Volumes,
       gapBridgeTurns,
       constantEntities,
+      demotedAlwaysEntities,
       textRules,
     } = frame;
     const compiled = await runPass0Compiler({
@@ -148,6 +149,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
     const prompt = assembleCopilotPrompt({
       meta: wpMeta,
       constantEntities,
+      demotedAlwaysEntities,
       preset,
       state,
       l2Volumes,

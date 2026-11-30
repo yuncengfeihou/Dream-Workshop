@@ -227,17 +227,19 @@ async function testFull21TurnPhase1Acceptance(): Promise<void> {
   console.log('\n==================== Part 3 · 21 轮实测验收（P1.0 – P1.5 全链路） ====================');
   const wp = new WorldPackStore(path.join(WORLDPACKS_DIR, 'jiang_daren.worldpack.sqlite'));
   const wpMeta = wp.getMeta();
-  // 为本次测试附加 1 条声明式既定日程，验证 P1.5 scheduledEvents 定时浮现
+  // 为本次测试附加 1 条声明式既定日程指令，验证 P1.5 storyDirectives 定时浮现
   const testMeta = {
     ...wpMeta,
-    scheduledEvents: [
+    capabilities: { ...wpMeta.capabilities, directives: true },
+    storyDirectives: [
       {
         id: 'sched_autumn_audit',
         title: '文州秋税复核官抵境',
-        summary: '省城特派秋税复核使已于第 20 日抵达文州府衙，各商号账目须随时备查。',
-        triggerAfterDay: 20,
-        minPhase: 1,
-        region: '文州',
+        kind: 'scheduled_event' as const,
+        lifecycle: 'once' as const,
+        priority: 10,
+        condition: { minElapsedDays: 20, minPhase: 1, requiredRegions: ['文州'] },
+        instruction: '省城特派秋税复核使已于第 20 日抵达文州府衙，各商号账目须随时备查。',
       },
     ],
   };
@@ -469,14 +471,14 @@ async function testFull21TurnPhase1Acceptance(): Promise<void> {
     );
     assert(compiled21.activeOpenLoops.length >= 22, `OpenLoops 应解封超过 12 条（实际 ${compiled21.activeOpenLoops.length}）`);
     assert(compiled21.dueOpenLoops.some((l) => l.loopId === 'loop_bulk_0'), '到期 OpenLoop(triggerAfterDay=18) 应浮现');
-    assert(compiled21.dueScheduledEvents.some((e) => e.id === 'sched_autumn_audit'), '既定日程(triggerAfterDay=20) 应浮现');
+    assert(compiled21.activeDirectives.some((e) => e.id === 'sched_autumn_audit'), '既定日程指令(minElapsedDays=20) 应浮现');
     assert(
       compiled21.epistemicMatrixText.includes('fact_ancient_relevant') ||
         compiled21.epistemicMatrixText.includes('第一份核验手稿'),
       '超早期但与在场角色相关的局部秘密必须按相关性优先注入，绝不可被 24 条路人琐闻挤出',
     );
     console.log(
-      `✅ Pass 0 全项验收通过：method=${compiled21.memoryMethod} (${compiled21.latencyMs}ms) | arcTag串联=[${[...recalledIdxSet].sort((a,b)=>a-b).join(',')}] | 原文钻取命中“左耳缺” | 记忆反哺=${backfedDiag?.reason || backfeedName} | OpenLoops=${compiled21.activeOpenLoops.length}条 | 到期日程=${compiled21.dueScheduledEvents.length}条`,
+      `✅ Pass 0 全项验收通过：method=${compiled21.memoryMethod} (${compiled21.latencyMs}ms) | arcTag串联=[${[...recalledIdxSet].sort((a,b)=>a-b).join(',')}] | 原文钻取命中“左耳缺” | 记忆反哺=${backfedDiag?.reason || backfeedName} | OpenLoops=${compiled21.activeOpenLoops.length}条 | 到期指令=${compiled21.activeDirectives.length}条`,
     );
 
     // 真实跑完第 21 回全管线（backgroundAftermath: true），验证 prose_done 即刻返回解锁 (<50ms) + P1.0 快照落盘 + 后台 Pass 3 无随机 WorldTick 收敛 + 润色重场记

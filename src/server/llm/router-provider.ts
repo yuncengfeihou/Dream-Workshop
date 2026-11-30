@@ -57,6 +57,7 @@ export interface RouterRequest {
   entities: WorldPackEntity[];
   state: LiveWorldState;
   worldPack: WorldPackStore;
+  currentRegion?: string;
   signal?: AbortSignal;
 }
 
@@ -94,7 +95,6 @@ export class LocalGraphFtsRouterProvider implements RouterProvider {
     const locationText = state.world.location || '';
 
     for (const e of entities) {
-      if (e.category === 'scene_geo') continue;
       const names = [...(e.category === 'character' ? e.mvuNames : []), ...e.aliases].filter((n) => n && n.length >= 2);
       const keywords = e.keywords.filter((k) => k && k.length >= 2);
       const ftsRank = ftsRankMap.get(e.id);
@@ -213,7 +213,6 @@ export class JevRouterProvider implements RouterProvider {
     }
 
     for (const e of entities) {
-      if (e.category === 'scene_geo') continue;
       if (e.category === 'character') {
         questions[e.id] = {
           type: 'score',
@@ -266,7 +265,7 @@ export class JevRouterProvider implements RouterProvider {
       if (!ans) continue;
       if (e.category === 'character') {
         entityScores[e.id] = Number(ans.score ?? 0);
-      } else if (e.category !== 'scene_geo') {
+      } else {
         entityScores[e.id] = Number(ans.noul ?? 0);
       }
     }
@@ -297,7 +296,22 @@ export class LlmFastRouterProvider implements RouterProvider {
     }
 
     const startedAt = Date.now();
-    const candidates = req.entities.filter((e) => e.category !== 'scene_geo').slice(0, 60);
+    const curReg = req.currentRegion?.trim() || '';
+    const surface = `${req.userInputText}\n${req.querySurface}`;
+    // 解除 scene_geo 跳过并按「同区/通用 + 文本命中 + 非 hidden + priority」分层排序后再截 60 候选窗
+    const rankedCandidates = [...req.entities].sort((a, b) => {
+      const scoreRank = (e: WorldPackEntity): number => {
+        let s = 0;
+        if (!curReg || !e.region || e.region === '通用' || e.region === curReg) s += 100;
+        const terms = [...e.mvuNames, ...e.aliases, ...e.keywords].filter((t) => t && t.length >= 2);
+        if (terms.some((t) => surface.includes(t))) s += 50;
+        if (e.directoryVisibility !== 'hidden') s += 20;
+        s += Math.max(0, 10 - Math.floor((e.priority ?? 100) / 20));
+        return s;
+      };
+      return scoreRank(b) - scoreRank(a) || a.priority - b.priority;
+    });
+    const candidates = rankedCandidates.slice(0, 60);
     if (candidates.length === 0) {
       return { ok: true, provider: 'llm_fast', usedFallback: false, latencyMs: 0, entityScores: {} };
     }
@@ -325,7 +339,7 @@ export class LlmFastRouterProvider implements RouterProvider {
           {
             text: `你是极速实体图谱路由器。根据当前剧情与玩家行动，从候选清单中挑出相关条目打分：
 - character 类别打 0–3 分（3=核心在场互动，2.2+=明确在场/关键对象，1.4–2.1=被提及或关联，0=无关不输出）
-- 其余类别（institution/event/secret/culture/rule）打 0–1 概率（0.72+=核心涉及，0.55–0.71=轻度关联，0=无关不输出）
+- 其余类别（institution/scene_geo/item/event/secret/culture/rule）打 0–1 概率（0.72+=核心涉及，0.55–0.71=轻度关联，0=无关不输出）
 只输出需要激活或有明显关联的条目，严格返回纯 JSON：{ "scene": "主场景键(可选)", "scores": { "entity_id": 数值 } }`,
           },
         ],

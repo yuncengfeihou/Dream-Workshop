@@ -1,3 +1,5 @@
+import type { ReasoningEffort } from '../../shared/types.js';
+
 import { loggedFetch } from '../logger.js';
 
 export const DEFAULT_MAX_OUTPUT_TOKENS = 128000;
@@ -118,7 +120,7 @@ export async function callAnthropicText(params: {
   maxTokens?: number; // 默认统一 128000，不人为截断（思考与正文共用输出额度）
   thinkingBudget?: number; // 若为 undefined，则不传 thinking 参数（遵守 spark-x2.6 默认约定）
   thinkingDisabled?: boolean;
-  effort?: 'low' | 'medium' | 'high';
+  effort?: ReasoningEffort;
   temperature?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -227,7 +229,7 @@ export async function callAnthropicJson<T>(params: {
   maxTokens?: number;
   thinkingBudget?: number;
   thinkingDisabled?: boolean;
-  effort?: 'low' | 'medium' | 'high';
+  effort?: ReasoningEffort;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{ data: T; rawText: string; usage: AnthropicUsage; latencyMs: number }> {
@@ -246,7 +248,7 @@ export async function streamAnthropicText(params: {
   maxTokens?: number; // 默认统一 128000，不人为截断输出与内置思考
   thinkingBudget?: number;
   /** 输出思考强度（step-5 系列透传 output_config.effort；真流式侧聊使用） */
-  effort?: 'low' | 'medium' | 'high';
+  effort?: ReasoningEffort;
   timeoutMs?: number;
   /** 外部中止信号（如玩家关闭页面），与超时信号合并生效 */
   signal?: AbortSignal;

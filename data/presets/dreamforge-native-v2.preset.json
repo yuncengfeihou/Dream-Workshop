@@ -4,7 +4,7 @@
   "name": "造梦工坊原生四层预设 v2（通用畅读版）",
   "description": "100% 跨题材通用、零作品硬编码的原生 NarrativeProfile v2：结构化规格 spec + L0 极冷文风/戏剧公理 + L2 轻度随机熵源 + 后台偏好，运行时自动插值主角与同伴名。",
   "sourceFormat": "dreamforge",
-  "updatedAt": 1795699075922,
+  "updatedAt": 1796036026470,
   "spec": {
     "pov": "second",
     "focus": "floating",
@@ -102,7 +102,7 @@
       "cacheTier": "cold",
       "layer": "dramaPrinciples",
       "order": 120,
-      "content": "- 拒绝塑造围着 {{protagonist}} 打转的工具人或恋爱脑。每个人物都有自身的利益、骄傲、盲区与底线，{{protagonist}} 不是世界的圆心。\n- 情感深度严格匹配共同经历与事件分量：陌生/公事/对立期保持审视权衡与立场交锋，绝不无来由心动吃醋或瞬间软化；即便是亲近的 {{companion}}，面对不认同的妥协或外部羞辱时也保持独立性格与棱角。"
+      "content": "- 拒绝塑造围着 {{protagonist}} 打转的工具人或恋爱脑。每个人物都有自身的利益、骄傲、盲区与底线，{{protagonist}} 不是世界的圆心。\n- 情感深度严格匹配共同经历与事件分量：陌生/公事/对立期保持审视权衡与立场交锋，绝不无来由心动吃醋或瞬间软化；即便是亲近之人，面对不认同的妥协或外部羞辱时也保持独立性格与棱角。"
     },
     {
       "id": "native_drama_no_horny",

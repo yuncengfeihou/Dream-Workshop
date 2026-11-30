@@ -2527,7 +2527,6 @@ export async function buildAndPersistR2Save(params: {
           presentCharacters: t.presentEntities,
           beats: [],
           skillDecision: { allowed: false, skillId: null, cost: 0 },
-          freeSystemLines: [],
           antiComplianceNotes: [],
           safetyNails: [],
           handoffHook: '',

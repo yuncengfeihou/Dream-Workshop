@@ -10,8 +10,7 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Send,
-  StickyNote,
+  Undo2,
   X,
 } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
@@ -19,6 +18,7 @@ import type {
   ActionIntent,
   BookmarkListEntry,
   DirectorMode,
+  DomainEventPayload,
   DreamForgeTriggerSkillOptions,
   PipelineNotice,
   ProseSearchHit,
@@ -32,7 +32,7 @@ import type {
 } from '../../shared/types.js';
 import type { UiAmbienceSettings, UiFeatureSettings, UiScrollMode } from '../../shared/ui-state.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
-import { api, type SaveDetailPayload } from '../api.js';
+import { api, type PromoteEntityPayload, type SaveDetailPayload } from '../api.js';
 import { ActionDock, type ExternalActionDraft } from './ActionDock.js';
 import { AmbientBackdrop } from './AmbientBackdrop.js';
 import { CopilotDrawer } from './CopilotDrawer.js';
@@ -98,12 +98,14 @@ interface Props {
   colorMode: UiColorMode;
   onSubmitTurn: (intent: ActionIntent) => void;
   onAbortTurn?: () => void;
-  onRegenerateTurn: (turn: TurnRecord, note?: string) => void;
+  onRegenerateTurn: (turn: TurnRecord) => void;
   onDeleteTurn: (turn: TurnRecord) => Promise<void>;
   onSaveProseEdit: (turnId: string, proseText: string, alsoResync: boolean) => Promise<void>;
   onResyncAftermath: (turnId: string) => Promise<void>;
   onToggleEvent: (eventId: string, enabled: boolean) => Promise<void>;
   onManualInstruction: (instruction: string) => Promise<void>;
+  onApplyStateEvents?: (events: DomainEventPayload[]) => Promise<void>;
+  onPromoteEntity?: (payload: PromoteEntityPayload) => Promise<void>;
   onRepairTurn: (turnId: string) => Promise<void>;
   onForkTurn: (turnId: string, saveTitle: string) => Promise<void>;
   onRevisionConflict?: () => void;
@@ -197,6 +199,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   onResyncAftermath,
   onToggleEvent,
   onManualInstruction,
+  onApplyStateEvents,
+  onPromoteEntity,
   onRepairTurn,
   onForkTurn,
   onRevisionConflict,
@@ -257,8 +261,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
 
   const [flashTurnId, setFlashTurnId] = useState<string | null>(null);
   const flashTimerRef = useRef<number | null>(null);
-  const [regenTarget, setRegenTarget] = useState<TurnRecord | null>(null);
-  const [regenNote, setRegenNote] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<TurnRecord | null>(null);
   const [deletingTurn, setDeletingTurn] = useState(false);
   const readingAnchorTimerRef = useRef<number | null>(null);
@@ -619,7 +621,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   const lastTurn = activeSave.turns[activeSave.turns.length - 1] || null;
   const latestOptions: TurnOptionsItem[] = lastTurn?.options || [];
   const latestEvents = lastTurn ? activeSave.eventsByTurn[lastTurn.id] || EMPTY_EVENTS : EMPTY_EVENTS;
-  const protagonistName = activeSave.state.protagonist.name || '主角';
 
   // 开始流式推演时定位一次；流式期间仅在非锁定开头模式且玩家仍在底部时跟随
   useEffect(() => {
@@ -705,6 +706,32 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       }
     },
     [lastTurn?.id, onSubmitTurn, scrollMode, alignStreamingCardTop],
+  );
+
+  const handleRegenerateAndScroll = useCallback(
+    (turn: TurnRecord) => {
+      userScrolledDuringStreamRef.current = false;
+      setNewTurnReadyHint(null);
+      lastTurnIdBeforeStreamRef.current = lastTurn?.id ?? null;
+      onRegenerateTurn(turn);
+      if (pendingScrollTimerRef.current !== null) {
+        window.clearTimeout(pendingScrollTimerRef.current);
+      }
+      if (scrollMode === 'lock_turn_start') {
+        pendingScrollTimerRef.current = window.setTimeout(() => {
+          pendingScrollTimerRef.current = null;
+          alignStreamingCardTop(true);
+        }, 60);
+      } else {
+        isStickyBottomRef.current = true;
+        setShowScrollToBottom(false);
+        pendingScrollTimerRef.current = window.setTimeout(() => {
+          pendingScrollTimerRef.current = null;
+          readerBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }, 80);
+      }
+    },
+    [lastTurn?.id, onRegenerateTurn, scrollMode, alignStreamingCardTop],
   );
 
   // P4.1 构建标准化只读微件快照
@@ -1214,7 +1241,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   turn={turn}
                   events={activeSave.eventsByTurn[turn.id] || EMPTY_EVENTS}
                   isDegradedMemory={degradedTurnIdSet.has(turn.id)}
-                  protagonistName={protagonistName}
                   terminology={terminology}
                   worldPackMeta={activeSave.worldPackMeta}
                   mergedDisplayRules={mergedDisplayRules}
@@ -1235,10 +1261,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   onToggleBookmark={features.bookmarks ? onToggleBookmark : undefined}
                   onDeleteTurn={(t) => setDeleteTarget(t)}
                   onResyncAftermath={onResyncAftermath}
-                  onRegenerateTurn={(t) => {
-                    setRegenTarget(t);
-                    setRegenNote(t.actionIntent?.directorNote || '');
-                  }}
+                  onRegenerateTurn={handleRegenerateAndScroll}
                   onForkTurn={onForkTurn}
                   onSaveProseEdit={onSaveProseEdit}
                   onRepairTurn={onRepairTurn}
@@ -1254,15 +1277,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   {streamingUserInput && (
                     <div className="df-fade-in flex justify-end">
                       <div className="df-user-bubble max-w-[82%] px-4 py-3 sm:px-5 sm:py-3.5">
-                        <div
-                          className="mb-1 flex items-center justify-end gap-1.5 text-[11px] font-semibold"
-                          style={{ color: 'var(--accent-primary)' }}
-                        >
-                          <span>
-                            {protagonistName}
-                            {terminology.actionPromptPrefix}
-                          </span>
-                        </div>
                         <div
                           className="whitespace-pre-wrap text-[14px] leading-relaxed"
                           style={{ color: 'var(--text-main)' }}
@@ -1425,7 +1439,11 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
             <SandboxDrawer
               worldPackMeta={activeSave.worldPackMeta}
               hasReferenceCanon={activeSave.hasReferenceCanon}
+              currentRegion={activeSave.currentRegion}
               state={activeSave.state}
+              directiveEvaluations={activeSave.directiveEvaluations}
+              activeModuleIds={activeSave.activeModuleIds}
+              staticEntityKeys={activeSave.staticEntityKeys}
               latestEvents={latestEvents}
               l2Volumes={activeSave.l2Volumes}
               recentFloorMemories={activeSave.recentFloorMemories}
@@ -1434,6 +1452,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
               widgetHostActions={widgetHostActions}
               onToggleEvent={(id, en) => void onToggleEvent(id, en)}
               onManualInstruction={onManualInstruction}
+              onApplyStateEvents={onApplyStateEvents}
+              onPromoteEntity={onPromoteEntity}
               onQuickResolveLoop={onQuickResolveLoop}
               onClose={() => onCloseDrawer?.()}
               onJumpWorkspace={(ws) => {
@@ -1450,7 +1470,11 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         <SandboxDrawer
           worldPackMeta={activeSave.worldPackMeta}
           hasReferenceCanon={activeSave.hasReferenceCanon}
+          currentRegion={activeSave.currentRegion}
           state={activeSave.state}
+          directiveEvaluations={activeSave.directiveEvaluations}
+          activeModuleIds={activeSave.activeModuleIds}
+          staticEntityKeys={activeSave.staticEntityKeys}
           latestEvents={latestEvents}
           l2Volumes={activeSave.l2Volumes}
           recentFloorMemories={activeSave.recentFloorMemories}
@@ -1459,6 +1483,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           widgetHostActions={widgetHostActions}
           onToggleEvent={(id, en) => void onToggleEvent(id, en)}
           onManualInstruction={onManualInstruction}
+          onApplyStateEvents={onApplyStateEvents}
+          onPromoteEntity={onPromoteEntity}
           onQuickResolveLoop={onQuickResolveLoop}
           onJumpWorkspace={onJumpWorkspace}
           onNotice={onNotice}
@@ -1504,56 +1530,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
               />
             ))}
 
-      {regenTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-          onClick={() => setRegenTarget(null)}
-        >
-          <div className="df-popover w-full max-w-lg p-4" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-1 flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-              <RefreshCw className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
-              <span>
-                重续第 {regenTarget.turnIndex} {terminology.turnUnit}
-              </span>
-            </div>
-            <p className="mb-3 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              将基于第 {Math.max(0, regenTarget.turnIndex - 1)} {terminology.turnUnit}的时空状态与原行动输入重新生成。
-              {regenTarget.turnIndex < activeSave.totalTurns
-                ? `成功后将原子替换第 ${regenTarget.turnIndex}–${activeSave.totalTurns} ${terminology.turnUnit}（共 ${activeSave.totalTurns - regenTarget.turnIndex + 1} ${terminology.turnUnit}）；`
-                : '成功后将直接覆盖本回并刷新状态；'}
-              若生成失败或主动中止，旧时间线完整保留。
-            </p>
-            <div className="mb-3 flex items-start gap-2">
-              <StickyNote className="mt-2 h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-              <textarea
-                value={regenNote}
-                onChange={(e) => setRegenNote(e.target.value)}
-                rows={3}
-                placeholder="可选：留空则清空原导演纸条，或填写本轮新的幕后导向"
-                className="df-input w-full resize-none p-2.5 text-xs"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setRegenTarget(null)} className="df-btn-ghost h-8 px-3 text-xs">
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onRegenerateTurn(regenTarget, regenNote.trim());
-                  setRegenTarget(null);
-                  setRegenNote('');
-                }}
-                className="df-btn-primary h-8 gap-1.5 px-4 text-xs"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>确认重续</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {deleteTarget && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
@@ -1563,19 +1539,20 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         >
           <div className="df-popover w-full max-w-lg p-4" onClick={(e) => e.stopPropagation()}>
             <div className="mb-1.5 flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--accent-danger)' }}>
+              <Undo2 className="h-4 w-4" />
               <span>
-                删除并回滚第 {deleteTarget.turnIndex}
+                回滚第 {deleteTarget.turnIndex}
                 {deleteTarget.turnIndex < activeSave.totalTurns ? `–${activeSave.totalTurns}` : ''} {terminology.turnUnit}
               </span>
             </div>
             <p className="mb-2.5 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              将永久删除{' '}
+              将回滚并移除{' '}
               <strong>
                 {deleteTarget.turnIndex < activeSave.totalTurns
                   ? `第 ${deleteTarget.turnIndex}–${activeSave.totalTurns} ${terminology.turnUnit}（共 ${activeSave.totalTurns - deleteTarget.turnIndex + 1} ${terminology.turnUnit}）`
                   : `第 ${deleteTarget.turnIndex} ${terminology.turnUnit}`}
               </strong>
-              及其全部事件、记忆、卷宗、书签与关联的研讨记录，时间线回退至第 {Math.max(0, deleteTarget.turnIndex - 1)} {terminology.turnUnit}，并把第 {deleteTarget.turnIndex} {terminology.turnUnit}的行动输入与导演纸条恢复至底部输入框（不会自动发送）。
+              及其全部事件、记忆、卷宗、书签与关联的研讨记录，时间线退回至第 {Math.max(0, deleteTarget.turnIndex - 1)} {terminology.turnUnit}，并把第 {deleteTarget.turnIndex} {terminology.turnUnit}的原输入与导演纸条恢复至底部输入框（不会自动发送）。
             </p>
             {hasUnsentDraft && (
               <div
@@ -1586,7 +1563,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   color: 'var(--accent-danger)',
                 }}
               >
-                当前底部输入框内已有未发送草稿，确认删除后将被该回合的原输入覆盖。
+                当前底部输入框内已有未发送草稿，确认回滚后将被该回合的原输入覆盖。
               </div>
             )}
             <div className="flex justify-end gap-2">
@@ -1617,7 +1594,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   color: '#ffffff',
                 }}
               >
-                {deletingTurn ? '回滚中…' : '确认删除并恢复输入'}
+                {deletingTurn ? '回滚中…' : '确认回滚并恢复输入'}
               </button>
             </div>
           </div>

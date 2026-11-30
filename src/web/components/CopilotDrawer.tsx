@@ -912,8 +912,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                       </div>
                     )}
                     <div
-                      className="rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap"
-                      style={{ background: 'var(--accent-primary-soft)', color: 'var(--text-main)' }}
+                      className="df-copilot-user-bubble px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap"
                     >
                       {editing ? (
                         <textarea

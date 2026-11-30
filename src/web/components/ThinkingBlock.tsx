@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Copy, Sparkles } from 'lucide-react';
 import { estimateTokens, formatTokens } from '../../shared/tokens.js';
+import { MarkdownContent } from './CopilotMarkdown.js';
 
 interface Props {
   text: string;
@@ -177,7 +178,7 @@ export const ThinkingBlock: React.FC<Props> = ({
             const el = e.currentTarget;
             stickPreviewBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
           }}
-          className={`mt-1.5 ml-2 max-h-[124px] overflow-y-auto border-l-2 pl-3.5 text-[12px] leading-[1.7] whitespace-pre-wrap ${
+          className={`mt-1.5 ml-2 max-h-[124px] overflow-y-auto border-l-2 pl-3.5 text-[12px] leading-[1.68] ${
             cleanText.length > 160 ? 'df-thinking-preview-mask' : ''
           }`}
           style={{
@@ -185,19 +186,27 @@ export const ThinkingBlock: React.FC<Props> = ({
             color: 'var(--text-secondary)',
           }}
         >
-          {cleanText || '正在酝酿思路…'}
+          {cleanText ? (
+            <MarkdownContent text={cleanText} streaming={activelyThinking} variant="thinking" />
+          ) : (
+            <span>正在酝酿思路…</span>
+          )}
         </div>
       )}
 
       {visualMode === 'expanded' && (
         <div
-          className="df-fade-in mt-1.5 ml-2 max-h-[340px] overflow-y-auto border-l-2 pl-3.5 text-[12px] leading-[1.72] whitespace-pre-wrap"
+          className="df-fade-in mt-1.5 ml-2 max-h-[340px] overflow-y-auto border-l-2 pl-3.5 text-[12px] leading-[1.68]"
           style={{
             borderColor: 'var(--border-subtle)',
             color: 'var(--text-secondary)',
           }}
         >
-          {cleanText || '（暂无思考文本）'}
+          {cleanText ? (
+            <MarkdownContent text={cleanText} streaming={activelyThinking} variant="thinking" />
+          ) : (
+            <span>（暂无思考文本）</span>
+          )}
         </div>
       )}
     </div>

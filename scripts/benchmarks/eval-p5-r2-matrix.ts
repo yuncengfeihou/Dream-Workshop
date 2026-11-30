@@ -5,7 +5,7 @@
  * - Exp 1: FTS5 前置截断 Bug 修复前 vs 修复后（+ 第 4 路 turns_prose_fts 原始正文全文检索）
  * - Exp 2: 宽漏斗梯度对比（RRF36→Jev / RRF60→RR32→Jev / RRF80→RR36→Jev / RRF100→RR38→Jev）
  * - Exp 3: Qwen3-Reranker-4B vs Qwen3-Reranker-8B × 旧 420 字切片(+Jev360) vs 新 1600 字富档(+Jev1200)
- * - Exp 4: Query Rewrite 4 档单并发对比（rule_0ms / Qwen3-30B-A3B-Inst / Qwen3-14B no-think / step-5-preview low）
+ * - Exp 4: Query Rewrite 4 档单并发对比（rule_0ms / Qwen3-30B-A3B-Inst / Qwen3-14B no-think / step-5 low）
  * - Exp 5: 载荷送达核验（旧 320 字断句 vs 新核心无损整文 + 900 字上下文钻取 + 时间升序）
  *
  * 用法：pnpm exec tsx scripts/benchmark-p5-r2-eval.ts [--skip-step5]
@@ -892,7 +892,7 @@ async function main() {
     }> = [
       { id: 'qwen3_30b', label: 'Qwen3-30B-A3B-Inst [adaptive]', kind: 'siliconflow', model: 'Qwen/Qwen3-30B-A3B-Instruct-2507' },
       { id: 'qwen3_14b', label: 'Qwen3-14B(no-think) [adaptive]', kind: 'siliconflow', model: 'Qwen/Qwen3-14B', extraBody: { enable_thinking: false } },
-      ...(skipStep5 ? [] : [{ id: 'step5_low', label: 'step-5-preview(low) [adaptive]', kind: 'step5' as const }]),
+      ...(skipStep5 ? [] : [{ id: 'step5_low', label: 'step-5(low) [adaptive]', kind: 'step5' as const }]),
     ];
 
     let bestFullPipelineRows: EvalCaseRow[] = [];

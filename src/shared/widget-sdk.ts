@@ -129,9 +129,12 @@ export function buildWidgetSnapshot(params: {
       genre: worldPackMeta.genre,
       protagonistName: worldPackMeta.protagonistName,
       companionName: worldPackMeta.companionName,
+      capabilities: worldPackMeta.capabilities,
       meters: worldPackMeta.meters || [],
+      characterMetrics: worldPackMeta.characterMetrics,
+      factionMetrics: worldPackMeta.factionMetrics,
       buckets: worldPackMeta.buckets || [],
-      lists: worldPackMeta.lists || [],
+      customModules: worldPackMeta.customModules,
       explicitSkills: (worldPackMeta.explicitSkills || []).map((sk) => ({
         id: sk.id,
         label: sk.label,
@@ -142,7 +145,12 @@ export function buildWidgetSnapshot(params: {
       })),
       phaseNames: worldPackMeta.phaseNames || {},
     },
-    state,
+    state: {
+      ...state,
+      worldEntities: state.worldEntities || {},
+      modules: state.modules || {},
+      directiveStates: state.directiveStates || {},
+    },
     age: {
       protagonistAge: ageReport.protagonistAge,
       elapsedDays: state.world.elapsedDays,

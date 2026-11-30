@@ -2,9 +2,18 @@ import type {
   DirectorBeatSheet,
   LiveWorldState,
   TurnInspectEntityDetail,
+  WorldEntityLiveState,
   WorldPackEntity,
   WorldPackMeta,
 } from '../../../shared/types.js';
+import {
+  cleanEntityDisplayName,
+  makeWorldEntityKey,
+  matchesTombstone,
+  resolveMeterDefault,
+  resolveWorldCapabilities,
+  STATIC_TO_WORLD_ENTITY_KIND,
+} from '../../../shared/world-capabilities.js';
 import type { WorldPackStore } from '../../db/worldpack.js';
 import {
   buildEpistemicMatrix,
@@ -13,13 +22,10 @@ import {
 import {
   evaluateCharacterPresence,
   evaluateEntityAccess,
-  matchesTombstone,
+  normalizeRegionName,
 } from './entity-gate.js';
 
-export function cleanEntityDisplayName(entity: WorldPackEntity): string {
-  if (entity.mvuNames.length === 1) return entity.mvuNames[0];
-  return entity.comment.replace(/^L\d+-【[^】]+】/, '').trim() || entity.comment;
-}
+export { cleanEntityDisplayName };
 
 export function formatSituationalWithDecay(
   cse: { situational?: string; situationalUpdatedDay?: number } | undefined,
@@ -97,24 +103,119 @@ export function renderCharacterLiveCseBlock(
   return overlays;
 }
 
+function findMatchingWorldEntity(
+  entity: WorldPackEntity,
+  state: LiveWorldState,
+): WorldEntityLiveState | undefined {
+  const kind = STATIC_TO_WORLD_ENTITY_KIND[entity.category];
+  if (!kind) return undefined;
+  const worldEntities = state.worldEntities || {};
+  const displayName = cleanEntityDisplayName(entity);
+  const direct = worldEntities[makeWorldEntityKey(kind, displayName)];
+  if (direct) return direct;
+  const candidates = new Set([
+    displayName,
+    ...entity.mvuNames,
+    ...entity.aliases,
+  ].filter(Boolean));
+  for (const we of Object.values(worldEntities)) {
+    if (we.kind === kind && candidates.has(we.name)) {
+      return we;
+    }
+  }
+  return undefined;
+}
+
+function renderWorldEntityLiveOverlay(
+  entity: WorldPackEntity,
+  state: LiveWorldState,
+  meta?: WorldPackMeta,
+): string[] {
+  const we = findMatchingWorldEntity(entity, state);
+  if (!we) return [];
+  const caps = resolveWorldCapabilities(meta);
+  const lines: string[] = [];
+  const statusTag =
+    we.status === 'active'
+      ? we.kind === 'rule'
+        ? '生效中'
+        : '活跃'
+      : we.status === 'destroyed'
+        ? '已摧毁·严禁当成仍完好使用'
+        : we.status === 'consumed'
+          ? '已消耗'
+          : we.status === 'lost'
+            ? '已失踪'
+            : '已归档';
+  const extras: string[] = [];
+  if (caps.regions && we.region) extras.push(`域:${we.region}`);
+  if (we.owner) extras.push(`归属:${we.owner}`);
+  if (we.count !== undefined) extras.push(`数量:${we.count}`);
+  const extraStr = extras.length > 0 ? `（${extras.join('，')}）` : '';
+  lines.push(`[本档动态状态:${statusTag}] ${we.name}${extraStr}：${we.summary}`);
+  if (we.detail?.trim() && we.detail.trim() !== we.summary.trim()) {
+    lines.push(`  · 实时细则：${we.detail.trim()}`);
+  }
+  if (we.kind === 'faction' && caps.factionMetrics && meta?.factionMetrics?.length) {
+    const metricParts = meta.factionMetrics
+      .filter((m) => m.showInPrompt !== false)
+      .map((m) => {
+        const val = we.metrics?.[m.key] ?? resolveMeterDefault(m);
+        return `${m.label}:${val}${m.unit || ''}`;
+      });
+    if (metricParts.length > 0) {
+      lines.push(`  · 势力数值：${metricParts.join('｜')}`);
+    }
+  }
+  return lines;
+}
+
+function renderCharacterMetricsInline(
+  charName: string,
+  state: LiveWorldState,
+  meta?: WorldPackMeta,
+): string {
+  const caps = resolveWorldCapabilities(meta);
+  if (!caps.characterMetrics || !meta?.characterMetrics?.length) return '';
+  const ch = state.characters[charName];
+  if (!ch || !ch.metrics) return '';
+  const parts = meta.characterMetrics
+    .filter((m) => m.showInPrompt !== false)
+    .map((m) => {
+      const val = ch.metrics?.[m.key] ?? resolveMeterDefault(m);
+      return `${m.label}:${val}${m.unit || ''}`;
+    });
+  return parts.length > 0 ? `｜数值:[${parts.join(',')}]` : '';
+}
+
 export function renderFullEntityCard(
   entity: WorldPackEntity,
   state: LiveWorldState,
   presentHints: string[],
   mentionedContextNames: string[] = [],
   unlockHiddenLore = false,
+  meta?: WorldPackMeta,
 ): string {
   const overlays: string[] = [];
   let deceased = false;
 
-  for (const name of entity.mvuNames) {
-    const lines = renderCharacterLiveCseBlock(name, state, presentHints, mentionedContextNames);
-    if (lines.some((l) => l.includes('严禁复活'))) deceased = true;
-    overlays.push(...lines);
+  if (entity.category === 'character') {
+    for (const name of entity.mvuNames) {
+      const lines = renderCharacterLiveCseBlock(name, state, presentHints, mentionedContextNames);
+      if (lines.some((l) => l.includes('严禁复活'))) deceased = true;
+      const metricStr = renderCharacterMetricsInline(name, state, meta);
+      if (metricStr && lines.length > 0) {
+        lines[0] = `${lines[0]}${metricStr}`;
+      }
+      overlays.push(...lines);
+    }
+  } else {
+    overlays.push(...renderWorldEntityLiveOverlay(entity, state, meta));
   }
 
+  const caps = resolveWorldCapabilities(meta);
   const phaseHints =
-    !deceased && entity.canonArcHints && entity.canonArcHints.length > 0
+    caps.referenceTimeline && !deceased && entity.canonArcHints && entity.canonArcHints.length > 0
       ? entity.canonArcHints.filter((h) => unlockHiddenLore || h.minPhase <= state.world.phase)
       : [];
   const hintBlock =
@@ -130,28 +231,95 @@ export function renderFullEntityCard(
   const header = `### ${entity.comment}${anchorNote}`;
   const overlayBlock =
     overlays.length > 0
-      ? `${overlays.join('\n')}\n〔注：以下静态底卡仅作出身/性格基因参考，凡当前官职、身份与生死一律无条件以上方实时状态为准，严禁沿用旧职称〕\n`
+      ? `${overlays.join('\n')}\n〔注：以下静态底卡仅作出身/背景基线参考，凡当前身份、状态与生死一律无条件以上方实时状态为准，严禁沿用旧阶段头衔或关系描述〕\n`
       : '';
   return `${header}\n${overlayBlock}${entity.content}${hintBlock}`;
 }
 
-export function renderSummaryEntityCard(entity: WorldPackEntity, state: LiveWorldState): string {
+export function renderSummaryEntityCard(
+  entity: WorldPackEntity,
+  state: LiveWorldState,
+  meta?: WorldPackMeta,
+): string {
   const liveParts: string[] = [];
-  for (const name of entity.mvuNames) {
-    const live = state.characters[name];
-    if (live) {
-      if (live.status === '已故') {
-        liveParts.push(`[已故·严禁复活] ${name}（${live.delta}）`);
-      } else {
-        const sit = formatSituationalWithDecay(live.cse, state.world.elapsedDays, 'directory') || live.attitude;
-        const locSeg = live.location ? `｜所在:${live.location}` : '';
-        liveParts.push(`[${live.status}] ${name}：${live.role}${locSeg}｜当下：${sit}`);
+  if (entity.category === 'character') {
+    for (const name of entity.mvuNames) {
+      const live = state.characters[name];
+      if (live) {
+        if (live.status === '已故') {
+          liveParts.push(`[已故·严禁复活] ${name}（${live.delta}）`);
+        } else {
+          const sit = formatSituationalWithDecay(live.cse, state.world.elapsedDays, 'directory') || live.attitude;
+          const locSeg = live.location ? `｜所在:${live.location}` : '';
+          const metricStr = renderCharacterMetricsInline(name, state, meta);
+          liveParts.push(`[${live.status}] ${name}：${live.role}${locSeg}${metricStr}｜当下：${sit}`);
+        }
       }
     }
+  } else {
+    liveParts.push(...renderWorldEntityLiveOverlay(entity, state, meta));
   }
   const anchorNote = entity.physiologyAnchor ? `（${entity.physiologyAnchor}）` : '';
   const liveLine = liveParts.length > 0 ? `\n  · 实时态：${liveParts.join('；')}` : '';
   return `- **${cleanEntityDisplayName(entity)}**${anchorNote}：${entity.card}${liveLine}`;
+}
+
+const RESERVED_WORLD_ENTITY_CATEGORIES = new Set<WorldPackEntity['category']>([
+  'rule',
+  'item',
+  'event',
+]);
+
+/**
+ * 归一化人物（满分~3.0）与非人物（满分~1.0）评分后按 Top-N 截断，
+ * 并在饱和时为 rule/item/event 等高优先级设定预留至多 8 席配额。
+ */
+export function selectTopActivatedEntities(
+  candidates: Iterable<WorldPackEntity>,
+  detailLevels: Map<string, 'full' | 'summary'> | Record<string, 'full' | 'summary'>,
+  routingScores: Record<string, number>,
+  maxCount = 32,
+): WorldPackEntity[] {
+  const getLevel = (id: string): 'full' | 'summary' =>
+    detailLevels instanceof Map
+      ? detailLevels.get(id) || 'summary'
+      : detailLevels[id] || 'summary';
+  const normalizedScore = (e: WorldPackEntity): number => {
+    const raw = routingScores[e.id] || 0;
+    if (e.category === 'character') {
+      return Math.min(1, Math.max(0, raw / 3));
+    }
+    return Math.min(1, Math.max(0, raw));
+  };
+  const cmp = (a: WorldPackEntity, b: WorldPackEntity): number => {
+    const la = getLevel(a.id) === 'full' ? 1 : 0;
+    const lb = getLevel(b.id) === 'full' ? 1 : 0;
+    if (la !== lb) return lb - la;
+    const diff = normalizedScore(b) - normalizedScore(a);
+    if (Math.abs(diff) > 1e-6) return diff;
+    return (routingScores[b.id] || 0) - (routingScores[a.id] || 0);
+  };
+
+  const list = [...candidates];
+  if (list.length <= maxCount) {
+    return list.sort(cmp);
+  }
+
+  const sortedAll = [...list].sort(cmp);
+  const reservedPool = sortedAll
+    .filter((e) => RESERVED_WORLD_ENTITY_CATEGORIES.has(e.category))
+    .slice(0, Math.min(8, maxCount));
+  const selectedIds = new Set(reservedPool.map((e) => e.id));
+  const selected: WorldPackEntity[] = [...reservedPool];
+
+  for (const e of sortedAll) {
+    if (selected.length >= maxCount) break;
+    if (selectedIds.has(e.id)) continue;
+    selectedIds.add(e.id);
+    selected.push(e);
+  }
+
+  return selected.sort(cmp);
 }
 
 /**
@@ -166,6 +334,8 @@ export function renderLiveEntitiesSection(params: {
   state: LiveWorldState;
   meta: WorldPackMeta;
   unlockHiddenLore?: boolean;
+  currentRegion?: string;
+  querySurface?: string;
 }): string {
   const {
     activatedEntities,
@@ -176,11 +346,21 @@ export function renderLiveEntitiesSection(params: {
     state,
     meta,
     unlockHiddenLore = false,
+    currentRegion,
+    querySurface = '',
   } = params;
 
+  const caps = resolveWorldCapabilities(meta);
   const fullEntities = activatedEntities.filter((e) => entityDetailLevels[e.id] === 'full');
   const summaryEntities = activatedEntities.filter((e) => entityDetailLevels[e.id] === 'summary');
   const activatedCharNames = new Set(activatedEntities.flatMap((e) => e.mvuNames));
+  const coveredFullWorldKeys = new Set<string>();
+  for (const e of fullEntities) {
+    const kind = STATIC_TO_WORLD_ENTITY_KIND[e.category];
+    if (kind) {
+      coveredFullWorldKeys.add(makeWorldEntityKey(kind, cleanEntityDisplayName(e)));
+    }
+  }
 
   const entitySections: string[] = [];
 
@@ -205,16 +385,46 @@ export function renderLiveEntitiesSection(params: {
   if (fullEntities.length > 0) {
     entitySections.push(
       fullEntities
-        .map((e) => renderFullEntityCard(e, state, presentList, mentionedContextNames, unlockHiddenLore))
+        .map((e) => renderFullEntityCard(e, state, presentList, mentionedContextNames, unlockHiddenLore, meta))
         .join('\n\n'),
     );
   }
   if (summaryEntities.length > 0) {
     entitySections.push(
       `【本场关联实体速览摘要（中分关联 · 精简卡 + 实时态）】\n${summaryEntities
-        .map((e) => renderSummaryEntityCard(e, state))
+        .map((e) => renderSummaryEntityCard(e, state, meta))
         .join('\n')}`,
     );
+  }
+
+  // 动态/当前地域生效规则（rule）与被提及的涌现世界实体全貌补充展开
+  const normCurrRegion = normalizeRegionName(currentRegion);
+  const dynamicExpandLines: string[] = [];
+  const presentOrMentioned = new Set([...presentList, ...mentionedContextNames]);
+  for (const [key, we] of Object.entries(state.worldEntities || {})) {
+    if (we.status !== 'active' || coveredFullWorldKeys.has(key)) continue;
+    const isCurrentRegionRule =
+      we.kind === 'rule' &&
+      caps.worldEntityKinds.has('rule') &&
+      Boolean(we.detail?.trim()) &&
+      (!we.region || !normCurrRegion || normalizeRegionName(we.region) === normCurrRegion);
+    const isRelevantEmergent =
+      Boolean(we.detail?.trim()) &&
+      (we.owner === meta.protagonistName ||
+        presentOrMentioned.has(we.name) ||
+        (querySurface && we.name.length >= 2 && querySurface.includes(we.name)));
+    if (!isCurrentRegionRule && !isRelevantEmergent) continue;
+    const scopeNotes: string[] = [];
+    if (caps.regions && we.region) scopeNotes.push(`域:${we.region}`);
+    if (we.owner) scopeNotes.push(`归属:${we.owner}`);
+    if (we.count !== undefined) scopeNotes.push(`数量:${we.count}`);
+    const scopeStr = scopeNotes.length > 0 ? `（${scopeNotes.join('，')}）` : '';
+    dynamicExpandLines.push(
+      `- [${we.kind}] **${we.name}**${scopeStr}：${we.summary}\n  详情：${we.detail!.trim()}`,
+    );
+  }
+  if (dynamicExpandLines.length > 0) {
+    entitySections.push(`【当前生效动态规则与涌现设定全貌】\n${dynamicExpandLines.join('\n')}`);
   }
 
   return entitySections.length > 0
@@ -397,15 +607,13 @@ export function reconcileDeepDirectorCast(params: {
     }
   }
 
-  // 3. 重新按 full 优先 + 分数降序截断（上限 32）
-  const activatedEntities = [...activatedMap.values()]
-    .sort((a, b) => {
-      const la = detailLevelMap.get(a.id) === 'full' ? 1 : 0;
-      const lb = detailLevelMap.get(b.id) === 'full' ? 1 : 0;
-      if (la !== lb) return lb - la;
-      return (routingScores[b.id] || 0) - (routingScores[a.id] || 0);
-    })
-    .slice(0, 32);
+  // 3. 重新按 full 优先 + 归一化分数降序截断（上限 32，为 rule/item/event 保留至多 8 席）
+  const activatedEntities = selectTopActivatedEntities(
+    activatedMap.values(),
+    detailLevelMap,
+    routingScores,
+    32,
+  );
   const finalActivatedIds = new Set(activatedEntities.map((e) => e.id));
   const entityDetailLevels: Record<string, 'full' | 'summary'> = {};
   for (const e of activatedEntities) {
@@ -436,7 +644,12 @@ export function reconcileDeepDirectorCast(params: {
           .join('\n')}`
       : '';
   const mentionedContextNames = compiled.mentionedContextNames || [];
-  const syncedEpistemicText = buildEpistemicMatrix(state, p1List, mentionedContextNames);
+  const syncedEpistemicText = buildEpistemicMatrix(
+    state,
+    p1List,
+    mentionedContextNames,
+    compiled.stateRelevanceTerms,
+  );
   const liveEntitiesText = renderLiveEntitiesSection({
     activatedEntities,
     entityDetailLevels,
@@ -446,6 +659,8 @@ export function reconcileDeepDirectorCast(params: {
     state,
     meta,
     unlockHiddenLore,
+    currentRegion: compiled.currentRegion,
+    querySurface: compiled.querySurface,
   });
 
   return {

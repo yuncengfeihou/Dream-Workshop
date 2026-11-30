@@ -1,5 +1,7 @@
 import { toChineseBigrams } from '../../shared/calendar.js';
+import { selectActiveOpenLoops } from '../../shared/open-loops.js';
 import { sanitizeProseForPrompt } from '../../shared/text-rules.js';
+import { cleanEntityDisplayName } from '../../shared/world-capabilities.js';
 import type {
   FloorMemoryRecord,
   LiveWorldState,
@@ -87,20 +89,26 @@ export function buildRuleAugmentedQuery(params: {
     .join('\n');
 
   const knownCharNames = Object.keys(state.characters);
+  const activeWorldEntityNames = Object.values(state.worldEntities || {})
+    .filter((we) => we.status === 'active' && we.name.trim().length >= 2)
+    .map((we) => we.name.trim());
+  const allKnownNames = Array.from(new Set([...knownCharNames, ...activeWorldEntityNames]));
   const directHits = new Set<string>();
   const aliasToCanonical = new Map<string, string>();
   const canonicalToAliases = new Map<string, string[]>();
 
   for (const e of entities) {
-    const canonical = e.mvuNames[0] || e.comment;
-    const allNames = Array.from(new Set([...e.mvuNames, ...e.aliases].filter((x) => x && x.length >= 2)));
+    const canonical = e.mvuNames[0] || cleanEntityDisplayName(e);
+    const allNames = Array.from(
+      new Set([...(canonical ? [canonical] : []), ...e.mvuNames, ...e.aliases].filter((x) => x && x.length >= 2)),
+    );
     if (canonical) canonicalToAliases.set(canonical, allNames);
     for (const alias of allNames) {
       aliasToCanonical.set(alias, canonical);
     }
   }
 
-  for (const name of knownCharNames) {
+  for (const name of allKnownNames) {
     if (userInput.includes(name)) directHits.add(name);
   }
   for (const [alias, canonical] of aliasToCanonical.entries()) {
@@ -112,7 +120,7 @@ export function buildRuleAugmentedQuery(params: {
   // 若玩家输入含代词/回溯指代词，将上轮在场人物补全进焦点集合（绝不凭空编造未出场人物）
   const hasVagueRef = PRONOUN_OR_VAGUE_REF_RE.test(userInput);
   const recentHits = new Set<string>(prevPresentEntities.filter((n) => n && n !== state.protagonist.name));
-  for (const name of knownCharNames) {
+  for (const name of allKnownNames) {
     if (name !== state.protagonist.name && recentText.includes(name)) {
       recentHits.add(name);
     }
@@ -230,13 +238,27 @@ export async function rewriteMemoryQueryWithFastLlm(params: {
   ).slice(0, 10);
 
   const aliasHints = (params.entities || [])
-    .filter((e) => e.mvuNames.some((n) => knownPresent.includes(n)) || e.aliases.some((a) => params.userInput.includes(a)))
-    .slice(0, 10)
-    .map((e) => `${e.mvuNames[0] || e.comment}(别名:${e.aliases.slice(0, 4).join('/')})`)
+    .filter((e) => {
+      const displayName = cleanEntityDisplayName(e);
+      return (
+        e.aliases.length > 0 &&
+        (e.mvuNames.some((n) => knownPresent.includes(n)) ||
+          (displayName && knownPresent.includes(displayName)) ||
+          e.aliases.some((a) => params.userInput.includes(a)))
+      );
+    })
+    .slice(0, 12)
+    .map((e) => `${e.mvuNames[0] || cleanEntityDisplayName(e)}(别名:${e.aliases.slice(0, 4).join('/')})`)
     .join('；');
 
-  const loopDigest = (params.activeOpenLoops || [])
-    .slice(-15)
+  const prioritizedLoops = selectActiveOpenLoops(
+    params.activeOpenLoops && params.activeOpenLoops.length > 0
+      ? params.activeOpenLoops
+      : params.state.openLoops,
+    params.state.world.elapsedDays,
+    15,
+  ).active;
+  const loopDigest = prioritizedLoops
     .map((l) => `${l.title}${l.counterparty ? `(${l.counterparty})` : ''}`)
     .join('；');
 

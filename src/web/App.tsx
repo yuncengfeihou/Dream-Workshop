@@ -34,6 +34,7 @@ import type {
   ActionIntent,
   BookmarkListEntry,
   DirectorMode,
+  DomainEventPayload,
   PipelineNotice,
   PresetDocument,
   ProseSearchHit,
@@ -46,10 +47,12 @@ import type {
 } from '../shared/types.js';
 import {
   api,
+  ApiHttpError,
   assetUrl,
   streamRegenerateTurn,
   streamTurn,
   type EngineSettingsPayload,
+  type PromoteEntityPayload,
   type SaveDetailPayload,
   type SaveListItem,
   type WorldPackListItem,
@@ -993,7 +996,7 @@ export const App: React.FC = () => {
       setLiveContext(null);
       setLiveUsage(null);
       setTraceSteps([]);
-      setStageMessage(mode === 'replace' ? '重续中：启动上下文与记忆管线…' : '启动上下文与记忆管线…');
+      setStageMessage(mode === 'replace' ? '重新生成中：启动上下文与记忆管线…' : '启动上下文与记忆管线…');
       setStreamingUserInput(userInput);
       setStreamingThinking('');
       setStreamingThinkingStartedAt(null);
@@ -1013,7 +1016,7 @@ export const App: React.FC = () => {
           (ev) => {
             if (abortCtrl.signal.aborted) return;
             if (ev.event === 'replace_pending') {
-              setStageMessage('重续中（基于父节点重算，成功后将替换后续）…');
+              setStageMessage('重新生成中（基于上一回状态重算，成功后替换本回）…');
             } else if (ev.event === 'step') {
               const step = ev.data;
               setTraceSteps((prev) => {
@@ -1154,11 +1157,11 @@ export const App: React.FC = () => {
               pushNotice({
                 id: `ntc_sse_err_${Date.now().toString(36)}`,
                 level: 'error',
-                stage: mode === 'replace' ? '重续覆盖' : '回合推演',
+                stage: mode === 'replace' ? '重新生成' : '回合推演',
                 title: ev.data.preservedOldTimeline
-                  ? '重续失败（旧时间线完整保留）'
+                  ? '重新生成失败（旧正文完整保留）'
                   : mode === 'replace'
-                    ? '重续失败'
+                    ? '重新生成失败'
                     : '回合推演失败',
                 detail: ev.data.message,
                 createdAt: Date.now(),
@@ -1181,7 +1184,7 @@ export const App: React.FC = () => {
             stage: 'SSE 请求',
             title:
               mode === 'replace'
-                ? '重续中断（未完成覆盖时旧时间线完整保留）'
+                ? '重新生成中断（未完成替换时旧正文完整保留）'
                 : '回合流式连接异常中断',
             detail: err instanceof Error ? err.message : String(err),
             createdAt: Date.now(),
@@ -1252,10 +1255,17 @@ export const App: React.FC = () => {
   );
 
   const handleRegenerateTurn = useCallback(
-    (turn: TurnRecord, note?: string) => {
+    (turn: TurnRecord) => {
       const saveId = activeSaveIdRef.current;
       const expectedRevision = activeSaveRef.current?.meta.timelineRevision;
-      if (!saveId || streamingRef.current || turn.turnIndex === 0) return;
+      if (
+        !saveId ||
+        streamingRef.current ||
+        turn.turnIndex === 0 ||
+        turn.turnIndex !== activeSaveRef.current?.totalTurns
+      ) {
+        return;
+      }
       void executeTurnStream({
         saveId,
         userInput: turn.userInput,
@@ -1266,7 +1276,6 @@ export const App: React.FC = () => {
             {
               targetTurnId: turn.id,
               directorMode: directorModeRef.current,
-              ...(note !== undefined ? { directorNote: note } : {}),
               expectedRevision,
             },
             onEvent,
@@ -1309,7 +1318,7 @@ export const App: React.FC = () => {
           directorNote: res.restoredDraft.directorNote,
           forceReplace: true,
           openNote: Boolean(res.restoredDraft.directorNote.trim()),
-          toast: `已删除第 ${turn.turnIndex}${res.removedCount > 1 ? `–${turn.turnIndex + res.removedCount - 1}` : ''} 回并恢复该回输入到输入框`,
+          toast: `已回滚第 ${turn.turnIndex}${res.removedCount > 1 ? `–${turn.turnIndex + res.removedCount - 1}` : ''} 回并恢复原输入到输入框`,
         });
         setScrollTarget({
           saveId,
@@ -1325,7 +1334,7 @@ export const App: React.FC = () => {
           .then((svRes) => setSaves(svRes.saves))
           .catch(() => undefined);
       } catch (err) {
-        pushErrorNotice('删除并回滚', '删除指定回合及后续失败', err, turn.id);
+        pushErrorNotice('回滚回合', '回滚指定回合及后续失败', err, turn.id);
         await refreshActiveSave(saveId, { onlyIfCurrent: true }).catch(() => undefined);
       }
     },
@@ -1422,6 +1431,57 @@ export const App: React.FC = () => {
       }
     },
     [refreshActiveSave, pushErrorNotice],
+  );
+
+  const handleApplyStateEvents = useCallback(
+    async (events: DomainEventPayload[]) => {
+      const saveId = activeSaveIdRef.current;
+      if (!saveId || events.length === 0) return;
+      try {
+        await api.applyStateEvents(saveId, events);
+        await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
+      } catch (err) {
+        pushErrorNotice('沙盘状态微调', '应用状态变更失败', err);
+        throw err;
+      }
+    },
+    [refreshActiveSave, pushErrorNotice],
+  );
+
+  const handlePromoteEntity = useCallback(
+    async (payload: PromoteEntityPayload) => {
+      const saveId = activeSaveIdRef.current;
+      if (!saveId) return;
+      try {
+        const res = await api.promoteEntity(saveId, payload);
+        if (payload.mode === 'worldpack') {
+          await refreshWorldPacksAndActive();
+          if (res.lintReport && (!res.lintReport.ok || res.lintReport.warnings.length > 0)) {
+            pushNotice({
+              id: `ntc_promote_lint_${Date.now().toString(36)}`,
+              level: res.lintReport.ok ? 'warn' : 'error',
+              stage: '实体固化 · 百科体检',
+              title: res.lintReport.ok
+                ? `已写入百科库（发现 ${res.lintReport.warnings.length} 条体检提示）`
+                : `已写入百科库，但存在 ${res.lintReport.errors.length} 项契约错误`,
+              detail: [...res.lintReport.errors, ...res.lintReport.warnings]
+                .slice(0, 3)
+                .map((x) => x.message)
+                .join('；'),
+              createdAt: Date.now(),
+            });
+          }
+        } else {
+          await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
+        }
+      } catch (err) {
+        if (!(err instanceof ApiHttpError && err.status === 409 && err.code === 'ENTITY_CONFLICT')) {
+          pushErrorNotice('实体固化升格', '固化实体失败', err);
+        }
+        throw err;
+      }
+    },
+    [refreshWorldPacksAndActive, refreshActiveSave, pushNotice, pushErrorNotice],
   );
 
   const handleRepairTurn = useCallback(
@@ -2498,6 +2558,8 @@ export const App: React.FC = () => {
             onResyncAftermath={handleResyncAftermath}
             onToggleEvent={handleToggleEvent}
             onManualInstruction={handleManualInstruction}
+            onApplyStateEvents={handleApplyStateEvents}
+            onPromoteEntity={handlePromoteEntity}
             onRepairTurn={handleRepairTurn}
             onForkTurn={handleForkTurn}
             onRevisionConflict={() => {
@@ -2638,7 +2700,7 @@ export const App: React.FC = () => {
                 ({ id: turnId, turnIndex: 1 } as TurnRecord);
               if (
                 window.confirm(
-                  '将永久删除该回合及之后全部回合，时间线回退至其上一回。确认继续？',
+                  '将回滚并移除该回合及之后全部回合，时间线退回至其上一回。确认继续？',
                 )
               ) {
                 await handleDeleteTurn(target);

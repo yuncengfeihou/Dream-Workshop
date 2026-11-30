@@ -14,6 +14,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { computeMemoryPartition } from '../../src/shared/memory-partition.js';
 import type { DirectorBeatSheet, TurnInspectSnapshot, TurnRecord } from '../../src/shared/types.js';
 import { WORLDPACKS_DIR } from '../../src/server/config.js';
+import { ENGINE_VERSION } from '../../src/server/index.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { runCopilotTurn } from '../../src/server/engine/copilot-chat.js';
@@ -485,7 +486,6 @@ async function runLiveTurns(tmpDir: string) {
         presentCharacters: compiled5.presentCharacterHints,
         beats: [{ act: 1, goal: 'test', tensionOrTwist: 'test', characterAgendas: [] }],
         skillDecision: { allowed: false, skillId: null, cost: 0 },
-        freeSystemLines: [],
         antiComplianceNotes: [],
         safetyNails: [],
         handoffHook: 'test',
@@ -529,7 +529,10 @@ async function runLiveHttpChecks(baseUrl: string) {
   assert.equal(healthRes.status, 200, 'Live E: /api/health 必须返回 200');
   const health = (await healthRes.json()) as { ok: boolean; engine: string };
   assert.equal(health.ok, true);
-  assert.ok(String(health.engine || '').includes('0.6.0'), `Live E: engine 应含 0.6.0，实际=${health.engine}`);
+  assert.ok(
+    String(health.engine || '').includes(ENGINE_VERSION),
+    `Live E: engine 应含 ${ENGINE_VERSION}，实际=${health.engine}`,
+  );
   console.log(`  /api/health -> engine=${health.engine}`);
 
   const wpRes = await fetch(`${baseUrl}/api/worldpacks`);
@@ -678,7 +681,7 @@ async function main() {
   const withHttp = process.argv.includes('--with-http');
   const port = Number(process.env.DF_TEST_PORT || 3789);
   const baseUrl = `http://127.0.0.1:${port}`;
-  console.log('🧪 启动造梦工坊 v0.6.0 真模型上下文生命周期全链路验收套件...\n');
+  console.log(`🧪 启动造梦工坊 ${ENGINE_VERSION} 真模型上下文生命周期全链路验收套件...\n`);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-live-lifecycle-'));
   try {
@@ -688,7 +691,7 @@ async function main() {
     } else {
       console.log('ℹ️ 未传 --with-http，已跳过实机 HTTP 路由压测（将在重启新版服务端后执行）。');
     }
-    console.log('\n🎉 造梦工坊 v0.6.0 真模型上下文生命周期全链路验收全部通过！');
+    console.log(`\n🎉 造梦工坊 ${ENGINE_VERSION} 真模型上下文生命周期全链路验收全部通过！`);
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });

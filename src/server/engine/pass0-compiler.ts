@@ -1,13 +1,21 @@
-import { computeAgeReport, detectOverusedMotifs, type AgeLineReport } from '../../shared/calendar.js';
+import {
+  computeAgeReport,
+  detectOverusedMotifs,
+  extractContentBigrams,
+  type AgeLineReport,
+} from '../../shared/calendar.js';
+import { selectActiveOpenLoops } from '../../shared/open-loops.js';
 import type {
   ActionIntent,
+  DirectiveEvaluationDetail,
   FloorMemoryRecord,
   LiveWorldState,
   MemoryRerankMode,
   OpenLoopItem,
   QueryRewriteMode,
   RouterProviderKind,
-  ScheduledWorldEvent,
+  StateRelevanceDiagnostics,
+  StoryDirective,
   TurnInspectEntityDetail,
   TurnInspectMemoryDetail,
   TurnRecord,
@@ -16,6 +24,12 @@ import type {
   WorldPackRelation,
   TextTransformRule,
 } from '../../shared/types.js';
+import {
+  makeWorldEntityKey,
+  resolveMeterDefault,
+  resolveWorldCapabilities,
+  STATIC_TO_WORLD_ENTITY_KIND,
+} from '../../shared/world-capabilities.js';
 import { mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import type { SaveStore } from '../db/save-store.js';
@@ -30,6 +44,10 @@ import {
 import { rerankMemories, type FullProseTurnPayload } from '../llm/retrieval.js';
 import { createRouterProvider } from '../llm/router-provider.js';
 import {
+  evaluateActiveCustomModules,
+  evaluateStoryDirectives,
+} from './context/condition-evaluator.js';
+import {
   evaluateCharacterPresence,
   evaluateEntityAccess,
   evaluateEntityTriggers,
@@ -39,6 +57,7 @@ import {
   isSingleEntityDeceased,
   isSingleEntityInactive,
   matchesTombstone,
+  normalizeRegionName,
   resolveCurrentRegion,
   resolveStickyCurrentRegion,
 } from './context/entity-gate.js';
@@ -46,7 +65,12 @@ import {
   cleanEntityDisplayName,
   formatSituationalWithDecay,
   renderLiveEntitiesSection,
+  selectTopActivatedEntities,
 } from './context/entity-renderer.js';
+import {
+  EntityCanonicalizer,
+  WorldEntityCanonicalizer,
+} from './entity-canonicalizer.js';
 import { TurnTrace } from './turn-trace.js';
 
 export {
@@ -65,6 +89,18 @@ const OPEN_LOOP_KIND_LABELS: Record<OpenLoopItem['kind'], string> = {
   task: '待办事项',
 };
 
+export interface StateRelevanceTerms {
+  strongTexts: string[];
+  strongExactPhrases: string[];
+  strongBigramSet: Set<string>;
+  weakTexts: string[];
+  weakBigramSet: Set<string>;
+  recentArcTagsUsed: string[];
+  recalledArcTagsUsed: string[];
+  recalledLocationsUsed: string[];
+  weakRegionTerms: string[];
+}
+
 export interface CompiledTurnContext {
   ageReport: AgeLineReport;
   overusedMotifs: string[];
@@ -75,7 +111,14 @@ export interface CompiledTurnContext {
   activeRelations: WorldPackRelation[];
   activeOpenLoops: OpenLoopItem[];
   dueOpenLoops: OpenLoopItem[];
-  dueScheduledEvents: ScheduledWorldEvent[];
+  querySurface: string;
+  activeDirectives: StoryDirective[];
+  triggeredOnceDirectiveIds: string[];
+  preTurnResolvedDirectiveIds: string[];
+  directiveEvaluations: DirectiveEvaluationDetail[];
+  storyDirectivesText: string;
+  customModulesText: string;
+  activeCustomModuleIds: string[];
   recalledMemories: FloorMemoryRecord[];
   fullProseByTurnId: Map<string, FullProseTurnPayload>;
   proseSnippetsByTurnId: Map<string, string[]>;
@@ -91,6 +134,8 @@ export interface CompiledTurnContext {
   epistemicMatrixText: string;
   mentionedContextNames?: string[];
   cseLinkedNames?: string[];
+  stateRelevanceTerms?: StateRelevanceTerms;
+  stateRelevanceDiagnostics?: StateRelevanceDiagnostics;
   liveRosterText: string; // Layer 3：L2 单一真源分域活体目录
   liveEntitiesText: string; // Layer 4：三通道激活 + 高/中分二级展开档案
   relationsText: string;
@@ -102,12 +147,153 @@ export interface CompiledTurnContext {
   latencyMs: number;
 }
 
+export function buildStateRelevanceTerms(params: {
+  actionText: string;
+  rewrittenQueries?: string[];
+  recalledMemories?: FloorMemoryRecord[];
+  recentArcTags?: string[];
+  currentRegion?: string;
+  meta?: Pick<WorldPackMeta, 'regions'>;
+}): StateRelevanceTerms {
+  const weakSet = new Set<string>();
+  const reg = (params.currentRegion || '').trim();
+  if (reg && reg !== '通用' && reg.length >= 2) {
+    weakSet.add(reg);
+    const regionDef = (params.meta?.regions || []).find(
+      (r) => r.name === reg || (r.aliases || []).includes(reg),
+    );
+    if (regionDef) {
+      if (regionDef.name && regionDef.name.length >= 2) weakSet.add(regionDef.name.trim());
+      for (const al of regionDef.aliases || []) {
+        const clean = (al || '').trim();
+        if (clean.length >= 2) weakSet.add(clean);
+      }
+    }
+  }
+  const weakTexts = [...weakSet];
+  const weakBigramSet = new Set(extractContentBigrams(weakTexts.join(' '), 32));
+
+  const recalledArcTagsUsed = Array.from(
+    new Set(
+      (params.recalledMemories || [])
+        .map((m) => (m.arcTag || '').trim())
+        .filter((t) => Boolean(t) && !weakSet.has(t)),
+    ),
+  );
+  const recentArcTagsUsed = Array.from(
+    new Set((params.recentArcTags || []).map((t) => t.trim()).filter((t) => Boolean(t) && !weakSet.has(t))),
+  );
+
+  const recalledLocSet = new Set<string>();
+  for (const m of params.recalledMemories || []) {
+    for (const rawLoc of m.locations || []) {
+      const cleaned = (rawLoc || '').trim();
+      if (!cleaned || weakSet.has(cleaned)) continue;
+      // 剥离「大区·细地名」中的宏观大区前缀并再检一次
+      const parts = cleaned.split(/[·/]/).map((s) => s.trim()).filter(Boolean);
+      const subLoc = parts.length > 1 && weakSet.has(parts[0]) ? parts.slice(1).join('·') : cleaned;
+      if (subLoc && subLoc.length >= 2 && !weakSet.has(subLoc)) {
+        recalledLocSet.add(subLoc);
+      }
+    }
+  }
+  const recalledLocationsUsed = [...recalledLocSet];
+
+  const actionSnippet = (params.actionText || '').trim().slice(0, 400);
+  const querySnippets = (params.rewrittenQueries || [])
+    .map((q) => (q || '').trim().slice(0, 80))
+    .filter(Boolean)
+    .slice(0, 5);
+
+  const strongTexts = Array.from(
+    new Set([
+      ...(actionSnippet ? [actionSnippet] : []),
+      ...querySnippets,
+      ...recentArcTagsUsed,
+      ...recalledArcTagsUsed,
+      ...recalledLocationsUsed,
+    ]),
+  );
+  const strongBigrams = extractContentBigrams(strongTexts.join(' '), 160).filter(
+    (bg) => !weakBigramSet.has(bg),
+  );
+  const strongBigramSet = new Set(strongBigrams);
+
+  const strongExactPhrases = Array.from(
+    new Set(
+      [...recentArcTagsUsed, ...recalledArcTagsUsed, ...recalledLocationsUsed].filter(
+        (p) => p.length >= 3 && !weakSet.has(p),
+      ),
+    ),
+  );
+
+  return {
+    strongTexts,
+    strongExactPhrases,
+    strongBigramSet,
+    weakTexts,
+    weakBigramSet,
+    recentArcTagsUsed,
+    recalledArcTagsUsed,
+    recalledLocationsUsed,
+    weakRegionTerms: weakTexts,
+  };
+}
+
+export function matchesStrongRelevance(
+  text: string,
+  terms: StateRelevanceTerms | undefined,
+): { matched: boolean; exactHits: number; bigramHits: number } {
+  if (!text || !terms) return { matched: false, exactHits: 0, bigramHits: 0 };
+  let exactHits = 0;
+  for (const phrase of terms.strongExactPhrases) {
+    if (text.includes(phrase)) exactHits += 1;
+  }
+  let bigramHits = 0;
+  if (terms.strongBigramSet.size > 0) {
+    const textBigrams = extractContentBigrams(text, 64);
+    for (const bg of textBigrams) {
+      if (terms.strongBigramSet.has(bg)) bigramHits += 1;
+    }
+  }
+  return {
+    matched: exactHits >= 1 || bigramHits >= 2,
+    exactHits,
+    bigramHits,
+  };
+}
+
+export function scoreTextWithRelevance(
+  text: string,
+  terms: StateRelevanceTerms | undefined,
+  hasNameHit: boolean,
+): number {
+  if (!text || !terms) return 0;
+  const strong = matchesStrongRelevance(text, terms);
+  const strongScore = strong.matched
+    ? Math.max(1, Math.min(4, strong.exactHits * 2 + Math.floor(strong.bigramHits / 2)))
+    : 0;
+  // 弱词严禁单独产生 >0 得分（防止常驻主城高频词挤爆预算），仅在人名或强非停用词共现时微弱加权
+  let weakBoost = 0;
+  if (hasNameHit || strongScore > 0 || strong.bigramHits >= 1) {
+    const hitsWeak = terms.weakTexts.some((w) => text.includes(w));
+    if (hitsWeak) weakBoost = 0.5;
+  }
+  return strongScore + weakBoost;
+}
+
 // 实体门控与渲染函数已收口至 src/server/engine/context/{entity-gate,entity-renderer}.ts
 
 export function buildEpistemicMatrix(
   state: LiveWorldState,
   presentHints: string[],
   mentionedContextNames: string[] = [],
+  stateRelevanceTerms?: StateRelevanceTerms,
+  diagOut?: {
+    localBoostedByTerms: number;
+    localProtectedTail24: number;
+    publicBoostedByTerms: number;
+  },
 ): string {
   const privateFacts = state.epistemicFacts.filter((f) => f.visibility === 'private');
   const localFacts = state.epistemicFacts.filter((f) => f.visibility === 'local');
@@ -122,24 +308,37 @@ export function buildEpistemicMatrix(
       lines.push(`   - ${f.summary}`);
     }
   }
+  const relevanceNames = Array.from(
+    new Set([...presentHints, ...mentionedContextNames].filter((n) => n && n !== state.protagonist.name)),
+  );
   if (localFacts.length > 0) {
     lines.push(
       '2. 局部知情秘密（按在场/提及相关性全量放行注入，严格按知情名单隔离，不在名单内的在场角色一律蒙在鼓里）：',
     );
-    const relevanceNames = Array.from(
-      new Set([...presentHints, ...mentionedContextNames].filter((n) => n && n !== state.protagonist.name)),
-    );
     const scoredLocal = localFacts.map((f, idx) => {
-      let rel = 0;
+      let nameRel = 0;
       for (const n of relevanceNames) {
-        if (f.knownBy.includes(n)) rel += 3;
-        if (f.summary.includes(n)) rel += 2;
+        if (f.knownBy.includes(n)) nameRel += 3;
+        if (f.summary.includes(n)) nameRel += 2;
       }
-      return { fact: f, rel, idx };
+      const termRel = scoreTextWithRelevance(f.summary, stateRelevanceTerms, nameRel > 0);
+      return { fact: f, nameRel, termRel, rel: nameRel + termRel, idx };
     });
-    const relevant = scoredLocal.filter((x) => x.rel > 0).sort((a, b) => b.rel - a.rel || b.idx - a.idx);
-    const general = scoredLocal.filter((x) => x.rel === 0).slice(-24);
-    const ordered = [...relevant.slice(0, 100), ...general].sort((a, b) => a.idx - b.idx);
+    const topRelevant = scoredLocal
+      .filter((x) => x.rel > 0)
+      .sort((a, b) => b.rel - a.rel || b.idx - a.idx)
+      .slice(0, 100);
+    const topRelevantIdSet = new Set(topRelevant.map((x) => x.fact.factId));
+    // 尾 24 保护：从 !topRelevantIdSet 剩余集合取最近 24 条，杜绝刚产生但未入 top100 的新秘密隐身
+    const general = scoredLocal.filter((x) => !topRelevantIdSet.has(x.fact.factId)).slice(-24);
+    const ordered = [...topRelevant, ...general].sort((a, b) => a.idx - b.idx);
+
+    if (diagOut) {
+      diagOut.localProtectedTail24 = general.length;
+      diagOut.localBoostedByTerms = topRelevant.filter(
+        (x) => x.nameRel === 0 && x.termRel > 0 && x.idx < localFacts.length - 24,
+      ).length;
+    }
 
     for (const { fact: f } of ordered) {
       const presentKnowers = presentHints.filter((p) => f.knownBy.includes(p));
@@ -153,7 +352,35 @@ export function buildEpistemicMatrix(
   }
   if (publicFacts.length > 0) {
     lines.push('3. 公开既定事实：');
-    for (const f of publicFacts.slice(-80)) {
+    let selectedPublic = publicFacts;
+    if (publicFacts.length > 80) {
+      const scoredPub = publicFacts.map((f, idx) => {
+        let nameRel = 0;
+        for (const n of relevanceNames) {
+          if (f.knownBy.includes(n)) nameRel += 2;
+          if (f.summary.includes(n)) nameRel += 2;
+        }
+        const termRel = scoreTextWithRelevance(f.summary, stateRelevanceTerms, nameRel > 0);
+        return { fact: f, nameRel, termRel, rel: nameRel + termRel, idx };
+      });
+      const topPub = scoredPub
+        .filter((x) => x.rel > 0)
+        .sort((a, b) => b.rel - a.rel || b.idx - a.idx)
+        .slice(0, 40);
+      const topPubIdSet = new Set(topPub.map((x) => x.fact.factId));
+      const tailRemain = Math.max(0, 80 - topPub.length);
+      const tailPub = scoredPub
+        .filter((x) => !topPubIdSet.has(x.fact.factId))
+        .slice(-tailRemain);
+      const mergedPub = [...topPub, ...tailPub].sort((a, b) => a.idx - b.idx);
+      selectedPublic = mergedPub.map((x) => x.fact);
+      if (diagOut) {
+        diagOut.publicBoostedByTerms = topPub.filter(
+          (x) => x.nameRel === 0 && x.termRel > 0 && x.idx < publicFacts.length - 80,
+        ).length;
+      }
+    }
+    for (const f of selectedPublic) {
       lines.push(`   - ${f.summary}`);
     }
   }
@@ -161,9 +388,7 @@ export function buildEpistemicMatrix(
 }
 
 export function buildOpenLoopsText(openLoops: OpenLoopItem[], currentElapsedDays = 0): string {
-  const active = openLoops
-    .filter((l) => l.status === 'open' || l.status === 'progressed')
-    .slice(-80);
+  const { active } = selectActiveOpenLoops(openLoops, currentElapsedDays, 80);
   if (active.length === 0) return '';
   const lines = ['【未决事项与承诺追踪（Open Loops · 未闭环全量保活）】'];
   for (const l of active) {
@@ -205,21 +430,37 @@ export function buildLiveScopedDirectory(params: {
 }): string {
   const { state, meta, ageReport, allEntities, currentRegion } = params;
   const unlockHiddenLore = Boolean(params.unlockHiddenLore);
-  const phase = state.world.phase;
+  const caps = resolveWorldCapabilities(meta);
+  const normCurrRegion = normalizeRegionName(currentRegion);
+
+  const timeSeg = caps.calendarAging
+    ? `${state.world.eraDate}（距开局已历 ${ageReport.elapsedYears} 年 / ${state.world.elapsedDays} 天）`
+    : state.world.eraDate;
+  const phaseSeg = caps.storyPhases && state.world.phaseName ? `｜${state.world.phaseName}` : '';
+  const scriptSeg = caps.referenceTimeline && state.world.scriptState ? `｜局势：${state.world.scriptState}` : '';
+  const regionSeg = caps.regions && currentRegion ? `（当前大区：${currentRegion}）` : '';
 
   const lines: string[] = [
     '【最高事实裁决与实时世界账本】以下全部由引擎确定性计算，任何静态设定与此处冲突者无条件以此为准。',
-    `当前时空：${state.world.eraDate}（距开局已历 ${ageReport.elapsedYears} 年 / ${state.world.elapsedDays} 天）${state.world.phaseName ? `｜${state.world.phaseName}` : ''}${state.world.scriptState ? `｜局势：${state.world.scriptState}` : ''}｜地点：${state.world.location}${currentRegion ? `（当前大区：${currentRegion}）` : ''}｜天气：${state.world.weather}`,
-    `年龄标尺：${ageReport.benchmarksText}`,
+    `当前时空：${timeSeg}${phaseSeg}${scriptSeg}｜地点：${state.world.location}${regionSeg}｜天气：${state.world.weather}`,
   ];
-  if (ageReport.generationPrompt) lines.push(ageReport.generationPrompt);
+  if (caps.calendarAging) {
+    lines.push(`年龄标尺：${ageReport.benchmarksText}`);
+    if (ageReport.generationPrompt) lines.push(ageReport.generationPrompt);
+  }
 
-  const meterSegments = meta.meters.map((m) => {
-    const val = state.protagonist.meters[m.key] ?? 0;
-    return `${m.label}：${val}${m.unit || ''}`;
-  });
+  const meterSegments = caps.protagonistMetrics
+    ? meta.meters
+        .filter((m) => m.showInPrompt !== false)
+        .map((m) => {
+          const val = state.protagonist.meters[m.key] ?? resolveMeterDefault(m);
+          return `${m.label}：${val}${m.unit || ''}`;
+        })
+    : [];
   const protagonistParts: string[] = [
-    `主角${state.protagonist.name}：实龄 ${ageReport.protagonistAge} 岁${ageReport.protagonistAppearanceNote}`,
+    caps.calendarAging
+      ? `主角${state.protagonist.name}：实龄 ${ageReport.protagonistAge} 岁${ageReport.protagonistAppearanceNote}`
+      : `主角${state.protagonist.name}`,
   ];
   if (state.protagonist.health) protagonistParts.push(`状态：${state.protagonist.health}`);
   if (state.protagonist.rankTitle) protagonistParts.push(`身份：${state.protagonist.rankTitle}`);
@@ -227,17 +468,27 @@ export function buildLiveScopedDirectory(params: {
   if (state.protagonist.currentFocus) protagonistParts.push(`当前焦点：${state.protagonist.currentFocus}`);
   lines.push(protagonistParts.join('｜'));
 
-  // 永久墓碑集中封锁（整合 tombstones + state.characters 中 status='已故'）
+  // 永久墓碑收集（含 tombstones、已故人物、以及已摧毁 worldEntities）
   const tombstoneLines: string[] = [...state.tombstones];
   for (const [name, c] of Object.entries(state.characters)) {
     if (c.status === '已故' && !tombstoneLines.some((t) => matchesTombstone(t, name))) {
       tombstoneLines.push(`${name}（${c.delta || '已故'}）`);
     }
   }
-  if (tombstoneLines.length > 0) {
-    lines.push('\n【永久墓碑与覆灭名录（已彻底移出活体名录，严禁复活人物或复现已灭势力）】');
-    for (const t of tombstoneLines) lines.push(`- [永久退场] ${t}`);
+  const worldEntitiesMap = state.worldEntities || {};
+  for (const we of Object.values(worldEntitiesMap)) {
+    if (we.status === 'destroyed' && !tombstoneLines.some((t) => matchesTombstone(t, we.name))) {
+      tombstoneLines.push(`[已摧毁·${we.kind}] ${we.name}${we.summary ? `（${we.summary}）` : ''}`);
+    }
   }
+
+  const formatCharMetricsInline = (ch: LiveWorldState['characters'][string]): string => {
+    if (!caps.characterMetrics || !meta.characterMetrics?.length || !ch.metrics) return '';
+    const mParts = meta.characterMetrics
+      .filter((m) => m.showInPrompt !== false)
+      .map((m) => `${m.label}:${ch.metrics?.[m.key] ?? resolveMeterDefault(m)}${m.unit || ''}`);
+    return mParts.length > 0 ? `数值:${mParts.join('/')}` : '';
+  };
 
   // ==================== Layer 3 核心：分域实时活体目录（经唯一准入裁判 evaluateEntityAccess 过滤） ====================
   const entityByPrimaryName = new Map<string, WorldPackEntity>();
@@ -251,11 +502,48 @@ export function buildLiveScopedDirectory(params: {
   const livingCharLines: string[] = [];
   const listedCharNames = new Set<string>([state.protagonist.name]);
   const placeAndInstLines: string[] = [];
+  const itemLines: string[] = [];
+  const ruleLines: string[] = [];
   const activeEventLines: string[] = [];
+  const coveredWorldKeys = new Set<string>();
+
+  const findLiveWorldEntityForStatic = (e: WorldPackEntity) => {
+    const kind = STATIC_TO_WORLD_ENTITY_KIND[e.category];
+    if (!kind) return undefined;
+    const displayName = cleanEntityDisplayName(e);
+    const key = makeWorldEntityKey(kind, displayName);
+    const direct = worldEntitiesMap[key];
+    if (direct) return { key, we: direct };
+    const candidates = new Set([displayName, ...e.mvuNames, ...e.aliases].filter(Boolean));
+    for (const [k, we] of Object.entries(worldEntitiesMap)) {
+      if (we.kind === kind && candidates.has(we.name)) return { key: k, we };
+    }
+    return undefined;
+  };
+
+  const formatLiveWorldLine = (
+    name: string,
+    summaryText: string,
+    we?: NonNullable<LiveWorldState['worldEntities']>[string],
+  ): string => {
+    const tags: string[] = [];
+    if (we?.owner) tags.push(`归属:${we.owner}`);
+    if (we?.count !== undefined) tags.push(`×${we.count}`);
+    if (caps.regions && we?.region) tags.push(`域:${we.region}`);
+    if (we?.kind === 'faction' && caps.factionMetrics && meta.factionMetrics?.length) {
+      const fParts = meta.factionMetrics
+        .filter((m) => m.showInPrompt !== false)
+        .map((m) => `${m.label}:${we.metrics?.[m.key] ?? resolveMeterDefault(m)}${m.unit || ''}`);
+      if (fParts.length > 0) tags.push(fParts.join('/'));
+    }
+    const tagStr = tags.length > 0 ? `（${tags.join('｜')}）` : '';
+    return `- ${name}${tagStr}：${summaryText}`;
+  };
 
   // 1. 按 WorldPack 实体经唯一准入裁判过滤并融合 LiveWorldState 实时覆盖
   for (const e of allEntities) {
-    if (e.category === 'rule' || e.category === 'culture') continue;
+    if (e.category === 'culture') continue;
+    if (e.category === 'rule' && !caps.worldEntityKinds.has('rule')) continue;
     const primaryName = e.mvuNames[0] || cleanEntityDisplayName(e);
     const access = evaluateEntityAccess(e, state, currentRegion, {
       purpose: 'directory',
@@ -279,8 +567,11 @@ export function buildLiveScopedDirectory(params: {
       if (liveChar) {
         const extra = [
           liveChar.location ? `所在:${liveChar.location}` : '',
-          liveChar.title ? `名分:${liveChar.title}` : '',
-          liveChar.children && liveChar.children !== '未育' ? `子嗣:${liveChar.children}` : '',
+          caps.calendarAging && liveChar.title ? `名分:${liveChar.title}` : '',
+          caps.calendarAging && liveChar.children && liveChar.children !== '未育'
+            ? `子嗣:${liveChar.children}`
+            : '',
+          formatCharMetricsInline(liveChar),
         ]
           .filter(Boolean)
           .join('｜');
@@ -293,14 +584,46 @@ export function buildLiveScopedDirectory(params: {
         const anchor = e.physiologyAnchor ? `（${e.physiologyAnchor.split('，')[0]}）` : '';
         livingCharLines.push(`- ${primaryName}${anchor}｜${e.shortHook || e.card.slice(0, 26)}`);
       }
-    } else if (e.category === 'institution' || e.category === 'scene_geo') {
-      placeAndInstLines.push(`- ${cleanEntityDisplayName(e)}：${e.shortHook || e.card.slice(0, 28)}`);
+    } else if (
+      e.category === 'institution' ||
+      e.category === 'scene_geo' ||
+      e.category === 'item' ||
+      e.category === 'rule'
+    ) {
+      const matched = findLiveWorldEntityForStatic(e);
+      if (matched) {
+        coveredWorldKeys.add(matched.key);
+        if (matched.we.status !== 'active') continue;
+      }
+      const line = formatLiveWorldLine(
+        cleanEntityDisplayName(e),
+        matched?.we?.summary || e.shortHook || e.card.slice(0, 32),
+        matched?.we,
+      );
+      if (e.category === 'item') itemLines.push(line);
+      else if (e.category === 'rule') ruleLines.push(line);
+      else placeAndInstLines.push(line);
     } else if (e.category === 'event') {
       activeEventLines.push(`- ${cleanEntityDisplayName(e)}：${e.shortHook || e.card.slice(0, 28)}`);
     }
   }
 
-  // 2. 补齐 LiveWorldState 中在域/野生晋升/无独立 WorldPack 条目的活跃人物（确保核心同伴与野生 NPC 零漏网）
+  // 2. 补齐 LiveWorldState 中动态/涌现的 worldEntities（未与静态实体重叠者）
+  for (const [key, we] of Object.entries(worldEntitiesMap)) {
+    if (coveredWorldKeys.has(key) || we.status !== 'active') continue;
+    if (!caps.worldEntityKinds.has(we.kind)) continue;
+    if (caps.regions && normCurrRegion && we.region) {
+      const sameReg = normalizeRegionName(we.region) === normCurrRegion;
+      const isProtagonistItem = we.kind === 'item' && we.owner === state.protagonist.name;
+      if (!sameReg && !isProtagonistItem) continue;
+    }
+    const line = formatLiveWorldLine(we.name, we.summary, we);
+    if (we.kind === 'item') itemLines.push(line);
+    else if (we.kind === 'rule') ruleLines.push(line);
+    else placeAndInstLines.push(line);
+  }
+
+  // 3. 补齐 LiveWorldState 中在域/野生晋升/无独立 WorldPack 条目的活跃人物（确保核心同伴与野生 NPC 零漏网）
   for (const [name, c] of Object.entries(state.characters)) {
     if (listedCharNames.has(name)) continue;
     if (c.status !== '活跃') continue;
@@ -319,8 +642,9 @@ export function buildLiveScopedDirectory(params: {
       c.tier === 'promoted' ? '[野生晋升]' : c.tier === 'minor' ? '[已建档龙套]' : '';
     const extra = [
       c.location ? `所在:${c.location}` : '',
-      c.title ? `名分:${c.title}` : '',
-      c.children && c.children !== '未育' ? `子嗣:${c.children}` : '',
+      caps.calendarAging && c.title ? `名分:${c.title}` : '',
+      caps.calendarAging && c.children && c.children !== '未育' ? `子嗣:${c.children}` : '',
+      formatCharMetricsInline(c),
     ]
       .filter(Boolean)
       .join('｜');
@@ -333,21 +657,34 @@ export function buildLiveScopedDirectory(params: {
     livingCharLines.push(`- ${name}${tag}｜${c.role}${extra ? `｜${extra}` : ''}${sit}`);
   }
 
+  if (tombstoneLines.length > 0) {
+    lines.push('\n【永久墓碑与覆灭/已摧毁名录（已彻底移出活体名录，严禁复活人物、复现已灭势力或再使用已毁物件）】');
+    for (const t of tombstoneLines) lines.push(`- [永久退场] ${t}`);
+  }
+
   lines.push(
-    `\n【当前${currentRegion ? `「${currentRegion}」` : '舞台'}分域实时活体目录（单一真源 · 实时同步；已故/远域/未解锁已过滤，请优先复用名录中真实人物与地点，严禁凭空编造冲突身份或跨图瞬移）】`,
+    `\n【当前${caps.regions && currentRegion ? `「${currentRegion}」` : '舞台'}分域实时活体目录（单一真源 · 实时同步；已故/远域/未解锁已过滤，请优先复用名录中真实人物与地点，严禁凭空编造冲突身份或跨图瞬移）】`,
   );
   if (livingCharLines.length > 0) {
     lines.push(`▸ 在域活跃人物（${livingCharLines.length}）：\n${livingCharLines.slice(0, 80).join('\n')}`);
   }
   if (placeAndInstLines.length > 0) {
-    lines.push(`▸ 在域据点与机构（${placeAndInstLines.length}）：\n${placeAndInstLines.slice(0, 40).join('\n')}`);
+    lines.push(`▸ 在域据点与势力/机构（${placeAndInstLines.length}）：\n${placeAndInstLines.slice(0, 40).join('\n')}`);
+  }
+  if (itemLines.length > 0) {
+    lines.push(`▸ 主角随身与关键物件/道具（${itemLines.length}）：\n${itemLines.slice(0, 30).join('\n')}`);
+  }
+  if (ruleLines.length > 0) {
+    lines.push(`▸ 生效法则/契约/世界规则（${ruleLines.length}）：\n${ruleLines.slice(0, 24).join('\n')}`);
   }
   if (activeEventLines.length > 0) {
     lines.push(`▸ 在域未结线索（${activeEventLines.length}）：\n${activeEventLines.slice(0, 24).join('\n')}`);
   }
 
-  // ==================== 三原子世界状态：buckets + lists + historyDeviations ====================
+  // ==================== 世界通用键值账本（buckets）与（仅改编）historyDeviations ====================
+  const declaredBucketKeys = new Set<string>();
   for (const bucketDef of meta.buckets) {
+    declaredBucketKeys.add(bucketDef.key);
     const entries = Object.entries(state.buckets[bucketDef.key] || {});
     if (entries.length === 0) continue;
     lines.push(`\n【${bucketDef.label}】`);
@@ -355,23 +692,17 @@ export function buildLiveScopedDirectory(params: {
       lines.push(`- ${k}：${v}`);
     }
   }
-
-  const stateLists = state.lists || {};
-  const listLabelMap = new Map((meta.lists || []).map((l) => [l.key, l.label]));
-  const allListKeys = Array.from(new Set([...(meta.lists || []).map((l) => l.key), ...Object.keys(stateLists)]));
-  for (const lKey of allListKeys) {
-    const items = stateLists[lKey] || [];
-    if (items.length === 0) continue;
-    const label = listLabelMap.get(lKey) || lKey;
-    lines.push(`\n【${label}】`);
-    for (const item of items) {
-      const countStr = item.count !== undefined ? ` ×${item.count}` : '';
-      const tagStr = item.tag ? ` [${item.tag}]` : '';
-      lines.push(`- ${item.name}${countStr}${tagStr}${item.detail ? `：${item.detail}` : ''}`);
+  for (const [bucketKey, bucketObj] of Object.entries(state.buckets || {})) {
+    if (declaredBucketKeys.has(bucketKey)) continue;
+    const entries = Object.entries(bucketObj || {});
+    if (entries.length === 0) continue;
+    lines.push(`\n【${bucketKey}】`);
+    for (const [k, v] of entries) {
+      lines.push(`- ${k}：${v}`);
     }
   }
 
-  if (state.historyDeviations.length > 0) {
+  if (caps.referenceTimeline && state.historyDeviations.length > 0) {
     lines.push('\n【重大历史偏离备忘】');
     for (const h of state.historyDeviations) lines.push(`- ${h}`);
   }
@@ -427,34 +758,40 @@ export async function runPass0Compiler(params: {
   const recentProses = recentTurns.map((t) => sanitizeForPrompt(t.proseText));
   const overusedMotifs = detectOverusedMotifs(recentProses, meta.styleFingerprint.actionRepeatBlacklist);
 
-  const activeOpenLoops = state.openLoops
-    .filter((l) => l.status === 'open' || l.status === 'progressed')
-    .slice(-80);
+  const {
+    active: activeOpenLoops,
+    due: dueOpenLoops,
+    rescuedDueCount,
+  } = selectActiveOpenLoops(state.openLoops, state.world.elapsedDays, 80);
 
-  const dueOpenLoops = activeOpenLoops.filter(
-    (l) => l.triggerAfterDay !== undefined && state.world.elapsedDays >= l.triggerAfterDay,
-  );
-
+  const caps = resolveWorldCapabilities(meta);
   const phase = state.world.phase;
   const allEntities = worldPack.listEntities();
   const prevTurnRecord = lineageTurns[lineageTurns.length - 1];
   const headTurnId = prevTurnRecord?.id || '';
   const locationHistory = headTurnId ? saveStore.getLineageLocationHistory(headTurnId) : [];
   let initLocation = '';
+  let initRegion = '';
   try {
-    initLocation = saveStore.getInitialState()?.world?.location || '';
+    const initSt = saveStore.getInitialState();
+    initLocation = initSt?.world?.location || '';
+    initRegion = initSt?.world?.region || '';
   } catch {
     initLocation = '';
+    initRegion = '';
   }
   const regionResolved = resolveStickyCurrentRegion({
     currentLocation: state.world.location,
+    currentWorldRegion: state.world.region,
+    worldEntities: state.worldEntities,
     meta,
     allEntities,
     locationHistory,
     initialLocation: initLocation,
+    initialRegion: initRegion,
   });
   const currentRegion = regionResolved.region;
-  if (regionResolved.stickyFallback) {
+  if (caps.regions && regionResolved.stickyFallback) {
     trace.addNotice({
       level: 'warn',
       stage: 'Pass 0 · 大区投影',
@@ -462,12 +799,26 @@ export async function runPass0Compiler(params: {
     });
   }
 
-  const dueScheduledEvents = (meta.scheduledEvents || []).filter(
-    (ev) =>
-      state.world.elapsedDays >= ev.triggerAfterDay &&
-      (!ev.minPhase || phase >= ev.minPhase) &&
-      (!ev.region || !currentRegion || ev.region === '通用' || ev.region === currentRegion),
-  );
+  const charCanonicalizer = new EntityCanonicalizer({ entities: allEntities, state });
+  const worldEntityCanonicalizer = new WorldEntityCanonicalizer({ entities: allEntities, state });
+  const evaluatedDirectives = evaluateStoryDirectives({
+    meta,
+    state,
+    currentRegion,
+    allEntities,
+    charCanonicalizer,
+    worldEntityCanonicalizer,
+    copilotMode,
+    unlockHiddenLore,
+  });
+  const evaluatedModules = evaluateActiveCustomModules({
+    meta,
+    state,
+    currentRegion,
+    allEntities,
+    charCanonicalizer,
+    worldEntityCanonicalizer,
+  });
 
   const recentContextText = recentTurns
     .slice(-2)
@@ -514,19 +865,39 @@ export async function runPass0Compiler(params: {
   const prevTurnId = prevTurnRecord?.id;
   // 外置大脑不沿用主笔上一回的实体路由惯性，避免旧正文尾压过戏外提问
   const prevScores = copilotMode || !prevTurnId ? {} : saveStore.getRoutingScores(prevTurnId);
-  const sceneMap = meta.sceneChoicesByPhase[String(phase)] || {};
+  const sceneMap = caps.storyPhases ? meta.sceneChoicesByPhase[String(phase)] || {} : {};
 
   // 仅向语义路由器提交 semantic 实体（auto/always 不浪费路由题数）
   const semanticCandidates = eligible.filter((e) => (e.activationPolicy ?? 'semantic') !== 'auto');
 
-  const quickFocusEntities = Object.keys(state.characters).filter((name) => querySurface.includes(name));
+  const quickFocusEntities = [
+    ...Object.keys(state.characters).filter((name) => querySurface.includes(name)),
+    ...Object.values(state.worldEntities || {})
+      .filter((we) => we.status === 'active' && we.name && we.name.length >= 2 && querySurface.includes(we.name))
+      .map((we) => we.name),
+  ];
   if (actionIntent.explicitSkill?.targetName) {
     quickFocusEntities.push(actionIntent.explicitSkill.targetName);
   }
+  const recentPlayedIds = lineageTurns.filter((t) => t.turnIndex > 0).slice(-2).map((t) => t.id);
+  const recentFloorMemories =
+    recentPlayedIds.length > 0
+      ? saveStore.getFloorMemoriesByTurnIds(recentPlayedIds)
+      : [];
   const prevFloorMemory =
     prevTurnRecord && prevTurnRecord.turnIndex > 0
-      ? saveStore.getFloorMemoryByTurnId(prevTurnRecord.id)
+      ? recentFloorMemories.find((m) => m.turnId === prevTurnRecord.id) || null
       : null;
+  // copilotMode 隔离：外置大脑提问不注入主线近两回 arcTag，防止主线当前事件弧污染跨百回考据
+  const recentArcTags = copilotMode
+    ? []
+    : Array.from(
+        new Set(
+          recentFloorMemories
+            .map((m) => (m.arcTag || '').trim())
+            .filter(Boolean),
+        ),
+      );
   const prevPresentEntities =
     prevFloorMemory &&
     prevFloorMemory.source !== 'fallback_degraded' &&
@@ -761,7 +1132,7 @@ export async function runPass0Compiler(params: {
       );
     } else {
       const openLoopHint = activeOpenLoops
-        .slice(0, 8)
+        .slice(-8)
         .map((l) => l.title)
         .join(' ');
       // Round 2 分层：tiered_auto 超长档启用宽漏斗四路 RRF80 → Rerank36 → Jev；软闸门降级走快速 RRF36 → Jev
@@ -821,6 +1192,9 @@ export async function runPass0Compiler(params: {
           ],
           focusEntities,
           finalLimit: candidateLimit,
+          options: {
+            preferredRegion: caps.regions && currentRegion ? currentRegion : undefined,
+          },
         });
       } else {
         const embedSurface = `${embedQueryText}\n地点：${state.world.location}${openLoopHint ? `\n未决：${openLoopHint}` : ''}`;
@@ -840,7 +1214,10 @@ export async function runPass0Compiler(params: {
           candidateLimit,
           qVec,
           focusEntities,
-          { ftsPriorityText: ftsPrioritySurface },
+          {
+            ftsPriorityText: ftsPrioritySurface,
+            preferredRegion: caps.regions && currentRegion ? currentRegion : undefined,
+          },
         );
       }
 
@@ -1128,6 +1505,7 @@ export async function runPass0Compiler(params: {
       entities: semanticCandidates,
       state,
       worldPack,
+      currentRegion: caps.regions ? currentRegion : undefined,
       signal: params.signal,
     })
     .then(
@@ -1145,6 +1523,14 @@ export async function runPass0Compiler(params: {
       },
     );
   const [routeResp, memReranked] = await Promise.all([routePromise, memoryPipeline]);
+  const stateRelevanceTerms = buildStateRelevanceTerms({
+    actionText: actionIntent.text,
+    rewrittenQueries: memReranked.rewrittenQueries,
+    recalledMemories: memReranked.selected,
+    recentArcTags,
+    currentRegion,
+    meta,
+  });
   const assembleStep = trace.begin(
     'p0.assemble',
     'pass0',
@@ -1239,12 +1625,21 @@ export async function runPass0Compiler(params: {
     }
   }
 
-  // 2c. 活跃 Open Loops 联动（到期未决或本轮提及的未决事项关联主体）
+  // 2c. 活跃 Open Loops 联动（到期未决或本轮强关联的未决事项关联主体；严禁宏观大区弱词触发）
   const relevantLoopNames = new Set<string>();
+  let openLoopsMatchedByStrongTerms = 0;
   for (const l of activeOpenLoops) {
     const isDue = l.triggerAfterDay !== undefined && state.world.elapsedDays >= l.triggerAfterDay;
-    const isMentioned = actionIntent.text.includes(l.title.slice(0, 4)) || (l.counterparty && actionIntent.text.includes(l.counterparty));
-    if (isDue || isMentioned) {
+    const isDirectMention =
+      (l.title.length >= 3 && actionIntent.text.includes(l.title)) ||
+      Boolean(l.owner && l.owner !== meta.protagonistName && actionIntent.text.includes(l.owner)) ||
+      Boolean(l.counterparty && actionIntent.text.includes(l.counterparty));
+    const isStrongTermHit =
+      !isDue &&
+      !isDirectMention &&
+      matchesStrongRelevance(`${l.title} ${l.detail.slice(0, 80)}`, stateRelevanceTerms).matched;
+    if (isStrongTermHit) openLoopsMatchedByStrongTerms += 1;
+    if (isDue || isDirectMention || isStrongTermHit) {
       if (l.owner && l.owner !== meta.protagonistName) relevantLoopNames.add(l.owner);
       if (l.counterparty && l.counterparty !== meta.protagonistName) relevantLoopNames.add(l.counterparty);
     }
@@ -1312,7 +1707,7 @@ export async function runPass0Compiler(params: {
       } else if (!activatedMap.has(e.id)) {
         entityReasonMap.set(e.id, `below_threshold${penaltyNote}`);
       }
-    } else if (e.category !== 'scene_geo') {
+    } else {
       const p = Number(rawScore);
       currentScores[e.id] = Math.max(currentScores[e.id] ?? 0, Number(p.toFixed(3)));
       const midThreshold = isEventResolved(e, state, meta) ? 0.85 : e.category === 'event' ? 0.58 : 0.55;
@@ -1495,15 +1890,13 @@ export async function runPass0Compiler(params: {
     }
   }
 
-  // 优先保留 full 详卡，放宽至最多激活 32 条，支撑群像与多线大场面
-  const activatedEntities = [...activatedMap.values()]
-    .sort((a, b) => {
-      const la = detailLevelMap.get(a.id) === 'full' ? 1 : 0;
-      const lb = detailLevelMap.get(b.id) === 'full' ? 1 : 0;
-      if (la !== lb) return lb - la;
-      return (currentScores[b.id] || 0) - (currentScores[a.id] || 0);
-    })
-    .slice(0, 32);
+  // 优先保留 full 详卡，按归一化分数截断至最多 32 条（饱和时为 rule/item/event 保留至多 8 席）
+  const activatedEntities = selectTopActivatedEntities(
+    activatedMap.values(),
+    detailLevelMap,
+    currentScores,
+    32,
+  );
   const finalActivatedIds = new Set(activatedEntities.map((e) => e.id));
   const entityDetailLevels: Record<string, 'full' | 'summary'> = {};
   for (const e of activatedEntities) {
@@ -1548,7 +1941,31 @@ export async function runPass0Compiler(params: {
     unlockHiddenLore,
   });
 
-  const epistemicMatrixText = buildEpistemicMatrix(state, presentList, mentionedContextNames);
+  const epistemicDiag = {
+    localBoostedByTerms: 0,
+    localProtectedTail24: 0,
+    publicBoostedByTerms: 0,
+  };
+  const epistemicMatrixText = buildEpistemicMatrix(
+    state,
+    presentList,
+    mentionedContextNames,
+    stateRelevanceTerms,
+    epistemicDiag,
+  );
+  const stateRelevanceDiagnostics: StateRelevanceDiagnostics = {
+    strongTermCount: stateRelevanceTerms.strongBigramSet.size + stateRelevanceTerms.strongExactPhrases.length,
+    weakTermCount: stateRelevanceTerms.weakRegionTerms.length,
+    recentArcTagsUsed: stateRelevanceTerms.recentArcTagsUsed,
+    recalledArcTagsUsed: stateRelevanceTerms.recalledArcTagsUsed,
+    recalledLocationsUsed: stateRelevanceTerms.recalledLocationsUsed,
+    weakRegionTerms: stateRelevanceTerms.weakRegionTerms,
+    localFactsBoostedByTerms: epistemicDiag.localBoostedByTerms,
+    localFactsProtectedTail24: epistemicDiag.localProtectedTail24,
+    publicFactsBoostedByTerms: epistemicDiag.publicBoostedByTerms,
+    openLoopsMatchedByStrongTerms,
+    dueOpenLoopsRescued: rescuedDueCount,
+  };
   const openLoopsText = buildOpenLoopsText(activeOpenLoops, state.world.elapsedDays);
 
   const liveEntitiesText = renderLiveEntitiesSection({
@@ -1560,6 +1977,8 @@ export async function runPass0Compiler(params: {
     state,
     meta,
     unlockHiddenLore,
+    currentRegion,
+    querySurface,
   });
 
   assembleStep.done(
@@ -1577,7 +1996,14 @@ export async function runPass0Compiler(params: {
     activeRelations,
     activeOpenLoops,
     dueOpenLoops,
-    dueScheduledEvents,
+    querySurface,
+    activeDirectives: evaluatedDirectives.visibleDirectives,
+    triggeredOnceDirectiveIds: evaluatedDirectives.triggeredOnceDirectiveIds,
+    preTurnResolvedDirectiveIds: evaluatedDirectives.preTurnResolvedDirectiveIds,
+    directiveEvaluations: evaluatedDirectives.evaluations,
+    storyDirectivesText: evaluatedDirectives.storyDirectivesText,
+    customModulesText: evaluatedModules.customModulesText,
+    activeCustomModuleIds: evaluatedModules.activeModuleIds,
     recalledMemories: memReranked.selected,
     fullProseByTurnId: memReranked.fullProseByTurnId,
     proseSnippetsByTurnId: memReranked.proseSnippetsByTurnId,
@@ -1593,6 +2019,8 @@ export async function runPass0Compiler(params: {
     epistemicMatrixText,
     mentionedContextNames,
     cseLinkedNames: [...cseLinkedNames],
+    stateRelevanceTerms,
+    stateRelevanceDiagnostics,
     liveRosterText,
     liveEntitiesText,
     relationsText,

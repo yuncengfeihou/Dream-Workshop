@@ -1,5 +1,6 @@
 import { filterL2VolumesBeforeWindow } from '../../shared/memory-partition.js';
 import { applyTextRules, mergeTextRules } from '../../shared/text-rules.js';
+import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import type {
   CopilotLayerSummary,
   CopilotMessageRecord,
@@ -23,6 +24,7 @@ import {
   type GapBridgeTurnItem,
 } from '../llm/retrieval.js';
 import { evaluateEntityAccess, resolveCurrentRegion } from './context/entity-gate.js';
+import { renderFullEntityCard } from './context/entity-renderer.js';
 import type { CompiledTurnContext } from './pass0-compiler.js';
 
 /**
@@ -36,6 +38,7 @@ import type { CompiledTurnContext } from './pass0-compiler.js';
 export interface AssembleCopilotPromptParams {
   meta: WorldPackMeta;
   constantEntities: WorldPackEntity[];
+  demotedAlwaysEntities?: WorldPackEntity[];
   preset?: Pick<PresetDocument, 'name'> | null;
   state: LiveWorldState;
   l2Volumes: MemoryL2Volume[];
@@ -101,6 +104,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
   const {
     meta,
     constantEntities,
+    demotedAlwaysEntities = [],
     preset,
     state,
     l2Volumes,
@@ -112,6 +116,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
     persona = 'companion',
     unlockHiddenLore = false,
   } = params;
+  const caps = resolveWorldCapabilities(meta);
   const effectiveVolumes = filterL2VolumesBeforeWindow(l2Volumes, windowTurns);
   const mergedRules =
     params.textRules ?? mergeTextRules(undefined, undefined, meta.textRules);
@@ -187,7 +192,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
   // ==================== systemBlocks[2]：Layer 2 同源滑窗正文只读档案 ====================
   const headTurn = windowTurns[windowTurns.length - 1];
   const progressLine = `当前主线进度：第 ${headTurn?.turnIndex ?? 0} 回｜时空：${state.world.eraDate}｜地点：${state.world.location}${
-    state.world.phaseName ? `｜${state.world.phaseName}` : ''
+    caps.storyPhases && state.world.phaseName ? `｜${state.world.phaseName}` : ''
   }`;
   const windowParts: string[] = [
     progressLine,
@@ -250,18 +255,46 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
   );
 
   const dueLines: string[] = [
-    ...compiled.dueScheduledEvents.map(
-      (ev) => `- [既定日程${ev.region ? `·${ev.region}` : ''}] ${ev.title}：${ev.summary}`,
-    ),
     ...compiled.dueOpenLoops.map(
       (l) => `- [到期未决·第${l.triggerAfterDay}日] ${l.title}：${l.detail}`,
     ),
   ];
 
+  const demotedAlwaysText = demotedAlwaysEntities
+    .filter(
+      (e) =>
+        evaluateEntityAccess(e, state, copilotRegion, {
+          purpose: 'constant',
+          meta,
+          allEntities: demotedAlwaysEntities,
+          unlockHiddenLore,
+        }).allowed,
+    )
+    .map((e) =>
+      renderFullEntityCard(
+        e,
+        state,
+        compiled.presentCharacterHints,
+        compiled.mentionedContextNames || [],
+        unlockHiddenLore,
+        meta,
+      ),
+    )
+    .join('\n\n');
+
   const evidenceSections: string[] = [
     wrapXmlSection('live_directory', sanitize(compiled.liveRosterText)),
     wrapXmlSection('epistemic_firewall', sanitize(compiled.epistemicMatrixText)),
   ];
+  if (demotedAlwaysText) {
+    evidenceSections.push(wrapXmlSection('dynamic_constant_entities', sanitize(demotedAlwaysText)));
+  }
+  if (compiled.customModulesText) {
+    evidenceSections.push(wrapXmlSection('custom_modules', sanitize(compiled.customModulesText)));
+  }
+  if (compiled.storyDirectivesText) {
+    evidenceSections.push(wrapXmlSection('story_directives', sanitize(compiled.storyDirectivesText)));
+  }
   if (compiled.openLoopsText) {
     evidenceSections.push(wrapXmlSection('open_loops', sanitize(compiled.openLoopsText)));
   }

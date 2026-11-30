@@ -225,7 +225,7 @@ export function getEngineConfig(): EngineConfig {
 
   const parseEffort = (raw: string, fallback: ReasoningEffort): ReasoningEffort => {
     const v = raw.trim().toLowerCase();
-    return v === 'low' || v === 'medium' || v === 'high' ? v : fallback;
+    return v === 'low' || v === 'medium' || v === 'high' || v === 'max' ? v : fallback;
   };
   const parseRerankMode = (raw: string): MemoryRerankMode => {
     if (
@@ -281,9 +281,9 @@ export function getEngineConfig(): EngineConfig {
 
   const logicBaseUrl = pm.logic?.baseUrl?.trim() || pick('LOGIC_BASE_URL', 'https://api.stepfun.com/step_plan/v1/messages');
   const logicApiKey = pm.logic?.apiKey?.trim() || pick('LOGIC_API_KEY', '');
-  const logicModel = pm.logic?.model?.trim() || pick('LOGIC_MODEL', 'step-5-preview');
+  const logicModel = pm.logic?.model?.trim() || pick('LOGIC_MODEL', 'step-5');
   const logicTimeoutMs = clampTimeout(pm.logic?.timeoutMs ?? pick('LOGIC_TIMEOUT_MS', '180000'), 180_000, 15_000, 600_000);
-  const logicEffort = pm.logic?.effort || persisted.logicEffort || parseEffort(pick('LOGIC_EFFORT', 'high'), 'high');
+  const logicEffort = pm.logic?.effort || persisted.logicEffort || parseEffort(pick('LOGIC_EFFORT', 'max'), 'max');
   const logicFastEffort = pm.logic?.fastEffort || persisted.logicFastEffort || parseEffort(pick('LOGIC_FAST_EFFORT', 'low'), 'low');
 
   const embBaseUrl = normalizeEmbeddingUrl(
@@ -489,8 +489,8 @@ export function updateEngineSettings(
       }
 
       if (k === 'logic') {
-        if (mp.effort && ['low', 'medium', 'high'].includes(mp.effort)) existing.effort = mp.effort;
-        if (mp.fastEffort && ['low', 'medium', 'high'].includes(mp.fastEffort)) existing.fastEffort = mp.fastEffort;
+        if (mp.effort && ['low', 'medium', 'high', 'max'].includes(mp.effort)) existing.effort = mp.effort;
+        if (mp.fastEffort && ['low', 'medium', 'high', 'max'].includes(mp.fastEffort)) existing.fastEffort = mp.fastEffort;
       }
       if (k === 'fastRewrite') {
         if (mp.protocol === 'openai' || mp.protocol === 'anthropic') {
@@ -510,11 +510,11 @@ export function updateEngineSettings(
   if (patch.retrieval) updateRetrievalConfig(patch.retrieval, false);
   const cfg = getEngineConfig();
 
-  if (patch.logicEffort && ['low', 'medium', 'high'].includes(patch.logicEffort)) {
+  if (patch.logicEffort && ['low', 'medium', 'high', 'max'].includes(patch.logicEffort)) {
     cfg.logic.effort = patch.logicEffort;
     nextModels.logic = { ...(nextModels.logic || {}), effort: patch.logicEffort };
   }
-  if (patch.logicFastEffort && ['low', 'medium', 'high'].includes(patch.logicFastEffort)) {
+  if (patch.logicFastEffort && ['low', 'medium', 'high', 'max'].includes(patch.logicFastEffort)) {
     cfg.logic.fastEffort = patch.logicFastEffort;
     nextModels.logic = { ...(nextModels.logic || {}), fastEffort: patch.logicFastEffort };
   }

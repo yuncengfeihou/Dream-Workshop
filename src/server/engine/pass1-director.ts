@@ -10,6 +10,7 @@ import type {
   WorldPackMeta,
 } from '../../shared/types.js';
 import { mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
+import { resolveTargetCharBounds } from '../../shared/world-capabilities.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import { callAnthropicJson } from '../llm/anthropic.js';
 import { formatRecalledMemoriesWithBudget, wrapXmlSection } from '../llm/retrieval.js';
@@ -22,7 +23,7 @@ export function clampDirectorTargetMinChars(
   baseMin: number,
   presetMax?: number,
 ): number {
-  const floor = Math.max(500, Math.round(baseMin || 1200));
+  const floor = Math.max(50, Math.round(baseMin || 1200));
   const ceil = Math.max(floor, Math.min(6000, Math.round(presetMax || 6000)));
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return floor;
@@ -223,10 +224,20 @@ export async function runPass1Director(params: {
   const { meta, preset, presetEngine, state, compiled, recentTurns, actionIntent } = params;
   const cfg = getEngineConfig();
   const directorMode = normalizeDirectorMode(actionIntent.directorMode);
-  const presetVars = { protagonist: meta.protagonistName, companion: meta.companionName };
+  const charBounds = resolveTargetCharBounds({
+    meta,
+    presetSpec: preset.spec,
+    writerPresetMinChars: preset.spec?.targetMinChars ?? 1600,
+    writerPresetMaxChars: preset.spec?.targetMaxChars,
+  });
+  const presetVars = {
+    protagonist: meta.protagonistName,
+    companion: meta.companionName,
+    targetMinCharsOverride: charBounds.minChars,
+    targetMaxCharsOverride: charBounds.maxChars,
+  };
 
   const directorPreset = presetEngine.compileForAgent(preset, 'director', presetVars);
-  const writerPreset = presetEngine.compileForAgent(preset, 'writer', presetVars);
   const skillDecision = resolveExplicitSkillDecision(actionIntent, state, meta);
 
   const entropyPool =
@@ -236,10 +247,8 @@ export async function runPass1Director(params: {
   const fallbackSeed = entropyPool[Math.floor(Math.random() * entropyPool.length)];
   const activeSeed = directorPreset.hotText ? '遵循预设热区动态扰动种子' : fallbackSeed;
 
-  // 篇幅目标优先由预设 spec 决定，若预设未显式设 spec 再结合 WorldPack 指纹
-  const targetMinChars = preset.spec?.targetMinChars
-    ? preset.spec.targetMinChars
-    : Math.max(meta.styleFingerprint.targetMinChars || 1200, writerPreset.targetMinChars);
+  const targetMinChars = charBounds.minChars;
+  const targetMaxChars = charBounds.maxChars;
 
   const defaultAntiCompliance = [meta.narrativeGuidance.antiComplianceDefault];
   const defaultSafetyNails = [
@@ -279,7 +288,8 @@ export async function runPass1Director(params: {
           },
         ],
         skillDecision,
-        freeSystemLines: [],
+        triggeredOnceDirectiveIds: compiled.triggeredOnceDirectiveIds,
+        resolvedDirectiveIds: compiled.preTurnResolvedDirectiveIds,
         antiComplianceNotes: defaultAntiCompliance,
         safetyNails: defaultSafetyNails,
         handoffHook: '在需要玩家定策、表态或行动的关键节点自然留白交权',
@@ -289,17 +299,29 @@ export async function runPass1Director(params: {
   }
 
   // ==================== 高潮可选模式：深谋导演（逻辑模型深度策划三幕分镜） ====================
+  const hasExplicitSkills = meta.explicitSkills.length > 0;
   const forbidSummary = meta.explicitSkills.map((s) => s.forbidInstruction).filter(Boolean).join('；');
+  const directorRulesList: string[] = [
+    '1. **绝不代写文学正文或完整对话**！只规划 2～3 个连续递进小幕的戏剧目标、冲突转折、人物隐藏算计、反顺从底线与留钩交权点。',
+  ];
+  if (hasExplicitSkills) {
+    directorRulesList.push(
+      `2. **硬核技能前置裁决**：严格遵守【确定性技能裁决结果】——allowed 为 false 时：${forbidSummary || '严禁触发任何付费技能或扣减受保护资源'}。`,
+      `3. **世界公理与角色底线**：${meta.narrativeGuidance.antiComplianceDefault}；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`,
+    );
+  } else {
+    directorRulesList.push(
+      `2. **世界公理与角色底线**：${meta.narrativeGuidance.antiComplianceDefault}；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`,
+    );
+  }
   const staticSections: string[] = [
     wrapXmlSection(
       'director_rules',
       `你是「造梦工坊」长篇交互小说引擎的【首席总导演 & 规则裁判（Pass 1 Director · 深谋模式）】。
 你的唯一任务是：**只做深度戏剧策划、因果推演、防 OOC 校验与规则裁决，输出严格 JSON 格式的《本场分镜脚本》**，交给下一棒的主笔小说家去流式写作。
 
-【三大铁律】
-1. **绝不代写文学正文或完整对话**！只规划 2～3 个连续递进小幕的戏剧目标、冲突转折、人物隐藏算计、反顺从底线与留钩交权点。
-2. **硬核技能前置裁决**：严格遵守【确定性技能裁决结果】——allowed 为 false 时：${forbidSummary || '严禁触发任何付费技能或扣减受保护资源'}。
-3. **世界公理与角色底线**：${meta.narrativeGuidance.antiComplianceDefault}；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`,
+【核心铁律】
+${directorRulesList.join('\n')}`,
     ),
   ];
   if (meta.storyFramework) {
@@ -324,9 +346,6 @@ export async function runPass1Director(params: {
     .join('\n\n---\n\n');
 
   const scheduleLines: string[] = [
-    ...compiled.dueScheduledEvents.map(
-      (ev) => `- [既定日程${ev.region ? `·${ev.region}` : ''}] ${ev.title}：${ev.summary}`,
-    ),
     ...compiled.dueOpenLoops.map(
       (l) => `- [到期未决·第${l.triggerAfterDay}日] ${l.title}：${l.detail}`,
     ),
@@ -351,6 +370,12 @@ export async function runPass1Director(params: {
     wrapXmlSection('live_directory', compiled.liveRosterText),
     wrapXmlSection('epistemic_firewall', compiled.epistemicMatrixText),
   ];
+  if (compiled.customModulesText) {
+    dirContextSections.push(wrapXmlSection('custom_modules', compiled.customModulesText));
+  }
+  if (compiled.storyDirectivesText) {
+    dirContextSections.push(wrapXmlSection('story_directives', compiled.storyDirectivesText));
+  }
   if (compiled.openLoopsText) {
     dirContextSections.push(wrapXmlSection('open_loops', compiled.openLoopsText));
   }
@@ -372,7 +397,9 @@ export async function runPass1Director(params: {
   if (lastTwoTurns) {
     dirContextSections.push(wrapXmlSection('recent_turns', lastTwoTurns));
   }
-  dirContextSections.push(wrapXmlSection('skill_decision', JSON.stringify(skillDecision)));
+  if (hasExplicitSkills || skillDecision.allowed) {
+    dirContextSections.push(wrapXmlSection('skill_decision', JSON.stringify(skillDecision)));
+  }
   dirContextSections.push(
     wrapXmlSection('overused_motifs', compiled.overusedMotifs.join('；') || '（无）'),
   );
@@ -416,7 +443,6 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
       "characterAgendas": ["..."]
     }
   ],
-  "freeSystemLines": ["若世界观含脑内系统且本轮适合免费短提示，给1-2条方向；无则空数组"],
   "antiComplianceNotes": ["明确哪些角色本轮绝不可盲从主角，应如何反驳或反制"],
   "safetyNails": ["本场必须严守的设定/知情隔离与禁用高频动作"],
   "handoffHook": "正文结尾在哪里刹住，把决定权/表态权交还给玩家",
@@ -428,7 +454,6 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
       sceneSummary?: string;
       presentCharacters?: string[];
       beats?: DirectorBeatSheet['beats'];
-      freeSystemLines?: string[];
       antiComplianceNotes?: string[];
       safetyNails?: string[];
       handoffHook?: string;
@@ -445,7 +470,6 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
     const activeRegion = params.currentRegion ?? compiled.currentRegion;
     const allEntities = params.allEntities || [];
 
-    const normalizedFreeLines = normalizeStringArray(res.data.freeSystemLines).slice(0, 6);
     const normalizedAntiNotes = normalizeStringArray(res.data.antiComplianceNotes).slice(0, 8);
     const normalizedSafetyNails = normalizeStringArray(res.data.safetyNails).slice(0, 12);
     const sceneSummary =
@@ -474,7 +498,8 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
         }),
         beats: normalizeDirectorBeats(res.data.beats).slice(0, 5),
         skillDecision,
-        freeSystemLines: normalizedFreeLines,
+        triggeredOnceDirectiveIds: compiled.triggeredOnceDirectiveIds,
+        resolvedDirectiveIds: compiled.preTurnResolvedDirectiveIds,
         antiComplianceNotes:
           normalizedAntiNotes.length > 0 ? normalizedAntiNotes : defaultAntiCompliance.slice(0, 8),
         safetyNails:
@@ -483,7 +508,7 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
         targetMinChars: clampDirectorTargetMinChars(
           res.data.targetMinChars,
           targetMinChars,
-          writerPreset.targetMaxChars ?? meta.styleFingerprint.targetMaxChars,
+          targetMaxChars,
         ),
       },
     };
@@ -514,7 +539,8 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
           },
         ],
         skillDecision,
-        freeSystemLines: [],
+        triggeredOnceDirectiveIds: compiled.triggeredOnceDirectiveIds,
+        resolvedDirectiveIds: compiled.preTurnResolvedDirectiveIds,
         antiComplianceNotes: defaultAntiCompliance,
         safetyNails: defaultSafetyNails,
         handoffHook: '在关键抉择前留钩交权',

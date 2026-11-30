@@ -40,7 +40,7 @@ import {
   type SaveUiStatePatch,
   type SaveUiStateRecord,
 } from '../../shared/ui-state.js';
-import { projectWorldState } from '../engine/state-projector.js';
+import { projectWorldState, type ProjectStateContext, type ProjectStateMetaInput } from '../engine/state-projector.js';
 import { runSchemaInitWithVersionGuard, SAVE_SCHEMA_VERSION } from './schema-version.js';
 import { bufferToFloat32, cosineSimilarity, float32ToBuffer } from '../llm/embedding.js';
 
@@ -186,6 +186,7 @@ export class SaveStore {
         era_date TEXT NOT NULL,
         elapsed_days INTEGER NOT NULL DEFAULT 0,
         location TEXT NOT NULL,
+        region TEXT,
         summary TEXT NOT NULL,
         arc_tag TEXT,
         source TEXT NOT NULL DEFAULT 'ai',
@@ -571,6 +572,7 @@ export class SaveStore {
       eraDate: String(r.era_date),
       elapsedDays: Number(r.elapsed_days ?? 0),
       location: String(r.location),
+      region: r.region ? String(r.region) : undefined,
       summary: String(r.summary),
       arcTag: r.arc_tag ? String(r.arc_tag) : undefined,
       source,
@@ -659,7 +661,9 @@ export class SaveStore {
     return out;
   }
 
-  public getLineageLocationHistory(targetTurnId?: string): string[] {
+  public getLineageLocationHistory(
+    targetTurnId?: string,
+  ): Array<{ location?: string; region?: string }> {
     const lineage = this.getLineageTurnIds(targetTurnId);
     if (lineage.length === 0) return [];
     const orderByTurnId = new Map<string, number>();
@@ -669,13 +673,15 @@ export class SaveStore {
       (chunk, ph) =>
         this.db
           .prepare(
-            `SELECT turn_id, layer, seq, json_extract(payload_json, '$.location') AS loc
+            `SELECT turn_id, layer, seq,
+                    json_extract(payload_json, '$.location') AS loc,
+                    json_extract(payload_json, '$.region') AS reg
              FROM domain_events
              WHERE turn_id IN (${ph})
                AND enabled = 1
                AND json_extract(payload_json, '$.type') = 'CLOCK_ADVANCED'`,
           )
-          .all(...chunk) as Array<{ turn_id: string; layer: number; seq: number; loc: unknown }>,
+          .all(...chunk) as Array<{ turn_id: string; layer: number; seq: number; loc: unknown; reg: unknown }>,
     );
     rows.sort(
       (a, b) =>
@@ -684,8 +690,11 @@ export class SaveStore {
         Number(a.seq || 0) - Number(b.seq || 0),
     );
     return rows
-      .map((r) => (typeof r.loc === 'string' ? r.loc.trim() : ''))
-      .filter(Boolean);
+      .map((r) => ({
+        location: typeof r.loc === 'string' && r.loc.trim() ? r.loc.trim() : undefined,
+        region: typeof r.reg === 'string' && r.reg.trim() ? r.reg.trim() : undefined,
+      }))
+      .filter((item) => Boolean(item.location || item.region));
   }
 
   public getLineageTurns(targetTurnId?: string, limit?: number): TurnRecord[] {
@@ -740,6 +749,7 @@ export class SaveStore {
     metrics: TokenUsageSummary;
     routingScores?: Record<string, number>;
     inspectSnapshot?: TurnInspectSnapshot;
+    initialSystemEvents?: Array<{ payload: DomainEventPayload; source: 'system_rule' }>;
     expectedRevision?: number;
     clearDraft?: boolean;
   }): TurnRecord {
@@ -810,6 +820,9 @@ export class SaveStore {
             'INSERT INTO turn_inspect_snapshots (turn_id, snapshot_json, created_at) VALUES (?, ?, ?) ON CONFLICT(turn_id) DO UPDATE SET snapshot_json = excluded.snapshot_json, created_at = excluded.created_at',
           )
           .run(id, JSON.stringify(syncedSnapshot), syncedSnapshot.createdAt || now);
+      }
+      if (params.initialSystemEvents && params.initialSystemEvents.length > 0) {
+        this.appendDomainEventsNoTx(id, params.initialSystemEvents);
       }
 
       this.db
@@ -1021,6 +1034,7 @@ export class SaveStore {
     metrics: TokenUsageSummary;
     routingScores?: Record<string, number>;
     inspectSnapshot?: TurnInspectSnapshot;
+    initialSystemEvents?: Array<{ payload: DomainEventPayload; source: 'system_rule' }>;
   }): {
     newTurn: TurnRecord;
     removedTurnIds: string[];
@@ -1104,6 +1118,9 @@ export class SaveStore {
             'INSERT INTO turn_inspect_snapshots (turn_id, snapshot_json, created_at) VALUES (?, ?, ?) ON CONFLICT(turn_id) DO UPDATE SET snapshot_json = excluded.snapshot_json, created_at = excluded.created_at',
           )
           .run(newId, JSON.stringify(syncedSnapshot), syncedSnapshot.createdAt || now);
+      }
+      if (params.initialSystemEvents && params.initialSystemEvents.length > 0) {
+        this.appendDomainEventsNoTx(newId, params.initialSystemEvents);
       }
 
       this.db
@@ -1453,8 +1470,8 @@ export class SaveStore {
     turnId: string,
     events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>,
   ): StoredDomainEvent[] {
-    // 严格按分层删除：仅替换 layer IN (0, 1)（system_rule / chronicler），永不触碰 layer=2 的玩家手写 user_edit
-    this.db.prepare('DELETE FROM domain_events WHERE turn_id = ? AND layer IN (0, 1)').run(turnId);
+    // 严格按分层删除：重同步仅替换 layer = 1（chronicler 与后场衍生核销），永久保留 layer = 0（回合诞生确定性事件与手工禁用态）及 layer = 2（user_edit）
+    this.db.prepare('DELETE FROM domain_events WHERE turn_id = ? AND layer = 1').run(turnId);
     return this.appendDomainEventsNoTx(turnId, events);
   }
 
@@ -1476,7 +1493,7 @@ export class SaveStore {
 
   public projectStateAt(
     targetTurnId?: string,
-    meta?: Pick<WorldPackMeta, 'phaseNames' | 'meters' | 'calendarConfig'>,
+    metaOrCtx?: ProjectStateMetaInput | ProjectStateContext,
     canonicalizeName?: (name: string) => string,
   ): LiveWorldState {
     const initial = this.getInitialState();
@@ -1490,7 +1507,7 @@ export class SaveStore {
       const evs = eventsByTurn[node.id];
       if (evs && evs.length > 0) events.push(...evs);
     }
-    return projectWorldState(initial, events, meta, canonicalizeName);
+    return projectWorldState(initial, events, metaOrCtx, canonicalizeName);
   }
 
   public updateTurnProse(
@@ -1838,12 +1855,16 @@ export class SaveStore {
   public exportLineageMarkdown(
     bookTitle: string,
     targetTurnId?: string,
-    meta?: Pick<WorldPackMeta, 'phaseNames' | 'meters' | 'calendarConfig' | 'uiExtensions'>,
+    metaOrCtx?: (ProjectStateMetaInput & Pick<WorldPackMeta, 'uiExtensions'>) | (ProjectStateContext & { uiExtensions?: WorldPackMeta['uiExtensions'] }),
     textRules: TextTransformRule[] = DEFAULT_GLOBAL_TEXT_RULES,
   ): string {
     const lineage = this.getLineageTurns(targetTurnId);
     const saveMeta = this.getMeta();
-    const state = this.projectStateAt(targetTurnId, meta);
+    const state = this.projectStateAt(targetTurnId, metaOrCtx);
+    const uiExtensions =
+      metaOrCtx && 'meta' in metaOrCtx
+        ? (metaOrCtx.meta as Pick<WorldPackMeta, 'uiExtensions'> | undefined)?.uiExtensions ?? metaOrCtx.uiExtensions
+        : (metaOrCtx as Pick<WorldPackMeta, 'uiExtensions'> | undefined)?.uiExtensions;
     const lines: string[] = [
       `# ${bookTitle}`,
       '',
@@ -1855,7 +1876,7 @@ export class SaveStore {
     for (const t of lineage) {
       lines.push(t.turnIndex === 0 ? '## 序幕' : `## 第 ${t.turnIndex} 回`);
       lines.push('');
-      lines.push(degradeProseToMarkdown(t.proseText, textRules, meta?.uiExtensions));
+      lines.push(degradeProseToMarkdown(t.proseText, textRules, uiExtensions));
       lines.push('');
       lines.push('---');
       lines.push('');
@@ -2122,11 +2143,11 @@ export class SaveStore {
     this.db
       .prepare(
         `INSERT INTO memory_l1 (
-          id, turn_id, turn_index, era_date, elapsed_days, location, summary, arc_tag, source,
+          id, turn_id, turn_index, era_date, elapsed_days, location, region, summary, arc_tag, source,
           entities_json, mentioned_entities_json, locations_json,
           key_actions_json, exact_quotes_json, commitments_json,
           info_transfers_json, notable_details_json, private_notes, embedding, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -2135,6 +2156,7 @@ export class SaveStore {
         rec.eraDate,
         elapsedDays,
         rec.location,
+        rec.region?.trim() || null,
         rec.summary,
         rec.arcTag?.trim() || null,
         source,
@@ -2154,6 +2176,7 @@ export class SaveStore {
     const searchText = [
       rec.eraDate,
       rec.location,
+      rec.region || '',
       rec.arcTag || '',
       rec.summary,
       ...rec.presentEntities,
@@ -2178,6 +2201,7 @@ export class SaveStore {
       eraDate: rec.eraDate,
       elapsedDays,
       location: rec.location,
+      region: rec.region?.trim() || undefined,
       summary: rec.summary,
       arcTag: rec.arcTag?.trim() || undefined,
       source,
@@ -2223,6 +2247,7 @@ export class SaveStore {
     replaceExisting: boolean;
     forceOverwriteUserMemory?: boolean;
     events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>;
+    layer0IdempotentEvents?: Array<{ payload: DomainEventPayload; source: 'system_rule' }>;
     options: TurnOptionsItem[];
     guardrailAlerts: GuardrailAlert[];
     floorMemory?: Omit<FloorMemoryRecord, 'id' | 'createdAt' | 'elapsedDays' | 'source'> & {
@@ -2249,9 +2274,14 @@ export class SaveStore {
         return { committed: false, reason: 'version_mismatch', events: [] };
       }
 
+      const layer0Inserted =
+        params.layer0IdempotentEvents && params.layer0IdempotentEvents.length > 0
+          ? this.appendDomainEventsNoTx(params.turnId, params.layer0IdempotentEvents)
+          : [];
       const storedEvents = params.replaceExisting
         ? this.replaceTurnAftermathEventsNoTx(params.turnId, params.events)
         : this.appendDomainEventsNoTx(params.turnId, params.events);
+      const allInserted = [...layer0Inserted, ...storedEvents];
       this.updateTurnAftermathNoTx(params.turnId, {
         options: params.options,
         guardrailAlerts: params.guardrailAlerts,
@@ -2270,7 +2300,7 @@ export class SaveStore {
       this.bumpContentRevisionNoTx();
       this.assertForeignKeysCleanNoTx();
       this.db.exec('COMMIT');
-      return { committed: true, events: storedEvents };
+      return { committed: true, events: allInserted };
     } catch (err) {
       try {
         this.db.exec('ROLLBACK');
@@ -2282,7 +2312,7 @@ export class SaveStore {
   }
 
   private static readonly MEMORY_L1_METADATA_COLS =
-    'id, turn_id, turn_index, era_date, elapsed_days, location, summary, arc_tag, source, ' +
+    'id, turn_id, turn_index, era_date, elapsed_days, location, region, summary, arc_tag, source, ' +
     'entities_json, mentioned_entities_json, locations_json, key_actions_json, exact_quotes_json, ' +
     'commitments_json, info_transfers_json, notable_details_json, private_notes, created_at';
 
@@ -2460,6 +2490,7 @@ export class SaveStore {
         FloorMemoryRecord,
         | 'eraDate'
         | 'location'
+        | 'region'
         | 'summary'
         | 'arcTag'
         | 'presentEntities'
@@ -2483,6 +2514,7 @@ export class SaveStore {
       ...cur,
       eraDate: patch.eraDate !== undefined ? patch.eraDate : cur.eraDate,
       location: patch.location !== undefined ? patch.location : cur.location,
+      region: patch.region !== undefined ? patch.region?.trim() || undefined : cur.region,
       summary: patch.summary !== undefined ? patch.summary : cur.summary,
       arcTag: patch.arcTag !== undefined ? patch.arcTag?.trim() || undefined : cur.arcTag,
       source: nextSource,
@@ -2508,6 +2540,7 @@ export class SaveStore {
             `UPDATE memory_l1 SET
               era_date = ?,
               location = ?,
+              region = ?,
               summary = ?,
               arc_tag = ?,
               source = ?,
@@ -2526,6 +2559,7 @@ export class SaveStore {
           .run(
             next.eraDate,
             next.location,
+            next.region || null,
             next.summary,
             next.arcTag || null,
             next.source,
@@ -2547,6 +2581,7 @@ export class SaveStore {
             `UPDATE memory_l1 SET
               era_date = ?,
               location = ?,
+              region = ?,
               summary = ?,
               arc_tag = ?,
               source = ?,
@@ -2564,6 +2599,7 @@ export class SaveStore {
           .run(
             next.eraDate,
             next.location,
+            next.region || null,
             next.summary,
             next.arcTag || null,
             next.source,
@@ -2583,6 +2619,7 @@ export class SaveStore {
       const searchText = [
         next.eraDate,
         next.location,
+        next.region || '',
         next.arcTag || '',
         next.summary,
         ...next.presentEntities,
@@ -2625,6 +2662,7 @@ export class SaveStore {
         .prepare(
           `UPDATE memory_l1 SET
             source = 'user_deleted',
+            region = NULL,
             summary = '',
             arc_tag = NULL,
             entities_json = '[]',
@@ -2762,6 +2800,7 @@ export class SaveStore {
     options?: {
       disableProseFts?: boolean;
       maxFtsBigrams?: number;
+      preferredRegion?: string;
     };
   }): Array<{ record: FloorMemoryRecord; rrfScore: number; rrfRank: number; proseFtsRank?: number }> {
     const {
@@ -2773,6 +2812,7 @@ export class SaveStore {
       options,
     } = params;
     if (queries.length === 0) return [];
+    const preferredRegion = options?.preferredRegion?.trim() || '';
 
     const lineage = this.getLineageTurnIds(targetTurnId);
     const allowedTurnIds = new Set(
@@ -2781,6 +2821,17 @@ export class SaveStore {
     if (allowedTurnIds.size === 0) return [];
 
     const maxBigrams = options?.maxFtsBigrams ?? 112;
+    const regionByTurnId = new Map<string, string>();
+    if (preferredRegion) {
+      const regRows = this.db
+        .prepare("SELECT turn_id, region FROM memory_l1 WHERE region IS NOT NULL AND source != 'user_deleted'")
+        .all() as Array<{ turn_id: string; region: string }>;
+      for (const rr of regRows) {
+        if (allowedTurnIds.has(rr.turn_id) && rr.region) {
+          regionByTurnId.set(rr.turn_id, rr.region);
+        }
+      }
+    }
     const anyEmbedding = queries.some((q) => q.queryEmbedding && q.queryEmbedding.length > 0);
     const cachedVectors = new Map<string, Float32Array>();
     if (anyEmbedding) {
@@ -2970,6 +3021,11 @@ export class SaveStore {
       }
 
       const sortedEntries = [...rrfScores.entries()]
+        .map(([tid, score]) => {
+          const boost =
+            preferredRegion && regionByTurnId.get(tid) === preferredRegion ? 1.12 : 1;
+          return [tid, score * boost] as [string, number];
+        })
         .sort((a, b) => b[1] - a[1])
         .slice(0, q.limit);
 
@@ -3012,9 +3068,42 @@ export class SaveStore {
       });
     }
 
-    const finalEntries = [...mergedMap.entries()]
-      .sort((a, b) => a[1].bestRank - b[1].bestRank || b[1].sumRrf - a[1].sumRrf)
-      .slice(0, finalLimit);
+    const rankedPool = [...mergedMap.entries()].sort(
+      (a, b) => a[1].bestRank - b[1].bestRank || b[1].sumRrf - a[1].sumRrf,
+    );
+    const finalEntries = rankedPool.slice(0, finalLimit);
+
+    // 温和同区保底：开启 regions 时保留最多 2 条有分同区记忆（替换末尾跨区条），绝不硬屏蔽跨区追忆
+    if (preferredRegion && finalEntries.length >= 4 && rankedPool.length > finalLimit) {
+      const selectedIds = new Set(finalEntries.map(([tid]) => tid));
+      const sameRegInFinal = finalEntries.filter(
+        ([tid]) => regionByTurnId.get(tid) === preferredRegion,
+      ).length;
+      if (sameRegInFinal < 2) {
+        const extraSameReg = rankedPool
+          .slice(finalLimit)
+          .filter(
+            ([tid, m]) =>
+              !selectedIds.has(tid) &&
+              m.sumRrf > 0 &&
+              regionByTurnId.get(tid) === preferredRegion,
+          )
+          .slice(0, 2 - sameRegInFinal);
+        let replaceIdx = finalEntries.length - 1;
+        for (const candidate of extraSameReg) {
+          while (
+            replaceIdx >= 0 &&
+            regionByTurnId.get(finalEntries[replaceIdx][0]) === preferredRegion
+          ) {
+            replaceIdx -= 1;
+          }
+          if (replaceIdx >= 0) {
+            finalEntries[replaceIdx] = candidate;
+            replaceIdx -= 1;
+          }
+        }
+      }
+    }
 
     const memByTurnId = new Map(
       this.getFloorMemoriesByTurnIds(finalEntries.map(([tid]) => tid)).map((m) => [m.turnId, m]),
@@ -3047,6 +3136,7 @@ export class SaveStore {
       /** 可选停用第 4 路 turns_prose_fts（仅用于 A/B 评测对照） */
       disableProseFts?: boolean;
       maxFtsBigrams?: number;
+      preferredRegion?: string;
     },
   ): Array<{ record: FloorMemoryRecord; rrfScore: number; rrfRank: number; proseFtsRank?: number }> {
     return this.searchLineageMemoriesBatch({
@@ -3065,6 +3155,7 @@ export class SaveStore {
       options: {
         disableProseFts: options?.disableProseFts,
         maxFtsBigrams: options?.maxFtsBigrams,
+        preferredRegion: options?.preferredRegion,
       },
     });
   }

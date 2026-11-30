@@ -265,6 +265,11 @@ textarea {
   cursor: not-allowed;
 }
 
+.df-btn-ghost-danger:hover:not(:disabled) {
+  background: var(--accent-danger-soft);
+  color: var(--accent-danger);
+}
+
 /* Primary CTA button */
 .df-btn-primary {
   display: inline-flex;
@@ -518,24 +523,47 @@ textarea {
   -webkit-backdrop-filter: blur(8px);
 }
 
-/* 独立用户消息气泡（与 AI 章节卡分离） */
+/* 独立用户消息气泡（与 AI 章节卡及背景明确区分） */
 .df-user-bubble {
+  --df-user-bubble-solid: color-mix(in srgb, var(--accent-primary) 24%, var(--bg-elevated));
   border-radius: 16px 16px 4px 16px;
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 22%, var(--border-subtle));
-  background: color-mix(in srgb, var(--accent-primary-soft) 72%, var(--bg-page));
-  box-shadow: var(--page-shadow);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 44%, var(--bg-elevated));
+  background: var(--df-user-bubble-solid);
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.26),
+    inset 0 1px 0 color-mix(in srgb, var(--accent-primary) 26%, transparent);
   color: var(--text-main);
+}
+
+[data-color-mode="light"] .df-user-bubble {
+  --df-user-bubble-solid: color-mix(in srgb, var(--accent-primary) 16%, var(--bg-page));
+  border-color: color-mix(in srgb, var(--accent-primary) 34%, var(--bg-elevated));
+  box-shadow:
+    0 2px 10px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.68);
 }
 
 .df-play-ambience-active .df-user-bubble,
 .df-immersive-chrome .df-user-bubble {
   background: color-mix(
     in srgb,
-    var(--accent-primary-soft) 58%,
-    color-mix(in srgb, var(--bg-page) clamp(58%, calc(var(--ambience-card-opacity, 92%) - 10%), 90%), transparent)
+    var(--df-user-bubble-solid) clamp(88%, calc(var(--ambience-card-opacity, 92%) + 6%), 96%),
+    transparent
   );
-  backdrop-filter: blur(12px) saturate(1.15);
-  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+}
+
+.df-copilot-user-bubble {
+  border-radius: 16px 16px 4px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 38%, var(--bg-elevated));
+  background: color-mix(in srgb, var(--accent-primary) 22%, var(--bg-elevated));
+  color: var(--text-main);
+}
+
+[data-color-mode="light"] .df-copilot-user-bubble {
+  border-color: color-mix(in srgb, var(--accent-primary) 30%, var(--bg-elevated));
+  background: color-mix(in srgb, var(--accent-primary) 14%, var(--bg-page));
 }
 
 /* 聊天会话页全屏沉浸毛玻璃外框 */
@@ -880,23 +908,55 @@ body {
   }
 }
 
-/* ==================== 外置大脑（Batch 6C）轻量 Markdown 渲染 ==================== */
+/* ==================== 外置大脑 & 思维链轻量 Markdown 渲染 ==================== */
+.df-copilot-md,
+.df-thinking-md {
+  overflow-wrap: anywhere;
+}
+
 .df-copilot-md {
   line-height: 1.65;
-  overflow-wrap: anywhere;
+}
+
+.df-thinking-md {
+  line-height: 1.68;
 }
 
 .df-copilot-md > * + * {
   margin-top: 0.55em;
 }
 
+.df-thinking-md > * + * {
+  margin-top: 0.42em;
+}
+
+.df-copilot-md > :first-child,
+.df-thinking-md > :first-child {
+  margin-top: 0;
+}
+
 .df-copilot-md h2,
 .df-copilot-md h3,
 .df-copilot-md h4,
-.df-copilot-md h5 {
+.df-copilot-md h5,
+.df-copilot-md h6,
+.df-thinking-md h2,
+.df-thinking-md h3,
+.df-thinking-md h4,
+.df-thinking-md h5,
+.df-thinking-md h6 {
   font-weight: 600;
   line-height: 1.35;
   margin-top: 0.8em;
+}
+
+.df-thinking-md h2,
+.df-thinking-md h3,
+.df-thinking-md h4,
+.df-thinking-md h5,
+.df-thinking-md h6 {
+  margin-top: 0.65em;
+  color: color-mix(in srgb, var(--text-main) 88%, var(--text-secondary));
 }
 
 .df-copilot-md h2 {
@@ -908,28 +968,104 @@ body {
 }
 
 .df-copilot-md h4,
-.df-copilot-md h5 {
+.df-copilot-md h5,
+.df-copilot-md h6 {
   font-size: 1em;
 }
 
-.df-copilot-md ul,
-.df-copilot-md ol {
-  padding-left: 1.2em;
+.df-thinking-md h2 {
+  font-size: 1.06em;
 }
 
-.df-copilot-md ul {
+.df-thinking-md h3 {
+  font-size: 1.02em;
+}
+
+.df-thinking-md h4,
+.df-thinking-md h5,
+.df-thinking-md h6 {
+  font-size: 1em;
+}
+
+.df-thinking-md strong {
+  font-weight: 600;
+  color: color-mix(in srgb, var(--text-main) 88%, var(--text-secondary));
+}
+
+.df-copilot-md del,
+.df-thinking-md del {
+  opacity: 0.72;
+  text-decoration: line-through;
+}
+
+.df-copilot-md ul,
+.df-copilot-md ol,
+.df-thinking-md ul,
+.df-thinking-md ol {
+  padding-left: 1.25em;
+}
+
+.df-copilot-md ul,
+.df-thinking-md ul {
   list-style: disc;
 }
 
-.df-copilot-md ol {
+.df-copilot-md ul ul,
+.df-thinking-md ul ul {
+  list-style: circle;
+}
+
+.df-copilot-md ul ul ul,
+.df-thinking-md ul ul ul {
+  list-style: square;
+}
+
+.df-copilot-md ol,
+.df-thinking-md ol {
   list-style: decimal;
 }
 
-.df-copilot-md li + li {
+.df-copilot-md li > ul,
+.df-copilot-md li > ol,
+.df-thinking-md li > ul,
+.df-thinking-md li > ol {
+  margin-top: 0.25em;
+}
+
+.df-copilot-md li + li,
+.df-thinking-md li + li {
   margin-top: 0.18em;
 }
 
-.df-copilot-md blockquote {
+.df-copilot-md li.df-md-task-li,
+.df-thinking-md li.df-md-task-li {
+  list-style: none;
+  margin-left: -1.1em;
+}
+
+.df-md-task {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.05em;
+  height: 1.05em;
+  margin-right: 0.42em;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  font-size: 0.78em;
+  line-height: 1;
+  vertical-align: -0.1em;
+}
+
+.df-md-task[data-checked="true"] {
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  font-weight: 700;
+}
+
+.df-copilot-md blockquote,
+.df-thinking-md blockquote {
   border-left: 2px solid var(--border-strong);
   padding-left: 0.65em;
   color: var(--text-muted);
@@ -937,38 +1073,82 @@ body {
   margin-right: 0;
 }
 
-.df-copilot-md code {
-  background: var(--bg-page);
+.df-copilot-md code,
+.df-thinking-md code {
+  background: color-mix(in srgb, var(--text-main) 7%, transparent);
+  border: 1px solid var(--border-subtle);
   border-radius: 4px;
-  padding: 0.08em 0.3em;
-  font-size: 0.9em;
+  padding: 0.06em 0.32em;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
 }
 
-.df-copilot-md pre {
-  background: var(--bg-page);
+.df-copilot-md pre,
+.df-thinking-md pre {
+  background: color-mix(in srgb, var(--bg-app) 76%, var(--bg-elevated));
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  padding: 0.6em 0.7em;
+  padding: 0.6em 0.75em;
   overflow-x: auto;
   white-space: pre;
 }
 
-.df-copilot-md pre code {
+.df-copilot-md pre code,
+.df-thinking-md pre code {
   background: transparent;
+  border: none;
   padding: 0;
   border-radius: 0;
+  font-size: 0.88em;
 }
 
-.df-copilot-md a {
+.df-copilot-md a,
+.df-thinking-md a {
   color: var(--accent-primary);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-.df-copilot-md hr {
+.df-copilot-md hr,
+.df-thinking-md hr {
   border: none;
   border-top: 1px solid var(--border-subtle);
   margin: 0.7em 0;
+}
+
+.df-md-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+
+.df-md-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.df-md-table-wrap th,
+.df-md-table-wrap td {
+  padding: 0.38em 0.62em;
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+
+.df-md-table-wrap th:last-child,
+.df-md-table-wrap td:last-child {
+  border-right: none;
+}
+
+.df-md-table-wrap tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.df-md-table-wrap th {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--text-main) 5%, transparent);
 }
 
 /* ==================== 思维链呼吸预览窗 & 移动端 Bottom Sheet ==================== */

@@ -184,6 +184,25 @@ export function extractFtsBigrams(
 }
 
 /**
+ * 纯实词 2-gram 提取器（用于状态相关性匹配，不做停用词回灌兜底；纯停用词短句严格返回空数组）
+ */
+export function extractContentBigrams(text: string, maxBigrams = 160): string[] {
+  if (!text) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const tokens = toChineseBigrams(text).split(/\s+/);
+  for (const tok of tokens) {
+    if (tok.length < 2) continue;
+    if (NEUTRAL_FTS_STOP_BIGRAMS.has(tok)) continue;
+    if (seen.has(tok)) continue;
+    seen.add(tok);
+    out.push(tok);
+    if (out.length >= maxBigrams) break;
+  }
+  return out;
+}
+
+/**
  * 统计正文质检指标（纯正文字数、台词中位数、去冒号率）
  */
 export function analyzeProseMetrics(prose: string): {

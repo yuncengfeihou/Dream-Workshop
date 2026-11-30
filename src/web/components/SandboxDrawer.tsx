@@ -2,10 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   BookMarked,
+  BookPlus,
   BookmarkCheck,
   CheckCircle2,
   Clock,
   Eye,
+  Minus,
+  Plus,
   Puzzle,
   RotateCcw,
   ScrollText,
@@ -17,8 +20,12 @@ import {
   X,
 } from 'lucide-react';
 import { computeAgeReport } from '../../shared/calendar.js';
+import { resolveMeterDefault, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import type {
   CanonExcerpt,
+  CharacterLiveState,
+  DirectiveEvaluationDetail,
+  DomainEventPayload,
   DreamForgeWidgetSnapshot,
   FloorMemoryRecord,
   LiveWorldState,
@@ -28,15 +35,24 @@ import type {
   UiTerminology,
   WorldPackMeta,
 } from '../../shared/types.js';
-import { api } from '../api.js';
+import { api, type PromoteEntityPayload } from '../api.js';
 import { getCharacterStatusStyle } from '../characterStatus.js';
 import type { WorkspaceId } from './NavRail.js';
+import { PromoteEntityModal, type PromoteEntityTarget } from './PromoteEntityModal.js';
+import { SandboxAdaptivePanels } from './SandboxAdaptivePanels.js';
 import { SandboxWidgetFrame, type WidgetHostActions } from './SandboxWidgetFrame.js';
 
 interface Props {
   worldPackMeta: WorldPackMeta;
   hasReferenceCanon: boolean;
+  currentRegion?: string;
   state: LiveWorldState;
+  directiveEvaluations?: DirectiveEvaluationDetail[];
+  activeModuleIds?: string[];
+  staticEntityKeys?: {
+    characters: string[];
+    worldEntities: string[];
+  };
   latestEvents: StoredDomainEvent[];
   l2Volumes: Array<{
     id: string;
@@ -52,6 +68,8 @@ interface Props {
   widgetHostActions?: WidgetHostActions;
   onToggleEvent: (eventId: string, enabled: boolean) => void;
   onManualInstruction: (instruction: string) => Promise<void>;
+  onApplyStateEvents?: (events: DomainEventPayload[]) => Promise<void>;
+  onPromoteEntity?: (payload: PromoteEntityPayload) => Promise<void>;
   onQuickResolveLoop?: (loopId: string) => Promise<void>;
   onJumpWorkspace?: (ws: WorkspaceId) => void;
   onClose?: () => void;
@@ -86,7 +104,15 @@ export function formatEventLedgerItem(ev: StoredDomainEvent, meta?: WorldPackMet
         detail: `${p.eraDate || ''}${p.location ? ` · ${p.location}` : ''}${p.daysDelta ? ` (+${p.daysDelta}日)` : ''}`.trim() || '时空推进',
       };
     case 'METER_CHANGED': {
-      const label = meta?.meters.find((m) => m.key === p.meterKey)?.label || p.meterKey;
+      const scope = p.scope || 'protagonist';
+      const defs =
+        scope === 'character'
+          ? meta?.characterMetrics
+          : scope === 'faction'
+            ? meta?.factionMetrics
+            : meta?.meters;
+      const label = defs?.find((m) => m.key === p.meterKey)?.label || p.meterKey;
+      const targetPrefix = scope !== 'protagonist' && p.target ? `${p.target}·` : '';
       const valText =
         p.setValue !== undefined
           ? `=${p.setValue}`
@@ -96,7 +122,7 @@ export function formatEventLedgerItem(ev: StoredDomainEvent, meta?: WorldPackMet
       return {
         tag: '数值',
         group: '状态',
-        detail: `${label}${valText} ${p.reason || p.currentFocus || ''}`.trim(),
+        detail: `${targetPrefix}${label}${valText} ${p.reason || p.currentFocus || ''}`.trim(),
       };
     }
     case 'PROTAGONIST_UPDATED':
@@ -136,12 +162,41 @@ export function formatEventLedgerItem(ev: StoredDomainEvent, meta?: WorldPackMet
         detail: `${bLabel} · ${p.entryKey} → ${p.value.slice(0, 28)}`,
       };
     }
-    case 'LIST_UPDATED': {
-      const lLabel = meta?.lists?.find((l) => l.key === p.listKey)?.label || p.listKey;
+    case 'WORLD_ENTITY_UPSERTED': {
+      const kindLabels: Record<string, string> = {
+        place: '据点',
+        faction: '势力',
+        item: '道具',
+        rule: '规则',
+      };
       return {
-        tag: '清单',
+        tag: kindLabels[p.kind] || '实体',
         group: '状态',
-        detail: `${lLabel} · ${p.op === 'remove' ? '移除' : '更新'} ${p.name}${p.count !== undefined ? `×${p.count}` : ''}`,
+        detail: `${p.name}${p.status && p.status !== 'active' ? ` [${p.status}]` : ''}${p.summary ? ` · ${p.summary.slice(0, 28)}` : ''}`,
+      };
+    }
+    case 'MODULE_UPDATED': {
+      const modLabel = meta?.customModules?.find((m) => m.id === p.moduleId)?.label || p.moduleId;
+      const valPart =
+        p.op === 'remove'
+          ? `移除 ${p.key}`
+          : p.delta !== undefined
+            ? `${p.key} ${p.delta >= 0 ? '+' : ''}${p.delta}`
+            : p.value !== undefined
+              ? `${p.key} → ${String(p.value).slice(0, 24)}`
+              : p.key;
+      return {
+        tag: '模块',
+        group: '状态',
+        detail: `${modLabel} · ${valPart}`,
+      };
+    }
+    case 'DIRECTIVE_STATE_CHANGED': {
+      const dTitle = meta?.storyDirectives?.find((d) => d.id === p.directiveId)?.title || p.directiveId;
+      return {
+        tag: '指令',
+        group: '状态',
+        detail: `${dTitle} [${p.status}]${p.note ? ` · ${p.note.slice(0, 24)}` : ''}`,
       };
     }
     case 'OPEN_LOOP_UPSERTED':
@@ -165,14 +220,22 @@ export function formatEventBadge(ev: StoredDomainEvent, meta?: WorldPackMeta): s
     case 'CLOCK_ADVANCED':
       return `时空推进：${p.eraDate || ''}${p.location ? ` · ${p.location}` : ''}${p.daysDelta ? ` (+${p.daysDelta}日)` : ''}`;
     case 'METER_CHANGED': {
-      const label = meta?.meters.find((m) => m.key === p.meterKey)?.label || p.meterKey;
+      const scope = p.scope || 'protagonist';
+      const defs =
+        scope === 'character'
+          ? meta?.characterMetrics
+          : scope === 'faction'
+            ? meta?.factionMetrics
+            : meta?.meters;
+      const label = defs?.find((m) => m.key === p.meterKey)?.label || p.meterKey;
+      const targetPrefix = scope !== 'protagonist' && p.target ? `${p.target}·` : '';
       const valText =
         p.setValue !== undefined
           ? `=${p.setValue}`
           : p.delta !== 0
             ? ` ${p.delta > 0 ? '+' : ''}${p.delta}`
             : '';
-      return `${label}${valText} ${p.reason || p.currentFocus || ''}`.trim();
+      return `${targetPrefix}${label}${valText} ${p.reason || p.currentFocus || ''}`.trim();
     }
     case 'PROTAGONIST_UPDATED':
       return `主角状态：${p.rankTitle || p.health || p.currentFocus || '更新'}`;
@@ -191,9 +254,15 @@ export function formatEventBadge(ev: StoredDomainEvent, meta?: WorldPackMeta): s
       const bLabel = meta?.buckets.find((b) => b.key === p.bucketKey)?.label || p.bucketKey;
       return `${bLabel}：${p.entryKey} → ${p.value.slice(0, 24)}`;
     }
-    case 'LIST_UPDATED': {
-      const lLabel = meta?.lists?.find((l) => l.key === p.listKey)?.label || p.listKey;
-      return `${lLabel}：${p.op === 'remove' ? '移除' : '更新'} ${p.name}${p.count !== undefined ? `×${p.count}` : ''}`;
+    case 'WORLD_ENTITY_UPSERTED':
+      return `世界实体[${p.kind}]：${p.name}${p.status && p.status !== 'active' ? `(${p.status})` : ''}`;
+    case 'MODULE_UPDATED': {
+      const modLabel = meta?.customModules?.find((m) => m.id === p.moduleId)?.label || p.moduleId;
+      return `${modLabel}：${p.op} ${p.key}`;
+    }
+    case 'DIRECTIVE_STATE_CHANGED': {
+      const dTitle = meta?.storyDirectives?.find((d) => d.id === p.directiveId)?.title || p.directiveId;
+      return `剧情指令[${p.status}]：${dTitle}`;
     }
     case 'OPEN_LOOP_UPSERTED':
       return `未决[${p.status}]：${p.title}`;
@@ -218,7 +287,11 @@ function getMeterColorVar(color?: 'gold' | 'jade' | 'crimson' | 'neutral'): stri
 export const SandboxDrawer: React.FC<Props> = ({
   worldPackMeta,
   hasReferenceCanon,
+  currentRegion,
   state,
+  directiveEvaluations,
+  activeModuleIds,
+  staticEntityKeys,
   latestEvents,
   l2Volumes,
   recentFloorMemories,
@@ -227,6 +300,8 @@ export const SandboxDrawer: React.FC<Props> = ({
   widgetHostActions,
   onToggleEvent,
   onManualInstruction,
+  onApplyStateEvents,
+  onPromoteEntity,
   onQuickResolveLoop,
   onJumpWorkspace,
   onClose,
@@ -236,6 +311,10 @@ export const SandboxDrawer: React.FC<Props> = ({
   const [manualText, setManualText] = useState('');
   const [manualBusy, setManualBusy] = useState(false);
   const [resolvingLoopId, setResolvingLoopId] = useState<string | null>(null);
+  const [meterBusyKey, setMeterBusyKey] = useState<string | null>(null);
+  const [editingMeterKey, setEditingMeterKey] = useState<string | null>(null);
+  const [editingMeterVal, setEditingMeterVal] = useState<string>('');
+  const [promoteTarget, setPromoteTarget] = useState<PromoteEntityTarget | null>(null);
 
   const [canonQuery, setCanonQuery] = useState('');
   const [canonSource, setCanonSource] = useState<'all' | 'chapter' | 'wiki'>('all');
@@ -243,9 +322,19 @@ export const SandboxDrawer: React.FC<Props> = ({
   const [canonResults, setCanonResults] = useState<CanonExcerpt[]>([]);
   const [canonSearching, setCanonSearching] = useState(false);
 
+  const caps = useMemo(() => resolveWorldCapabilities(worldPackMeta), [worldPackMeta]);
   const age = computeAgeReport(state, worldPackMeta.calendarConfig);
   const layout = worldPackMeta.uiConfig?.sidebarLayout;
   const hiddenSet = new Set(layout?.hiddenSections || []);
+  const effectiveRegion = (currentRegion || state.world.region || '').trim();
+  const staticCharSet = useMemo(
+    () => new Set(staticEntityKeys?.characters || []),
+    [staticEntityKeys?.characters],
+  );
+  const staticWorldEntitySet = useMemo(
+    () => new Set(staticEntityKeys?.worldEntities || []),
+    [staticEntityKeys?.worldEntities],
+  );
 
   const sidebarExtensions = useMemo(
     () =>
@@ -271,7 +360,125 @@ export const SandboxDrawer: React.FC<Props> = ({
 
   const activeLoops = state.openLoops.filter((l) => l.status === 'open' || l.status === 'progressed');
   const closedLoops = state.openLoops.filter((l) => l.status !== 'open' && l.status !== 'progressed');
-  const allBuckets = worldPackMeta.buckets;
+  const allBuckets = useMemo(() => {
+    const declaredKeys = new Set(worldPackMeta.buckets.map((b) => b.key));
+    const extras = Object.keys(state.buckets || {})
+      .filter((k) => !declaredKeys.has(k) && Object.keys(state.buckets[k] || {}).length > 0)
+      .map((k) => ({ key: k, label: k }));
+    return [...worldPackMeta.buckets, ...extras];
+  }, [worldPackMeta.buckets, state.buckets]);
+
+  const applyMeterAdjustment = async (params: {
+    opKey: string;
+    scope: 'protagonist' | 'character';
+    target?: string;
+    meterKey: string;
+    nextVal: number;
+    min?: number;
+    max?: number;
+  }) => {
+    if (!onApplyStateEvents || meterBusyKey) return;
+    let clamped = params.nextVal;
+    if (params.min !== undefined) clamped = Math.max(params.min, clamped);
+    if (params.max !== undefined) clamped = Math.min(params.max, clamped);
+    setMeterBusyKey(params.opKey);
+    try {
+      await onApplyStateEvents([
+        {
+          type: 'METER_CHANGED',
+          scope: params.scope,
+          target: params.target,
+          meterKey: params.meterKey,
+          delta: 0,
+          setValue: clamped,
+          reason: '沙盘手动微调',
+        },
+      ]);
+    } catch (err) {
+      pushError('数值微调', '更新数值失败', err);
+    } finally {
+      setMeterBusyKey(null);
+    }
+  };
+
+  const renderCharacterMetrics = (charName: string, c: CharacterLiveState) => {
+    const defs = worldPackMeta.characterMetrics || [];
+    if (!caps.characterMetrics || defs.length === 0) return null;
+    return (
+      <div className="mt-2 space-y-1.5 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
+        {defs.map((m) => {
+          const cur = c.metrics?.[m.key] ?? resolveMeterDefault(m);
+          const pct =
+            m.max !== undefined && m.max > (m.min ?? 0)
+              ? Math.max(0, Math.min(100, ((cur - (m.min ?? 0)) / (m.max - (m.min ?? 0))) * 100))
+              : null;
+          const col = getMeterColorVar(m.color);
+          const step = m.max !== undefined && m.max - (m.min ?? 0) >= 50 ? 5 : 1;
+          const opKey = `cm:${charName}:${m.key}`;
+          return (
+            <div key={m.key} className="space-y-0.5">
+              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                <span style={{ color: 'var(--text-muted)' }}>{m.label}</span>
+                <div className="flex items-center gap-1">
+                  {onApplyStateEvents && (
+                    <button
+                      type="button"
+                      disabled={meterBusyKey === opKey}
+                      onClick={() =>
+                        void applyMeterAdjustment({
+                          opKey,
+                          scope: 'character',
+                          target: charName,
+                          meterKey: m.key,
+                          nextVal: cur - step,
+                          min: m.min,
+                          max: m.max,
+                        })
+                      }
+                      className="df-btn-ghost h-4.5 w-4.5 p-0"
+                      title={`-${step}`}
+                    >
+                      <Minus className="h-2.5 w-2.5" />
+                    </button>
+                  )}
+                  <span className="df-tabular min-w-[2.4rem] text-center font-semibold" style={{ color: col }}>
+                    {cur}
+                    {m.unit || ''}
+                  </span>
+                  {onApplyStateEvents && (
+                    <button
+                      type="button"
+                      disabled={meterBusyKey === opKey}
+                      onClick={() =>
+                        void applyMeterAdjustment({
+                          opKey,
+                          scope: 'character',
+                          target: charName,
+                          meterKey: m.key,
+                          nextVal: cur + step,
+                          min: m.min,
+                          max: m.max,
+                        })
+                      }
+                      className="df-btn-ghost h-4.5 w-4.5 p-0"
+                      title={`+${step}`}
+                    >
+                      <Plus className="h-2.5 w-2.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              {pct !== null && (
+                <div className="h-1 w-full overflow-hidden rounded-full" style={{ background: 'var(--bg-app)' }}>
+                  <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, background: col }} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   const tabs: Array<readonly [TabKey, string, React.ComponentType<{ className?: string }>, boolean]> = [
     ['overview', terminology.overviewTab, ScrollText, false],
@@ -344,28 +551,46 @@ export const SandboxDrawer: React.FC<Props> = ({
   };
 
   const showMetersInHeader = layout?.showMetersInHeader !== false;
-  const topMetricsCount = 1 + Math.min(3, worldPackMeta.meters.length);
+  const showAgeCard = caps.calendarAging && layout?.showAgeClock !== false && !hiddenSet.has('age');
+  const visibleProtagonistMeters = caps.protagonistMetrics ? worldPackMeta.meters.slice(0, 4) : [];
+  const topMetricsCount = (showAgeCard ? 1 : 0) + visibleProtagonistMeters.length;
   const gridColsClass =
-    topMetricsCount === 2 ? 'grid-cols-2' : topMetricsCount === 4 ? 'grid-cols-4' : 'grid-cols-3';
+    topMetricsCount <= 1
+      ? 'grid-cols-1'
+      : topMetricsCount === 2
+        ? 'grid-cols-2'
+        : topMetricsCount >= 4
+          ? 'grid-cols-4'
+          : 'grid-cols-3';
 
   return (
     <aside
       className="df-sandbox-drawer relative z-10 flex h-full w-[min(372px,92vw)] shrink-0 flex-col border-l text-sm"
       style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
     >
-      {/* 顶部极简时空与指标概览（无嵌套边框） */}
+      {/* 顶部按 capabilities 自适应的时空与指标概览 */}
       <div className="px-4 pb-3.5 pt-4">
         <div className="mb-1.5 flex items-center justify-between gap-2">
           <span className="truncate text-[11.5px] font-semibold tracking-wide" style={{ color: 'var(--accent-primary)' }}>
-            {state.world.phaseName || terminology.sandboxTitle}
+            {caps.storyPhases && state.world.phaseName ? state.world.phaseName : terminology.sandboxTitle}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
-            <span
-              className="df-pill h-5 shrink-0 px-2 text-[10px] font-medium"
-              style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-            >
-              {state.world.scriptState}
-            </span>
+            {caps.regions && effectiveRegion && (
+              <span
+                className="df-pill h-5 shrink-0 px-2 text-[10px] font-medium"
+                style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
+              >
+                {effectiveRegion}
+              </span>
+            )}
+            {caps.referenceTimeline && state.world.scriptState && (
+              <span
+                className="df-pill h-5 shrink-0 px-2 text-[10px] font-medium"
+                style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+              >
+                {state.world.scriptState}
+              </span>
+            )}
             {onClose && (
               <button
                 type="button"
@@ -380,32 +605,57 @@ export const SandboxDrawer: React.FC<Props> = ({
           </div>
         </div>
         <div className="text-[15px] font-semibold leading-snug" style={{ color: 'var(--text-main)' }}>
-          {state.world.eraDate} · {state.world.weather}
+          {state.world.eraDate}
+          {state.world.weather ? ` · ${state.world.weather}` : ''}
         </div>
         <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-          {state.world.location} · 已历 {age.elapsedYears} 年 / {state.world.elapsedDays} 天
+          {state.world.location}
+          {caps.calendarAging
+            ? ` · 已历 ${age.elapsedYears} 年 / ${state.world.elapsedDays} 天`
+            : state.world.elapsedDays > 0
+              ? ` · 第 ${state.world.elapsedDays} 天`
+              : ''}
         </div>
 
-        {showMetersInHeader && (
+        {showMetersInHeader && topMetricsCount > 0 && (
           <div className={`mt-3.5 grid gap-1.5 ${gridColsClass}`}>
-            <div className="df-surface flex flex-col justify-between px-2 py-2.5 text-center">
-              <div className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                {state.protagonist.name}实龄
+            {showAgeCard && (
+              <div className="df-surface flex flex-col justify-between px-2 py-2.5 text-center">
+                <div className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  {state.protagonist.name}实龄
+                </div>
+                <div className="df-tabular mt-1.5 text-[13.5px] font-semibold leading-none" style={{ color: 'var(--text-main)' }}>
+                  {age.protagonistAge} 岁
+                </div>
+                <div className="mt-2 h-[3px]" />
               </div>
-              <div className="df-tabular mt-1.5 text-[13.5px] font-semibold leading-none" style={{ color: 'var(--text-main)' }}>
-                {age.protagonistAge} 岁
-              </div>
-              <div className="mt-2 h-[3px]" />
-            </div>
-            {worldPackMeta.meters.slice(0, 3).map((m) => {
-              const val = Number(state.protagonist.meters[m.key] ?? 0);
+            )}
+            {visibleProtagonistMeters.map((m) => {
+              const rawVal = state.protagonist.meters[m.key];
+              const val = typeof rawVal === 'number' ? rawVal : resolveMeterDefault(m);
               const pct =
                 m.max !== undefined && m.max > (m.min ?? 0)
                   ? Math.max(0, Math.min(100, ((val - (m.min ?? 0)) / (m.max - (m.min ?? 0))) * 100))
                   : null;
               const col = getMeterColorVar(m.color);
+              const selected = editingMeterKey === m.key;
               return (
-                <div key={m.key} className="df-surface flex flex-col justify-between px-2 py-2.5 text-center">
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => {
+                    if (!onApplyStateEvents) return;
+                    if (selected) {
+                      setEditingMeterKey(null);
+                    } else {
+                      setEditingMeterKey(m.key);
+                      setEditingMeterVal(String(val));
+                    }
+                  }}
+                  className="df-surface-interactive flex flex-col justify-between px-2 py-2.5 text-center"
+                  style={{ borderColor: selected ? 'var(--border-strong)' : 'transparent' }}
+                  title={onApplyStateEvents ? `点击手动微调「${m.label}」` : m.label}
+                >
                   <div className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
                     {m.label}
                   </div>
@@ -420,11 +670,94 @@ export const SandboxDrawer: React.FC<Props> = ({
                   ) : (
                     <div className="mt-2 h-[3px]" />
                   )}
-                </div>
+                </button>
               );
             })}
           </div>
         )}
+
+        {/* 主角数值点选行内微调条 */}
+        {editingMeterKey && onApplyStateEvents && (() => {
+          const m = worldPackMeta.meters.find((x) => x.key === editingMeterKey);
+          if (!m) return null;
+          const rawVal = state.protagonist.meters[m.key];
+          const cur = typeof rawVal === 'number' ? rawVal : resolveMeterDefault(m);
+          const step = m.max !== undefined && m.max - (m.min ?? 0) >= 50 ? 5 : 1;
+          const opKey = `pm:${m.key}`;
+          return (
+            <div className="df-surface mt-2 flex items-center gap-1.5 px-2.5 py-2 text-[11px]">
+              <span className="shrink-0 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {m.label}
+              </span>
+              <button
+                type="button"
+                disabled={meterBusyKey === opKey}
+                onClick={() => {
+                  const next = cur - step;
+                  setEditingMeterVal(String(next));
+                  void applyMeterAdjustment({ opKey, scope: 'protagonist', meterKey: m.key, nextVal: next, min: m.min, max: m.max });
+                }}
+                className="df-btn h-6 px-1.5 text-[10px]"
+              >
+                -{step}
+              </button>
+              <input
+                type="number"
+                value={editingMeterVal}
+                onChange={(e) => setEditingMeterVal(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && Number.isFinite(Number(editingMeterVal))) {
+                    void applyMeterAdjustment({
+                      opKey,
+                      scope: 'protagonist',
+                      meterKey: m.key,
+                      nextVal: Number(editingMeterVal),
+                      min: m.min,
+                      max: m.max,
+                    }).then(() => setEditingMeterKey(null));
+                  }
+                }}
+                className="df-input h-6 w-16 px-1.5 text-center text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={meterBusyKey === opKey}
+                onClick={() => {
+                  const next = cur + step;
+                  setEditingMeterVal(String(next));
+                  void applyMeterAdjustment({ opKey, scope: 'protagonist', meterKey: m.key, nextVal: next, min: m.min, max: m.max });
+                }}
+                className="df-btn h-6 px-1.5 text-[10px]"
+              >
+                +{step}
+              </button>
+              <button
+                type="button"
+                disabled={meterBusyKey === opKey || !Number.isFinite(Number(editingMeterVal))}
+                onClick={() =>
+                  void applyMeterAdjustment({
+                    opKey,
+                    scope: 'protagonist',
+                    meterKey: m.key,
+                    nextVal: Number(editingMeterVal),
+                    min: m.min,
+                    max: m.max,
+                  }).then(() => setEditingMeterKey(null))
+                }
+                className="df-btn-primary h-6 px-2 text-[10px]"
+              >
+                应用
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingMeterKey(null)}
+                className="df-btn-ghost ml-auto h-6 w-6 p-0"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })()}
       </div>
 
       {/* 极简下划线标签栏（5 项舒朗排布，不贴边不拥挤） */}
@@ -473,25 +806,29 @@ export const SandboxDrawer: React.FC<Props> = ({
 
         {tab === 'overview' && (
           <>
-            <section>
-              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-                <span>当前看点与身份</span>
-              </div>
-              <div className="df-surface p-3">
-                <div style={{ color: 'var(--text-main)' }}>{state.protagonist.currentFocus}</div>
-                {(state.protagonist.rankTitle || state.protagonist.health) && (
-                  <div className="mt-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    {[
-                      state.protagonist.rankTitle || '',
-                      state.protagonist.health ? `状态：${state.protagonist.health}` : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </div>
-                )}
-              </div>
-            </section>
+            {(state.protagonist.currentFocus || state.protagonist.rankTitle || state.protagonist.health) && (
+              <section>
+                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
+                  <span>当前看点与身份</span>
+                </div>
+                <div className="df-surface p-3">
+                  {state.protagonist.currentFocus && (
+                    <div style={{ color: 'var(--text-main)' }}>{state.protagonist.currentFocus}</div>
+                  )}
+                  {(state.protagonist.rankTitle || state.protagonist.health) && (
+                    <div className="mt-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {[
+                        state.protagonist.rankTitle || '',
+                        state.protagonist.health ? `状态：${state.protagonist.health}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
 
             <section>
               <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
@@ -523,7 +860,7 @@ export const SandboxDrawer: React.FC<Props> = ({
               </div>
             </section>
 
-            {layout?.showAgeClock !== false && !hiddenSet.has('age') && age.benchmarksText && (
+            {caps.calendarAging && layout?.showAgeClock !== false && !hiddenSet.has('age') && age.benchmarksText && (
               <section>
                 <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
                   <Clock className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
@@ -534,6 +871,18 @@ export const SandboxDrawer: React.FC<Props> = ({
                 </div>
               </section>
             )}
+
+            {/* 按能力自适应：世界实体（据点/势力/道具/规则）+ 自定义模块 + 生效指令进度 */}
+            <SandboxAdaptivePanels
+              worldPackMeta={worldPackMeta}
+              state={state}
+              currentRegion={effectiveRegion}
+              directiveEvaluations={directiveEvaluations}
+              activeModuleIds={activeModuleIds}
+              staticWorldEntityKeys={staticWorldEntitySet}
+              onApplyStateEvents={onApplyStateEvents}
+              onOpenPromote={setPromoteTarget}
+            />
 
             {allBuckets.map((bucket) => {
               const entries = Object.entries(state.buckets[bucket.key] || {});
@@ -562,43 +911,6 @@ export const SandboxDrawer: React.FC<Props> = ({
                         >
                           {v}
                         </span>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              );
-            })}
-
-            {(worldPackMeta.lists || []).map((listDef) => {
-              const items = (state.lists || {})[listDef.key] || [];
-              if (items.length === 0) return null;
-              return (
-                <section key={listDef.key}>
-                  <div className="mb-2 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                    {listDef.label}（{items.length}）
-                  </div>
-                  <div className="space-y-1.5">
-                    {items.map((item) => (
-                      <div key={item.name} className="df-surface px-3 py-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium">
-                            {item.name}
-                            {item.count !== undefined ? ` ×${item.count}` : ''}
-                          </span>
-                          {item.tag && (
-                            <span
-                              className="df-badge h-5 px-1.5 text-[10px]"
-                              style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-                            >
-                              {item.tag}
-                            </span>
-                          )}
-                        </div>
-                        {item.detail && (
-                          <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            {item.detail}
-                          </div>
-                        )}
                       </div>
                     ))}
                   </div>
@@ -689,35 +1001,62 @@ export const SandboxDrawer: React.FC<Props> = ({
               <div className="space-y-2.5">
                 {coreChars.map(([name, c]) => {
                   const st = getCharacterStatusStyle(c.status);
+                  const alreadyInWp = staticCharSet.has(name);
                   return (
                   <div key={name} className="df-surface p-3.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[13px] font-semibold">{name}</span>
-                      <span
-                        className="df-pill h-5 gap-1.5 px-2 text-[10px] font-medium"
-                        style={{
-                          background: st.bg,
-                          color: st.color,
-                          border: st.border,
-                        }}
-                      >
+                      <div className="flex shrink-0 items-center gap-1">
+                        {onPromoteEntity && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPromoteTarget({
+                                targetType: 'character',
+                                name,
+                                character: c,
+                                alreadyInWorldPack: alreadyInWp,
+                              })
+                            }
+                            className="df-badge h-5 gap-0.5 px-1.5 text-[9.5px] font-medium hover:opacity-85"
+                            style={{
+                              background: alreadyInWp ? 'var(--bg-panel)' : 'var(--accent-primary-soft)',
+                              color: alreadyInWp ? 'var(--text-secondary)' : 'var(--accent-primary)',
+                            }}
+                            title={alreadyInWp ? '强化或同步百科底卡' : '一键固化升格详卡'}
+                          >
+                            <BookPlus className="h-2.5 w-2.5" />
+                            <span>{alreadyInWp ? '强化' : '固化'}</span>
+                          </button>
+                        )}
                         <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={
-                            st.dotHollow
-                              ? { border: `1.5px solid ${st.dotColor}` }
-                              : { background: st.dotColor }
-                          }
-                        />
-                        <span>{c.status}</span>
-                      </span>
+                          className="df-pill h-5 gap-1.5 px-2 text-[10px] font-medium"
+                          style={{
+                            background: st.bg,
+                            color: st.color,
+                            border: st.border,
+                          }}
+                        >
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={
+                              st.dotHollow
+                                ? { border: `1.5px solid ${st.dotColor}` }
+                                : { background: st.dotColor }
+                            }
+                          />
+                          <span>{c.status}</span>
+                        </span>
+                      </div>
                     </div>
                     <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       {c.role}
+                      {caps.regions && c.region ? ` · [${c.region}]` : ''}
                       {c.location ? ` · 所在：${c.location}` : ''}
-                      {c.title ? ` · ${c.title}` : ''}
-                      {c.children && c.children !== '未育' ? ` · 子嗣：${c.children}` : ''}
+                      {caps.calendarAging && c.title ? ` · ${c.title}` : ''}
+                      {caps.calendarAging && c.children && c.children !== '未育' ? ` · 子嗣：${c.children}` : ''}
                     </div>
+                    {renderCharacterMetrics(name, c)}
                     {c.cse && (
                       <div className="mt-2.5 space-y-1 border-t pt-2.5 text-[11px]" style={{ borderColor: 'var(--border-subtle)' }}>
                         <div>
@@ -757,6 +1096,7 @@ export const SandboxDrawer: React.FC<Props> = ({
               <div className="space-y-2">
                 {vipChars.map(([name, c]) => {
                   const st = getCharacterStatusStyle(c.status);
+                  const alreadyInWp = staticCharSet.has(name);
                   return (
                   <div key={name} className="df-surface p-3">
                     <div className="flex items-center justify-between gap-2">
@@ -768,28 +1108,54 @@ export const SandboxDrawer: React.FC<Props> = ({
                           </span>
                         )}
                       </span>
-                      <span
-                        className="df-pill h-4.5 gap-1 px-1.5 text-[10px] font-medium"
-                        style={{ background: st.bg, color: st.color, border: st.border }}
-                      >
+                      <div className="flex shrink-0 items-center gap-1">
+                        {onPromoteEntity && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPromoteTarget({
+                                targetType: 'character',
+                                name,
+                                character: c,
+                                alreadyInWorldPack: alreadyInWp,
+                              })
+                            }
+                            className="df-badge h-4.5 gap-0.5 px-1.5 text-[9.5px] font-medium hover:opacity-85"
+                            style={{
+                              background: alreadyInWp ? 'var(--bg-panel)' : 'var(--accent-primary-soft)',
+                              color: alreadyInWp ? 'var(--text-secondary)' : 'var(--accent-primary)',
+                            }}
+                            title={alreadyInWp ? '强化或同步百科底卡' : '一键固化升格野生/晋升 NPC'}
+                          >
+                            <BookPlus className="h-2.5 w-2.5" />
+                            <span>{alreadyInWp ? '强化' : '固化'}</span>
+                          </button>
+                        )}
                         <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={
-                            st.dotHollow
-                              ? { border: `1.5px solid ${st.dotColor}` }
-                              : { background: st.dotColor }
-                          }
-                        />
-                        <span>{c.status}</span>
-                      </span>
+                          className="df-pill h-4.5 gap-1 px-1.5 text-[10px] font-medium"
+                          style={{ background: st.bg, color: st.color, border: st.border }}
+                        >
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={
+                              st.dotHollow
+                                ? { border: `1.5px solid ${st.dotColor}` }
+                                : { background: st.dotColor }
+                            }
+                          />
+                          <span>{c.status}</span>
+                        </span>
+                      </div>
                     </div>
                     <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       {c.role}
+                      {caps.regions && c.region ? ` · [${c.region}]` : ''}
                       {c.location ? ` · 所在：${c.location}` : ''}
                     </div>
                     <div className="mt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                       {c.cse?.situational || c.delta}
                     </div>
+                    {renderCharacterMetrics(name, c)}
                   </div>
                   );
                 })}
@@ -802,11 +1168,35 @@ export const SandboxDrawer: React.FC<Props> = ({
                   龙套档案（{minorChars.length}）
                 </div>
                 <div className="space-y-1.5">
-                  {minorChars.map(([name, c]) => (
-                    <div key={name} className="df-surface px-3 py-2 text-[11px]">
-                      <strong>{name}</strong>（{c.role}）：{c.delta}
-                    </div>
-                  ))}
+                  {minorChars.map(([name, c]) => {
+                    const alreadyInWp = staticCharSet.has(name);
+                    return (
+                      <div key={name} className="df-surface flex items-center justify-between gap-2 px-3 py-2 text-[11px]">
+                        <div className="min-w-0">
+                          <strong>{name}</strong>（{c.role}）：{c.delta}
+                        </div>
+                        {onPromoteEntity && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPromoteTarget({
+                                targetType: 'character',
+                                name,
+                                character: c,
+                                alreadyInWorldPack: alreadyInWp,
+                              })
+                            }
+                            className="df-badge h-5 shrink-0 gap-0.5 px-1.5 text-[9.5px] font-medium hover:opacity-85"
+                            style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                            title="一键升格固化为晋升角色或写入 WorldPack"
+                          >
+                            <BookPlus className="h-2.5 w-2.5" />
+                            <span>升格</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -1095,6 +1485,16 @@ export const SandboxDrawer: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {promoteTarget && onPromoteEntity && (
+        <PromoteEntityModal
+          target={promoteTarget}
+          worldPackMeta={worldPackMeta}
+          currentRegion={effectiveRegion}
+          onClose={() => setPromoteTarget(null)}
+          onSubmit={onPromoteEntity}
+        />
+      )}
     </aside>
   );
 };

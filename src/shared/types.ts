@@ -13,8 +13,63 @@ export const EntityCategorySchema = z.enum([
   'scene_geo',
   'rule',
   'culture',
+  'item',
 ]);
 export type EntityCategory = z.infer<typeof EntityCategorySchema>;
+
+export const WorldEntityKindSchema = z.enum(['place', 'faction', 'item', 'rule']);
+export type WorldEntityKind = z.infer<typeof WorldEntityKindSchema>;
+
+export const WorldEntityStatusSchema = z.enum([
+  'active',
+  'destroyed',
+  'consumed',
+  'lost',
+  'sealed',
+  'archived',
+]);
+export type WorldEntityStatus = z.infer<typeof WorldEntityStatusSchema>;
+
+export interface WorldEntityLiveState {
+  /** 复合主键：`${kind}:${canonicalName}`，避免同名据点与势力互相覆盖 */
+  key: string;
+  name: string;
+  kind: WorldEntityKind;
+  status: WorldEntityStatus;
+  region?: string;
+  owner?: string;
+  count?: number;
+  tag?: string;
+  summary: string;
+  detail?: string;
+  metrics?: Record<string, number>;
+  createdTurnId: string;
+  updatedTurnId: string;
+}
+
+export interface WorldPackCapabilities {
+  /** 是否启用小说改编专属参考剧情轨（canonArcHints、scriptState、historyDeviations、isPlotLedger） */
+  referenceTimeline?: boolean;
+  /** 是否启用通用多幕阶段推进（phase / phaseNames / sceneChoicesByPhase / minPhase-maxPhase） */
+  storyPhases?: boolean;
+  /** 是否启用长跨度纪年算岁与家族名分（ageBenchmarks、子嗣追踪、title/children 渲染与引导） */
+  calendarAging?: boolean;
+  /** 是否启用多区 / 多副本空间隔离（false 强制关闭多区；true 时无 regions 数组亦可通过动态 place.region 或 CLOCK_ADVANCED.region 启用） */
+  regions?: boolean;
+  /** 是否启用统一动态世界实体层，以及开放给场记和目录的具体子类 */
+  worldEntities?: {
+    enabled: boolean;
+    kinds: WorldEntityKind[];
+  };
+  /** 是否启用数值指标（含主角、逐角色、逐势力可选指标） */
+  entityMetrics?: {
+    protagonist?: boolean;
+    character?: boolean;
+    faction?: boolean;
+  };
+  /** 是否启用声明式条件指令与可选多结局/规则演出（StoryDirective） */
+  directives?: boolean;
+}
 
 export interface CanonArcHint {
   minPhase: number;
@@ -31,15 +86,71 @@ export interface EntityTriggerBucketMatch {
   includes: string;
 }
 
-/**
- * 极简 4 项平铺 AND 条件触发器（严禁引入复杂表达式 DSL）
- */
-export interface EntityTriggers {
-  minElapsedDays?: number;
-  minPhase?: number;
-  requiredRegions?: string[];
-  requiredBucketMatches?: EntityTriggerBucketMatch[];
+export type MetricCompareOp = 'gte' | 'gt' | 'lte' | 'lt' | 'eq' | 'neq';
+
+export interface MetricConditionCheck {
+  scope: 'protagonist' | 'character' | 'faction' | 'module';
+  /** character/faction 为实体规范名；module 为 moduleId */
+  target?: string;
+  key: string;
+  op: MetricCompareOp;
+  value: number;
 }
+
+export interface ModuleKvConditionCheck {
+  moduleId: string;
+  key: string;
+  includes?: string;
+  equals?: string;
+  negate?: boolean;
+}
+
+export interface ModuleListConditionCheck {
+  moduleId: string;
+  itemName: string;
+  minCount?: number;
+  absent?: boolean;
+}
+
+export interface CharacterConditionCheck {
+  name: string;
+  status: LifeStatus;
+  negate?: boolean;
+}
+
+export interface WorldEntityConditionCheck {
+  name: string;
+  kind?: WorldEntityKind;
+  status?: WorldEntityStatus;
+  owner?: string;
+  minCount?: number;
+  absent?: boolean;
+}
+
+/**
+ * 纯声明式条件核 ConditionSpec（深度严格限 1 层 anyOf，零脚本执行）
+ */
+export interface ConditionSpec {
+  minElapsedDays?: number;
+  maxElapsedDays?: number;
+  minPhase?: number;
+  maxPhase?: number;
+  requiredRegions?: string[];
+  excludedRegions?: string[];
+  requiredBucketMatches?: EntityTriggerBucketMatch[];
+  excludedBucketMatches?: EntityTriggerBucketMatch[];
+  metricChecks?: MetricConditionCheck[];
+  moduleKvChecks?: ModuleKvConditionCheck[];
+  moduleListChecks?: ModuleListConditionCheck[];
+  characterChecks?: CharacterConditionCheck[];
+  worldEntityChecks?: WorldEntityConditionCheck[];
+  requiredDirectivesFired?: string[];
+  excludedDirectivesFired?: string[];
+  /** 可选 OR 分支（深度严格限 1 层，禁止嵌套 anyOf） */
+  anyOf?: Array<Omit<ConditionSpec, 'anyOf'>>;
+}
+
+export type EntityTriggers = ConditionSpec;
 
 export interface WorldPackEntity {
   id: string;
@@ -133,8 +244,10 @@ export interface CustomMeterDef {
   unit?: string;
   min?: number;
   max?: number;
+  defaultValue?: number;
   color?: 'gold' | 'jade' | 'crimson' | 'neutral';
   allowChroniclerDecrease?: boolean; // false = 仅显式技能或确定性规则可扣减，防 AI 擅自扣分
+  showInPrompt?: boolean; // 默认 true
   description?: string;
 }
 
@@ -146,18 +259,71 @@ export interface CustomBucketDef {
   isPlotLedger?: boolean; // 标记为分水岭/重大事件账本，用于已完结事件抬阈
 }
 
-export interface CustomListDef {
+export type CustomModuleSchemaKind = 'kv_map' | 'metric_map' | 'item_list';
+
+export interface CustomModuleFieldDef {
   key: string;
   label: string;
-  itemLabel?: string; // 如：物品 / 线索 / 装备 / 子嗣
-  emptyHint?: string;
+  min?: number;
+  max?: number;
+  defaultValue?: number | string;
+  /** 场记写入权限：'full'（默认）| 'increase_only'（仅 metric_map 允许，禁向下扣减）| 'readonly'（仅 system_rule/user_edit 可改） */
+  chroniclerWrite?: 'full' | 'increase_only' | 'readonly';
+  description?: string;
 }
 
-export interface StateListItem {
-  name: string;
-  detail: string;
-  tag?: string;
-  count?: number;
+export interface CustomModuleDef {
+  id: string;
+  label: string;
+  schema: CustomModuleSchemaKind;
+  /** 可选白名单字段；填写后严格约束模块键名与数值范围，不填则允许场记自由增删扁平键 */
+  fields?: CustomModuleFieldDef[];
+  /** 仅注入 Pass 3 场记 user 消息的系统规则（指导何时发 MODULE_UPDATED），绝不注入主笔作为写标签指令 */
+  chroniclerRule: string;
+  /** 可选注入 Pass 2 主笔 L2 热区的叙事引导（仅描述“该状态如何影响人物行为与画面演出”，禁入 L0） */
+  writerRule?: string;
+  /** 作用域条件：满足时才进入 Pass 2/3 上下文，不满足时 0 字休眠 */
+  activeWhen?: ConditionSpec;
+  showInPrompt?: boolean; // 默认 true
+  showInSidebar?: boolean; // 默认 true
+  maxEntries?: number; // item_list / 自由 kv_map 保护上限，默认 40
+}
+
+export type CustomModuleLiveState =
+  | { kind: 'kv_map'; entries: Record<string, string> }
+  | { kind: 'metric_map'; values: Record<string, number> }
+  | { kind: 'item_list'; items: Array<{ name: string; detail: string; tag?: string; count?: number }> };
+
+export type StoryDirectiveKind = 'scheduled_event' | 'stage_shift' | 'condition_rule' | 'ending' | 'custom';
+export type StoryDirectiveLifecycle = 'once' | 'persistent' | 'until_resolved';
+
+export interface StoryDirective {
+  id: string;
+  title: string;
+  kind: StoryDirectiveKind;
+  lifecycle: StoryDirectiveLifecycle;
+  priority?: number;
+  /** 可选互斥组（仅限 lifecycle === 'once'）：同组仅最高 priority 命中生效，同组任一 once 触发后封锁其余互斥项 */
+  exclusiveGroup?: string;
+  condition: ConditionSpec;
+  instruction: string;
+  /** 统一复用 ConditionSpec 进行确定性自动核销 */
+  resolvedCondition?: ConditionSpec;
+}
+
+export interface DirectiveStateEntry {
+  status: 'fired' | 'resolved';
+  turnId: string;
+  note?: string;
+}
+
+export interface DirectiveEvaluationDetail {
+  id: string;
+  title: string;
+  kind: StoryDirectiveKind;
+  lifecycle: StoryDirectiveLifecycle;
+  status: 'active' | 'fired_once' | 'resolved' | 'blocked_exclusive' | 'unmet';
+  failedChecks?: string[];
 }
 
 // ==================== Three-Scope Declarative Text Transform Rules (P2.4) ====================
@@ -226,15 +392,6 @@ export interface NarrativeGuidanceConfig {
   actionPlaceholder?: string;
   manualInstructionPlaceholder?: string;
   systemNoteLabel?: string;
-}
-
-export interface ScheduledWorldEvent {
-  id: string;
-  title: string;
-  summary: string;
-  triggerAfterDay: number;
-  minPhase?: number;
-  region?: string;
 }
 
 // ==================== Declarative UI Theme & Terminology (P3.3) ====================
@@ -355,9 +512,12 @@ export interface DreamForgeWidgetSnapshot {
     genre: string;
     protagonistName: string;
     companionName?: string;
+    capabilities?: WorldPackCapabilities;
     meters: CustomMeterDef[];
+    characterMetrics?: CustomMeterDef[];
+    factionMetrics?: CustomMeterDef[];
     buckets: CustomBucketDef[];
-    lists: CustomListDef[];
+    customModules?: CustomModuleDef[];
     explicitSkills: Array<{
       id: string;
       label: string;
@@ -407,6 +567,7 @@ export interface WorldPackMeta {
   tags?: string[];
   createdAt?: number;
   workKind: 'adaptation' | 'original';
+  capabilities?: WorldPackCapabilities;
   protagonistName: string;
   companionName?: string;
   headerFormatHint: string;
@@ -418,11 +579,13 @@ export interface WorldPackMeta {
   companionArcGuidance?: string;
   calendarConfig: CalendarConfig;
   meters: CustomMeterDef[];
+  characterMetrics?: CustomMeterDef[];
+  factionMetrics?: CustomMeterDef[];
   buckets: CustomBucketDef[];
-  lists?: CustomListDef[]; // P2.2 三原子扩展状态之三：轻量对象列表
+  customModules?: CustomModuleDef[];
   explicitSkills: ExplicitSkillDef[];
-  scheduledEvents?: ScheduledWorldEvent[];
-  regions?: WorldRegionDef[]; // P2.1 声明式大区清单（单区/无分卷纯原创卡可不填）
+  storyDirectives?: StoryDirective[];
+  regions?: WorldRegionDef[]; // 声明式大区清单（单区/无分卷纯原创卡可不填）
   dramaticEntropyPool?: string[]; // P2.2 可选的世界观题材专属随机扰动种子池
   textRules?: TextTransformRule[]; // P2.4 WorldPack 级三作用域文本转换与美化规则
   uiConfig?: WorldPackUiConfig; // P3.3 声明式题材皮肤、术语词典与侧栏布局
@@ -478,6 +641,8 @@ export interface CharacterLiveState {
   title?: string;
   children?: string;
   location?: string;
+  region?: string;
+  metrics?: Record<string, number>;
   tier: 'core' | 'vip' | 'promoted' | 'minor';
   cse: CharacterCseLayer;
   directedStances: Record<string, DirectedStance>;
@@ -525,6 +690,8 @@ export interface EpistemicFact {
   visibility: 'private' | 'local' | 'public';
   knownBy: string[];
   turnId: string;
+  /** 派生内存态：最近一次创建或更新（LRU 尾移）的回合 ID */
+  updatedTurnId?: string;
   quote?: string;
 }
 
@@ -558,6 +725,7 @@ export interface FloorMemoryRecord {
   eraDate: string;
   elapsedDays: number;
   location: string;
+  region?: string;
   summary: string;
   arcTag?: string;
   source: FloorMemorySource;
@@ -584,6 +752,7 @@ export interface LiveWorldState {
     elapsedDays: number;
     elapsedYears: number;
     location: string;
+    region?: string;
     weather: string;
   };
   protagonist: {
@@ -596,12 +765,14 @@ export interface LiveWorldState {
     currentFocus: string;
   };
   characters: Record<string, CharacterLiveState>;
+  worldEntities?: Record<string, WorldEntityLiveState>;
   buckets: Record<string, Record<string, string>>;
-  lists?: Record<string, StateListItem[]>;
+  modules?: Record<string, CustomModuleLiveState>;
   openLoops: OpenLoopItem[];
   tombstones: string[];
   historyDeviations: string[];
   epistemicFacts: EpistemicFact[];
+  directiveStates?: Record<string, DirectiveStateEntry>;
 }
 
 // ==================== Domain Events (Immutable Event Sourcing) ====================
@@ -613,12 +784,15 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     newYearCrossed: z.boolean().default(false),
     eraDate: z.string().optional(),
     location: z.string().optional(),
+    region: z.string().optional(),
     weather: z.string().optional(),
     phase: z.number().int().min(1).max(20).optional(),
     scriptState: z.string().optional(),
   }),
   z.object({
     type: z.literal('METER_CHANGED'),
+    scope: z.enum(['protagonist', 'character', 'faction']).optional(),
+    target: z.string().optional(),
     meterKey: z.string().min(1),
     delta: z.number().min(-10000).max(10000).default(0),
     setValue: z.number().optional(),
@@ -688,13 +862,34 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     deviationNote: z.string().optional(),
   }),
   z.object({
-    type: z.literal('LIST_UPDATED'),
-    listKey: z.string().min(1),
-    op: z.enum(['upsert', 'remove']).default('upsert'),
+    type: z.literal('WORLD_ENTITY_UPSERTED'),
     name: z.string().min(1),
-    detail: z.string().default(''),
+    kind: WorldEntityKindSchema,
+    status: WorldEntityStatusSchema.optional(),
+    region: z.string().optional(),
+    owner: z.string().optional(),
+    count: z.number().int().optional(),
+    tag: z.string().optional(),
+    summary: z.string().optional(),
+    detail: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('MODULE_UPDATED'),
+    moduleId: z.string().min(1),
+    op: z.enum(['set', 'delta', 'upsert', 'remove']),
+    key: z.string().min(1),
+    value: z.union([z.string(), z.number()]).optional(),
+    delta: z.number().optional(),
+    detail: z.string().optional(),
     tag: z.string().optional(),
     count: z.number().int().optional(),
+    reason: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('DIRECTIVE_STATE_CHANGED'),
+    directiveId: z.string().min(1),
+    status: z.enum(['fired', 'resolved']),
+    note: z.string().optional(),
   }),
   z.object({
     type: z.literal('OPEN_LOOP_UPSERTED'),
@@ -779,7 +974,8 @@ export interface DirectorBeatSheet {
     characterAgendas: string[];
   }>;
   skillDecision: SkillExecutionDecision;
-  freeSystemLines: string[];
+  triggeredOnceDirectiveIds?: string[];
+  resolvedDirectiveIds?: string[];
   antiComplianceNotes: string[];
   safetyNails: string[];
   handoffHook: string;
@@ -802,7 +998,7 @@ export interface TurnOptionsItem {
 
 export type MemoryRerankMode = 'tiered_auto' | 'direct_jev_small_pool' | 'rrf_jev' | 'hybrid_rerank_jev';
 export type QueryRewriteMode = 'adaptive' | 'rule_0ms' | 'fast_llm' | 'off';
-export type ReasoningEffort = 'low' | 'medium' | 'high';
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max';
 export type ProseDrillMode = 'rich_900' | 'compact_320';
 
 export interface TurnInspectEntityDetail {
@@ -890,6 +1086,20 @@ export interface TurnTraceStep {
   lines?: string[];
 }
 
+export interface StateRelevanceDiagnostics {
+  strongTermCount: number;
+  weakTermCount: number;
+  recentArcTagsUsed: string[];
+  recalledArcTagsUsed: string[];
+  recalledLocationsUsed: string[];
+  weakRegionTerms: string[];
+  localFactsBoostedByTerms: number;
+  localFactsProtectedTail24: number;
+  publicFactsBoostedByTerms: number;
+  openLoopsMatchedByStrongTerms: number;
+  dueOpenLoopsRescued: number;
+}
+
 export interface TurnInspectSnapshot {
   turnId: string;
   turnIndex: number;
@@ -904,6 +1114,8 @@ export interface TurnInspectSnapshot {
   rewrittenQueries?: string[];
   needsLongTermRecall?: boolean;
   presentCharacterHints: string[];
+  stateRelevanceDiagnostics?: StateRelevanceDiagnostics;
+  directiveEvaluations?: DirectiveEvaluationDetail[];
   timings: {
     pass0Ms: number;
     queryRewriteMs?: number;

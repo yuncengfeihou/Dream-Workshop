@@ -80,13 +80,12 @@ function makeTestMeta(): WorldPackMeta {
     },
     meters: [{ key: 'focus', label: '精力', min: 0, max: 100 }],
     buckets: [{ key: 'plot', label: '主线账本', isPlotLedger: true }],
-    lists: [],
+    capabilities: { storyPhases: true, regions: true, entityMetrics: { protagonist: true } },
     regions: [
       { id: 'r_north', name: '北境' },
       { id: 'r_capital', name: '王都' },
     ],
     explicitSkills: [],
-    scheduledEvents: [],
     narrativeGuidance: {
       antiComplianceDefault: '保持角色独立意志',
       safetyNailsDefault: [],
@@ -154,7 +153,9 @@ function makeInitialState(): LiveWorldState {
       },
     },
     buckets: { plot: {} },
-    lists: {},
+    worldEntities: {},
+    modules: {},
+    directiveStates: {},
     openLoops: [],
     tombstones: [],
     historyDeviations: [],
@@ -249,14 +250,14 @@ function makeTestEntities(): WorldPackEntity[] {
 
 async function main() {
   console.log('🧪 启动造梦工坊 v0.6.0 记忆架构与线性时间线回归套件...\n');
-  assert.equal(SAVE_SCHEMA_VERSION, 7, 'SAVE_SCHEMA_VERSION 必须已升至 7（v0.6 上下文生命周期原子化加固）');
+  assert.equal(SAVE_SCHEMA_VERSION, 8, 'SAVE_SCHEMA_VERSION 必须已升至 8（v0.7 线性时间线重构）');
   const tmpDir = createTempDir();
   let wp: WorldPackStore | undefined;
   let store: SaveStore | undefined;
 
   try {
     // ==================== 1. Schema 版本守卫测试 ====================
-    console.log('--- [1/14] Schema v7 守卫（拒绝 v1–v6，放行 v7） ---');
+    console.log('--- [1/14] Schema v8 守卫（拒绝旧版本存档，放行 v8） ---');
     const v1Path = path.join(tmpDir, 'legacy_v1.sqlite');
     const rawDb = new DatabaseSync(v1Path);
     rawDb.exec('CREATE TABLE save_meta (id TEXT PRIMARY KEY); PRAGMA user_version = 1;');
@@ -414,7 +415,6 @@ async function main() {
         presentCharacters: ['沈砚'],
         beats: [],
         skillDecision: { allowed: false, skillId: null, cost: 0 },
-        freeSystemLines: [],
         antiComplianceNotes: [],
         safetyNails: [],
         handoffHook: '',
@@ -438,7 +438,6 @@ async function main() {
       presentCharacters: ['沈砚', '陆青'],
       beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
       skillDecision: { allowed: false, skillId: null, cost: 0 },
-      freeSystemLines: [],
       antiComplianceNotes: [],
       safetyNails: [],
       handoffHook: 'h',
@@ -459,7 +458,14 @@ async function main() {
       activeRelations: [],
       activeOpenLoops: [],
       dueOpenLoops: [],
-      dueScheduledEvents: [],
+      querySurface: '第5回行动',
+      activeDirectives: [],
+      triggeredOnceDirectiveIds: [],
+      preTurnResolvedDirectiveIds: [],
+      directiveEvaluations: [],
+      storyDirectivesText: '',
+      customModulesText: '',
+      activeCustomModuleIds: [],
       recalledMemories: [],
       fullProseByTurnId: new Map(),
       proseSnippetsByTurnId: new Map(),
@@ -1114,7 +1120,7 @@ async function main() {
           payload: { type: 'CLOCK_ADVANCED', daysDelta: 1, newYearCrossed: false, phase: 4 },
         },
       ],
-      { phaseNames: {}, meters: meta.meters, calendarConfig: meta.calendarConfig },
+      { phaseNames: {}, meters: meta.meters, calendarConfig: meta.calendarConfig, protagonistName: meta.protagonistName },
     );
     assert.equal(emptyPhaseState.world.phase, 4, 'B1-6: 空 phaseNames 时合法 phase 不应被误压成 1');
 
@@ -1167,7 +1173,7 @@ async function main() {
           payload: { factId: 'f_missing', type: 'FACT_LEARNED', fact: '秘密情报' } as unknown as StoredDomainEvent['payload'],
         },
       ],
-      { phaseNames: { 1: '阶段一', 2: '阶段二' }, meters: meta.meters, calendarConfig: meta.calendarConfig },
+      { phaseNames: { 1: '阶段一', 2: '阶段二' }, meters: meta.meters, calendarConfig: meta.calendarConfig, protagonistName: meta.protagonistName },
     );
     assert.equal(clampedPhaseState.world.phase, 2, 'B1-6: 越界 phase 应钳制到已定义最大阶段');
     assert.ok(Number.isFinite(clampedPhaseState.protagonist.meters.focus), 'B1-6: NaN meter 变动必须被忽略');
@@ -1477,7 +1483,7 @@ async function main() {
     assert.throws(
       () => new SaveStore(legacyV2Path),
       SchemaVersionError,
-      'B7: SAVE_SCHEMA_VERSION=5 后旧 v2 存档必须被强守卫拒绝',
+      'B7: SAVE_SCHEMA_VERSION=8 后旧 v2 存档必须被强守卫拒绝',
     );
     const legacyV3Path = path.join(tmpDir, 'legacy_v3.sqlite');
     const rawV3 = new DatabaseSync(legacyV3Path);
@@ -1486,7 +1492,7 @@ async function main() {
     assert.throws(
       () => new SaveStore(legacyV3Path),
       SchemaVersionError,
-      'B7: SAVE_SCHEMA_VERSION=5 后旧 v3 存档必须被强守卫拒绝',
+      'B7: SAVE_SCHEMA_VERSION=8 后旧 v3 存档必须被强守卫拒绝',
     );
     const legacyV4Path = path.join(tmpDir, 'legacy_v4.sqlite');
     const rawV4 = new DatabaseSync(legacyV4Path);
@@ -1495,7 +1501,7 @@ async function main() {
     assert.throws(
       () => new SaveStore(legacyV4Path),
       SchemaVersionError,
-      'B7: SAVE_SCHEMA_VERSION=5 后旧 v4 存档必须被强守卫拒绝',
+      'B7: SAVE_SCHEMA_VERSION=8 后旧 v4 存档必须被强守卫拒绝',
     );
 
     const metaDb = new DatabaseSync(savePath, { readOnly: true });
@@ -1604,7 +1610,7 @@ async function main() {
         persona: 'companion',
         unlockHiddenLore: true,
         deepPass0: true,
-        model: 'step-5-preview',
+        model: 'step-5',
         latencyMs: 1000,
         firstTextMs: 300,
         usage,
@@ -1682,7 +1688,14 @@ async function main() {
       activeRelations: [],
       activeOpenLoops: [],
       dueOpenLoops: [],
-      dueScheduledEvents: [],
+      querySurface: '接下来怎么破局？给我三条路线。',
+      activeDirectives: [],
+      triggeredOnceDirectiveIds: [],
+      preTurnResolvedDirectiveIds: [],
+      directiveEvaluations: [],
+      storyDirectivesText: '',
+      customModulesText: '',
+      activeCustomModuleIds: [],
       recalledMemories: [],
       fullProseByTurnId: new Map(),
       proseSnippetsByTurnId: new Map(),
@@ -1925,7 +1938,6 @@ async function main() {
         presentCharacters: [],
         beats: [],
         skillDecision: { allowed: false, skillId: null, cost: 0 },
-        freeSystemLines: [],
         antiComplianceNotes: [],
         safetyNails: [],
         handoffHook: '',
@@ -2549,7 +2561,6 @@ async function main() {
                   sceneSummary: '茶肆暗流对峙',
                   presentCharacters: ['黑羽探子（门外）', '路人甲1', '  '],
                   beats: [{ act: 1, goal: '试探底细', tensionOrTwist: '各怀鬼胎', characterAgendas: ['白鸦：防备沈砚'] }],
-                  freeSystemLines: [],
                   antiComplianceNotes: ['白鸦保持戒心'],
                   safetyNails: ['严守信息差'],
                   handoffHook: '等主角开口试探',

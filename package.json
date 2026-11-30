@@ -18,6 +18,7 @@
     "test:rollback": "tsx scripts/suites/verify-timeline-rollback.ts",
     "test:lifecycle-live": "tsx scripts/suites/verify-live-context-lifecycle.ts",
     "test:invariants": "tsx scripts/suites/verify-invariants.ts",
+    "test:batch-d": "tsx scripts/suites/verify-batch-d.ts",
     "lint:worldpack": "tsx scripts/suites/lint-worldpacks.ts",
     "test:phase1": "tsx scripts/suites/verify-phase1.ts",
     "test:phase2": "tsx scripts/suites/verify-phase2.ts",
@@ -28,7 +29,6 @@
     "bench:build": "tsx scripts/benchmarks/build-p5-datasets.ts --force && tsx scripts/benchmarks/build-p5-r2-dataset.ts --force",
     "bench:exams": "tsx scripts/benchmarks/eval-p5-r2-writer-exams.ts",
     "bench:r2": "tsx scripts/benchmarks/eval-p5-r2-matrix.ts",
-    "bench:xml-ab": "tsx scripts/benchmarks/eval-b4-xml-token-ab.ts",
     "typecheck": "tsc --noEmit",
     "export:ai": "tsx scripts/suites/export-source-for-ai.ts"
   },

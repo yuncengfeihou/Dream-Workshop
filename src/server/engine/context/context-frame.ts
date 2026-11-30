@@ -5,6 +5,7 @@ import {
   type MemoryPartitionResult,
 } from '../../../shared/memory-partition.js';
 import { mergeTextRules } from '../../../shared/text-rules.js';
+import { hasVolatileCondition } from '../../../shared/world-capabilities.js';
 import type {
   LiveWorldState,
   TextTransformRule,
@@ -16,7 +17,7 @@ import { getEngineConfig, getGlobalTextRules } from '../../config.js';
 import type { MemoryL2Volume, SaveStore } from '../../db/save-store.js';
 import type { WorldPackStore } from '../../db/worldpack.js';
 import type { GapBridgeTurnItem } from '../../llm/retrieval.js';
-import { EntityCanonicalizer } from '../entity-canonicalizer.js';
+import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../entity-canonicalizer.js';
 import { evaluateEntityAccess, resolveStickyCurrentRegion } from './entity-gate.js';
 
 export interface SharedContextFrame {
@@ -25,6 +26,7 @@ export interface SharedContextFrame {
   lineageTurns: TurnRecord[];
   state: LiveWorldState;
   canonicalizer: EntityCanonicalizer;
+  worldEntityCanonicalizer: WorldEntityCanonicalizer;
   currentRegion: string;
   stickyRegionFallback: boolean;
   partition: MemoryPartitionResult;
@@ -33,15 +35,18 @@ export interface SharedContextFrame {
   l2Volumes: MemoryL2Volume[];
   effectiveVolumes: MemoryL2Volume[];
   gapBridgeTurns: GapBridgeTurnItem[];
+  /** 仅含无易变动态条件的 always 实体（稳吃 L0_cold 前缀缓存） */
   constantEntities: WorldPackEntity[];
+  /** 挂载易变动态条件的 always 实体（运行时统一降落 L2 热区，Pass 2 与 Copilot 同源） */
+  demotedAlwaysEntities: WorldPackEntity[];
   textRules: TextTransformRule[];
 }
 
 /**
- * DreamForge v0.6 同源上下文帧构建器（Pass 2 主笔与 Copilot 外置大脑共享唯一真源）：
- * - 统一投影当前血统状态并构造运行时 EntityCanonicalizer；
+ * DreamForge 同源上下文帧构建器（Pass 2 主笔与 Copilot 外置大脑共享唯一真源）：
+ * - 统一投影当前血统状态（全量传递 meta + allEntities）并构造双归一化器；
  * - 统一计算 6→12 黄金分区、L2 互斥卷宗与切档桥接回合；
- * - 统一经 evaluateEntityAccess(..., purpose='constant') 双检 minPhase + maxPhase + triggers 过滤常驻底卡。
+ * - 统一经 evaluateEntityAccess(..., purpose='constant') 过滤常驻底卡，并将含易变条件的 always 统一降落 L2 热区。
  */
 export function buildSharedContextFrame(params: {
   saveStore: SaveStore;
@@ -55,32 +60,40 @@ export function buildSharedContextFrame(params: {
   const wpMeta = worldPack.getMeta();
   const allWpEntities = worldPack.listEntities();
 
-  const initCanonicalizer = new EntityCanonicalizer({
-    entities: allWpEntities,
-    state: saveStore.getInitialState(),
-  });
   const lineageTurns = saveStore.getLineageTurns(targetTurnId);
-  const state = saveStore.projectStateAt(targetTurnId, wpMeta, (n) =>
-    initCanonicalizer.canonicalizeName(n),
-  );
+  const state = saveStore.projectStateAt(targetTurnId, {
+    meta: wpMeta,
+    allEntities: allWpEntities,
+  });
   const canonicalizer = new EntityCanonicalizer({
+    entities: allWpEntities,
+    state,
+  });
+  const worldEntityCanonicalizer = new WorldEntityCanonicalizer({
     entities: allWpEntities,
     state,
   });
 
   const locationHistory = targetTurnId ? saveStore.getLineageLocationHistory(targetTurnId) : [];
   let initialLocation = '';
+  let initialRegion = '';
   try {
-    initialLocation = saveStore.getInitialState()?.world?.location || '';
+    const initSt = saveStore.getInitialState();
+    initialLocation = initSt?.world?.location || '';
+    initialRegion = initSt?.world?.region || '';
   } catch {
     initialLocation = '';
+    initialRegion = '';
   }
   const regionResolved = resolveStickyCurrentRegion({
     currentLocation: state.world.location,
+    currentWorldRegion: state.world.region,
     meta: wpMeta,
     allEntities: allWpEntities,
+    worldEntities: state.worldEntities,
     locationHistory,
     initialLocation,
+    initialRegion,
   });
 
   const partition = computeMemoryPartition(lineageTurns, {
@@ -108,7 +121,7 @@ export function buildSharedContextFrame(params: {
     memory: gapMemMap.get(turn.id),
   }));
 
-  const constantEntities = allWpEntities
+  const permittedAlways = allWpEntities
     .filter((e) => e.constant || e.activationPolicy === 'always')
     .filter(
       (e) =>
@@ -120,6 +133,16 @@ export function buildSharedContextFrame(params: {
         }).allowed,
     );
 
+  const constantEntities: WorldPackEntity[] = [];
+  const demotedAlwaysEntities: WorldPackEntity[] = [];
+  for (const e of permittedAlways) {
+    if (hasVolatileCondition(e.triggers)) {
+      demotedAlwaysEntities.push(e);
+    } else {
+      constantEntities.push(e);
+    }
+  }
+
   const textRules = mergeTextRules(getGlobalTextRules(), presetTextRules, wpMeta.textRules);
 
   return {
@@ -128,6 +151,7 @@ export function buildSharedContextFrame(params: {
     lineageTurns,
     state,
     canonicalizer,
+    worldEntityCanonicalizer,
     currentRegion: regionResolved.region,
     stickyRegionFallback: regionResolved.stickyFallback,
     partition,
@@ -137,6 +161,7 @@ export function buildSharedContextFrame(params: {
     effectiveVolumes,
     gapBridgeTurns,
     constantEntities,
+    demotedAlwaysEntities,
     textRules,
   };
 }

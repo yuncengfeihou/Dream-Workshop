@@ -114,8 +114,11 @@ export async function callSiliconFlowRerank(
  */
 export function formatFloorMemoryForRerank(m: FloorMemoryRecord, proseMatchSnippet?: string): string {
   const arcPrefix = m.arcTag ? `〔事件弧:${m.arcTag}〕` : '';
+  const locDisplay = m.region && (!m.location || !m.location.includes(m.region))
+    ? `${m.region}·${m.location || '未名地'}`
+    : m.location;
   const parts: string[] = [
-    `[第${m.turnIndex}回·${m.eraDate}·${m.location}]${arcPrefix} ${m.summary}`,
+    `[第${m.turnIndex}回·${m.eraDate}·${locDisplay}]${arcPrefix} ${m.summary}`,
   ];
   if (proseMatchSnippet?.trim()) {
     parts.push(`原文命中片段：「${proseMatchSnippet.trim()}」`);
@@ -327,11 +330,15 @@ export function formatRecalledMemoriesWithBudget(
       }
     }
 
+    const locDisplay = m.region && (!m.location || !m.location.includes(m.region))
+      ? `${m.region}·${m.location || '未名地'}`
+      : m.location;
     const block = wrapXmlSection('memory_turn', lines.join('\n'), {
       index: m.turnIndex,
       date: m.eraDate,
       days_ago: timeDiff !== undefined && timeDiff > 0 ? timeDiff : undefined,
-      location: m.location,
+      location: locDisplay,
+      region: m.region || undefined,
       arc: m.arcTag || undefined,
       mode,
     });

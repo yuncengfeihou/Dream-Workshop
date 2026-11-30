@@ -19,6 +19,7 @@ import {
   Search,
   Tag,
   Trash2,
+  Undo2,
   Users,
 } from 'lucide-react';
 import type {
@@ -1557,9 +1558,10 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                                   onClick={() => void onDeleteTurn(node.id)}
                                   className="df-btn px-2.5 py-1 text-[11px]"
                                   style={{ color: 'var(--accent-danger)' }}
-                                  title="物理删除本回及全部后续"
+                                  title="回滚本回及全部后续，时间线退回至上一回"
                                 >
-                                  <span>删至上一回</span>
+                                  <Undo2 className="h-3 w-3" />
+                                  <span>回滚至上一回</span>
                                 </button>
                               )}
                             </div>

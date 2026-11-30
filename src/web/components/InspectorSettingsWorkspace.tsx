@@ -1252,7 +1252,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             <div className="flex flex-col gap-1">
                               <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>深度推理强度 (effort)</span>
                               <DfSelect
-                                value={draft.effort || 'high'}
+                                value={draft.effort || 'max'}
                                 onChange={(val) => updateDraft({ effort: val as ReasoningEffort })}
                                 size="sm"
                                 className="w-full"
@@ -1260,6 +1260,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                                   { value: 'low', label: 'low · 轻快' },
                                   { value: 'medium', label: 'medium · 均衡' },
                                   { value: 'high', label: 'high · 深度推演' },
+                                  { value: 'max', label: 'max · 极限深思' },
                                 ]}
                               />
                             </div>

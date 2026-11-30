@@ -1,0 +1,602 @@
+import React from 'react';
+import {
+  Compass,
+  Gauge,
+  GitBranch,
+  History,
+  Hourglass,
+  Layers,
+  Plus,
+  ShieldAlert,
+  Sliders,
+  Trash2,
+} from 'lucide-react';
+import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
+import type {
+  CustomMeterDef,
+  WorldEntityKind,
+  WorldPackCapabilities,
+  WorldPackMeta,
+  WorldRegionDef,
+} from '../../shared/types.js';
+
+interface Props {
+  meta: WorldPackMeta;
+  onChange: (next: WorldPackMeta) => void;
+}
+
+const WORLD_ENTITY_KIND_OPTIONS: Array<{ kind: WorldEntityKind; label: string; hint: string }> = [
+  { kind: 'place', label: '据点 / 地点', hint: '可随剧情新增/损毁的关键场所，自动纳入大区反查' },
+  { kind: 'faction', label: '势力 / 组织', hint: '门派、帮会、机构兴衰与势力指标承载体' },
+  { kind: 'item', label: '关键道具', hint: '钥匙、信物、装备，主角持有时跨大区随行' },
+  { kind: 'rule', label: '规则 / 守则', hint: '当前大区生效的动态守则免提及常驻展开原文' },
+];
+
+const COLOR_OPTIONS: Array<{ value: NonNullable<CustomMeterDef['color']>; label: string }> = [
+  { value: 'gold', label: '主色/金' },
+  { value: 'jade', label: '青玉/辅色' },
+  { value: 'crimson', label: '绯红/警示' },
+  { value: 'neutral', label: '中性灰白' },
+];
+
+function MeterListEditor(props: {
+  title: string;
+  subtitle: string;
+  meters: CustomMeterDef[];
+  onChange: (next: CustomMeterDef[]) => void;
+}) {
+  const { title, subtitle, meters, onChange } = props;
+
+  const updateAt = (idx: number, patch: Partial<CustomMeterDef>) => {
+    const next = [...meters];
+    next[idx] = { ...next[idx], ...patch };
+    onChange(next);
+  };
+
+  return (
+    <div className="df-surface space-y-2.5 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>{title}</div>
+          <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{subtitle}</div>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onChange([
+              ...meters,
+              {
+                key: `meter_${meters.length + 1}`,
+                label: '新指标',
+                min: 0,
+                max: 100,
+                defaultValue: 50,
+                color: 'gold',
+                allowChroniclerDecrease: true,
+                showInPrompt: true,
+              },
+            ])
+          }
+          className="df-btn h-7 px-2.5 text-[11px]"
+        >
+          <Plus className="h-3 w-3" />
+          <span>添加指标</span>
+        </button>
+      </div>
+
+      {meters.length === 0 ? (
+        <div className="rounded-lg px-2.5 py-2 text-[11px]" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
+          尚未定义指标项，点击右上角「添加指标」配置。
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {meters.map((m, idx) => (
+            <div key={idx} className="space-y-2 rounded-xl p-2.5 text-[11px]" style={{ background: 'var(--bg-panel)' }}>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>唯一 key</span>
+                  <input
+                    value={m.key}
+                    onChange={(e) => updateAt(idx, { key: e.target.value.replace(/\s+/g, '_') })}
+                    className="df-input h-7 px-2 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>显示名称</span>
+                  <input
+                    value={m.label}
+                    onChange={(e) => updateAt(idx, { label: e.target.value })}
+                    className="df-input h-7 px-2 text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>单位(可选)</span>
+                  <input
+                    value={m.unit || ''}
+                    onChange={(e) => updateAt(idx, { unit: e.target.value || undefined })}
+                    placeholder="如 HP/%"
+                    className="df-input h-7 px-2 text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>最小值</span>
+                  <input
+                    type="number"
+                    value={m.min ?? ''}
+                    onChange={(e) => updateAt(idx, { min: e.target.value !== '' ? Number(e.target.value) : undefined })}
+                    className="df-input h-7 px-2 text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>最大值</span>
+                  <input
+                    type="number"
+                    value={m.max ?? ''}
+                    onChange={(e) => updateAt(idx, { max: e.target.value !== '' ? Number(e.target.value) : undefined })}
+                    className="df-input h-7 px-2 text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>默认初值</span>
+                  <input
+                    type="number"
+                    value={m.defaultValue ?? ''}
+                    onChange={(e) =>
+                      updateAt(idx, { defaultValue: e.target.value !== '' ? Number(e.target.value) : undefined })
+                    }
+                    className="df-input h-7 px-2 text-[11px]"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  <select
+                    value={m.color || 'gold'}
+                    onChange={(e) => updateAt(idx, { color: e.target.value as CustomMeterDef['color'] })}
+                    className="df-input h-7 px-2 text-[10.5px]"
+                  >
+                    {COLOR_OPTIONS.map((c) => (
+                      <option key={c.value} value={c.value}>{c.label}</option>
+                    ))}
+                  </select>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
+                    <input
+                      type="checkbox"
+                      checked={m.allowChroniclerDecrease !== false}
+                      onChange={(e) => updateAt(idx, { allowChroniclerDecrease: e.target.checked })}
+                    />
+                    <span>允许场记扣减</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
+                    <input
+                      type="checkbox"
+                      checked={m.showInPrompt !== false}
+                      onChange={(e) => updateAt(idx, { showInPrompt: e.target.checked })}
+                    />
+                    <span>注入主笔热区</span>
+                  </label>
+                </div>
+                <div className="flex flex-1 items-center justify-end gap-1.5">
+                  <input
+                    value={m.description || ''}
+                    onChange={(e) => updateAt(idx, { description: e.target.value || undefined })}
+                    placeholder="给场记的增减规则说明（可选）"
+                    className="df-input h-7 min-w-[140px] flex-1 px-2 text-[10.5px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onChange(meters.filter((_, i) => i !== idx))}
+                    className="df-btn-ghost h-7 w-7 shrink-0 p-0"
+                    style={{ color: 'var(--accent-danger)' }}
+                    title="删除此指标"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) => {
+  const caps = resolveWorldCapabilities(meta);
+  const rawCaps: WorldPackCapabilities = meta.capabilities || {};
+
+  const patchCaps = (partial: Partial<WorldPackCapabilities>) => {
+    onChange({
+      ...meta,
+      capabilities: {
+        ...rawCaps,
+        ...partial,
+      },
+    });
+  };
+
+  const toggleWorldEntityKind = (kind: WorldEntityKind) => {
+    const curKinds = new Set(rawCaps.worldEntities?.kinds || []);
+    if (curKinds.has(kind)) curKinds.delete(kind);
+    else curKinds.add(kind);
+    patchCaps({
+      worldEntities: {
+        enabled: true,
+        kinds: [...curKinds],
+      },
+    });
+  };
+
+  const phaseEntries = Object.entries(meta.phaseNames || {})
+    .map(([k, v]) => [Number(k), v] as const)
+    .filter(([k]) => Number.isFinite(k))
+    .sort((a, b) => a[0] - b[0]);
+
+  const regions: WorldRegionDef[] = meta.regions || [];
+
+  return (
+    <section className="df-card space-y-4 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
+            <Sliders className="h-4 w-4" />
+            <span>引擎能力总控（7 项正交按需插拔）</span>
+          </div>
+          <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            未开启的能力在 Pass 2 主笔、Pass 3 场记和游玩台抽屉中均为 0 字零负担，守住场记高成功率。
+          </p>
+        </div>
+      </div>
+
+      {/* 7 项能力开关卡片 */}
+      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+        {[
+          {
+            key: 'referenceTimeline',
+            title: '小说参考剧情轨',
+            desc: '启用原著参考线、历史偏离备忘与剧本收束提示（纯原创卡请保持关闭）',
+            checked: caps.referenceTimeline,
+            icon: History,
+            onToggle: (v: boolean) => patchCaps({ referenceTimeline: v }),
+          },
+          {
+            key: 'storyPhases',
+            title: '多幕阶段门控',
+            desc: '按阶段/卷次（phase 1..20）解锁实体与指令，适用于分幕推进',
+            checked: caps.storyPhases,
+            icon: GitBranch,
+            onToggle: (v: boolean) => patchCaps({ storyPhases: v }),
+          },
+          {
+            key: 'calendarAging',
+            title: '纪年算岁与名分',
+            desc: '跨年推演主角与角色年龄标尺、子嗣及职称名分（短周期/副本卡建议关闭）',
+            checked: caps.calendarAging,
+            icon: Hourglass,
+            onToggle: (v: boolean) => patchCaps({ calendarAging: v }),
+          },
+          {
+            key: 'regions',
+            title: '多区 / 多副本隔离',
+            desc: '按大区或副本隔离实体、角色与规则，切换大区自动卸载旧区噪音',
+            checked: caps.regions,
+            icon: Compass,
+            onToggle: (v: boolean) => patchCaps({ regions: v }),
+          },
+          {
+            key: 'directives',
+            title: '条件指令与多结局',
+            desc: '启用声明式条件求值核（StoryDirective），驱动日程、阈值演出与互斥结局',
+            checked: caps.directives,
+            icon: ShieldAlert,
+            onToggle: (v: boolean) => patchCaps({ directives: v }),
+          },
+        ].map((item) => {
+          const Icon = item.icon;
+          return (
+            <label
+              key={item.key}
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition-colors"
+              style={{
+                background: item.checked ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+                borderColor: item.checked ? 'var(--border-strong)' : 'var(--border-subtle)',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={item.checked}
+                onChange={(e) => item.onToggle(e.target.checked)}
+                className="mt-0.5"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Icon className="h-3.5 w-3.5 shrink-0" style={{ color: item.checked ? 'var(--accent-primary)' : 'var(--text-muted)' }} />
+                  <span>{item.title}</span>
+                </div>
+                <div className="mt-0.5 text-[10.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  {item.desc}
+                </div>
+              </div>
+            </label>
+          );
+        })}
+
+        {/* 能力 6：统一动态世界实体（含 4 子类细粒度勾选） */}
+        <div
+          className="rounded-xl border p-3 transition-colors"
+          style={{
+            background: caps.worldEntitiesEnabled ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+            borderColor: caps.worldEntitiesEnabled ? 'var(--border-strong)' : 'var(--border-subtle)',
+          }}
+        >
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={caps.worldEntitiesEnabled}
+              onChange={(e) =>
+                patchCaps({
+                  worldEntities: {
+                    enabled: e.target.checked,
+                    kinds: e.target.checked
+                      ? rawCaps.worldEntities?.kinds?.length
+                        ? rawCaps.worldEntities.kinds
+                        : ['place', 'faction']
+                      : rawCaps.worldEntities?.kinds || [],
+                  },
+                })
+              }
+              className="mt-0.5"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <Layers className="h-3.5 w-3.5 shrink-0" style={{ color: caps.worldEntitiesEnabled ? 'var(--accent-primary)' : 'var(--text-muted)' }} />
+                <span>动态世界实体层</span>
+              </div>
+              <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                按需勾选允许边玩边生长的实体子类
+              </div>
+            </div>
+          </label>
+          {caps.worldEntitiesEnabled && (
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5 pl-6">
+              {WORLD_ENTITY_KIND_OPTIONS.map((opt) => {
+                const picked = caps.worldEntityKinds.has(opt.kind);
+                return (
+                  <label
+                    key={opt.kind}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[10.5px]"
+                    style={{ background: 'var(--bg-page)' }}
+                    title={opt.hint}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={picked}
+                      onChange={() => toggleWorldEntityKind(opt.kind)}
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 能力 7：三作用域数值指标开关 */}
+      <div className="df-surface space-y-3 p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--accent-primary)' }}>
+            <Gauge className="h-4 w-4" />
+            <span>三作用域数值指标（EntityMetrics）</span>
+          </div>
+          <div className="flex flex-wrap gap-3 text-[11px]">
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={caps.protagonistMetrics}
+                onChange={(e) =>
+                  patchCaps({
+                    entityMetrics: { ...(rawCaps.entityMetrics || {}), protagonist: e.target.checked },
+                  })
+                }
+              />
+              <span>主角指标 ({meta.meters.length})</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={caps.characterMetrics}
+                onChange={(e) =>
+                  patchCaps({
+                    entityMetrics: { ...(rawCaps.entityMetrics || {}), character: e.target.checked },
+                  })
+                }
+              />
+              <span>逐角色指标 ({meta.characterMetrics?.length ?? 0})</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={caps.factionMetrics}
+                onChange={(e) =>
+                  patchCaps({
+                    entityMetrics: { ...(rawCaps.entityMetrics || {}), faction: e.target.checked },
+                  })
+                }
+              />
+              <span>逐势力指标 ({meta.factionMetrics?.length ?? 0})</span>
+            </label>
+          </div>
+        </div>
+
+        {(caps.protagonistMetrics || meta.meters.length > 0) && (
+          <MeterListEditor
+            title="主角数值槽（meters）"
+            subtitle="如生命值、理智、信用点、金币等主角专属数值"
+            meters={meta.meters}
+            onChange={(meters) => onChange({ ...meta, meters })}
+          />
+        )}
+        {(caps.characterMetrics || (meta.characterMetrics?.length ?? 0) > 0) && (
+          <MeterListEditor
+            title="逐角色数值槽（characterMetrics）"
+            subtitle="如好感度、信任度、默契、士气，自动水合静态与动态角色"
+            meters={meta.characterMetrics || []}
+            onChange={(characterMetrics) => onChange({ ...meta, characterMetrics })}
+          />
+        )}
+        {(caps.factionMetrics || (meta.factionMetrics?.length ?? 0) > 0) && (
+          <MeterListEditor
+            title="逐势力数值槽（factionMetrics）"
+            subtitle="如势力实力、声望、控制度，按 faction 域规范名归属"
+            meters={meta.factionMetrics || []}
+            onChange={(factionMetrics) => onChange({ ...meta, factionMetrics })}
+          />
+        )}
+      </div>
+
+      {/* 配套展开：多区清单与多幕阶段名称 */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        {(caps.regions || regions.length > 0) && (
+          <div className="df-surface space-y-2.5 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold">大区 / 副本清单（regions）</div>
+                <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  配置大区规范名与别名，实体与开场白地点将自动解析并隔离
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({
+                    ...meta,
+                    regions: [
+                      ...regions,
+                      { id: `reg_${Date.now().toString(36)}`, name: `新区域${regions.length + 1}`, aliases: [] },
+                    ],
+                  })
+                }
+                className="df-btn h-7 px-2.5 text-[11px]"
+              >
+                <Plus className="h-3 w-3" />
+                <span>添加大区</span>
+              </button>
+            </div>
+            <div className="space-y-2">
+              {regions.map((r, idx) => (
+                <div key={r.id || idx} className="space-y-1.5 rounded-xl p-2.5 text-[11px]" style={{ background: 'var(--bg-panel)' }}>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={r.name}
+                      onChange={(e) => {
+                        const list = [...regions];
+                        list[idx] = { ...r, name: e.target.value };
+                        onChange({ ...meta, regions: list });
+                      }}
+                      placeholder="大区/副本规范名"
+                      className="df-input h-7 flex-1 px-2 text-xs font-medium"
+                    />
+                    <input
+                      value={(r.aliases || []).join(', ')}
+                      onChange={(e) => {
+                        const aliases = e.target.value
+                          .split(/[,，、]+/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        const list = [...regions];
+                        list[idx] = { ...r, aliases };
+                        onChange({ ...meta, regions: list });
+                      }}
+                      placeholder="别名/下属地名关键词（逗号分隔）"
+                      className="df-input h-7 flex-1 px-2 text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onChange({ ...meta, regions: regions.filter((_, i) => i !== idx) })}
+                      className="df-btn-ghost h-7 w-7 shrink-0 p-0"
+                      style={{ color: 'var(--accent-danger)' }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <input
+                    value={r.description || ''}
+                    onChange={(e) => {
+                      const list = [...regions];
+                      list[idx] = { ...r, description: e.target.value || undefined };
+                      onChange({ ...meta, regions: list });
+                    }}
+                    placeholder="区域简介（可选）"
+                    className="df-input h-7 w-full px-2 text-[11px]"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {(caps.storyPhases || phaseEntries.length > 1) && (
+          <div className="df-surface space-y-2.5 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold">多幕阶段名称（phaseNames）</div>
+                <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  供实体 minPhase/maxPhase 与剧情指令门控引用
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextNum = phaseEntries.length > 0 ? phaseEntries[phaseEntries.length - 1][0] + 1 : 1;
+                  onChange({
+                    ...meta,
+                    phaseNames: { ...meta.phaseNames, [nextNum]: `第 ${nextNum} 阶段` },
+                  });
+                }}
+                className="df-btn h-7 px-2.5 text-[11px]"
+              >
+                <Plus className="h-3 w-3" />
+                <span>添加阶段</span>
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {phaseEntries.map(([num, label]) => (
+                <div key={num} className="flex items-center gap-2 rounded-lg p-1.5 text-xs" style={{ background: 'var(--bg-panel)' }}>
+                  <span className="w-14 shrink-0 text-center font-mono text-[11px]" style={{ color: 'var(--accent-primary)' }}>
+                    Phase {num}
+                  </span>
+                  <input
+                    value={label}
+                    onChange={(e) =>
+                      onChange({
+                        ...meta,
+                        phaseNames: { ...meta.phaseNames, [num]: e.target.value },
+                      })
+                    }
+                    className="df-input h-7 flex-1 px-2 text-xs"
+                  />
+                  {phaseEntries.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = { ...meta.phaseNames };
+                        delete next[num];
+                        onChange({ ...meta, phaseNames: next });
+                      }}
+                      className="df-btn-ghost h-7 w-7 shrink-0 p-0"
+                      style={{ color: 'var(--accent-danger)' }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

@@ -8,8 +8,8 @@ import type { DatabaseSync } from 'node:sqlite';
  * 由开发者删除重建（存档重新开档、WorldPack 重新 import、Canon 重新 build），
  * 绝不在运行时代码里保留“旧版结构 / 旧字段”的兜底分支。
  */
-export const SAVE_SCHEMA_VERSION = 7;
-export const WORLDPACK_SCHEMA_VERSION = 1;
+export const SAVE_SCHEMA_VERSION = 8;
+export const WORLDPACK_SCHEMA_VERSION = 2;
 export const CANON_SCHEMA_VERSION = 1;
 
 export class SchemaVersionError extends Error {

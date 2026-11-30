@@ -1,12 +1,16 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   Calendar,
   Check,
+  CheckCircle2,
   Code2,
   Copy,
   Eye,
+  Flag,
   GitFork,
   Layers,
   Palette,
@@ -16,8 +20,11 @@ import {
   Save,
   Search,
   Shield,
+  ShieldCheck,
+  Sliders,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { DEFAULT_NEUTRAL_TERMINOLOGY, THEME_PRESETS, type ResolvedUiTheme } from '../../shared/themes.js';
 import type {
@@ -36,14 +43,20 @@ import type {
   WorldPackRelation,
   WorldPackUiExtension,
 } from '../../shared/types.js';
+import { hasVolatileCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
+import type { WorldPackLintReport } from '../../shared/worldpack-linter.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
 import { BUILTIN_WIDGET_TEMPLATES } from '../../shared/widget-templates.js';
 import { estimateTokens, formatTokens } from '../../shared/tokens.js';
 import { api, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
+import { ConditionSpecEditor } from './ConditionSpecEditor.js';
+import { CustomModulesEditor } from './CustomModulesEditor.js';
 import { DfSelect } from './DfSelect.js';
 import { ProseRenderer } from './ProseRenderer.js';
 import { formatEventBadge } from './SandboxDrawer.js';
 import { SandboxWidgetFrame } from './SandboxWidgetFrame.js';
+import { StoryDirectivesEditor } from './StoryDirectivesEditor.js';
+import { WorldPackCapabilitiesPanel } from './WorldPackCapabilitiesPanel.js';
 
 interface Props {
   isMobile?: boolean;
@@ -59,12 +72,21 @@ interface Props {
   onNotice?: (notice: PipelineNotice) => void;
 }
 
-type StudioTab = 'entities' | 'directory' | 'relations' | 'openings' | 'widgets' | 'meta';
+type StudioTab =
+  | 'entities'
+  | 'capabilities'
+  | 'directives'
+  | 'directory'
+  | 'relations'
+  | 'openings'
+  | 'widgets'
+  | 'meta';
 
 const CATEGORY_LABELS: Record<EntityCategory, string> = {
   character: '人物',
   institution: '机构',
   scene_geo: '地理',
+  item: '物件',
   event: '事件',
   secret: '秘密',
   rule: '规则',
@@ -168,6 +190,11 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [metaDraft, setMetaDraft] = useState<WorldPackMeta | null>(null);
   const [savingMeta, setSavingMeta] = useState(false);
 
+  // Realtime Lint state (D-4)
+  const [lintReport, setLintReport] = useState<WorldPackLintReport | null>(null);
+  const [lintLoading, setLintLoading] = useState(false);
+  const [lintPanelOpen, setLintPanelOpen] = useState(false);
+
   // Widgets tab state (P4.1/P4.2)
   const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
   const [widgetDraft, setWidgetDraft] = useState<WorldPackUiExtension | null>(null);
@@ -221,6 +248,32 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   }, [activeWorldPackId, worldpacks, selectedWpId]);
 
+  const runLintCheck = useCallback(
+    async (
+      wpId: string,
+      draft?: {
+        meta?: Partial<WorldPackMeta>;
+        entity?: WorldPackEntity;
+        opening?: WorldPackOpening;
+        relation?: WorldPackRelation;
+      },
+    ): Promise<WorldPackLintReport | null> => {
+      if (!wpId) return null;
+      setLintLoading(true);
+      try {
+        const { report } = await api.lintWorldPack(wpId, draft);
+        setLintReport(report);
+        return report;
+      } catch (err) {
+        pushError('契约体检', '执行 WorldPack 体检失败', err);
+        return null;
+      } finally {
+        setLintLoading(false);
+      }
+    },
+    [pushError],
+  );
+
   const loadWorldPack = async (wpId: string, preserveSelection = true) => {
     if (!wpId) return;
     const seq = ++wpLoadSeqRef.current;
@@ -230,6 +283,12 @@ export const WorldPackStudio: React.FC<Props> = ({
       if (seq !== wpLoadSeqRef.current) return;
       setDetail(res);
       setMetaDraft(structuredClone(res.meta));
+      void api
+        .lintWorldPack(wpId)
+        .then(({ report }) => {
+          if (seq === wpLoadSeqRef.current) setLintReport(report);
+        })
+        .catch(() => undefined);
       if (!preserveSelection || !selectedEntityId || !res.entities.some((e) => e.id === selectedEntityId)) {
         const first = res.entities[0] || null;
         setSelectedEntityId(first?.id || null);
@@ -376,10 +435,24 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (!entityDraft || !selectedWpId) return;
     setSavingEntity(true);
     try {
-      const payload = {
+      const payload: WorldPackEntity = {
         ...entityDraft,
         constant: entityDraft.activationPolicy === 'always',
       };
+      // D-4：保存前实时调用 /api/worldpacks/:id/lint 体检防错
+      const preLint = await runLintCheck(selectedWpId, {
+        ...(metaDirty && metaDraft ? { meta: metaDraft } : {}),
+        entity: payload,
+      });
+      if (preLint && !preLint.ok) {
+        setLintPanelOpen(true);
+        pushError(
+          '保存前体检拦截',
+          `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
+          preLint.errors.map((e) => e.message).join('；'),
+        );
+        return;
+      }
       const res = isNewEntity
         ? await api.createWorldPackEntity(selectedWpId, payload)
         : await api.updateWorldPackEntity(selectedWpId, entityDraft.id, payload);
@@ -387,7 +460,9 @@ export const WorldPackStudio: React.FC<Props> = ({
       setSelectedEntityId(res.entity.id);
       await loadWorldPack(selectedWpId, true);
       await onWorldPackChanged();
-      showToast(`已保存词条「${res.entity.comment}」`);
+      const warnSuffix =
+        preLint && preLint.warnings.length > 0 ? `（另有 ${preLint.warnings.length} 条体检建议）` : '';
+      showToast(`已保存词条「${res.entity.comment}」${warnSuffix}`);
     } catch (err) {
       pushError('世界设定', '保存词条失败', err);
     } finally {
@@ -475,12 +550,25 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (!metaDraft || !selectedWpId) return;
     setSavingMeta(true);
     try {
+      // D-4：保存前实时调用 /api/worldpacks/:id/lint 体检防错
+      const preLint = await runLintCheck(selectedWpId, { meta: metaDraft });
+      if (preLint && !preLint.ok) {
+        setLintPanelOpen(true);
+        pushError(
+          '保存前体检拦截',
+          `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
+          preLint.errors.map((e) => e.message).join('；'),
+        );
+        return;
+      }
       await api.updateWorldPackMeta(selectedWpId, metaDraft);
       await loadWorldPack(selectedWpId, true);
       await onWorldPackChanged();
-      showToast('已保存世界包规则与皮肤配置');
+      const warnSuffix =
+        preLint && preLint.warnings.length > 0 ? `（另有 ${preLint.warnings.length} 条体检建议）` : '';
+      showToast(`已保存世界包配置${warnSuffix}`);
     } catch (err) {
-      pushError('世界百科工坊', '保存世界包规则与皮肤配置失败', err);
+      pushError('世界百科工坊', '保存世界包配置失败', err);
     } finally {
       setSavingMeta(false);
     }
@@ -611,12 +699,25 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const studioTabs: Array<{ id: StudioTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }> = [
     { id: 'entities', label: '设定词条', icon: Layers, count: detail?.entities.length },
+    { id: 'capabilities', label: '能力与模块', icon: Sliders, count: metaDraft?.customModules?.length || 0 },
+    { id: 'directives', label: '指令与结局', icon: Flag, count: metaDraft?.storyDirectives?.length || 0 },
     { id: 'directory', label: '注入预览', icon: Eye },
     { id: 'relations', label: '关系网', icon: GitFork, count: detail?.relations.length },
     { id: 'openings', label: '开场白', icon: BookOpen, count: detail?.openings.length },
     { id: 'widgets', label: '扩展微件', icon: Puzzle, count: detail?.meta.uiExtensions?.length || 0 },
     { id: 'meta', label: '世界规则', icon: Palette },
   ];
+
+  const handleManualLintClick = async () => {
+    if (!selectedWpId) return;
+    await runLintCheck(selectedWpId, {
+      ...(metaDirty && metaDraft ? { meta: metaDraft } : {}),
+      ...(entityDirty && entityDraft
+        ? { entity: { ...entityDraft, constant: entityDraft.activationPolicy === 'always' } }
+        : {}),
+    });
+    setLintPanelOpen(true);
+  };
 
   return (
     <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -657,6 +758,40 @@ export const WorldPackStudio: React.FC<Props> = ({
           )}
           <button
             type="button"
+            disabled={!selectedWpId || lintLoading}
+            onClick={() => void handleManualLintClick()}
+            data-testid="worldpack-lint-btn"
+            className="df-btn h-8 px-2.5 text-xs"
+            style={
+              lintReport
+                ? !lintReport.ok
+                  ? { background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }
+                  : lintReport.warnings.length > 0
+                    ? { background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }
+                    : { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
+                : undefined
+            }
+            title="调用 /api/worldpacks/:id/lint 实时检查契约完整性"
+          >
+            {lintReport && !lintReport.ok ? (
+              <AlertTriangle className="h-3.5 w-3.5" />
+            ) : (
+              <ShieldCheck className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {lintLoading
+                ? '体检中…'
+                : !lintReport
+                  ? '实时体检'
+                  : !lintReport.ok
+                    ? `${lintReport.errors.length} 项错误`
+                    : lintReport.warnings.length > 0
+                      ? `${lintReport.warnings.length} 条建议`
+                      : '体检通过'}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => selectedWpId && void loadWorldPack(selectedWpId, true)}
             className={`df-btn h-8 text-xs ${isMobile ? 'w-8 p-0' : 'px-2.5'}`}
             title="刷新作品设定"
@@ -669,7 +804,7 @@ export const WorldPackStudio: React.FC<Props> = ({
 
       {/* 子标签栏 */}
       <div
-        className="df-hscroll flex shrink-0 items-center gap-1 border-b px-3 sm:px-5"
+        className="df-hscroll flex shrink-0 items-center gap-0.5 border-b px-3 sm:px-4"
         style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
       >
         {studioTabs.map((t) => {
@@ -679,7 +814,7 @@ export const WorldPackStudio: React.FC<Props> = ({
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
-              className="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:px-3.5"
+              className="flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-2.5 py-2.5 text-xs font-medium transition-colors"
               style={{
                 borderColor: active ? 'var(--accent-primary)' : 'transparent',
                 color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -768,8 +903,8 @@ export const WorldPackStudio: React.FC<Props> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-4 gap-1">
-                {(['all', 'character', 'institution', 'scene_geo', 'event', 'secret', 'rule', 'culture'] as const).map(
+              <div className="grid grid-cols-3 gap-1">
+                {(['all', 'character', 'institution', 'scene_geo', 'item', 'event', 'secret', 'rule', 'culture'] as const).map(
                   (cat) => (
                     <button
                       key={cat}
@@ -1233,74 +1368,31 @@ export const WorldPackStudio: React.FC<Props> = ({
                     </label>
                   </div>
 
-                  {/* 解锁条件 */}
-                  <div className="df-surface space-y-2 p-3">
-                    <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                      解锁条件（留空则无门槛）
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <label className="flex flex-col gap-1.5">
-                        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          最少已历天数
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          value={entityDraft.triggers?.minElapsedDays ?? ''}
-                          onChange={(e) =>
-                            setEntityDraft({
-                              ...entityDraft,
-                              triggers: {
-                                ...(entityDraft.triggers || {}),
-                                minElapsedDays: e.target.value ? Number(e.target.value) : undefined,
-                              },
-                            })
-                          }
-                          placeholder="不限"
-                          className="df-input w-full px-2.5 py-1 text-xs"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1.5">
-                        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          最低阶段
-                        </span>
-                        <input
-                          type="number"
-                          min={1}
-                          value={entityDraft.triggers?.minPhase ?? ''}
-                          onChange={(e) =>
-                            setEntityDraft({
-                              ...entityDraft,
-                              triggers: {
-                                ...(entityDraft.triggers || {}),
-                                minPhase: e.target.value ? Number(e.target.value) : undefined,
-                              },
-                            })
-                          }
-                          placeholder="不限"
-                          className="df-input w-full px-2.5 py-1 text-xs"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1.5">
-                        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          限定大区（逗号分隔）
-                        </span>
-                        <input
-                          value={(entityDraft.triggers?.requiredRegions || []).join(', ')}
-                          onChange={(e) =>
-                            setEntityDraft({
-                              ...entityDraft,
-                              triggers: {
-                                ...(entityDraft.triggers || {}),
-                                requiredRegions: splitList(e.target.value),
-                              },
-                            })
-                          }
-                          placeholder="留空不限"
-                          className="df-input w-full px-2.5 py-1 text-xs"
-                        />
-                      </label>
-                    </div>
+                  {/* 解锁条件（D-4 升级为完整 ConditionSpec 可视化编辑器） */}
+                  <div className="space-y-2">
+                    <ConditionSpecEditor
+                      label="解锁条件（triggers · 留空则无门槛）"
+                      description="支持天数/阶段/大区/四作用域数值/模块键值与列表/角色生死/动态实体/前置指令与深度 1 的 OR 分支。"
+                      value={entityDraft.triggers}
+                      onChange={(nextTriggers) => setEntityDraft({ ...entityDraft, triggers: nextTriggers })}
+                      meta={metaDraft || detail.meta}
+                    />
+                    {(entityDraft.activationPolicy === 'always' || entityDraft.constant) &&
+                      hasVolatileCondition(entityDraft.triggers) && (
+                        <div
+                          className="flex items-center gap-2 rounded-xl border px-3 py-2 text-[11px]"
+                          style={{
+                            borderColor: 'var(--accent-danger)',
+                            background: 'var(--accent-danger-soft)',
+                            color: 'var(--accent-danger)',
+                          }}
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            常驻 L0 实体（always）严禁挂载每回合易变条件（会击穿前缀缓存并被保存前体检拦截），请将触发方式改为「自动触发」或清空易变条件。
+                          </span>
+                        </div>
+                      )}
                   </div>
 
                   <label className="block space-y-1">
@@ -1335,6 +1427,112 @@ export const WorldPackStudio: React.FC<Props> = ({
               </div>
             )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 1B: 能力总控与自定义模块 (D-4) ==================== */}
+      {tab === 'capabilities' && metaDraft && (
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6">
+          <div className="mx-auto max-w-5xl space-y-5 text-xs sm:space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div>
+                <h2 className="text-base font-bold">能力总控与自定义状态模块</h2>
+                <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  保存前自动执行实时契约体检（/api/worldpacks/:id/lint），存在错误将拦截并定位提示
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={lintLoading}
+                  onClick={() => void handleManualLintClick()}
+                  className="df-btn px-3 py-2 text-xs"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>预览体检</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingMeta}
+                  onClick={() => void handleSaveMeta()}
+                  className="df-btn-primary px-4 py-2 text-xs"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{savingMeta ? '校验并保存中…' : '校验并保存配置'}</span>
+                </button>
+              </div>
+            </div>
+
+            <WorldPackCapabilitiesPanel meta={metaDraft} onChange={setMetaDraft} />
+            <CustomModulesEditor meta={metaDraft} onChange={setMetaDraft} />
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 1C: 条件核与指令 / 多结局配置器 (D-4) ==================== */}
+      {tab === 'directives' && metaDraft && (
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6">
+          <div className="mx-auto max-w-5xl space-y-5 text-xs sm:space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div>
+                <h2 className="text-base font-bold">条件核与指令 / 多结局配置器</h2>
+                <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  纯声明式 ConditionSpec（零脚本）驱动日程、阶段跃迁、规则阈值与互斥多结局，保存前自动执行循环依赖与引用体检
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={lintLoading}
+                  onClick={() => void handleManualLintClick()}
+                  className="df-btn px-3 py-2 text-xs"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>预览体检</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingMeta}
+                  onClick={() => void handleSaveMeta()}
+                  className="df-btn-primary px-4 py-2 text-xs"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{savingMeta ? '校验并保存中…' : '校验并保存指令'}</span>
+                </button>
+              </div>
+            </div>
+
+            {!resolveWorldCapabilities(metaDraft).directives && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  borderColor: 'rgba(245, 158, 11, 0.4)',
+                  background: 'rgba(245, 158, 11, 0.1)',
+                  color: '#f59e0b',
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>当前作品尚未开启「条件指令与多结局」能力开关，以下配置在运行时将处于休眠状态。</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMetaDraft({
+                      ...metaDraft,
+                      capabilities: { ...(metaDraft.capabilities || {}), directives: true },
+                    })
+                  }
+                  className="df-btn h-7 px-3 text-[11px] font-semibold"
+                  style={{ background: 'var(--accent-primary)', color: 'var(--accent-primary-contrast)' }}
+                >
+                  立即开启指令能力
+                </button>
+              </div>
+            )}
+
+            <StoryDirectivesEditor meta={metaDraft} onChange={setMetaDraft} />
           </div>
         </div>
       )}
@@ -2413,7 +2611,6 @@ export const WorldPackStudio: React.FC<Props> = ({
                       ['saveUnit', '存档称谓', '存档 / 书卷'],
                       ['newSaveAction', '新建存档', '新建存档 / 新卷'],
                       ['exportAction', '导出按钮', '导出正文 / 导出书卷'],
-                      ['actionPromptPrefix', '玩家前缀', '行动 / 落子'],
                       ['sandboxTitle', '沙盘标题', '实时沙盘 / 局势沙盘'],
                     ] as const
                   ).map(([key, label, placeholder]) => (
@@ -2495,92 +2692,25 @@ export const WorldPackStudio: React.FC<Props> = ({
               </label>
             </section>
 
-            {/* 3. 既定大事件 */}
-            <section className="df-card space-y-3 p-4 sm:p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
+            {/* 3. 条件指令与多结局快捷入口 */}
+            <section className="df-card flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
                   <Calendar className="h-4 w-4 shrink-0" />
-                  <span>既定大事件（到达触发天数后自动浮现）</span>
-                </span>
-                <button
-                  onClick={() =>
-                    setMetaDraft({
-                      ...metaDraft,
-                      scheduledEvents: [
-                        ...(metaDraft.scheduledEvents || []),
-                        {
-                          id: `sched_${Date.now().toString(36)}`,
-                          title: '新既定大事件',
-                          summary: '到达触发日数后将自然浮现在世界线索中',
-                          triggerAfterDay: 30,
-                        },
-                      ],
-                    })
-                  }
-                  className="df-btn px-2.5 py-1 text-xs"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>添加日程</span>
-                </button>
+                  <span>条件指令与多结局（{(metaDraft.storyDirectives || []).length} 条）</span>
+                </div>
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  已升级为独立可视化配置器，支持完整 ConditionSpec、OR 分支、互斥结局组与自动核销条件。
+                </p>
               </div>
-              <div className="space-y-2">
-                {(metaDraft.scheduledEvents || []).map((ev, idx) => (
-                  <div key={ev.id} className="df-surface grid grid-cols-1 gap-2 p-3 sm:grid-cols-12">
-                    <input
-                      value={ev.title}
-                      onChange={(e) => {
-                        const list = [...(metaDraft.scheduledEvents || [])];
-                        list[idx] = { ...ev, title: e.target.value };
-                        setMetaDraft({ ...metaDraft, scheduledEvents: list });
-                      }}
-                      placeholder="事件标题"
-                      className="df-input px-2.5 py-1 text-xs sm:col-span-3"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      value={ev.triggerAfterDay}
-                      onChange={(e) => {
-                        const list = [...(metaDraft.scheduledEvents || [])];
-                        list[idx] = { ...ev, triggerAfterDay: Number(e.target.value) || 0 };
-                        setMetaDraft({ ...metaDraft, scheduledEvents: list });
-                      }}
-                      title="触发天数"
-                      className="df-input px-2 py-1 text-xs sm:col-span-2"
-                    />
-                    <input
-                      value={ev.region || ''}
-                      onChange={(e) => {
-                        const list = [...(metaDraft.scheduledEvents || [])];
-                        list[idx] = { ...ev, region: e.target.value || undefined };
-                        setMetaDraft({ ...metaDraft, scheduledEvents: list });
-                      }}
-                      placeholder="限定大区"
-                      className="df-input px-2 py-1 text-xs sm:col-span-2"
-                    />
-                    <input
-                      value={ev.summary}
-                      onChange={(e) => {
-                        const list = [...(metaDraft.scheduledEvents || [])];
-                        list[idx] = { ...ev, summary: e.target.value };
-                        setMetaDraft({ ...metaDraft, scheduledEvents: list });
-                      }}
-                      placeholder="事件摘要"
-                      className="df-input px-2.5 py-1 text-xs sm:col-span-4"
-                    />
-                    <button
-                      onClick={() => {
-                        const list = (metaDraft.scheduledEvents || []).filter((_, i) => i !== idx);
-                        setMetaDraft({ ...metaDraft, scheduledEvents: list });
-                      }}
-                      className="df-btn px-2 py-1 text-xs sm:col-span-1"
-                      style={{ color: 'var(--accent-danger)' }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
+              <button
+                type="button"
+                onClick={() => setTab('directives')}
+                className="df-btn-primary px-3.5 py-1.5 text-xs"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                <span>前往指令与结局配置器</span>
+              </button>
             </section>
 
             {/* 4. 内容护栏规则与显式技能概览 */}
@@ -2668,6 +2798,152 @@ export const WorldPackStudio: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      {/* 实时 Lint 体检报告弹窗 (D-4) */}
+      {lintPanelOpen &&
+        lintReport &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-3 sm:p-4"
+            onClick={() => setLintPanelOpen(false)}
+          >
+            <div
+              className="df-popover flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden text-xs"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="flex items-center justify-between gap-2 border-b px-4 py-3"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex items-center gap-2">
+                  {lintReport.ok ? (
+                    <CheckCircle2 className="h-4 w-4" style={{ color: 'var(--accent-secondary)' }} />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4" style={{ color: 'var(--accent-danger)' }} />
+                  )}
+                  <div>
+                    <div className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
+                      WorldPack 契约体检报告 · {lintReport.title}
+                    </div>
+                    <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      错误 {lintReport.errors.length} · 建议 {lintReport.warnings.length} · 提示 {lintReport.infos.length} ｜ 词条 {lintReport.stats.entities} · 模块 {lintReport.stats.customModules} · 指令 {lintReport.stats.storyDirectives}
+                    </div>
+                  </div>
+                </div>
+                <button type="button" onClick={() => setLintPanelOpen(false)} className="df-btn-ghost h-7 w-7 p-0">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                {lintReport.errors.length === 0 &&
+                  lintReport.warnings.length === 0 &&
+                  lintReport.infos.length === 0 && (
+                    <div
+                      className="rounded-xl p-4 text-center text-xs font-medium"
+                      style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
+                    >
+                      全部 18 项静态契约体检均已通过，0 错误、0 警告！
+                    </div>
+                  )}
+
+                {lintReport.errors.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-danger)' }}>
+                      阻断错误（必须修正后方可保存，共 {lintReport.errors.length} 项）
+                    </div>
+                    {lintReport.errors.map((iss, idx) => (
+                      <div
+                        key={`err_${idx}`}
+                        className="rounded-xl border p-2.5 text-[11px]"
+                        style={{
+                          borderColor: 'var(--accent-danger)',
+                          background: 'var(--accent-danger-soft)',
+                        }}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold" style={{ color: 'var(--accent-danger)' }}>
+                          <span className="rounded px-1.5 py-0.5 font-mono text-[9.5px]" style={{ background: 'var(--bg-page)' }}>
+                            {iss.code}
+                          </span>
+                          <span>{iss.targetLabel}</span>
+                        </div>
+                        <div className="mt-1" style={{ color: 'var(--text-main)' }}>{iss.message}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {lintReport.warnings.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold" style={{ color: '#f59e0b' }}>
+                      优化建议（不阻断保存，共 {lintReport.warnings.length} 项）
+                    </div>
+                    {lintReport.warnings.map((iss, idx) => (
+                      <div
+                        key={`warn_${idx}`}
+                        className="rounded-xl border p-2.5 text-[11px]"
+                        style={{
+                          borderColor: 'rgba(245, 158, 11, 0.35)',
+                          background: 'rgba(245, 158, 11, 0.08)',
+                        }}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold" style={{ color: '#f59e0b' }}>
+                          <span className="rounded px-1.5 py-0.5 font-mono text-[9.5px]" style={{ background: 'var(--bg-page)' }}>
+                            {iss.code}
+                          </span>
+                          <span>{iss.targetLabel}</span>
+                        </div>
+                        <div className="mt-1" style={{ color: 'var(--text-secondary)' }}>{iss.message}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {lintReport.infos.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                      补充提示（{lintReport.infos.length} 项）
+                    </div>
+                    {lintReport.infos.map((iss, idx) => (
+                      <div key={`info_${idx}`} className="df-surface p-2.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                          <span className="rounded px-1.5 py-0.5 font-mono text-[9.5px]" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
+                            {iss.code}
+                          </span>
+                          <span>{iss.targetLabel}</span>
+                        </div>
+                        <div className="mt-1" style={{ color: 'var(--text-muted)' }}>{iss.message}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div
+                className="flex items-center justify-end gap-2 border-t px-4 py-3"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <button
+                  type="button"
+                  disabled={lintLoading}
+                  onClick={() => void handleManualLintClick()}
+                  className="df-btn h-8 px-3 text-xs"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${lintLoading ? 'animate-spin' : ''}`} />
+                  <span>重新体检</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLintPanelOpen(false)}
+                  className="df-btn-primary h-8 px-4 text-xs"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {toast && isMobile && (
         <div

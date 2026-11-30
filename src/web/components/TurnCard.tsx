@@ -5,14 +5,16 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
+  Clapperboard,
   Compass,
   Edit3,
   GitBranch,
+  Loader2,
   RefreshCw,
   Star,
-  Trash2,
+  Undo2,
   Wrench,
+  X,
 } from 'lucide-react';
 import type {
   DreamForgeWidgetSnapshot,
@@ -119,7 +121,6 @@ export interface TurnCardProps {
   turn: TurnRecord;
   events: StoredDomainEvent[];
   isDegradedMemory: boolean;
-  protagonistName: string;
   terminology: Required<UiTerminology>;
   worldPackMeta: WorldPackMeta;
   mergedDisplayRules: TextTransformRule[];
@@ -157,7 +158,6 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   turn,
   events,
   isDegradedMemory,
-  protagonistName,
   terminology,
   worldPackMeta,
   mergedDisplayRules,
@@ -203,6 +203,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
       )
     : 0;
   const currentOpening = canSwitchOpening ? worldPackOpenings![currentOpeningIdx] : null;
+  const isLatestTurn = turn.turnIndex > 0 && totalTurns !== undefined && turn.turnIndex === totalTurns;
 
   const totalWriterIn =
     (turn.metrics.writerInputTokens || 0) +
@@ -245,15 +246,6 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
       {turn.userInput && (
         <div className="df-fade-in flex justify-end">
           <div className="df-user-bubble max-w-[82%] px-4 py-3 sm:px-5 sm:py-3.5">
-            <div
-              className="mb-1 flex items-center justify-end gap-1.5 text-[11px] font-semibold"
-              style={{ color: 'var(--accent-primary)' }}
-            >
-              <span>
-                {protagonistName}
-                {terminology.actionPromptPrefix}
-              </span>
-            </div>
             <div
               className="whitespace-pre-wrap text-[14px] leading-relaxed"
               style={{ color: 'var(--text-main)' }}
@@ -388,14 +380,17 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
             <button
               type="button"
               onClick={() => setDirectorExpanded((v) => !v)}
-              className="df-btn-ghost h-7 px-2 text-[11.5px]"
+              className="df-btn-ghost h-7 w-7"
+              style={
+                directorExpanded
+                  ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
+                  : undefined
+              }
+              title={directorExpanded ? '收起深谋分镜' : '查看深谋分镜'}
+              aria-label={directorExpanded ? '收起深谋分镜' : '查看深谋分镜'}
+              aria-expanded={directorExpanded}
             >
-              <span>分镜</span>
-              {directorExpanded ? (
-                <ChevronUp className="h-3 w-3" />
-              ) : (
-                <ChevronDown className="h-3 w-3" />
-              )}
+              <Compass className="h-3.5 w-3.5" />
             </button>
           )}
           {onToggleBookmark && (
@@ -403,47 +398,61 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
               type="button"
               disabled={streaming}
               onClick={() => onToggleBookmark(turn.id)}
-              className="df-btn-ghost h-7 px-2 text-[11.5px]"
+              className="df-btn-ghost h-7 w-7"
               style={bookmarked ? { color: 'var(--accent-primary)' } : undefined}
-              title={bookmarked ? '取消收藏本回' : '收藏本回（整回摘录，可在目录浮层回看）'}
+              title={bookmarked ? '取消收藏' : '收藏本回'}
+              aria-label={bookmarked ? '取消收藏' : '收藏本回'}
+              aria-pressed={bookmarked}
             >
-              <Star className={`h-3 w-3 ${bookmarked ? 'fill-current' : ''}`} />
-              <span>{bookmarked ? '已收藏' : '收藏'}</span>
+              <Star className={`h-3.5 w-3.5 ${bookmarked ? 'fill-current' : ''}`} />
             </button>
           )}
           <button
             type="button"
             disabled={streaming}
             onClick={() => setIsEditing((v) => !v)}
-            className="df-btn-ghost h-7 px-2 text-[11.5px] disabled:opacity-40"
+            className="df-btn-ghost h-7 w-7 disabled:opacity-40"
+            style={
+              isEditing
+                ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
+                : undefined
+            }
+            title={isEditing ? '退出润色' : '润色正文'}
+            aria-label={isEditing ? '退出润色' : '润色正文'}
+            aria-pressed={isEditing}
           >
-            <Edit3 className="h-3 w-3" />
-            <span>{isEditing ? '取消' : '润色'}</span>
+            {isEditing ? <X className="h-3.5 w-3.5" /> : <Edit3 className="h-3.5 w-3.5" />}
           </button>
           {turn.turnIndex > 0 && (
             <button
               type="button"
               disabled={isResyncing || streaming}
               onClick={() => void onResyncAftermath(turn.id)}
-              className="df-btn-ghost h-7 px-2 text-[11.5px]"
-              title="按当前正文重新提取状态、未决伏笔与剧情记忆"
+              className="df-btn-ghost h-7 w-7"
+              title={
+                isResyncing
+                  ? '场记同步中…'
+                  : '重场记（按当前正文重新提取状态、未决伏笔与剧情记忆）'
+              }
+              aria-label={isResyncing ? '场记同步中' : '重场记'}
             >
-              <RefreshCw
-                className={`h-3 w-3 ${isResyncing ? 'animate-spin' : ''}`}
-              />
-              <span>{isResyncing ? '同步中' : '重场记'}</span>
+              {isResyncing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Clapperboard className="h-3.5 w-3.5" />
+              )}
             </button>
           )}
-          {turn.turnIndex > 0 && (
+          {isLatestTurn && (
             <button
               type="button"
               disabled={streaming || isResyncing}
               onClick={() => onRegenerateTurn(turn)}
-              className="df-btn-ghost h-7 px-2 text-[11.5px]"
-              title="基于父节点重新生成；成功后原子替换本回及全部后续，失败则保留旧时间线"
+              className="df-btn-ghost h-7 w-7"
+              title="重新生成（按本回原输入直接重新生成，失败或中止时保留旧正文）"
+              aria-label="重新生成"
             >
-              <RefreshCw className="h-3 w-3" />
-              <span>重续</span>
+              <RefreshCw className="h-3.5 w-3.5" />
             </button>
           )}
           <button
@@ -456,23 +465,26 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
               );
               if (name?.trim()) void onForkTurn(turn.id, name.trim());
             }}
-            className="df-btn-ghost h-7 px-2 text-[11.5px]"
-            title="克隆至当前回合为全新独立存档"
+            className="df-btn-ghost h-7 w-7"
+            title="分叉（克隆至当前回合为全新独立存档）"
+            aria-label="分叉"
           >
-            <GitBranch className="h-3 w-3" />
-            <span>分叉</span>
+            <GitBranch className="h-3.5 w-3.5" />
           </button>
           {turn.turnIndex > 0 && (
             <button
               type="button"
               disabled={streaming || isResyncing}
               onClick={() => onDeleteTurn(turn)}
-              className="df-btn-ghost h-7 px-2 text-[11.5px]"
-              style={{ color: 'var(--accent-danger)' }}
-              title="删除本回及全部后续回合，并将该回合输入恢复至底部输入框"
+              className="df-btn-ghost df-btn-ghost-danger h-7 w-7"
+              title={
+                isLatestTurn
+                  ? '回滚（撤回本回，并将该回输入恢复至底部输入框）'
+                  : '回滚（撤回本回及全部后续回合，并将该回输入恢复至底部输入框）'
+              }
+              aria-label="回滚"
             >
-              <Trash2 className="h-3 w-3" />
-              <span>删除</span>
+              <Undo2 className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
@@ -518,9 +530,11 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
             className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-white disabled:opacity-50"
             style={{ background: '#d97706' }}
           >
-            <RefreshCw
-              className={`h-3 w-3 ${isResyncing ? 'animate-spin' : ''}`}
-            />
+            {isResyncing ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Clapperboard className="h-3 w-3" />
+            )}
             <span>{isResyncing ? '重抽中…' : '立即重抽场记'}</span>
           </button>
         </div>

@@ -1,9 +1,18 @@
+import {
+  cleanEntityDisplayName,
+  makeWorldEntityKey,
+  matchesTombstone,
+  resolveWorldCapabilities,
+  STATIC_TO_WORLD_ENTITY_KIND,
+} from '../../../shared/world-capabilities.js';
 import type {
   EntityTriggers,
   LiveWorldState,
+  WorldEntityLiveState,
   WorldPackEntity,
   WorldPackMeta,
 } from '../../../shared/types.js';
+import { evaluateConditionSpec } from './condition-evaluator.js';
 
 export type EntityAccessPurpose = 'directory' | 'semantic_pool' | 'presence' | 'constant';
 
@@ -13,34 +22,47 @@ export interface EntityAccessResult {
   triggersInfo?: { hasTriggers: boolean; matched: boolean };
 }
 
-/** 墓碑行形如「姓名（死因）」或「姓名(死因)」，亦兼容仅存姓名的旧墓碑 */
-export function matchesTombstone(t: string, name: string): boolean {
-  return t === name || t.startsWith(`${name}（`) || t.startsWith(`${name}(`);
-}
+export { matchesTombstone };
 
 /**
- * 判断该 WorldPack 是否属于多区世界（声明了 regions 或存在非「通用」大区的实体）。
- * 纯单区/无大区声明的原创卡返回 false（全域可见）。
+ * 判断该 WorldPack 是否启用多区/多副本隔离：
+ * 严格以 capabilities.regions === true 为唯一真源（未声明或 false 强制返回 false，保持全域可见）。
  */
 export function isMultiRegionWorldPack(
   meta: WorldPackMeta,
-  allEntities?: WorldPackEntity[],
+  _allEntities?: WorldPackEntity[],
 ): boolean {
-  if ((meta.regions?.length ?? 0) > 0) return true;
-  if (allEntities && allEntities.some((e) => Boolean(e.region?.trim() && e.region.trim() !== '通用'))) {
-    return true;
-  }
-  return false;
+  return resolveWorldCapabilities(meta).regions;
 }
 
 /**
- * 确定当前大区（优先匹配 WorldPackMeta.regions；纯单区/无大区声明的原创卡返回空串，自动全区可见）
+ * 归一化大区名：优先命中 meta.regions[].name 或 aliases；未命中则原样保留（用于无限流动态副本名）
+ */
+export function normalizeRegionName(rawRegion: string | undefined, meta?: Pick<WorldPackMeta, 'regions'>): string {
+  const clean = (rawRegion || '').trim();
+  if (!clean) return '';
+  if (clean === '通用') return '通用';
+  for (const r of meta?.regions || []) {
+    if (r.name && clean === r.name) return r.name;
+    if (r.aliases?.some((al) => al && clean === al)) return r.name;
+  }
+  for (const r of meta?.regions || []) {
+    if (r.name && clean.includes(r.name)) return r.name;
+    if (r.aliases?.some((al) => al && clean.includes(al))) return r.name;
+  }
+  return clean;
+}
+
+/**
+ * 确定当前大区（纳入 meta.regions、静态实体 region 与动态 worldEntities(kind='place') 的 place.region）
  */
 export function resolveCurrentRegion(
   location: string,
   meta: WorldPackMeta,
   allEntities?: WorldPackEntity[],
+  worldEntities?: Record<string, WorldEntityLiveState>,
 ): string {
+  if (!isMultiRegionWorldPack(meta, allEntities)) return '';
   const loc = (location || '').trim();
   if (!loc) return '';
 
@@ -50,97 +72,137 @@ export function resolveCurrentRegion(
     if (r.aliases?.some((al) => al && loc.includes(al))) return r.name;
   }
 
-  if (allEntities && allEntities.length > 0) {
-    const knownRegions = new Set(
-      allEntities
-        .map((e) => e.region?.trim())
-        .filter((r): r is string => Boolean(r && r !== '通用')),
-    );
-    if (knownRegions.size === 0) return '';
-    for (const kr of knownRegions) {
-      if (loc.includes(kr)) return kr;
+  // 动态 place 实体的 name -> region 反查（无限流/沙盒自建据点切图不弹回）
+  const dynamicRegions = new Set<string>();
+  if (worldEntities) {
+    for (const we of Object.values(worldEntities)) {
+      if (we.kind !== 'place' || we.status === 'destroyed' || we.status === 'archived') continue;
+      const reg = we.region?.trim();
+      if (reg && reg !== '通用') {
+        dynamicRegions.add(reg);
+        if (we.name && (loc === we.name || loc.includes(we.name) || we.name.includes(loc))) {
+          return reg;
+        }
+      }
     }
-    const prefix = loc.split(/[·/\-—\s]/)[0]?.trim();
-    if (prefix && knownRegions.has(prefix)) return prefix;
   }
+
+  const knownRegions = new Set<string>(dynamicRegions);
+  if (allEntities && allEntities.length > 0) {
+    for (const e of allEntities) {
+      const reg = e.region?.trim();
+      if (reg && reg !== '通用') knownRegions.add(reg);
+    }
+  }
+  if (knownRegions.size === 0) return '';
+  for (const kr of knownRegions) {
+    if (loc.includes(kr)) return kr;
+  }
+  const prefix = loc.split(/[·/\-—\s]/)[0]?.trim();
+  if (prefix && knownRegions.has(prefix)) return prefix;
 
   return '';
 }
 
 /**
- * 区域粘性回退：
- * 当多区作品当前地名未能命中任何已登记大区时，沿血统历史 CLOCK_ADVANCED 倒序寻找最近一次可解析大区（直至开局默认地点），
- * 既避免跨区泄漏，也绝不 fail-closed 清空全场人物；纯单区作品仍返回空串保持全域可见。
+ * 区域粘性回退（联合 state.world.region、动态 place.region 与血统 CLOCK_ADVANCED 历史）：
+ * 1. 未开启 capabilities.regions 时直接返回空串（单区全域可见，0 粘性警告）；
+ * 2. 优先采信从当前地点直接解析出的大区（direct）；
+ * 3. 若当前地点未登记大区但 state.world.region 非空，优先沿用 state.world.region（根治动态副本第 2 回弹回旧主城）；
+ * 4. 再沿 locationHistory 倒序查找（优先显式 region，再试解析 location），直至初始地点/初始 region。
  */
 export function resolveStickyCurrentRegion(params: {
   currentLocation: string;
+  currentWorldRegion?: string;
   meta: WorldPackMeta;
   allEntities?: WorldPackEntity[];
-  locationHistory?: string[];
+  worldEntities?: Record<string, WorldEntityLiveState>;
+  locationHistory?: Array<{ location?: string; region?: string } | string>;
   initialLocation?: string;
+  initialRegion?: string;
 }): { region: string; stickyFallback: boolean } {
-  const { currentLocation, meta, allEntities, locationHistory = [], initialLocation } = params;
-  const direct = resolveCurrentRegion(currentLocation, meta, allEntities);
-  if (direct) return { region: direct, stickyFallback: false };
+  const {
+    currentLocation,
+    currentWorldRegion,
+    meta,
+    allEntities,
+    worldEntities,
+    locationHistory = [],
+    initialLocation,
+    initialRegion,
+  } = params;
+
   if (!isMultiRegionWorldPack(meta, allEntities)) {
     return { region: '', stickyFallback: false };
   }
+
+  const direct = resolveCurrentRegion(currentLocation, meta, allEntities, worldEntities);
+  if (direct) return { region: direct, stickyFallback: false };
+
+  const explicitWorldReg = normalizeRegionName(currentWorldRegion, meta);
+  if (explicitWorldReg && explicitWorldReg !== '通用') {
+    return { region: explicitWorldReg, stickyFallback: false };
+  }
+
   for (let i = locationHistory.length - 1; i >= 0; i -= 1) {
-    const histReg = resolveCurrentRegion(locationHistory[i], meta, allEntities);
-    if (histReg) return { region: histReg, stickyFallback: true };
+    const item = locationHistory[i];
+    if (typeof item === 'string') {
+      const histReg = resolveCurrentRegion(item, meta, allEntities, worldEntities);
+      if (histReg) return { region: histReg, stickyFallback: true };
+    } else if (item && typeof item === 'object') {
+      const explicitHistReg = normalizeRegionName(item.region, meta);
+      if (explicitHistReg && explicitHistReg !== '通用') {
+        return { region: explicitHistReg, stickyFallback: true };
+      }
+      if (item.location) {
+        const histReg = resolveCurrentRegion(item.location, meta, allEntities, worldEntities);
+        if (histReg) return { region: histReg, stickyFallback: true };
+      }
+    }
+  }
+
+  if (initialRegion?.trim()) {
+    const initExplicit = normalizeRegionName(initialRegion, meta);
+    if (initExplicit && initExplicit !== '通用') {
+      return { region: initExplicit, stickyFallback: true };
+    }
   }
   if (initialLocation) {
-    const initReg = resolveCurrentRegion(initialLocation, meta, allEntities);
+    const initReg = resolveCurrentRegion(initialLocation, meta, allEntities, worldEntities);
     if (initReg) return { region: initReg, stickyFallback: true };
   }
   return { region: '', stickyFallback: false };
 }
 
 /**
- * P2.1 4 项平铺 AND 条件评估器（严禁引入复杂表达式 DSL）
+ * 声明式条件评估入口（委托 0ms 纯函数 ConditionSpec 求值核）
  */
 export function evaluateEntityTriggers(
   triggers: EntityTriggers | undefined,
   state: LiveWorldState,
   currentRegion: string,
-): { hasTriggers: boolean; matched: boolean } {
-  if (!triggers) return { hasTriggers: false, matched: true };
-  const hasMinDays = triggers.minElapsedDays !== undefined;
-  const hasMinPhase = triggers.minPhase !== undefined;
-  const hasRegions = Array.isArray(triggers.requiredRegions) && triggers.requiredRegions.length > 0;
-  const hasBuckets = Array.isArray(triggers.requiredBucketMatches) && triggers.requiredBucketMatches.length > 0;
-  if (!hasMinDays && !hasMinPhase && !hasRegions && !hasBuckets) {
-    return { hasTriggers: false, matched: true };
-  }
-
-  if (hasMinDays && state.world.elapsedDays < (triggers.minElapsedDays ?? 0)) {
-    return { hasTriggers: true, matched: false };
-  }
-  if (hasMinPhase && state.world.phase < (triggers.minPhase ?? 1)) {
-    return { hasTriggers: true, matched: false };
-  }
-  if (hasRegions) {
-    const regions = triggers.requiredRegions!;
-    const regionOk = currentRegion
-      ? regions.includes(currentRegion)
-      : regions.some((r) => state.world.location.includes(r));
-    if (!regionOk) return { hasTriggers: true, matched: false };
-  }
-  if (hasBuckets) {
-    for (const matcher of triggers.requiredBucketMatches!) {
-      const bucket = state.buckets[matcher.bucketKey] || {};
-      const ok = matcher.entryKey
-        ? String(bucket[matcher.entryKey] || '').includes(matcher.includes)
-        : Object.values(bucket).some((v) => String(v || '').includes(matcher.includes));
-      if (!ok) return { hasTriggers: true, matched: false };
-    }
-  }
-
-  return { hasTriggers: true, matched: true };
+  meta?: Pick<
+    WorldPackMeta,
+    'capabilities' | 'meters' | 'characterMetrics' | 'factionMetrics' | 'customModules' | 'storyDirectives' | 'protagonistName'
+  >,
+  allEntities?: WorldPackEntity[],
+): { hasTriggers: boolean; matched: boolean; failedChecks?: string[] } {
+  const res = evaluateConditionSpec(triggers, {
+    state,
+    currentRegion,
+    meta,
+    allEntities,
+  });
+  return {
+    hasTriggers: res.hasConditions,
+    matched: res.matched,
+    ...(res.failedChecks.length > 0 ? { failedChecks: res.failedChecks } : {}),
+  };
 }
 
 export function isSingleEntityDeceased(entity: WorldPackEntity, state: LiveWorldState): boolean {
   if (entity.entityScope === 'group') return false;
+  if (entity.category !== 'character') return false;
   const names = entity.mvuNames.length > 0 ? entity.mvuNames : entity.aliases.slice(0, 2);
   if (names.length === 0) return false;
   return names.some((n) => {
@@ -152,12 +214,30 @@ export function isSingleEntityDeceased(entity: WorldPackEntity, state: LiveWorld
 
 export function isSingleEntityInactive(entity: WorldPackEntity, state: LiveWorldState): boolean {
   if (entity.entityScope === 'group') return false;
+  if (entity.category !== 'character') return false;
   const names = entity.mvuNames;
   if (names.length === 0) return false;
   return names.every((n) => {
     const c = state.characters[n];
     return c && (c.status === '外放退场' || c.status === '未登场');
   });
+}
+
+export function isStaticWorldEntityDestroyedOrGone(
+  entity: WorldPackEntity,
+  state: LiveWorldState,
+): boolean {
+  const kind = STATIC_TO_WORLD_ENTITY_KIND[entity.category];
+  if (!kind) return false;
+  const canonical = cleanEntityDisplayName(entity);
+  const dyn = state.worldEntities?.[makeWorldEntityKey(kind, canonical)];
+  if (!dyn) return false;
+  return (
+    dyn.status === 'destroyed' ||
+    dyn.status === 'consumed' ||
+    dyn.status === 'lost' ||
+    dyn.status === 'archived'
+  );
 }
 
 export function isEventResolved(entity: WorldPackEntity, state: LiveWorldState, meta: WorldPackMeta): boolean {
@@ -192,8 +272,22 @@ export function isEntityRegionCompatible(
     const name = characterName || entity.mvuNames[0];
     const liveChar = name ? state.characters[name] : undefined;
     if (liveChar?.location) {
-      const dynRegion = resolveCurrentRegion(liveChar.location, meta, allEntities);
+      const dynRegion = resolveCurrentRegion(liveChar.location, meta, allEntities, state.worldEntities);
       if (dynRegion) return dynRegion === currentRegion;
+    }
+    if (liveChar?.region && liveChar.region !== '通用') {
+      return normalizeRegionName(liveChar.region, meta) === currentRegion;
+    }
+  }
+  const kind = STATIC_TO_WORLD_ENTITY_KIND[entity.category];
+  if (kind) {
+    const dyn = state.worldEntities?.[makeWorldEntityKey(kind, cleanEntityDisplayName(entity))];
+    if (kind === 'item' && dyn?.owner && dyn.owner === state.protagonist.name) {
+      return true;
+    }
+    if (dyn?.region) {
+      if (dyn.region === '通用') return true;
+      return normalizeRegionName(dyn.region, meta) === currentRegion;
     }
   }
   if (!entity.region || entity.region === '通用') return true;
@@ -201,8 +295,8 @@ export function isEntityRegionCompatible(
 }
 
 /**
- * DreamForge v0.6 唯一实体准入纯函数裁判（闸门 2）：
- * 统一裁决 minPhase/maxPhase、triggers、生死/墓碑、退场状态、大区兼容性、hidden 显隐与考据天眼豁免，
+ * DreamForge 唯一实体准入纯函数裁判：
+ * 统一裁决 minPhase/maxPhase、ConditionSpec triggers、生死/墓碑/覆灭、退场状态、大区兼容性、hidden 显隐与考据天眼豁免，
  * 供 Pass 0 / 活体目录 / prevPresent / always cue / Pass 1 Deep / Deep Sync / Pass 2 / Copilot 同源调用。
  */
 export function evaluateEntityAccess(
@@ -224,6 +318,9 @@ export function evaluateEntityAccess(
     if (isSingleEntityDeceased(entity, state)) {
       return { allowed: false, reason: 'deceased' };
     }
+    if (isStaticWorldEntityDestroyedOrGone(entity, state)) {
+      return { allowed: false, reason: 'world_entity_gone' };
+    }
     if (isEventResolved(entity, state, opts.meta)) {
       return { allowed: false, reason: 'event_resolved' };
     }
@@ -233,13 +330,13 @@ export function evaluateEntityAccess(
     if (entity.minPhase > phase || (entity.maxPhase !== null && entity.maxPhase < phase)) {
       return { allowed: false, reason: 'phase_out_of_range' };
     }
-    const trig = evaluateEntityTriggers(entity.triggers, state, currentRegion);
+    const trig = evaluateEntityTriggers(entity.triggers, state, currentRegion, opts.meta, opts.allEntities);
     if (trig.hasTriggers && !trig.matched) {
       return { allowed: false, reason: 'triggers_not_matched', triggersInfo: trig };
     }
   }
 
-  const trigInfo = evaluateEntityTriggers(entity.triggers, state, currentRegion);
+  const trigInfo = evaluateEntityTriggers(entity.triggers, state, currentRegion, opts.meta, opts.allEntities);
 
   if (opts.purpose === 'constant') {
     if (!unlockHiddenLore && isSingleEntityDeceased(entity, state)) {
@@ -252,7 +349,6 @@ export function evaluateEntityAccess(
     return { allowed: true, triggersInfo: trigInfo };
   }
 
-  // purpose === 'directory' | 'presence'
   const charName = opts.characterName || (entity.category === 'character' ? entity.mvuNames[0] : undefined);
   const liveChar = charName ? state.characters[charName] : undefined;
 
@@ -273,7 +369,6 @@ export function evaluateEntityAccess(
       return { allowed: false, reason: 'entity_inactive', triggersInfo: trigInfo };
     }
   } else {
-    // directory
     if (
       liveChar &&
       (liveChar.status === '已故' || liveChar.status === '未登场' || liveChar.status === '外放退场')
@@ -304,7 +399,7 @@ export function evaluateEntityAccess(
 }
 
 /**
- * 统一在场角色准入裁判（覆盖：WorldPack 登记角色 + 野生晋升 NPC）。
+ * 统一在场角色准入裁判（覆盖：WorldPack 登记角色 + 野生晋升 NPC + 动态副本大区隔离）。
  */
 export function evaluateCharacterPresence(
   name: string,
@@ -344,11 +439,19 @@ export function evaluateCharacterPresence(
     });
   }
 
-  // 野生/仅状态树角色：校验动态位置大区兼容
-  if (currentRegion && live?.location) {
-    const dynReg = resolveCurrentRegion(live.location, opts.meta, opts.allEntities);
-    if (dynReg && dynReg !== '通用' && dynReg !== currentRegion) {
-      return { allowed: false, reason: 'region_mismatch' };
+  // 野生/仅状态树角色：校验动态位置大区 + CharacterLiveState.region 兼容（彻底隔离离开副本后野生 NPC）
+  if (currentRegion) {
+    if (live?.location) {
+      const dynReg = resolveCurrentRegion(live.location, opts.meta, opts.allEntities, state.worldEntities);
+      if (dynReg && dynReg !== '通用') {
+        return dynReg === currentRegion ? { allowed: true } : { allowed: false, reason: 'region_mismatch' };
+      }
+    }
+    if (live?.region && live.region !== '通用') {
+      const normLiveReg = normalizeRegionName(live.region, opts.meta);
+      if (normLiveReg && normLiveReg !== currentRegion) {
+        return { allowed: false, reason: 'region_mismatch' };
+      }
     }
   }
   return { allowed: true };

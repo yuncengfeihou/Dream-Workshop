@@ -5,6 +5,7 @@ import {
   mergeTextRules,
   sanitizeProseForPrompt,
 } from '../../shared/text-rules.js';
+import { resolveTargetCharBounds } from '../../shared/world-capabilities.js';
 import type {
   ActionIntent,
   DirectorBeatSheet,
@@ -19,6 +20,7 @@ import type {
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import type { MemoryL2Volume } from '../db/save-store.js';
 import { evaluateEntityAccess } from './context/entity-gate.js';
+import { renderFullEntityCard } from './context/entity-renderer.js';
 import {
   streamAnthropicText,
   type AnthropicUsage,
@@ -70,6 +72,7 @@ export function computeChunkedWindow(
 export interface AssemblePass2PromptParams {
   meta: WorldPackMeta;
   constantEntities: WorldPackEntity[];
+  demotedAlwaysEntities?: WorldPackEntity[];
   preset: PresetDocument;
   presetEngine: PresetEngine;
   state: LiveWorldState;
@@ -96,6 +99,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
   const {
     meta,
     constantEntities,
+    demotedAlwaysEntities = [],
     preset,
     presetEngine,
     state,
@@ -107,7 +111,18 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     actionIntent,
   } = params;
   const effectiveVolumes = filterL2VolumesBeforeWindow(l2Volumes, windowTurns);
-  const presetVars = { protagonist: meta.protagonistName, companion: meta.companionName };
+  const charBounds = resolveTargetCharBounds({
+    meta,
+    presetSpec: preset.spec,
+    writerPresetMinChars: preset.spec?.targetMinChars ?? 1600,
+    writerPresetMaxChars: preset.spec?.targetMaxChars,
+  });
+  const presetVars = {
+    protagonist: meta.protagonistName,
+    companion: meta.companionName,
+    targetMinCharsOverride: charBounds.minChars,
+    targetMaxCharsOverride: charBounds.maxChars,
+  };
   const writerPreset = presetEngine.compileForAgent(preset, 'writer', presetVars);
   const isTurbo = directorSheet.generatedBy === 'turbo_deterministic';
   // 无论 turbo 还是 deep，恒定编译 directorPreset 使 L0 coldText 永驻 systemBlocks[0]（杜绝切导演击穿 100K+ 前缀缓存）
@@ -128,10 +143,8 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     .join('\n\n');
 
   // L0 篇幅规则只读静态基准，绝不随单回合 directorSheet.targetMinChars 抖动；动态字数标尺仅放 L2 热尾校标
-  const baseMinChars = preset.spec?.targetMinChars
-    ? preset.spec.targetMinChars
-    : Math.max(meta.styleFingerprint.targetMinChars || 1200, writerPreset.targetMinChars);
-  const maxChars = writerPreset.targetMaxChars ?? meta.styleFingerprint.targetMaxChars;
+  const baseMinChars = charBounds.minChars;
+  const maxChars = charBounds.maxChars;
   const formatLengthRule = (minC: number) =>
     maxChars
       ? `本轮正文控制在约 **${minC}–${maxChars} 汉字**，以实景细节与人物互动自然成篇，绝不注水。`
@@ -275,9 +288,6 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     : '';
 
   const scheduleLines: string[] = [
-    ...compiled.dueScheduledEvents.map(
-      (ev) => `- [既定日程${ev.region ? `·${ev.region}` : ''}] ${ev.title}：${ev.summary}`,
-    ),
     ...compiled.dueOpenLoops.map(
       (l) => `- [到期未决·第${l.triggerAfterDay}日] ${l.title}：${l.detail}`,
     ),
@@ -292,6 +302,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
       )
     : '';
 
+  const showSkillDecisionLine = meta.explicitSkills.length > 0 || directorSheet.skillDecision.allowed;
   const forbidLines = meta.explicitSkills.map((s) => s.forbidInstruction).filter(Boolean);
   const skillInstructionLine = directorSheet.skillDecision.allowed
     ? directorSheet.skillDecision.writerInstruction || `已获准发动技能【${directorSheet.skillDecision.skillLabel}】`
@@ -317,12 +328,7 @@ ${directorSheet.beats
         b.characterAgendas.length > 0 ? `\n    角色动机：${b.characterAgendas.join('；')}` : ''
       }`,
   )
-  .join('\n')}
-- 显式技能与资源裁决：${skillInstructionLine}${
-      directorSheet.freeSystemLines.length > 0
-        ? `\n- 免费提示方向参考：${directorSheet.freeSystemLines.join(' / ')}`
-        : ''
-    }
+  .join('\n')}${showSkillDecisionLine ? `\n- 显式技能与资源裁决：${skillInstructionLine}` : ''}
 - 反顺从独立意志提醒：${directorSheet.antiComplianceNotes.join('；') || meta.narrativeGuidance.antiComplianceDefault}
 - 必须严守的红线与禁词钉子：${Array.from(new Set([...directorSheet.safetyNails, ...compiled.overusedMotifs])).join('；') || '严守世界公理与信息差隔离'}
 - 结尾收束交权点：${directorSheet.handoffHook}`,
@@ -349,10 +355,40 @@ ${directorSheet.beats
   const windowBridgeBlock = bridgeSummary
     ? wrapXmlSection('window_bridge_summary', bridgeSummary)
     : '';
+  const demotedAlwaysText = demotedAlwaysEntities
+    .filter(
+      (e) =>
+        evaluateEntityAccess(e, state, compiled.currentRegion, {
+          purpose: 'constant',
+          meta,
+          allEntities: demotedAlwaysEntities,
+        }).allowed,
+    )
+    .map((e) =>
+      renderFullEntityCard(
+        e,
+        state,
+        compiled.presentCharacterHints,
+        compiled.mentionedContextNames || [],
+        false,
+        meta,
+      ),
+    )
+    .join('\n\n');
+
   const hotContextSections: string[] = [
     wrapXmlSection('live_directory', compiled.liveRosterText),
     wrapXmlSection('epistemic_firewall', compiled.epistemicMatrixText),
   ];
+  if (demotedAlwaysText) {
+    hotContextSections.push(wrapXmlSection('dynamic_constant_entities', demotedAlwaysText));
+  }
+  if (compiled.customModulesText) {
+    hotContextSections.push(wrapXmlSection('custom_modules', compiled.customModulesText));
+  }
+  if (compiled.storyDirectivesText) {
+    hotContextSections.push(wrapXmlSection('story_directives', compiled.storyDirectivesText));
+  }
   if (compiled.openLoopsText) {
     hotContextSections.push(wrapXmlSection('open_loops', compiled.openLoopsText));
   }

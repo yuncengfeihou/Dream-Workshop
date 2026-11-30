@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { toChineseBigrams } from '../../shared/calendar.js';
+import { hasAnyCondition } from '../../shared/world-capabilities.js';
 import type {
   ActivationPolicy,
   CanonArcHint,
@@ -36,7 +37,7 @@ function deriveShortHook(card: string, comment: string): string {
 }
 
 function defaultDirectoryVisibility(category: WorldPackEntity['category']): DirectoryVisibility {
-  if (category === 'secret' || category === 'rule' || category === 'culture') return 'hidden';
+  if (category === 'secret' || category === 'culture') return 'hidden';
   return 'auto';
 }
 
@@ -45,12 +46,7 @@ function parseTriggersSafe(raw: unknown): EntityTriggers | undefined {
   try {
     const parsed = JSON.parse(raw) as EntityTriggers;
     if (!parsed || typeof parsed !== 'object') return undefined;
-    const hasAny =
-      parsed.minElapsedDays !== undefined ||
-      parsed.minPhase !== undefined ||
-      (Array.isArray(parsed.requiredRegions) && parsed.requiredRegions.length > 0) ||
-      (Array.isArray(parsed.requiredBucketMatches) && parsed.requiredBucketMatches.length > 0);
-    return hasAny ? parsed : undefined;
+    return hasAnyCondition(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -294,6 +290,27 @@ export class WorldPackStore {
       createdAt: cur.createdAt ?? patch.createdAt,
       tags: sanitizedTags,
       schemaVersion: Math.max(3, cur.schemaVersion || 3),
+      capabilities:
+        patch.capabilities !== undefined
+          ? {
+              ...(cur.capabilities || {}),
+              ...patch.capabilities,
+              worldEntities:
+                patch.capabilities.worldEntities !== undefined
+                  ? {
+                      enabled: patch.capabilities.worldEntities.enabled,
+                      kinds: [...patch.capabilities.worldEntities.kinds],
+                    }
+                  : cur.capabilities?.worldEntities,
+              entityMetrics:
+                patch.capabilities.entityMetrics !== undefined
+                  ? {
+                      ...(cur.capabilities?.entityMetrics || {}),
+                      ...patch.capabilities.entityMetrics,
+                    }
+                  : cur.capabilities?.entityMetrics,
+            }
+          : cur.capabilities,
       calendarConfig: patch.calendarConfig ? { ...cur.calendarConfig, ...patch.calendarConfig } : cur.calendarConfig,
       narrativeGuidance: patch.narrativeGuidance
         ? { ...cur.narrativeGuidance, ...patch.narrativeGuidance }

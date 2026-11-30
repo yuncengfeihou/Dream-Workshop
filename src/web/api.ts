@@ -1,12 +1,17 @@
 import type {
   ActionIntent,
+  ActivationPolicy,
   BookmarkListEntry,
   BookmarkRecord,
   CanonExcerpt,
   CopilotMessageRecord,
   CopilotTopicRecord,
+  DirectiveEvaluationDetail,
+  DirectoryVisibility,
   DirectorMode,
+  DomainEventPayload,
   FloorMemoryRecord,
+  LifeStatus,
   LiveWorldState,
   MemoryRerankMode,
   NarrativeSpec,
@@ -27,12 +32,16 @@ import type {
   TurnInspectSnapshot,
   TurnRecord,
   TurnSSEEvent,
+  WorldEntityKind,
+  WorldEntityStatus,
   WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
   WorldPackRelation,
   WorldPackUiConfig,
 } from '../shared/types.js';
+import type { WorldPackLintReport } from '../shared/worldpack-linter.js';
+import type { WorldPackTemplateDescriptor, WorldPackTemplateId } from '../shared/worldpack-templates.js';
 import type { SaveUiStatePatch, SaveUiStateRecord, UiStateDocument, UiStatePatch } from '../shared/ui-state.js';
 
 export interface WorldPackListItem {
@@ -117,6 +126,12 @@ export interface SaveDetailPayload {
   newestLoadedTurnIndex: number;
   currentRegion: string;
   state: LiveWorldState;
+  directiveEvaluations?: DirectiveEvaluationDetail[];
+  activeModuleIds?: string[];
+  staticEntityKeys?: {
+    characters: string[];
+    worldEntities: string[];
+  };
   uiState: SaveUiStateRecord;
   tree?: SaveTreeNode[];
   l2Volumes: Array<{
@@ -263,17 +278,60 @@ export interface InspectableTurnItem {
   recalledMemoryCount: number;
 }
 
+export interface PromoteEntityConflictInfo {
+  id: string;
+  comment: string;
+  canonicalName: string;
+  category: string;
+}
+
+export interface PromoteEntityPayload {
+  targetType: 'world_entity' | 'character';
+  mode: 'save_only' | 'worldpack';
+  onConflict?: 'reject' | 'merge';
+  name: string;
+  comment?: string;
+  aliases?: string[];
+  region?: string;
+  shortHook?: string;
+  card?: string;
+  content?: string;
+  activationPolicy?: ActivationPolicy;
+  directoryVisibility?: DirectoryVisibility;
+  kind?: WorldEntityKind;
+  status?: WorldEntityStatus;
+  owner?: string;
+  count?: number;
+  tag?: string;
+  role?: string;
+  tier?: 'core' | 'vip' | 'promoted' | 'minor';
+  lifeStatus?: LifeStatus;
+  location?: string;
+  attitude?: string;
+  cseCore?: string;
+  cseAdaptive?: string;
+  cseSituational?: string;
+}
+
 export class ApiHttpError extends Error {
   public readonly status: number;
   public readonly code?: string;
   public readonly currentRevision?: number;
+  public readonly conflict?: PromoteEntityConflictInfo;
 
-  constructor(message: string, status: number, code?: string, currentRevision?: number) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    currentRevision?: number,
+    conflict?: PromoteEntityConflictInfo,
+  ) {
     super(message);
     this.name = 'ApiHttpError';
     this.status = status;
     this.code = code;
     this.currentRevision = currentRevision;
+    this.conflict = conflict;
   }
 }
 
@@ -288,19 +346,22 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     let msg = `HTTP ${res.status}: ${raw.slice(0, 200)}`;
     let code: string | undefined;
     let currentRevision: number | undefined;
+    let conflict: PromoteEntityConflictInfo | undefined;
     try {
       const parsed = JSON.parse(raw) as {
         error?: string;
         code?: string;
         currentRevision?: number;
+        conflict?: PromoteEntityConflictInfo;
       };
       if (parsed?.error) msg = parsed.error;
       if (parsed?.code) code = parsed.code;
       if (typeof parsed?.currentRevision === 'number') currentRevision = parsed.currentRevision;
+      if (parsed?.conflict) conflict = parsed.conflict;
     } catch {
       // non-JSON error body
     }
-    throw new ApiHttpError(msg, res.status, code, currentRevision);
+    throw new ApiHttpError(msg, res.status, code, currentRevision, conflict);
   }
   return res.json() as Promise<T>;
 }
@@ -341,8 +402,25 @@ export const api = {
     }),
 
   // ==================== WorldPack Studio CRUD ====================
+  listWorldPackTemplates: () =>
+    req<{ templates: WorldPackTemplateDescriptor[] }>('/api/worldpacks/templates'),
   listWorldPacks: () => req<{ worldpacks: WorldPackListItem[] }>('/api/worldpacks'),
   getWorldPack: (id: string) => req<WorldPackDetailPayload>(`/api/worldpacks/${encodeURIComponent(id)}`),
+  lintWorldPack: (
+    id: string,
+    draft?: {
+      meta?: Partial<WorldPackMeta>;
+      entity?: WorldPackEntity;
+      opening?: WorldPackOpening;
+      relation?: WorldPackRelation;
+    },
+  ) =>
+    draft
+      ? req<{ report: WorldPackLintReport }>(`/api/worldpacks/${encodeURIComponent(id)}/lint`, {
+          method: 'POST',
+          body: JSON.stringify(draft),
+        })
+      : req<{ report: WorldPackLintReport }>(`/api/worldpacks/${encodeURIComponent(id)}/lint`),
   updateWorldPackMeta: (id: string, patch: Partial<WorldPackMeta>) =>
     req<{ meta: WorldPackMeta }>(`/api/worldpacks/${encodeURIComponent(id)}/meta`, {
       method: 'PATCH',
@@ -431,8 +509,16 @@ export const api = {
       text: string;
     }>(`/api/worldpacks/${encodeURIComponent(id)}/directory-preview${suffix}`);
   },
-  createWorldPack: (body: { title?: string; subtitle?: string; genre?: string; tags?: string[]; protagonistName?: string }) =>
-    req<{ id: string; meta: WorldPackMeta }>('/api/worldpacks', {
+  createWorldPack: (body: {
+    templateId?: WorldPackTemplateId;
+    title?: string;
+    subtitle?: string;
+    genre?: string;
+    tags?: string[];
+    protagonistName?: string;
+    companionName?: string;
+  }) =>
+    req<{ id: string; meta: WorldPackMeta; templateId?: WorldPackTemplateId }>('/api/worldpacks', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -756,6 +842,29 @@ export const api = {
         body: JSON.stringify({ instruction }),
       },
     ),
+  applyStateEvents: (saveId: string, events: DomainEventPayload[]) =>
+    req<{
+      events: StoredDomainEvent[];
+      state: LiveWorldState;
+      directiveEvaluations: DirectiveEvaluationDetail[];
+      activeModuleIds: string[];
+    }>(`/api/saves/${encodeURIComponent(saveId)}/state-events`, {
+      method: 'POST',
+      body: JSON.stringify({ events }),
+    }),
+  promoteEntity: (saveId: string, body: PromoteEntityPayload) =>
+    req<{
+      ok: boolean;
+      mode: 'save_only' | 'worldpack';
+      targetType: 'world_entity' | 'character';
+      persistedEntity: WorldPackEntity | null;
+      lintReport: WorldPackLintReport | null;
+      events: StoredDomainEvent[];
+      state: LiveWorldState;
+    }>(`/api/saves/${encodeURIComponent(saveId)}/promote-entity`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   searchCanon: (params: {
     worldPackId: string;
     q: string;
@@ -983,7 +1092,7 @@ export async function streamRegenerateTurn(
     `/api/saves/${encodeURIComponent(saveId)}/regenerate/stream`,
     body,
     signal,
-    '重续流式请求失败',
+    '重新生成流式请求失败',
   );
   await readSseStream(res, (event, data) => onEvent({ event, data } as TurnSSEEvent));
 }

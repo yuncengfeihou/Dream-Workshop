@@ -7,7 +7,9 @@ import {
 import { mergeTextRules } from '../../shared/text-rules.js';
 import type {
   ActionIntent,
+  DirectorBeatSheet,
   DirectorMode,
+  DomainEventPayload,
   RouterProviderKind,
   TurnInspectLayerSummary,
   TurnInspectPromptSegment,
@@ -73,6 +75,7 @@ function buildInspectSnapshot(params: {
     rewrittenQueries: compiled.rewrittenQueries,
     needsLongTermRecall: compiled.needsLongTermRecall,
     presentCharacterHints: compiled.presentCharacterHints,
+    stateRelevanceDiagnostics: compiled.stateRelevanceDiagnostics,
     timings: {
       pass0Ms: compiled.latencyMs,
       queryRewriteMs: compiled.queryRewriteMs,
@@ -89,10 +92,60 @@ function buildInspectSnapshot(params: {
     candidateMemories: compiled.memoryDiagnostics.filter((m) => !m.selected).slice(0, 24),
     activeOpenLoopsCount: compiled.activeOpenLoops.length,
     relationsCount: compiled.activeRelations.length,
+    directiveEvaluations: compiled.directiveEvaluations,
     promptSegments: params.promptSegments,
     trace: params.trace.list(),
     notices: params.trace.getNotices(),
   };
+}
+
+function buildTurnBirthSystemEvents(
+  directorSheet: DirectorBeatSheet,
+  actionIntent: ActionIntent,
+): Array<{ source: 'system_rule'; payload: DomainEventPayload }> {
+  const events: Array<{ source: 'system_rule'; payload: DomainEventPayload }> = [];
+  for (const directiveId of directorSheet.triggeredOnceDirectiveIds || []) {
+    events.push({
+      source: 'system_rule',
+      payload: {
+        type: 'DIRECTIVE_STATE_CHANGED',
+        directiveId,
+        status: 'fired',
+        note: '回合启用自动记为已触发',
+      },
+    });
+  }
+  for (const directiveId of directorSheet.resolvedDirectiveIds || []) {
+    events.push({
+      source: 'system_rule',
+      payload: {
+        type: 'DIRECTIVE_STATE_CHANGED',
+        directiveId,
+        status: 'resolved',
+        note: '回合前条件满足自动核销',
+      },
+    });
+  }
+  const sd = directorSheet.skillDecision;
+  if (
+    sd.allowed &&
+    sd.cost > 0 &&
+    sd.costMeterKey &&
+    actionIntent.explicitSkill?.skillId &&
+    actionIntent.explicitSkill.skillId === sd.skillId
+  ) {
+    events.push({
+      source: 'system_rule',
+      payload: {
+        type: 'METER_CHANGED',
+        scope: 'protagonist',
+        meterKey: sd.costMeterKey,
+        delta: -sd.cost,
+        reason: `按钮主动触发技能「${sd.skillLabel || sd.skillId}」`,
+      },
+    });
+  }
+  return events;
 }
 export interface TurnPipelineParams {
   worldPack: WorldPackStore;
@@ -363,6 +416,7 @@ async function generateTurnFromParent(
     l2Volumes,
     gapBridgeTurns,
     constantEntities,
+    demotedAlwaysEntities,
     textRules,
   } = frame;
   const effectiveDirectorMode = normalizeDirectorMode(actionIntent.directorMode);
@@ -451,6 +505,7 @@ async function generateTurnFromParent(
   const writerRes = await runPass2WriterStream({
     meta: wpMeta,
     constantEntities,
+    demotedAlwaysEntities,
     preset,
     presetEngine,
     state: stateBefore,
@@ -728,6 +783,7 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
   await coordinator.abortAndWaitCopilotForSave(metaBefore.id);
   if (signal?.aborted) throw new TurnAbortedError();
 
+  const initialSystemEvents = buildTurnBirthSystemEvents(gen.directorSheet, actionIntent);
   const newTurn = saveStore.appendTurn({
     parentId: metaBefore.headTurnId,
     userInput: actionIntent.text,
@@ -740,15 +796,20 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
     metrics: gen.metrics,
     routingScores: gen.effectiveCompiled.routingScores,
     inspectSnapshot: gen.inspectSnapshot,
+    initialSystemEvents,
     expectedRevision: expectedRevision ?? metaBefore.timelineRevision,
   });
   const latestMeta = saveStore.getMeta();
+  const stateAfterBirth = saveStore.projectStateAt(newTurn.id, {
+    meta: gen.wpMeta,
+    allEntities: gen.allWpEntities,
+  });
 
   emit({
     event: 'prose_done',
     data: {
       turn: newTurn,
-      state: gen.stateBefore,
+      state: stateAfterBirth,
       aftermathQueued: backgroundAftermath,
       operation: 'append',
       timelineRevision: latestMeta.timelineRevision,
@@ -858,6 +919,10 @@ async function runRegenerateTurnPipeline(
   queue.clearStatusFromTurnIndex(metaBefore.id, targetTurn.turnIndex);
   if (signal?.aborted) throw new TurnAbortedError();
 
+  const initialSystemEvents = buildTurnBirthSystemEvents(
+    gen.directorSheet,
+    effectiveActionIntent,
+  );
   const replaced = saveStore.replaceTurnSuffixAtomic({
     targetTurnId: targetTurn.id,
     expectedParentId: targetTurn.parentId,
@@ -872,13 +937,18 @@ async function runRegenerateTurnPipeline(
     metrics: gen.metrics,
     routingScores: gen.effectiveCompiled.routingScores,
     inspectSnapshot: gen.inspectSnapshot,
+    initialSystemEvents,
+  });
+  const stateAfterBirth = saveStore.projectStateAt(replaced.newTurn.id, {
+    meta: gen.wpMeta,
+    allEntities: gen.allWpEntities,
   });
 
   emit({
     event: 'prose_done',
     data: {
       turn: replaced.newTurn,
-      state: gen.stateBefore,
+      state: stateAfterBirth,
       aftermathQueued: backgroundAftermath,
       operation: 'replace',
       replacedTurnId: targetTurn.id,

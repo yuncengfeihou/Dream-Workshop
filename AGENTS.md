@@ -38,26 +38,31 @@
 
 ## 三、核心开发与交付铁律
 
-1. **引擎 100% 通用化（零作品硬编码）**：
+1. **引擎 100% 通用化与统一微内核架构（零作品硬编码）**：
    - `src/shared/`、`src/server/`（不含 `importers/`）与 `src/web/` 严禁出现具体作品专名、硬编码题材字段或写死的篇幅/风格规则；所有测试门禁（`test:phase3` / `test:phase4`）持续审计。
-2. **密钥安全与隐私隔离**：
+   - **微内核一统与能力按需插拔**：小说改编与自定义设定集 100% 共用同一引擎内核（按 7 项正交能力开关按需组合，仅小说改编开启 `referenceTimeline` 原著参考轨），严禁拆分为双轨分支；内建能力与创作者扩展按世界包声明动态裁剪编译进上下文（未启用能力 0 字污染）。
+2. **主笔纯净写作与状态边界红线**：
+   - 全部状态变更唯一归口 Pass 3 后台场记与确定性系统规则（`layer = 0`），**严禁退回让 Pass 2 主笔在正文输出状态更新标签（如 `<UpdateVariable>` / JSONPatch），也严禁引入 EJS / 自由 JS 脚本直接读写状态树或拼装 Prompt**；纯视觉美化标签仅限 `for_display` 与沙盒 iframe 微件。
+   - 创作者自定义状态模块严格锁定扁平原子容器（`kv_map` / `metric_map` / `item_list`），Pass 2/3 Prompt 按世界包已启用能力与活跃模块动态裁剪，守住场记单次严格 JSON 高成功率。
+3. **密钥安全与隐私隔离**：
    - 所有 API Key 仅存放在本地 `.env` 或服务端 `data/engine-settings.json`（均已被 `.gitignore` 忽略），严禁硬编码写入源码、文档或终端日志；推送公开仓库前必须确认无个人存档、隐私状态或第三方私有资产混入暂存区。
-3. **零向后兼容、不计 API 成本与数据库版本守卫**：
+4. **零向后兼容、不计 API 成本与数据库版本守卫**：
    - 本引擎为本地自用持续演进项目，**无需保留旧格式、旧字段、已淘汰开关的向后兼容分支或 `ALTER TABLE` 渐进迁移逻辑**，也不得为省模型费而跳过真模型验证或阉割召回精度。
    - 全部 SQLite 存储（`SaveStore` / `WorldPackStore` / `CanonRagStore`）统一受 [src/server/db/schema-version.ts](./src/server/db/schema-version.ts) 的 `PRAGMA user_version` 守卫：调整表结构或不兼容字段时**必须同步递增对应 `*_SCHEMA_VERSION`**；旧文件版本不匹配时直接报错拒绝加载，由用户删除重建。
-4. **文档、方案进度标记、测试报告与脚本归口**：
+5. **文档、方案进度标记、测试报告与脚本归口**：
    - 根目录仅保留 `AGENTS.md`、`HANDOFF.md`、`README.md`、`ARCHITECTURE.md`、`造梦工坊及小说改编角色卡开发经验文档.md` 五份常驻文件，**严禁在根目录新增零散 `.md` 文件**；其余文档按用途归入 `docs/guides/`、`docs/design/`、`docs/reports/`（同一大版本的验收与对比合并为单一主报告），并同步更新 [docs/README.md](./docs/README.md)。
    - 凡落盘于 `docs/design/` 的改造/修复方案，**每个问题项、批次子项、路线表行与验证条目之前必须显式标明 `[ ]`（待完成）或 `[√]`（已完成）**，随施工即时更新。
    - 自动化脚本一律归入 `scripts/suites/` 或 `scripts/benchmarks/` 并注册到 `package.json` 及 [docs/README.md](./docs/README.md)；评测基准与 JSON 归档于 `data/benchmarks/`（基线文件以版本/模型后缀固定命名，日常复跑输出 `*-latest.json`）。
-5. **数据存储全本地服务端化（严禁浏览器业务存储）**：
+6. **数据存储全本地服务端化（严禁浏览器业务存储）**：
    - 全部持久化数据（存档、世界包、资产、主题偏好、草稿、阅读位置等）一律存储在本地服务端（SQLite 或 `data/`），**严禁使用 `localStorage` / `sessionStorage` / `IndexedDB` 存放业务数据**（唯一必要例外：服务端不可达时前端日志补传队列 `src/web/logger.ts` 的临时断网缓冲）。新增偏好/草稿类状态统一走 `/api/ui-state` 落盘 `data/ui-state.json`。
-6. **上下文与世界包契约守卫**：
-   - 凡改动上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2/FTS/向量）、状态投影、路由、导演或 WorldPack 导入/校验相关代码，动工前必须先核对 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 中的 **6 条数学不变量、状态转换矩阵、WorldPack 正交契约与「契约影响五问」**；改动后必须通过 `pnpm run test:invariants` 与 `pnpm run lint:worldpack`。
-7. **审查定级与实机验证分层**：
+7. **上下文与世界包契约守卫（含架构/交接必审门禁）**：
+   - 凡改动上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2/FTS/向量）、状态投影、路由、导演或 WorldPack 导入/校验相关代码，动工前必须先核对 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 中的 **数学不变量、状态转换矩阵、生命周期铁律、WorldPack 正交契约与「契约影响五问」**；改动后必须通过 `pnpm run test:invariants` 与 `pnpm run lint:worldpack`。
+   - **契约文档同步铁律**：每次进行架构升级、数据结构/能力模型调整，或执行跨会话交接时，必须主动评估并按需更新 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)（以及 [ARCHITECTURE.md](./ARCHITECTURE.md) / [docs/README.md](./docs/README.md)），保持契约正文 100% 反映当前已验收生效的运行真源（未实施规划保留在 `docs/design/` 各自方案中，待验收通过后再正式合入），杜绝文档滞后或内部自相矛盾。
+8. **审查定级与实机验证分层**：
    - 审查/复核结论必须拆成三层写明：①**代码事实**（路径、行号、能否稳定复现）；②**触发与生命周期**（单点快照、持续时长、是否自愈）；③**产品定级**（是否违背契约或缺少显式补救入口）。严禁把“单点 Prompt 快照”压成“P1 永久数据损坏”。
    - 真实 API / 真实存档冒烟必须使用 `VACUUM INTO` 热备副本 + 隔离临时 `data/` 目录，**严禁直接写入原存档**；报告必须区分**已实测 / 夹具复现 / 仅源码推断**并列出未覆盖清单。
-8. **阶段交付人话报告与编译后自动重启交付**：
+9. **阶段交付人话报告与编译后自动重启交付**：
    - 每次完成阶段性改造与测试验收后，主动向用户输出**不讲晦涩代码、直接说人话的改造与测试总结报告**（以前什么痛点 → 改成了什么样 → 实测成绩与抓出的坑 → 下一步）。
    - 每次完成前后端源码改动并通过 `pnpm run build` 后，**必须主动停止旧版 `127.0.0.1:3789` 服务进程、后台拉起新版 `pnpm start` 并通过 `GET /api/health` 核验最新版本号与 HTTP 200 后再交付**。
-9. **跨会话交接协议**：
-   - 遵循全局 `session-handoff` 技能：新会话仅读取根目录 `AGENTS.md` + `HANDOFF.md`；`HANDOFF.md` 保持 `≤ 150` 行原位覆写。经验沉淀遵循 `st-card-lessons` 归档至 `造梦工坊及小说改编角色卡开发经验文档.md`。
+10. **跨会话交接协议**：
+   - 遵循全局 `session-handoff` 技能：新会话仅读取根目录 `AGENTS.md` + `HANDOFF.md`；`HANDOFF.md` 保持 `≤ 150` 行原位覆写。每次交接会话更新 `HANDOFF.md` 时，必须把**「是否需要更新产品契约文档 `CONTEXT_AND_WORLDPACK_CONTRACT.md`」**作为必检项核验并在交接面板注明同步状态。经验沉淀遵循 `st-card-lessons` 归档至 `造梦工坊及小说改编角色卡开发经验文档.md`。

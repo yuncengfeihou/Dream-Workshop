@@ -29,7 +29,7 @@ import {
 } from '../../src/server/engine/pass0-compiler.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
 import { createRouterProvider } from '../../src/server/llm/router-provider.js';
-import { buildDefaultNativePreset, PresetEngine } from '../../src/server/preset/preset-engine.js';
+import { buildDefaultNativePreset, interpolatePresetText, PresetEngine } from '../../src/server/preset/preset-engine.js';
 import { cleanStMacros, importSillyTavernPreset } from '../../src/server/preset/st-importer.js';
 
 function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
@@ -59,8 +59,8 @@ async function main() {
 
   assert.equal(meta.schemaVersion, 3, 'WorldPack schemaVersion 应为 3');
   assert.ok((meta.regions?.length || 0) >= 5, '应声明完整大区清单');
-  assert.ok((meta.scheduledEvents?.length || 0) >= 4, '应包含既定日程 scheduledEvents');
-  assert.ok((meta.lists?.length || 0) >= 1, '应包含第三原子 lists 声明');
+  assert.ok((meta.storyDirectives?.length || 0) >= 4, '应包含既定日程 storyDirectives');
+  assert.ok(meta.capabilities?.regions === true && meta.capabilities?.worldEntities?.enabled === true, '应开启对应 WorldPack 能力开关');
   assert.ok(meta.sandboxRules.includes('大安权谋因果边界'), '原 mod_6 权谋因果边界应已收归 WorldPack sandboxRules');
 
   const alwaysEntities = allEntities.filter((e) => e.activationPolicy === 'always');
@@ -129,11 +129,11 @@ async function main() {
         source: 'chronicler',
         createdAt: Date.now(),
         payload: {
-          type: 'LIST_UPDATED',
-          listKey: 'carriedItems',
-          op: 'upsert',
+          type: 'WORLD_ENTITY_UPSERTED',
+          kind: 'item',
           name: '凤山真种样本',
-          detail: '谢思行托付的防调包原种样本',
+          owner: '顾清晏',
+          summary: '谢思行托付的防调包原种样本',
           tag: '证物',
           count: 2,
         },
@@ -170,8 +170,8 @@ async function main() {
   assert.ok(!livePart.includes('- 林因'), 'directoryVisibility=hidden 的林因应隐藏');
   assert.ok(!livePart.includes('林府地道'), '未满足 minElapsedDays=180 的事件应隐藏');
 
-  // 断言 5：P2.2 第三原子 lists 投影与渲染生效
-  assert.ok(dirText.includes('凤山真种样本 ×2 [证物]'), '第三原子 lists 应正确渲染到实时状态区');
+  // 断言 5：P2.2 动态世界实体(item)投影与渲染生效
+  assert.ok(dirText.includes('凤山真种样本') && dirText.includes('×2'), '动态 item 应正确渲染到实时状态区');
 
   // 断言 6：4 项平铺 AND triggers 门控验证
   const tunnelEnt = allEntities.find((e) => e.id === 'e_lin_tunnel')!;
@@ -235,7 +235,9 @@ async function main() {
     protagonist: '林栖',
     companion: 'K-09',
   });
-  assert.ok(compiledCustom.coldText.includes('林栖') && compiledCustom.coldText.includes('K-09'), '运行时插值应替换为当前世界包角色名');
+  assert.ok(compiledCustom.coldText.includes('林栖'), '运行时插值应替换为当前世界包主角名');
+  assert.ok(compiledCustom.coldText.includes('即便是亲近之人'), 'G1 去偏置后导演冷区应为中性措辞（无 companion 空插值病句）');
+  assert.ok(interpolatePresetText('锚定 {{companion}} 的微表情', { companion: 'K-09' }).includes('K-09'), 'companion 运行时插值机制应保留');
   assert.ok(!compiledCustom.coldText.includes('{{protagonist}}') && !compiledCustom.coldText.includes('{{companion}}'));
   assert.ok(compiledCustom.hotText.length > 0 && !compiledCustom.hotText.includes('{{random::'), '热区随机宏应正确展开');
 
@@ -410,10 +412,13 @@ async function main() {
       { key: 'credits', label: '信用点', unit: 'CR', min: 0, max: 99999, color: 'gold', allowChroniclerDecrease: true },
       { key: 'sanity', label: '神经稳定度', unit: '%', min: 0, max: 100, color: 'jade', allowChroniclerDecrease: true },
     ],
+    capabilities: {
+      calendarAging: true,
+      worldEntities: { enabled: true, kinds: ['place', 'faction', 'item'] },
+      entityMetrics: { protagonist: true },
+    },
     buckets: [{ key: 'caseClues', label: '失窃芯片线索板', section: 'overview', isPlotLedger: true }],
-    lists: [{ key: 'gearBag', label: '战术装备栏', itemLabel: '装备' }],
     explicitSkills: [],
-    scheduledEvents: [],
     textRules: [
       {
         id: 'cyber_comm_display',
@@ -519,11 +524,19 @@ async function main() {
       },
     },
     buckets: { caseClues: { 失窃型号: 'K-7神经桥接芯片，最后信号出现在九号街区' } },
-    lists: {
-      gearBag: [
-        { name: '加密便携终端', detail: '可离线读取芯片日志', tag: '工具', count: 1 },
-        { name: '应急抑制剂', detail: '稳定神经排异反应', tag: '消耗品', count: 2 },
-      ],
+    worldEntities: {
+      'item:加密便携终端': {
+        key: 'item:加密便携终端',
+        name: '加密便携终端',
+        kind: 'item',
+        status: 'active',
+        owner: '陈默',
+        count: 1,
+        tag: '工具',
+        summary: '可离线读取芯片日志',
+        createdTurnId: 'root',
+        updatedTurnId: 'root',
+      },
     },
     openLoops: [],
     tombstones: [],

@@ -1,10 +1,47 @@
+import {
+  cleanEntityDisplayName,
+  makeWorldEntityKey,
+  matchesTombstone,
+  resolveMeterDefault,
+  resolveModuleFieldDefault,
+  resolveWorldCapabilities,
+} from '../../shared/world-capabilities.js';
 import type {
   CharacterLiveState,
+  CustomMeterDef,
+  CustomModuleLiveState,
   LiveWorldState,
-  StateListItem,
+  PipelineNotice,
   StoredDomainEvent,
+  WorldEntityLiveState,
+  WorldPackEntity,
   WorldPackMeta,
 } from '../../shared/types.js';
+import { evaluateConditionSpec } from './context/condition-evaluator.js';
+import { normalizeRegionName, resolveCurrentRegion } from './context/entity-gate.js';
+import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
+
+export type ProjectStateMetaInput = Pick<
+  WorldPackMeta,
+  | 'phaseNames'
+  | 'meters'
+  | 'characterMetrics'
+  | 'factionMetrics'
+  | 'calendarConfig'
+  | 'capabilities'
+  | 'regions'
+  | 'customModules'
+  | 'storyDirectives'
+  | 'protagonistName'
+>;
+
+export interface ProjectStateContext {
+  meta?: ProjectStateMetaInput;
+  allEntities?: WorldPackEntity[];
+  canonicalizeName?: (name: string) => string;
+  worldEntityCanonicalizer?: WorldEntityCanonicalizer;
+  onNotice?: (notice: Omit<PipelineNotice, 'id' | 'createdAt'>) => void;
+}
 
 function ensureCharacterDefaults(c: Partial<CharacterLiveState>): CharacterLiveState {
   return {
@@ -15,6 +52,8 @@ function ensureCharacterDefaults(c: Partial<CharacterLiveState>): CharacterLiveS
     title: c.title,
     children: c.children,
     location: c.location,
+    region: c.region,
+    metrics: c.metrics ? { ...c.metrics } : undefined,
     tier: c.tier || 'promoted',
     cse: {
       core: c.cse?.core || c.role || '待补充核心性格',
@@ -27,9 +66,53 @@ function ensureCharacterDefaults(c: Partial<CharacterLiveState>): CharacterLiveS
   };
 }
 
-/** 墓碑行形如「姓名（死因）」或「姓名(死因)」，亦兼容仅存姓名的旧墓碑 */
-function matchesTombstone(t: string, name: string): boolean {
-  return t === name || t.startsWith(`${name}（`) || t.startsWith(`${name}(`);
+function normalizeFactSummaryKey(raw: string): string {
+  return (raw || '').trim().replace(/\s+/g, '');
+}
+
+function applyMeterDelta(params: {
+  currentMap: Record<string, number>;
+  meterKey: string;
+  def?: CustomMeterDef;
+  delta?: number;
+  setValue?: number;
+  source: StoredDomainEvent['source'];
+}): boolean {
+  const { currentMap, meterKey, def, delta, setValue, source } = params;
+  const fallbackDefault = resolveMeterDefault(def);
+  const rawCur = currentMap[meterKey] ?? fallbackDefault;
+  const cur = Number.isFinite(Number(rawCur)) ? Number(rawCur) : fallbackDefault;
+  let next: number;
+  if (setValue !== undefined) {
+    if (!Number.isFinite(Number(setValue))) return false;
+    next = Number(setValue);
+  } else {
+    const deltaVal = delta === undefined ? 0 : Number(delta);
+    if (!Number.isFinite(deltaVal)) return false;
+    next = cur + deltaVal;
+  }
+  if (source === 'chronicler' && def?.allowChroniclerDecrease === false && next < cur) {
+    next = cur;
+  }
+  if (def?.min !== undefined) next = Math.max(def.min, next);
+  else next = Math.max(0, next);
+  if (def?.max !== undefined) next = Math.min(def.max, next);
+  currentMap[meterKey] = next;
+  return true;
+}
+
+function getEffectiveCurrentRegionForProjection(
+  state: LiveWorldState,
+  meta?: ProjectStateMetaInput,
+  allEntities?: WorldPackEntity[],
+): string {
+  if (!meta) return '';
+  const caps = resolveWorldCapabilities(meta);
+  if (!caps.regions) return '';
+  const fullMeta = meta as WorldPackMeta;
+  const direct = resolveCurrentRegion(state.world.location, fullMeta, allEntities, state.worldEntities);
+  if (direct) return direct;
+  return normalizeRegionName(state.world.region, meta);
 }
 
 /**
@@ -40,23 +123,66 @@ function matchesTombstone(t: string, name: string): boolean {
 export function projectWorldState(
   initialState: LiveWorldState,
   events: StoredDomainEvent[],
-  meta?: Pick<WorldPackMeta, 'phaseNames' | 'meters' | 'calendarConfig'>,
-  canonicalizeName?: (name: string) => string,
+  metaOrCtx?: ProjectStateMetaInput | ProjectStateContext,
+  legacyCanonicalizeName?: (name: string) => string,
 ): LiveWorldState {
+  const ctx: ProjectStateContext =
+    metaOrCtx &&
+    ('meta' in metaOrCtx ||
+      'allEntities' in metaOrCtx ||
+      'canonicalizeName' in metaOrCtx ||
+      'worldEntityCanonicalizer' in metaOrCtx ||
+      'onNotice' in metaOrCtx)
+      ? (metaOrCtx as ProjectStateContext)
+      : {
+          meta: metaOrCtx as ProjectStateMetaInput | undefined,
+          canonicalizeName: legacyCanonicalizeName,
+        };
+
+  const meta = ctx.meta;
+  const allEntities = ctx.allEntities || [];
   const state: LiveWorldState = structuredClone(initialState);
   const daysPerYear = Math.max(1, meta?.calendarConfig?.daysPerYear || 365);
   const phaseNames = meta?.phaseNames || {};
-  const meterDefs = new Map((meta?.meters || []).map((m) => [m.key, m]));
-  const canon = (raw: string): string => (canonicalizeName ? canonicalizeName(raw) : raw.trim());
+  const caps = resolveWorldCapabilities(meta);
+
+  const protMeterDefs = new Map((meta?.meters || []).map((m) => [m.key, m]));
+  const charMeterDefs = new Map((meta?.characterMetrics || []).map((m) => [m.key, m]));
+  const factionMeterDefs = new Map((meta?.factionMetrics || []).map((m) => [m.key, m]));
+  const customModuleDefs = new Map((meta?.customModules || []).map((m) => [m.id, m]));
+
+  const charCanonicalizer = ctx.canonicalizeName
+    ? null
+    : new EntityCanonicalizer({ entities: allEntities, state });
+  const canon = (raw: string): string =>
+    ctx.canonicalizeName
+      ? ctx.canonicalizeName(raw)
+      : charCanonicalizer!.canonicalizeName(raw);
+
+  // 为每次重放构造独立的 WorldEntityCanonicalizer（防污染共享实例）
+  const weCanon = new WorldEntityCanonicalizer({
+    entities: allEntities,
+    state,
+  });
 
   // 确保旧档或简写初始化中的人物均带完整 CSE 三层字段
   for (const [name, c] of Object.entries(state.characters)) {
     state.characters[name] = ensureCharacterDefaults(c);
   }
   if (!state.buckets) state.buckets = {};
-  if (!state.lists) state.lists = {};
+  if (!state.worldEntities) state.worldEntities = {};
+  if (!state.modules) state.modules = {};
+  if (!state.directiveStates) state.directiveStates = {};
   if (!Array.isArray(state.openLoops)) state.openLoops = [];
   if (!state.protagonist.meters) state.protagonist.meters = {};
+
+  const charStaticByName = new Map<string, WorldPackEntity>();
+  for (const e of allEntities) {
+    if (e.category !== 'character') continue;
+    for (const mn of e.mvuNames) {
+      if (mn && !charStaticByName.has(mn)) charStaticByName.set(mn, e);
+    }
+  }
 
   for (const ev of events) {
     if (!ev.enabled) continue;
@@ -72,6 +198,20 @@ export function projectWorldState(
         if (p.eraDate) state.world.eraDate = p.eraDate;
         if (p.location) state.world.location = p.location;
         if (p.weather) state.world.weather = p.weather;
+        if (caps.regions) {
+          if (p.region && p.region.trim()) {
+            const normReg = normalizeRegionName(p.region, meta);
+            if (normReg && normReg !== '通用') state.world.region = normReg;
+          } else if (p.location && meta) {
+            const parsedReg = resolveCurrentRegion(
+              p.location,
+              meta as WorldPackMeta,
+              allEntities,
+              state.worldEntities,
+            );
+            if (parsedReg) state.world.region = parsedReg;
+          }
+        }
         if (p.phase !== undefined && Number.isFinite(Number(p.phase))) {
           const reqPhase = Math.max(1, Math.floor(Number(p.phase)));
           const definedPhases = Object.keys(phaseNames).map(Number).filter(Number.isFinite);
@@ -90,28 +230,124 @@ export function projectWorldState(
       }
 
       case 'METER_CHANGED': {
-        const def = meterDefs.get(p.meterKey);
-        const rawCur = Number(state.protagonist.meters[p.meterKey] ?? 0);
-        const cur = Number.isFinite(rawCur) ? rawCur : 0;
-        let next: number;
-        if (p.setValue !== undefined) {
-          if (!Number.isFinite(Number(p.setValue))) break;
-          next = Number(p.setValue);
-        } else {
-          const deltaVal = p.delta === undefined ? 0 : Number(p.delta);
-          if (!Number.isFinite(deltaVal)) break;
-          next = cur + deltaVal;
+        const rawTarget = (p.target || '').trim();
+        const explicitScope = p.scope;
+
+        // 铁律：若缺少 scope 但提供了非主角 target，严禁静默落入 protagonist.meters
+        if (!explicitScope && rawTarget && canon(rawTarget) !== state.protagonist.name) {
+          ctx.onNotice?.({
+            level: 'warn',
+            stage: 'State Projector · METER_CHANGED',
+            title: `忽略未声明 scope 的目标指标事件（target=${rawTarget}）`,
+            turnId: ev.turnId,
+          });
+          break;
         }
-        if (ev.source === 'chronicler' && def?.allowChroniclerDecrease === false && next < cur) {
-          next = cur;
+
+        const scope = explicitScope || 'protagonist';
+        if (scope === 'protagonist') {
+          const def = protMeterDefs.get(p.meterKey);
+          applyMeterDelta({
+            currentMap: state.protagonist.meters,
+            meterKey: p.meterKey,
+            def,
+            delta: p.delta,
+            setValue: p.setValue,
+            source: ev.source,
+          });
+          if (p.health) state.protagonist.health = p.health;
+          if (p.rankTitle) state.protagonist.rankTitle = p.rankTitle;
+          if (p.currentFocus) state.protagonist.currentFocus = p.currentFocus;
+          break;
         }
-        if (def?.min !== undefined) next = Math.max(def.min, next);
-        else next = Math.max(0, next);
-        if (def?.max !== undefined) next = Math.min(def.max, next);
-        state.protagonist.meters[p.meterKey] = next;
-        if (p.health) state.protagonist.health = p.health;
-        if (p.rankTitle) state.protagonist.rankTitle = p.rankTitle;
-        if (p.currentFocus) state.protagonist.currentFocus = p.currentFocus;
+
+        if (scope === 'character') {
+          const targetName = canon(rawTarget);
+          if (!targetName) break;
+          if (targetName === state.protagonist.name) {
+            const def = protMeterDefs.get(p.meterKey);
+            applyMeterDelta({
+              currentMap: state.protagonist.meters,
+              meterKey: p.meterKey,
+              def,
+              delta: p.delta,
+              setValue: p.setValue,
+              source: ev.source,
+            });
+            break;
+          }
+          let targetChar = state.characters[targetName];
+          if (!targetChar) {
+            const staticEnt = charStaticByName.get(targetName);
+            if (!staticEnt) {
+              ctx.onNotice?.({
+                level: 'warn',
+                stage: 'State Projector · METER_CHANGED',
+                title: `拦截针对不存在角色「${targetName}」的指标变更`,
+                turnId: ev.turnId,
+              });
+              break;
+            }
+            targetChar = ensureCharacterDefaults({
+              status: '活跃',
+              role: staticEnt.shortHook || staticEnt.card.slice(0, 40) || '在场人物',
+              tier: 'vip',
+              region: staticEnt.region && staticEnt.region !== '通用' ? staticEnt.region : undefined,
+            });
+            state.characters[targetName] = targetChar;
+          }
+          if (!targetChar.metrics) targetChar.metrics = {};
+          applyMeterDelta({
+            currentMap: targetChar.metrics,
+            meterKey: p.meterKey,
+            def: charMeterDefs.get(p.meterKey),
+            delta: p.delta,
+            setValue: p.setValue,
+            source: ev.source,
+          });
+          break;
+        }
+
+        // scope === 'faction'
+        const canonFaction = weCanon.canonicalizeName('faction', rawTarget);
+        if (!canonFaction) break;
+        const fKey = makeWorldEntityKey('faction', canonFaction);
+        let targetFaction = state.worldEntities[fKey];
+        if (!targetFaction) {
+          const staticFaction = weCanon.findStaticEntity('faction', canonFaction);
+          if (!staticFaction) {
+            ctx.onNotice?.({
+              level: 'warn',
+              stage: 'State Projector · METER_CHANGED',
+              title: `拦截针对不存在势力「${canonFaction}」的指标变更`,
+              turnId: ev.turnId,
+            });
+            break;
+          }
+          targetFaction = {
+            key: fKey,
+            name: cleanEntityDisplayName(staticFaction),
+            kind: 'faction',
+            status: 'active',
+            region: staticFaction.region && staticFaction.region !== '通用' ? staticFaction.region : undefined,
+            summary: staticFaction.shortHook || staticFaction.card.slice(0, 80) || canonFaction,
+            metrics: {},
+            createdTurnId: ev.turnId,
+            updatedTurnId: ev.turnId,
+          };
+          state.worldEntities[fKey] = targetFaction;
+          weCanon.registerDynamic('faction', targetFaction.name);
+        }
+        if (!targetFaction.metrics) targetFaction.metrics = {};
+        applyMeterDelta({
+          currentMap: targetFaction.metrics,
+          meterKey: p.meterKey,
+          def: factionMeterDefs.get(p.meterKey),
+          delta: p.delta,
+          setValue: p.setValue,
+          source: ev.source,
+        });
+        targetFaction.updatedTurnId = ev.turnId;
         break;
       }
 
@@ -128,7 +364,6 @@ export function projectWorldState(
         const existingChar = state.characters[entityName];
         const isTombstoned = state.tombstones.some((t) => matchesTombstone(t, entityName));
         const wasDeceased = existingChar?.status === '已故' || isTombstoned;
-        // 硬不变量：非玩家手动编辑绝不允许把已故/墓碑人物通过 ENTITY_UPDATED 复活
         if (wasDeceased && ev.source !== 'user_edit') {
           break;
         }
@@ -145,13 +380,13 @@ export function projectWorldState(
               attitude: p.attitude || '审慎观望',
               delta: p.delta || '暂无偏离',
               location: p.location?.trim() || undefined,
+              region: caps.regions && state.world.region ? state.world.region : undefined,
               tier: p.tier || 'promoted',
             });
 
         const vis = p.cseVisibility || 'observable';
 
         if (isManualRevival) {
-          // 复活必须同步清理死亡遗留的 CSE 情境与偏离，避免活体目录仍显示「已故（…）」
           if (!p.cseSituational && prev.cse.situational.startsWith('已故')) {
             const before = prev.cse.situational;
             prev.cse.situational = '常态';
@@ -177,9 +412,20 @@ export function projectWorldState(
         if (p.delta) prev.delta = p.delta;
         if (p.title) prev.title = p.title;
         if (p.children) prev.children = p.children;
-        if (p.location && p.location.trim()) prev.location = p.location.trim();
+        if (p.location && p.location.trim()) {
+          prev.location = p.location.trim();
+          if (caps.regions && meta) {
+            const locReg = resolveCurrentRegion(
+              prev.location,
+              meta as WorldPackMeta,
+              allEntities,
+              state.worldEntities,
+            );
+            if (locReg) prev.region = locReg;
+            else if (state.world.region) prev.region = state.world.region;
+          }
+        }
 
-        // CSE 三层单向演变重放（记录 before -> after 证据链）
         if (p.cseCore && p.cseCore !== prev.cse.core) {
           prev.cseHistory.push({
             turnId: ev.turnId,
@@ -214,11 +460,9 @@ export function projectWorldState(
             });
             prev.cse.situational = p.cseSituational;
           }
-          // 无论文本是否变动，只要场记确认当下情境均刷新时间戳
           prev.cse.situationalUpdatedDay = state.world.elapsedDays;
         }
 
-        // 多对象单向态度 stances[]（绝不反向推导）
         if (Array.isArray(p.stances) && p.stances.length > 0) {
           for (const st of p.stances) {
             const towardCanon = canon(st.toward);
@@ -298,12 +542,25 @@ export function projectWorldState(
           state.tombstones = state.tombstones.filter((t) => !matchesTombstone(t, entityName));
         }
         if (!state.characters[entityName]) {
+          const loc = p.location?.trim() || undefined;
+          let npcRegion: string | undefined;
+          if (caps.regions) {
+            if (loc && meta) {
+              npcRegion =
+                resolveCurrentRegion(loc, meta as WorldPackMeta, allEntities, state.worldEntities) ||
+                state.world.region ||
+                undefined;
+            } else {
+              npcRegion = state.world.region || undefined;
+            }
+          }
           state.characters[entityName] = ensureCharacterDefaults({
             status: '活跃',
             role: p.role,
             attitude: p.attitude,
             delta: p.delta,
-            location: p.location?.trim() || undefined,
+            location: loc,
+            region: npcRegion,
             tier: p.tier,
             cse: {
               core: p.cseCore || p.role,
@@ -328,27 +585,235 @@ export function projectWorldState(
         break;
       }
 
-      case 'LIST_UPDATED': {
-        if (!state.lists) state.lists = {};
-        if (!state.lists[p.listKey]) state.lists[p.listKey] = [];
-        const arr: StateListItem[] = state.lists[p.listKey];
-        const idx = arr.findIndex((item) => item.name === p.name);
-        if (p.op === 'remove') {
-          if (idx >= 0) arr.splice(idx, 1);
-        } else {
-          const existing = idx >= 0 ? arr[idx] : undefined;
-          const nextItem: StateListItem = {
-            name: p.name,
-            detail: p.detail || existing?.detail || '',
-            tag: p.tag !== undefined ? p.tag : existing?.tag,
-            count: p.count !== undefined ? p.count : existing?.count,
-          };
-          if (idx >= 0) arr[idx] = nextItem;
-          else arr.push(nextItem);
-          if (arr.length > 60) {
-            state.lists[p.listKey] = arr.slice(-60);
+      case 'WORLD_ENTITY_UPSERTED': {
+        const canonicalName = weCanon.canonicalizeName(p.kind, p.name);
+        if (!canonicalName) break;
+        const key = makeWorldEntityKey(p.kind, canonicalName);
+        const existing = state.worldEntities[key];
+        // 永不复活已覆灭世界实体（仅 user_edit 可手动复原）
+        if (existing?.status === 'destroyed' && ev.source !== 'user_edit') {
+          break;
+        }
+        weCanon.registerDynamic(p.kind, canonicalName);
+
+        const nextStatus = p.status ?? existing?.status ?? 'active';
+        const nextOwner = p.owner !== undefined ? canon(p.owner) || undefined : existing?.owner;
+        let nextRegion: string | undefined = existing?.region;
+        if (p.region !== undefined) {
+          const cleanReg = p.region.trim();
+          nextRegion = cleanReg ? (cleanReg === '通用' ? '通用' : normalizeRegionName(cleanReg, meta)) : undefined;
+        } else if (nextRegion === undefined && p.kind === 'place' && caps.regions && state.world.region) {
+          // 仅 place 缺失 region 时继承当前大区；rule 缺省保持 undefined（跨区通用）
+          nextRegion = state.world.region;
+        }
+
+        const nextEnt: WorldEntityLiveState = {
+          key,
+          name: canonicalName,
+          kind: p.kind,
+          status: nextStatus,
+          ...(nextRegion ? { region: nextRegion } : {}),
+          ...(nextOwner ? { owner: nextOwner } : {}),
+          ...(p.count !== undefined ? { count: p.count } : existing?.count !== undefined ? { count: existing.count } : {}),
+          ...(p.tag !== undefined ? { tag: p.tag } : existing?.tag !== undefined ? { tag: existing.tag } : {}),
+          summary: p.summary !== undefined ? p.summary : existing?.summary || canonicalName,
+          ...(p.detail !== undefined ? { detail: p.detail } : existing?.detail !== undefined ? { detail: existing.detail } : {}),
+          ...(existing?.metrics ? { metrics: existing.metrics } : {}),
+          createdTurnId: existing?.createdTurnId || ev.turnId,
+          updatedTurnId: ev.turnId,
+        };
+        // LRU 尾移：先删后插以保留最近更新顺序
+        if (existing) delete state.worldEntities[key];
+        state.worldEntities[key] = nextEnt;
+
+        // 仅对 consumed / lost / archived 历史条数做 120 上限裁切；永不淘汰 destroyed、生效 rule 与主角持有 item
+        const archivableKeys: string[] = [];
+        for (const [wk, wv] of Object.entries(state.worldEntities)) {
+          const isProtected =
+            wv.status === 'destroyed' ||
+            (wv.kind === 'rule' && wv.status === 'active') ||
+            (wv.kind === 'item' && wv.owner === state.protagonist.name && wv.status === 'active');
+          if (!isProtected && (wv.status === 'consumed' || wv.status === 'lost' || wv.status === 'archived')) {
+            archivableKeys.push(wk);
           }
         }
+        if (archivableKeys.length > 120) {
+          for (const dropKey of archivableKeys.slice(0, archivableKeys.length - 120)) {
+            delete state.worldEntities[dropKey];
+          }
+        }
+        break;
+      }
+
+      case 'MODULE_UPDATED': {
+        const modDef = customModuleDefs.get(p.moduleId);
+        // 在线编辑已删除该自定义模块时：静默忽略不崩溃（降级契约）
+        if (!modDef) break;
+
+        if (ev.source === 'chronicler' && modDef.activeWhen) {
+          const curReg = getEffectiveCurrentRegionForProjection(state, meta, allEntities);
+          if (
+            !evaluateConditionSpec(modDef.activeWhen, {
+              state,
+              currentRegion: curReg,
+              meta,
+              allEntities,
+            }).matched
+          ) {
+            ctx.onNotice?.({
+              level: 'warn',
+              stage: 'State Projector · MODULE_UPDATED',
+              title: `拦截针对休眠模块「${modDef.label}」的场记写入`,
+              turnId: ev.turnId,
+            });
+            break;
+          }
+        }
+
+        // op 与 schema 合法性校验
+        if (modDef.schema === 'kv_map' && p.op !== 'set' && p.op !== 'remove') {
+          if (ev.source === 'chronicler') {
+            ctx.onNotice?.({
+              level: 'warn',
+              stage: 'State Projector · MODULE_UPDATED',
+              title: `拦截 kv_map 模块「${modDef.label}」不兼容操作 op=${p.op}`,
+              turnId: ev.turnId,
+            });
+          }
+          break;
+        }
+        if (modDef.schema === 'metric_map' && p.op !== 'set' && p.op !== 'delta' && p.op !== 'remove') {
+          if (ev.source === 'chronicler') {
+            ctx.onNotice?.({
+              level: 'warn',
+              stage: 'State Projector · MODULE_UPDATED',
+              title: `拦截 metric_map 模块「${modDef.label}」不兼容操作 op=${p.op}`,
+              turnId: ev.turnId,
+            });
+          }
+          break;
+        }
+        if (modDef.schema === 'item_list' && p.op !== 'upsert' && p.op !== 'remove') {
+          if (ev.source === 'chronicler') {
+            ctx.onNotice?.({
+              level: 'warn',
+              stage: 'State Projector · MODULE_UPDATED',
+              title: `拦截 item_list 模块「${modDef.label}」不兼容操作 op=${p.op}`,
+              turnId: ev.turnId,
+            });
+          }
+          break;
+        }
+
+        const hasWhitelist = Array.isArray(modDef.fields) && modDef.fields.length > 0;
+        const fieldDef = hasWhitelist ? modDef.fields!.find((f) => f.key === p.key) : undefined;
+        if (hasWhitelist && modDef.schema !== 'item_list' && !fieldDef) {
+          if (ev.source === 'chronicler') {
+            ctx.onNotice?.({
+              level: 'warn',
+              stage: 'State Projector · MODULE_UPDATED',
+              title: `拦截模块「${modDef.label}」未在白名单声明的字段 key=${p.key}`,
+              turnId: ev.turnId,
+            });
+          }
+          break;
+        }
+
+        if (ev.source === 'chronicler' && fieldDef?.chroniclerWrite === 'readonly') {
+          ctx.onNotice?.({
+            level: 'warn',
+            stage: 'State Projector · MODULE_UPDATED',
+            title: `拦截场记写入只读模块字段 ${modDef.id}.${p.key}`,
+            turnId: ev.turnId,
+          });
+          break;
+        }
+
+        const maxEntries = Math.max(1, modDef.maxEntries ?? 40);
+
+        if (modDef.schema === 'kv_map') {
+          const existing = state.modules[modDef.id];
+          const entries =
+            existing?.kind === 'kv_map' ? { ...existing.entries } : ({} as Record<string, string>);
+          if (p.op === 'remove') {
+            delete entries[p.key];
+          } else {
+            entries[p.key] = p.value !== undefined ? String(p.value) : String(p.detail ?? '');
+            const keys = Object.keys(entries);
+            if (keys.length > maxEntries) {
+              for (const k of keys.slice(0, keys.length - maxEntries)) delete entries[k];
+            }
+          }
+          state.modules[modDef.id] = { kind: 'kv_map', entries };
+        } else if (modDef.schema === 'metric_map') {
+          const existing = state.modules[modDef.id];
+          const values =
+            existing?.kind === 'metric_map' ? { ...existing.values } : ({} as Record<string, number>);
+          if (p.op === 'remove') {
+            if (ev.source === 'chronicler' && fieldDef?.chroniclerWrite === 'increase_only') break;
+            delete values[p.key];
+          } else {
+            const defaultVal = Number(resolveModuleFieldDefault(fieldDef, 'metric_map'));
+            const cur = Number.isFinite(Number(values[p.key])) ? Number(values[p.key]) : defaultVal;
+            let next: number;
+            if (p.op === 'set') {
+              const rawSet = p.value !== undefined ? Number(p.value) : Number(p.delta);
+              if (!Number.isFinite(rawSet)) break;
+              next = rawSet;
+            } else {
+              const deltaVal = p.delta !== undefined ? Number(p.delta) : Number(p.value ?? 0);
+              if (!Number.isFinite(deltaVal)) break;
+              next = cur + deltaVal;
+            }
+            if (ev.source === 'chronicler' && fieldDef?.chroniclerWrite === 'increase_only' && next < cur) {
+              next = cur;
+            }
+            if (fieldDef?.min !== undefined) next = Math.max(fieldDef.min, next);
+            if (fieldDef?.max !== undefined) next = Math.min(fieldDef.max, next);
+            values[p.key] = next;
+          }
+          state.modules[modDef.id] = { kind: 'metric_map', values };
+        } else {
+          // item_list
+          const existing = state.modules[modDef.id];
+          const items =
+            existing?.kind === 'item_list'
+              ? existing.items.map((it) => ({ ...it }))
+              : ([] as Array<{ name: string; detail: string; tag?: string; count?: number }>);
+          const idx = items.findIndex((it) => it.name === p.key);
+          if (p.op === 'remove') {
+            if (idx >= 0) items.splice(idx, 1);
+          } else {
+            const prevItem = idx >= 0 ? items[idx] : undefined;
+            const nextItem = {
+              name: p.key,
+              detail: p.detail ?? (p.value !== undefined ? String(p.value) : prevItem?.detail || ''),
+              ...(p.tag !== undefined ? { tag: p.tag } : prevItem?.tag !== undefined ? { tag: prevItem.tag } : {}),
+              ...(p.count !== undefined
+                ? { count: p.count }
+                : prevItem?.count !== undefined
+                  ? { count: prevItem.count }
+                  : {}),
+            };
+            if (idx >= 0) {
+              items.splice(idx, 1);
+            }
+            items.push(nextItem);
+            if (items.length > maxEntries) {
+              items.splice(0, items.length - maxEntries);
+            }
+          }
+          state.modules[modDef.id] = { kind: 'item_list', items };
+        }
+        break;
+      }
+
+      case 'DIRECTIVE_STATE_CHANGED': {
+        state.directiveStates[p.directiveId] = {
+          status: p.status,
+          turnId: ev.turnId,
+          ...(p.note ? { note: p.note } : {}),
+        };
         break;
       }
 
@@ -360,7 +825,6 @@ export function projectWorldState(
         );
         if (idx >= 0) {
           const [cur] = state.openLoops.splice(idx, 1);
-          // C1 (P3-1): LRU 尾移保活，确保刚被推进/更新的老伏笔排在最近 80 条活跃窗口内不被误裁
           state.openLoops.push({
             ...cur,
             kind: p.kind || cur.kind,
@@ -392,7 +856,6 @@ export function projectWorldState(
             updatedTurnId: ev.turnId,
           });
           if (state.openLoops.length > 150) {
-            // 优先保留未闭环，淘汰最旧的已闭环记录
             const active = state.openLoops.filter((l) => l.status === 'open' || l.status === 'progressed');
             const closed = state.openLoops.filter((l) => l.status !== 'open' && l.status !== 'progressed').slice(-60);
             state.openLoops = [...closed, ...active];
@@ -419,9 +882,15 @@ export function projectWorldState(
           knowers: string[],
         ): 'private' | 'local' | 'public' => (vis === 'private' && hasExternalKnower(knowers) ? 'local' : vis);
 
-        const existingIdx = state.epistemicFacts.findIndex((f) => f.factId === p.factId);
+        const normSummary = normalizeFactSummaryKey(p.summary);
+        let existingIdx = state.epistemicFacts.findIndex((f) => f.factId === p.factId);
+        if (existingIdx < 0 && normSummary) {
+          existingIdx = state.epistemicFacts.findIndex(
+            (f) => normalizeFactSummaryKey(f.summary) === normSummary,
+          );
+        }
         if (existingIdx >= 0) {
-          const cur = state.epistemicFacts[existingIdx];
+          const [cur] = state.epistemicFacts.splice(existingIdx, 1);
           const mergedKnowers = Array.from(new Set([...(cur.knownBy || []).map((k) => canon(k)), ...normalizedKnowers]));
           const nextRawVis =
             ev.source === 'user_edit'
@@ -429,13 +898,14 @@ export function projectWorldState(
               : visRank[rawVis] >= visRank[cur.visibility]
                 ? rawVis
                 : cur.visibility;
-          state.epistemicFacts[existingIdx] = {
+          state.epistemicFacts.push({
             ...cur,
             summary: p.summary || cur.summary,
             visibility: normalizeVisibility(nextRawVis, mergedKnowers),
             knownBy: mergedKnowers,
+            updatedTurnId: ev.turnId,
             quote: p.quote || cur.quote,
-          };
+          });
         } else {
           state.epistemicFacts.push({
             factId: p.factId,
@@ -443,26 +913,26 @@ export function projectWorldState(
             visibility: normalizeVisibility(rawVis, normalizedKnowers),
             knownBy: normalizedKnowers,
             turnId: ev.turnId,
+            updatedTurnId: ev.turnId,
             quote: p.quote,
           });
+        }
 
-          // 分类保活：private 秘密全量保活永不 FIFO 淘汰；local 保留最新 250 条；public 保留最新 120 条
-          const localIndices: number[] = [];
-          const publicIndices: number[] = [];
-          state.epistemicFacts.forEach((f, idx) => {
-            if (f.visibility === 'local') localIndices.push(idx);
-            else if (f.visibility === 'public') publicIndices.push(idx);
-          });
-          if (localIndices.length > 250 || publicIndices.length > 120) {
-            const dropSet = new Set<number>();
-            if (localIndices.length > 250) {
-              for (const idx of localIndices.slice(0, localIndices.length - 250)) dropSet.add(idx);
-            }
-            if (publicIndices.length > 120) {
-              for (const idx of publicIndices.slice(0, publicIndices.length - 120)) dropSet.add(idx);
-            }
-            state.epistemicFacts = state.epistemicFacts.filter((_, idx) => !dropSet.has(idx));
+        const localIndices: number[] = [];
+        const publicIndices: number[] = [];
+        state.epistemicFacts.forEach((f, idx) => {
+          if (f.visibility === 'local') localIndices.push(idx);
+          else if (f.visibility === 'public') publicIndices.push(idx);
+        });
+        if (localIndices.length > 250 || publicIndices.length > 120) {
+          const dropSet = new Set<number>();
+          if (localIndices.length > 250) {
+            for (const idx of localIndices.slice(0, localIndices.length - 250)) dropSet.add(idx);
           }
+          if (publicIndices.length > 120) {
+            for (const idx of publicIndices.slice(0, publicIndices.length - 120)) dropSet.add(idx);
+          }
+          state.epistemicFacts = state.epistemicFacts.filter((_, idx) => !dropSet.has(idx));
         }
         break;
       }

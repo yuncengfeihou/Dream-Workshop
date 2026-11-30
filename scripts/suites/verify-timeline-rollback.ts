@@ -59,15 +59,21 @@ function makeMeta(): WorldPackMeta {
       benchmarks: [{ name: '陆青', baseAge: 24 }],
       generationMilestones: [],
     },
+    capabilities: {
+      storyPhases: true,
+      calendarAging: true,
+      regions: true,
+      entityMetrics: { protagonist: true },
+      worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+      directives: true,
+    },
     meters: [{ key: 'focus', label: '精力', min: 0, max: 100 }],
     buckets: [{ key: 'plot', label: '账本', isPlotLedger: true }],
-    lists: [],
     regions: [
       { id: 'r_capital', name: '王都' },
       { id: 'r_north', name: '北境' },
     ],
     explicitSkills: [],
-    scheduledEvents: [],
     narrativeGuidance: {
       antiComplianceDefault: '独立行动',
       safetyNailsDefault: [],
@@ -114,7 +120,9 @@ function makeInitialState(): LiveWorldState {
       },
     },
     buckets: { plot: {} },
-    lists: {},
+    worldEntities: {},
+    modules: {},
+    directiveStates: {},
     openLoops: [],
     tombstones: [],
     historyDeviations: [],
@@ -1398,7 +1406,7 @@ async function runRT9() {
 
 async function main() {
   console.log('🧪 启动造梦工坊 v0.6.0 线性时间线 / 物理回滚 / 覆盖重续 / 独立分叉 验收套件...\n');
-  assert.equal(SAVE_SCHEMA_VERSION, 7);
+  assert.equal(SAVE_SCHEMA_VERSION, 8);
   const tmpDir = createTempDir();
   const wpPath = path.join(tmpDir, 'wp.sqlite');
   const wp = new WorldPackStore(wpPath);

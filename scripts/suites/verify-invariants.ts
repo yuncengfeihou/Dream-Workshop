@@ -1,11 +1,13 @@
 /**
- * DreamForge v0.4.9 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T14：A1–A5、B1–B4、C1/C4/D1、WorldPack Linter 与 v0.4.9 复审缺陷回归（R1–R4）
+ * DreamForge v0.4.9–v0.7 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
+ * 覆盖 T1–T30：A1–A5、B1–B4、C1/C4/D1、WorldPack Linter 与 v0.4.9 复审缺陷回归（R1–R4）、
+ * Batch A 状态记忆精度收口（T15–T20）与 v0.7 Batch B/C 统一世界引擎（V-3/V-4/V-5：T21–T30）。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { z } from 'zod';
 import { computeAgeReport } from '../../src/shared/calendar.js';
 import {
   computeMemoryPartition,
@@ -13,12 +15,16 @@ import {
   findUnarchivedGapTurns,
 } from '../../src/shared/memory-partition.js';
 import { applyTextRules, DEFAULT_GLOBAL_TEXT_RULES, mergeTextRules } from '../../src/shared/text-rules.js';
+import { selectActiveOpenLoops } from '../../src/shared/open-loops.js';
 import type {
   ActionIntent,
+  ConditionSpec,
   CopilotMessageRecord,
   DirectorBeatSheet,
   LiveWorldState,
+  OpenLoopItem,
   StoredDomainEvent,
+  StoryDirective,
   TurnRecord,
   TurnTraceStep,
   WorldPackEntity,
@@ -27,14 +33,31 @@ import type {
   WorldPackRelation,
 } from '../../src/shared/types.js';
 import { lintWorldPack } from '../../src/shared/worldpack-linter.js';
+import { resolveWorldCapabilities } from '../../src/shared/world-capabilities.js';
+import { buildWidgetSnapshot } from '../../src/shared/widget-sdk.js';
+import { DomainEventSchema } from '../../src/shared/types.js';
 import { getEngineConfig, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
 import { assembleCopilotPrompt } from '../../src/server/engine/copilot-context.js';
-import { reconcileDeepDirectorCast } from '../../src/server/engine/context/entity-renderer.js';
 import {
+  evaluateConditionSpec,
+  evaluateStoryDirectives,
+} from '../../src/server/engine/context/condition-evaluator.js';
+import { buildSharedContextFrame } from '../../src/server/engine/context/context-frame.js';
+import { evaluateCharacterPresence, resolveCurrentRegion } from '../../src/server/engine/context/entity-gate.js';
+import {
+  reconcileDeepDirectorCast,
+  renderLiveEntitiesSection,
+  selectTopActivatedEntities,
+} from '../../src/server/engine/context/entity-renderer.js';
+import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../../src/server/engine/entity-canonicalizer.js';
+import {
+  buildEpistemicMatrix,
   buildLiveScopedDirectory,
+  buildOpenLoopsText,
+  buildStateRelevanceTerms,
   resolveStickyCurrentRegion,
   runPass0Compiler,
   type CompiledTurnContext,
@@ -46,14 +69,25 @@ import {
   normalizeStringArray,
 } from '../../src/server/engine/pass1-director.js';
 import { assemblePass2WriterPrompt } from '../../src/server/engine/pass2-writer.js';
-import { buildL2SliceDigest } from '../../src/server/engine/pass3-aftermath.js';
+import {
+  buildChroniclerPromptInputs,
+  buildL2SliceDigest,
+  runChroniclerAndOptions,
+  runPass3Aftermath,
+  sanitizeRawDomainEvent,
+} from '../../src/server/engine/pass3-aftermath.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
 import { TurnTrace } from '../../src/server/engine/turn-trace.js';
 import { cosineSimilarity } from '../../src/server/llm/embedding.js';
-import { shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
-import { formatWindowBridgeSummary } from '../../src/server/llm/retrieval.js';
+import { rewriteMemoryQueryWithFastLlm, shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
+import {
+  formatFloorMemoryForRerank,
+  formatRecalledMemoriesWithBudget,
+  formatWindowBridgeSummary,
+} from '../../src/server/llm/retrieval.js';
 import { LocalGraphFtsRouterProvider } from '../../src/server/llm/router-provider.js';
 import { buildDefaultNativePreset, PresetEngine } from '../../src/server/preset/preset-engine.js';
+import { resolveUiTheme } from '../../src/shared/themes.js';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'df-inv-test-'));
@@ -68,6 +102,12 @@ function makeGenericMeta(withRegions = true): WorldPackMeta {
     author: 'InvariantSuite',
     genre: '奇幻',
     workKind: 'original',
+    capabilities: {
+      regions: withRegions,
+      storyPhases: true,
+      calendarAging: true,
+      entityMetrics: { protagonist: true },
+    },
     protagonistName: '沈砚',
     companionName: '陆青',
     headerFormatHint: '〔历法 · 地点 · 天气〕',
@@ -82,7 +122,6 @@ function makeGenericMeta(withRegions = true): WorldPackMeta {
     },
     meters: [{ key: 'focus', label: '精力', min: 0, max: 100 }],
     buckets: [{ key: 'plot', label: '主线账本', isPlotLedger: true }],
-    lists: [],
     regions: withRegions
       ? [
           { id: 'r_north', name: '北境', aliases: ['北境', '雪原驿'] },
@@ -90,7 +129,6 @@ function makeGenericMeta(withRegions = true): WorldPackMeta {
         ]
       : [],
     explicitSkills: [],
-    scheduledEvents: [],
     narrativeGuidance: {
       antiComplianceDefault: '保持角色独立意志',
       safetyNailsDefault: [],
@@ -147,12 +185,14 @@ function makeGenericState(location = '北境·雪原驿'): LiveWorldState {
         cseHistory: [],
       },
     },
+    worldEntities: {},
     tombstones: [],
     buckets: { plot: {} },
-    lists: {},
+    modules: {},
     openLoops: [],
     epistemicFacts: [],
     historyDeviations: [],
+    directiveStates: {},
   };
 }
 
@@ -175,7 +215,14 @@ function makeMinimalCompiled(): CompiledTurnContext {
     activeRelations: [],
     activeOpenLoops: [],
     dueOpenLoops: [],
-    dueScheduledEvents: [],
+    querySurface: '',
+    activeDirectives: [],
+    triggeredOnceDirectiveIds: [],
+    preTurnResolvedDirectiveIds: [],
+    directiveEvaluations: [],
+    storyDirectivesText: '',
+    customModulesText: '',
+    activeCustomModuleIds: [],
     recalledMemories: [],
     fullProseByTurnId: new Map(),
     proseSnippetsByTurnId: new Map(),
@@ -203,10 +250,144 @@ function seedWorldPack(fp: string, meta: WorldPackMeta, initState: LiveWorldStat
   return wp;
 }
 
+/** v0.7 最小通用微内核原创卡：7 项能力全关、无伴侣、无显式技能、短句篇幅 120–300 */
+function makeMinimalKernelMeta(): WorldPackMeta {
+  return {
+    schemaVersion: 3,
+    id: 'test_inv_minimal',
+    title: '极简内核测试世界',
+    subtitle: '零能力开关原创短句卡',
+    author: 'InvariantSuite',
+    genre: '短篇',
+    workKind: 'original',
+    capabilities: {},
+    protagonistName: '阿禾',
+    headerFormatHint: '〔时辰 · 地点〕',
+    storyFramework: '极简内核测试框架',
+    protagonistProfile: '阿禾，短篇主角。',
+    sandboxRules: '遵守世界公理。',
+    calendarConfig: { daysPerYear: 365, benchmarks: [], generationMilestones: [] },
+    meters: [],
+    buckets: [],
+    regions: [],
+    explicitSkills: [],
+    narrativeGuidance: {
+      antiComplianceDefault: '保持角色独立意志',
+      safetyNailsDefault: [],
+      optionDimensions: ['观察', '行动'],
+      scriptStateLabels: ['日常'],
+    },
+    phaseNames: {},
+    sceneChoicesByPhase: {},
+    guardrailRules: [],
+    styleFingerprint: { targetMinChars: 120, targetMaxChars: 300, bannedClichés: [], actionRepeatBlacklist: [] },
+  };
+}
+
+function makeMinimalKernelState(location = '山间木屋'): LiveWorldState {
+  return {
+    world: {
+      phase: 1,
+      phaseName: '',
+      scriptState: '日常',
+      eraDate: '暮春·清晨',
+      elapsedDays: 0,
+      elapsedYears: 0,
+      location,
+      weather: '薄雾',
+    },
+    protagonist: {
+      name: '阿禾',
+      baseAge: 17,
+      age: 17,
+      meters: {},
+      currentFocus: '劈柴做饭',
+    },
+    characters: {},
+    worldEntities: {},
+    tombstones: [],
+    buckets: {},
+    modules: {},
+    openLoops: [],
+    epistemicFacts: [],
+    historyDeviations: [],
+    directiveStates: {},
+  };
+}
+
+/** 构造通用静态实体（默认 character，可覆盖任意字段） */
+function makeStaticEntity(overrides: Partial<WorldPackEntity> & Pick<WorldPackEntity, 'id' | 'comment' | 'category'>): WorldPackEntity {
+  return {
+    entityScope: 'single',
+    minPhase: 1,
+    maxPhase: null,
+    mvuNames: [],
+    aliases: [],
+    keywords: [],
+    card: '摘要',
+    content: '详卡正文',
+    canonArcHints: [],
+    constant: false,
+    activationPolicy: 'semantic',
+    directoryVisibility: 'auto',
+    region: '通用',
+    attachedLocations: [],
+    priority: 100,
+    ...overrides,
+  };
+}
+
+/** 把装配结果里的全部 system/user 文本拉平为一个字符串，便于 0 字污染断言 */
+function flattenPromptText(parts: Array<{ systemBlocks: Array<{ text: string }>; messages: Array<{ role: string; content: unknown }> }>): string {
+  const chunks: string[] = [];
+  for (const p of parts) {
+    for (const b of p.systemBlocks) chunks.push(b.text);
+    for (const m of p.messages) {
+      chunks.push(typeof m.content === 'string' ? m.content : JSON.stringify(m.content));
+    }
+  }
+  return chunks.join('\n');
+}
+
+/** 构造 StoredDomainEvent 便捷函数（payload 走 Zod 输入类型，缺省字段可省略） */
+function makeStoredEvent(
+  id: string,
+  turnId: string,
+  source: StoredDomainEvent['source'],
+  payload: z.input<typeof DomainEventSchema>,
+  opts: { layer?: 0 | 1 | 2; enabled?: boolean; seq?: number } = {},
+): StoredDomainEvent {
+  return {
+    id,
+    turnId,
+    layer: opts.layer,
+    seq: opts.seq ?? 1,
+    payload: payload as StoredDomainEvent['payload'],
+    enabled: opts.enabled ?? true,
+    source,
+    createdAt: 1,
+  };
+}
+
+function kvEntriesOf(state: LiveWorldState, moduleId: string): Record<string, string> {
+  const m = state.modules?.[moduleId];
+  return m && m.kind === 'kv_map' ? m.entries : {};
+}
+
+function metricValuesOf(state: LiveWorldState, moduleId: string): Record<string, number> {
+  const m = state.modules?.[moduleId];
+  return m && m.kind === 'metric_map' ? m.values : {};
+}
+
+function moduleItemsOf(state: LiveWorldState, moduleId: string): Array<{ name: string; detail: string }> {
+  const m = state.modules?.[moduleId];
+  return m && m.kind === 'item_list' ? m.items : [];
+}
+
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.4.9 不变量与资产契约对抗测试（T1–T14）...\n');
+    console.log('🛡️ 启动 DreamForge v0.4.9–v0.7 不变量与资产契约对抗测试（T1–T30）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -342,7 +523,7 @@ async function runTests() {
             generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['沈砚'],
             beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
             skillDecision: { allowed: false, skillId: null, cost: 0 },
-            freeSystemLines: [], antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
           },
           actionIntent: { text: '继续' },
         });
@@ -361,7 +542,7 @@ async function runTests() {
             generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['沈砚'],
             beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
             skillDecision: { allowed: false, skillId: null, cost: 0 },
-            freeSystemLines: [], antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
           },
           actionIntent: { text: '继续' },
         });
@@ -515,7 +696,14 @@ async function runTests() {
           activeRelations: [],
           activeOpenLoops: [],
           dueOpenLoops: [],
-          dueScheduledEvents: [],
+          querySurface: '',
+          activeDirectives: [],
+          triggeredOnceDirectiveIds: [],
+          preTurnResolvedDirectiveIds: [],
+          directiveEvaluations: [],
+          storyDirectivesText: '',
+          customModulesText: '',
+          activeCustomModuleIds: [],
           recalledMemories: [],
           fullProseByTurnId: new Map(),
           proseSnippetsByTurnId: new Map(),
@@ -728,7 +916,14 @@ async function runTests() {
           activeRelations: [],
           activeOpenLoops: [],
           dueOpenLoops: [],
-          dueScheduledEvents: [],
+          querySurface: '',
+          activeDirectives: [],
+          triggeredOnceDirectiveIds: [],
+          preTurnResolvedDirectiveIds: [],
+          directiveEvaluations: [],
+          storyDirectivesText: '',
+          customModulesText: '',
+          activeCustomModuleIds: [],
           recalledMemories: [],
           fullProseByTurnId: new Map(),
           proseSnippetsByTurnId: new Map(),
@@ -754,7 +949,6 @@ async function runTests() {
           presentCharacters: ['沈砚', '星尘', '霜刃'],
           beats: dirtyBeats,
           skillDecision: { allowed: false, skillId: null, cost: 0 },
-          freeSystemLines: [],
           antiComplianceNotes: [],
           safetyNails: [],
           handoffHook: '交权留钩',
@@ -1100,7 +1294,2455 @@ async function runTests() {
       console.log('✅ T14 (R4) waitForSaveIdle 整档串行收敛与 AbortSignal 即时中止 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.4.9 不变量与契约对抗套件（T1–T14）全部通过！');
+    // ==================== T15 (Batch A-1): FACT_LEARNED LRU 尾移、防重合并与全分支上限裁切 ====================
+    {
+      const evs: StoredDomainEvent[] = [];
+      for (let i = 1; i <= 250; i += 1) {
+        evs.push({
+          id: `ev_loc_${i}`,
+          turnId: `t_${i}`,
+          seq: 1,
+          enabled: true,
+          source: 'chronicler',
+          createdAt: i,
+          payload: {
+            type: 'FACT_LEARNED',
+            factId: `f_loc_${i}`,
+            summary: `地方密报第${i}号`,
+            visibility: 'local',
+            knownBy: ['陆青'],
+          },
+        });
+      }
+      for (let i = 1; i <= 120; i += 1) {
+        evs.push({
+          id: `ev_pub_${i}`,
+          turnId: `t_pub_${i}`,
+          seq: 1,
+          enabled: true,
+          source: 'chronicler',
+          createdAt: 300 + i,
+          payload: {
+            type: 'FACT_LEARNED',
+            factId: `f_pub_${i}`,
+            summary: `公开布告第${i}号`,
+            visibility: 'public',
+            knownBy: ['沈砚'],
+          },
+        });
+      }
+      evs.push({
+        id: 'ev_priv_1',
+        turnId: 't_priv',
+        seq: 1,
+        enabled: true,
+        source: 'chronicler',
+        createdAt: 450,
+        payload: {
+          type: 'FACT_LEARNED',
+          factId: 'f_priv_1',
+          summary: '主角唯一私密底牌',
+          visibility: 'private',
+          knownBy: ['沈砚'],
+        },
+      });
+      // 第 1 条地方密报通过 factId 更新，以及第 2 条通过精确摘要（含空格差异）防重合并，均应 LRU 尾移保活
+      evs.push(
+        {
+          id: 'ev_lru_1',
+          turnId: 't_lru_1',
+          seq: 1,
+          enabled: true,
+          source: 'chronicler',
+          createdAt: 500,
+          payload: {
+            type: 'FACT_LEARNED',
+            factId: 'f_loc_1',
+            summary: '地方密报第1号',
+            visibility: 'local',
+            knownBy: ['白羽'],
+          },
+        },
+        {
+          id: 'ev_lru_2',
+          turnId: 't_lru_2',
+          seq: 1,
+          enabled: true,
+          source: 'chronicler',
+          createdAt: 501,
+          payload: {
+            type: 'FACT_LEARNED',
+            factId: 'f_loc_dup_alias',
+            summary: '地方密报 第2号',
+            visibility: 'local',
+            knownBy: ['白羽'],
+          },
+        },
+        // 新增一条 local 挤压旧条目：应淘汰 f_loc_3 而保留 f_loc_1 与 f_loc_2
+        {
+          id: 'ev_loc_251',
+          turnId: 't_251',
+          seq: 1,
+          enabled: true,
+          source: 'chronicler',
+          createdAt: 502,
+          payload: {
+            type: 'FACT_LEARNED',
+            factId: 'f_loc_251',
+            summary: '地方密报第251号',
+            visibility: 'local',
+            knownBy: ['陆青'],
+          },
+        },
+        // 人工降级第 1 条 public -> local：同样必须触发 local 250 上限裁切（淘汰 f_loc_4）
+        {
+          id: 'ev_pub1_demote',
+          turnId: 't_demote',
+          seq: 1,
+          enabled: true,
+          source: 'user_edit',
+          createdAt: 503,
+          payload: {
+            type: 'FACT_LEARNED',
+            factId: 'f_pub_1',
+            summary: '公开布告第1号',
+            visibility: 'local',
+            knownBy: ['沈砚', '陆青'],
+          },
+        },
+        // 私密通过外部知情者自动升级为 local：也必须触发 250 上限裁切
+        {
+          id: 'ev_priv_promote',
+          turnId: 't_promote',
+          seq: 1,
+          enabled: true,
+          source: 'chronicler',
+          createdAt: 504,
+          payload: {
+            type: 'FACT_LEARNED',
+            factId: 'f_priv_1',
+            summary: '主角唯一私密底牌',
+            visibility: 'private',
+            knownBy: ['陆青'],
+          },
+        },
+      );
+      const proj = projectWorldState(initState, evs, meta);
+      const locs = proj.epistemicFacts.filter((f) => f.visibility === 'local');
+      const pubs = proj.epistemicFacts.filter((f) => f.visibility === 'public');
+      assert.equal(locs.length, 250, 'T15: 全分支（含更新/人工降级/自动升级）后 local 严格受 250 上限控制');
+      assert.equal(pubs.length, 119, 'T15: public 降级后同步移出 public 池');
+      const f1 = locs.find((f) => f.factId === 'f_loc_1');
+      assert(f1 && f1.knownBy.includes('白羽') && f1.updatedTurnId === 't_lru_1', 'T15: f_loc_1 必须尾移保活并带 updatedTurnId');
+      const f2 = locs.find((f) => f.factId === 'f_loc_2');
+      assert(f2 && f2.knownBy.includes('白羽') && f2.updatedTurnId === 't_lru_2', 'T15: 精确同义摘要必须合并至原 f_loc_2 并尾移保活');
+      assert.equal(locs.some((f) => f.factId === 'f_loc_3'), false, 'T15: 最旧未更新的 f_loc_3 必须被优先淘汰');
+      assert.equal(locs.some((f) => f.factId === 'f_loc_4'), false, 'T15: 人工降级后必须淘汰最旧 f_loc_4');
+      assert.equal(locs.some((f) => f.factId === 'f_loc_5'), false, 'T15: 自动升级后必须淘汰最旧 f_loc_5');
+      console.log('✅ T15 (Batch A-1) FACT_LEARNED LRU 尾移 + 同义合并 + 全分支上限裁切 PASSED');
+    }
+
+    // ==================== T16 (Batch A-2): 尾 24 !topRelevantIdSet 保护 & 抗主城高频词污染 ====================
+    {
+      const st = makeGenericState('王都·金钟巷');
+      for (let i = 1; i <= 115; i += 1) {
+        st.epistemicFacts.push({
+          factId: `city_noise_${i}`,
+          summary: `王都街巷传闻第${i}桩陈年琐事`,
+          visibility: 'local',
+          knownBy: ['无名氏'],
+          turnId: `t_n_${i}`,
+        });
+      }
+      for (let i = 1; i <= 105; i += 1) {
+        st.epistemicFacts.push({
+          factId: `lu_hit_${i}`,
+          summary: `陆青密报线索第${i}条`,
+          visibility: 'local',
+          knownBy: ['陆青'],
+          turnId: `t_l_${i}`,
+        });
+      }
+      st.epistemicFacts.push({
+        factId: 'fresh_tail_secret',
+        summary: '刚刚截获的王都暗门密令（尚未记入知情人名）',
+        visibility: 'local',
+        knownBy: ['蒙面人'],
+        turnId: 't_fresh',
+      });
+      const terms = buildStateRelevanceTerms({
+        actionText: '去王都街市随便逛逛',
+        currentRegion: '王都',
+        meta,
+      });
+      const diag = { localBoostedByTerms: 0, localProtectedTail24: 0, publicBoostedByTerms: 0 };
+      const matrix = buildEpistemicMatrix(st, ['沈砚', '陆青'], [], terms, diag);
+      assert.equal(matrix.includes('刚刚截获的王都暗门密令'), true, 'T16: 刚产生且仅含弱词的新秘密必须受尾 24 !topRelevantIdSet 保护留存');
+      assert.equal(matrix.includes('王都街巷传闻第1桩'), false, 'T16: 宏观大区弱词严禁单独得分挤占 topRelevant 预算');
+      console.log('✅ T16 (Batch A-2) !topRelevantIdSet 尾 24 保护 + 抗主城高频弱词污染 PASSED');
+    }
+
+    // ==================== T17 (Batch A-2): 短追问近 2 回 arcTag 召回 + Copilot 隔离 + deep 透传 ====================
+    {
+      const s = new SaveStore(path.join(tmpDir, 't17.sqlite'));
+      openStores.push(s);
+      try {
+        const { rootTurn } = s.initNewSave({
+          id: 't17', title: 't17', worldPackId: meta.id, presetId: preset.id,
+          openingId: 'op_1', openingProse: '序幕', initialState: initState,
+        });
+        const t1 = s.appendTurn({
+          parentId: rootTurn.id, userInput: '查铁案', actionIntent: null,
+          proseText: '第1回：初探玄铁私铸案。', directorSheet: null, activatedLoreIds: [], metrics: {},
+        });
+        s.upsertFloorMemory({
+          turnId: t1.id, turnIndex: 1, eraDate: '元年', elapsedDays: 1, location: '北境·雪原驿',
+          summary: '追查玄铁私铸案账本。', arcTag: '玄铁私铸案', presentEntities: ['沈砚'],
+          mentionedEntities: [], locations: ['雪原驿'], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
+        });
+        const t2 = s.appendTurn({
+          parentId: t1.id, userInput: '歇息片刻', actionIntent: null,
+          proseText: '第2回：驿站饮茶歇息。', directorSheet: null, activatedLoreIds: [], metrics: {},
+        });
+        s.upsertFloorMemory({
+          turnId: t2.id, turnIndex: 2, eraDate: '元年', elapsedDays: 1, location: '北境·雪原驿',
+          summary: '饮茶歇息。', arcTag: '', presentEntities: ['沈砚'],
+          mentionedEntities: [], locations: ['雪原驿'], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
+        });
+
+        const st = makeGenericState('北境·雪原驿');
+        st.epistemicFacts.push({
+          factId: 'old_arc_secret',
+          summary: '玄铁私铸案的熔炉暗记刻在旧秤砣底部',
+          visibility: 'local',
+          knownBy: ['暗桩甲'],
+          turnId: 't_old',
+        });
+        for (let i = 1; i <= 30; i += 1) {
+          st.epistemicFacts.push({
+            factId: `filler_${i}`,
+            summary: `后续琐碎记录${i}`,
+            visibility: 'local',
+            knownBy: ['无关路人'],
+            turnId: `t_f_${i}`,
+          });
+        }
+
+        const compiledTurn = await runPass0Compiler({
+          worldPack: wp, meta, saveStore: s, state: st,
+          lineageTurns: [rootTurn, t1, t2],
+          actionIntent: { text: '按那个继续查' },
+          l1WindowTurnIds: new Set([rootTurn.id, t1.id, t2.id]),
+          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off', mode: 'turn',
+        });
+        assert.equal(compiledTurn.epistemicMatrixText.includes('熔炉暗记刻在旧秤砣底部'), true, 'T17: 主线短追问必须借近 2 回 arcTag 命中掉出尾 24 的旧秘密');
+        assert.deepEqual(compiledTurn.stateRelevanceDiagnostics?.recentArcTagsUsed, ['玄铁私铸案']);
+
+        const deepReconciled = reconcileDeepDirectorCast({
+          compiled: compiledTurn,
+          directorSheet: {
+            generatedBy: 'deep_director', sceneSummary: 'deep', presentCharacters: ['沈砚', '陆青'],
+            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+            skillDecision: { allowed: false, skillId: null, cost: 0 },
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
+          },
+          worldPack: wp, allEntities: baseEntities, state: st, meta,
+        });
+        assert.equal(deepReconciled.epistemicMatrixText.includes('熔炉暗记刻在旧秤砣底部'), true, 'T17: deep 重算透传 stateRelevanceTerms 不得丢失命中的旧秘密');
+
+        const compiledCopilot = await runPass0Compiler({
+          worldPack: wp, meta, saveStore: s, state: st,
+          lineageTurns: [rootTurn, t1, t2],
+          actionIntent: { text: '按那个继续查' },
+          l1WindowTurnIds: new Set([rootTurn.id, t1.id, t2.id]),
+          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off', mode: 'copilot', deepPass0: false,
+        });
+        assert.deepEqual(compiledCopilot.stateRelevanceDiagnostics?.recentArcTagsUsed, [], 'T17: copilotMode 必须隔离主线近 2 回 arcTag');
+        assert.equal(compiledCopilot.epistemicMatrixText.includes('熔炉暗记刻在旧秤砣底部'), false, 'T17: copilotMode 不得被主线近回 arcTag 污染');
+        console.log('✅ T17 (Batch A-2) 短追问近2回 arcTag + deep 透传 + Copilot 隔离 PASSED');
+      } finally {
+        s.close();
+      }
+    }
+
+    // ==================== T18 (Batch A-3): selectActiveOpenLoops 四点统一 + 强词 2-gram 唤醒 ====================
+    {
+      const loops: OpenLoopItem[] = Array.from({ length: 100 }, (_, i) => ({
+        loopId: `lp_${i + 1}`,
+        kind: 'clue',
+        title: i === 0 ? '远古玄铁熔炉暗约' : `常规伏笔${i + 1}`,
+        detail: i === 0 ? '第5日亥时在北境交割' : `常规详情${i + 1}`,
+        owner: '沈砚',
+        counterparty: i === 0 ? '白羽' : undefined,
+        triggerAfterDay: i === 0 ? 5 : undefined,
+        status: 'open',
+        createdTurnId: `t_${i + 1}`,
+        updatedTurnId: `t_${i + 1}`,
+      }));
+      const sel = selectActiveOpenLoops(loops, 10, 80);
+      assert.equal(sel.active.length, 80);
+      assert.equal(sel.rescuedDueCount, 1);
+      assert.equal(sel.active[0]?.loopId, 'lp_1', 'T18: 远期到期第1条必须被置顶保活并保持时序');
+
+      const st = { ...makeGenericState('北境·雪原驿'), openLoops: loops };
+      st.world.elapsedDays = 10;
+      const loopsText = buildOpenLoopsText(loops, 10);
+      assert.equal(loopsText.includes('远古玄铁熔炉暗约'), true, 'T18: buildOpenLoopsText 必须保活远期到期伏笔');
+
+      const p3Inputs = buildChroniclerPromptInputs({
+        meta, state: st, actionIntent: { text: '继续' },
+        directorSheet: {
+          generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['沈砚'],
+          beats: [], skillDecision: { allowed: false, skillId: null, cost: 0 },
+          antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
+        },
+        proseText: '众人整装待发。', presentHints: ['沈砚'],
+      });
+      assert.equal(p3Inputs.activeLoopsDigest.includes('lp_1:远古玄铁熔炉暗约'), true, 'T18: Pass 3 activeLoopsDigest 必须保活 lp_1');
+
+      const origFetch = globalThis.fetch;
+      let capturedQueryBody = '';
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        capturedQueryBody = String(init?.body || '');
+        return new Response(JSON.stringify({ choices: [{ message: { content: '{"needsLongTermRecall":true,"rewrittenQueries":["玄铁"],"focusEntities":[]}' } }] }), { status: 200 });
+      }) as unknown as typeof globalThis.fetch;
+      try {
+        await rewriteMemoryQueryWithFastLlm({
+          userInput: '继续查旧案', location: '北境', recentTurns: [], state: st,
+          activeOpenLoops: sel.active,
+        });
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+      if (capturedQueryBody) {
+        assert.equal(capturedQueryBody.includes('远古玄铁熔炉暗约'), true, 'T18: query-rewrite 15 条窗必须保活到期伏笔');
+      }
+
+      // 强词 2-gram 唤醒关联角色，但宏观大区词不误触发
+      const s = new SaveStore(path.join(tmpDir, 't18.sqlite'));
+      openStores.push(s);
+      try {
+        const { rootTurn } = s.initNewSave({
+          id: 't18', title: 't18', worldPackId: meta.id, presetId: preset.id,
+          openingId: 'op_1', openingProse: '序幕', initialState: st,
+        });
+        const wakeSt = makeGenericState('北境·雪原驿');
+        wakeSt.openLoops = [
+          {
+            loopId: 'lp_wake', kind: 'promise', title: '王都密档钥匙交接', detail: '金钟巷密档库需核验',
+            owner: '沈砚', counterparty: '白羽', status: 'open', createdTurnId: 't1', updatedTurnId: 't1',
+          },
+        ];
+        const cWake = await runPass0Compiler({
+          worldPack: wp, meta, saveStore: s, state: wakeSt,
+          lineageTurns: [rootTurn], actionIntent: { text: '查密档库钥匙交接事宜' },
+          l1WindowTurnIds: new Set([rootTurn.id]),
+          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+        });
+        assert.equal(cWake.activatedEntityIds.includes('ent_baiyu'), true, 'T18: 强词 2-gram 必须激活 OpenLoop 关联实体白羽');
+
+        const cRegionOnly = await runPass0Compiler({
+          worldPack: wp, meta, saveStore: s, state: wakeSt,
+          lineageTurns: [rootTurn], actionIntent: { text: '听说北境今天下雪了' },
+          l1WindowTurnIds: new Set([rootTurn.id]),
+          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+        });
+        assert.equal(cRegionOnly.stateRelevanceDiagnostics?.openLoopsMatchedByStrongTerms, 0, 'T18: 宏观大区弱词不得触发 OpenLoop 关联唤醒');
+      } finally {
+        s.close();
+      }
+      console.log('✅ T18 (Batch A-3) selectActiveOpenLoops 四点统一保活 + 强词 2-gram 唤醒 PASSED');
+    }
+
+    // ==================== T19 (Batch A-4): 动态未声明 buckets 回显 + 场记 local/public 补齐 ====================
+    {
+      const st = makeGenericState('北境·雪原驿');
+      st.buckets.custom_dynamic = { 黑市悬赏: '生效中' };
+      st.epistemicFacts.push(
+        { factId: 'f_anon_local', summary: '雪原驿地窖暗门密码为三长两短', visibility: 'local', knownBy: ['无名守卫'], turnId: 't1' },
+        { factId: 'f_pub_key', summary: '北境雪原驿近日戒严封关', visibility: 'public', knownBy: [], turnId: 't2' },
+      );
+      const dirText = buildLiveScopedDirectory({
+        state: st, meta, ageReport: computeAgeReport(st, meta.calendarConfig),
+        allEntities: baseEntities, currentRegion: '北境',
+      });
+      assert.equal(dirText.includes('【custom_dynamic】'), true, 'T19: 未在 meta.buckets 声明的非空动态桶必须回显于活体目录');
+      assert.equal(dirText.includes('黑市悬赏：生效中'), true);
+
+      const p3 = buildChroniclerPromptInputs({
+        meta, state: st, actionIntent: { text: '撬开地窖暗门密码' },
+        directorSheet: {
+          generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['沈砚'],
+          beats: [], skillDecision: { allowed: false, skillId: null, cost: 0 },
+          antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
+        },
+        proseText: '沈砚摸到雪原驿地窖暗门，试出三长两短的敲击密码，听说北境雪原驿已经戒严封关。',
+        presentHints: ['沈砚'],
+        stateRelevanceTerms: buildStateRelevanceTerms({ actionText: '地窖暗门密码', currentRegion: '北境', meta }),
+      });
+      assert.equal(p3.factsSnap.includes('f_anon_local'), true, 'T19: 场记快照必须补齐无人物名但正文/强词命中的 local 秘密');
+      assert.equal(p3.factsSnap.includes('f_pub_key'), true, 'T19: 场记快照必须补齐相关 public 公开事实');
+      console.log('✅ T19 (Batch A-4) 动态未声明桶全量回显 + 场记 local/public 补齐 PASSED');
+    }
+
+    // ==================== T20 (Batch A-5): stateRelevanceDiagnostics 仅入诊断不进主笔 Prompt ====================
+    {
+      const s = new SaveStore(path.join(tmpDir, 't20.sqlite'));
+      openStores.push(s);
+      try {
+        const { rootTurn } = s.initNewSave({
+          id: 't20', title: 't20', worldPackId: meta.id, presetId: preset.id,
+          openingId: 'op_1', openingProse: '序幕', initialState: initState,
+        });
+        const compiled = await runPass0Compiler({
+          worldPack: wp, meta, saveStore: s, state: initState,
+          lineageTurns: [rootTurn], actionIntent: { text: '查案' },
+          l1WindowTurnIds: new Set([rootTurn.id]),
+          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+        });
+        assert(compiled.stateRelevanceDiagnostics, 'T20: compiled 必须产出 stateRelevanceDiagnostics');
+        const assembled = assemblePass2WriterPrompt({
+          meta, constantEntities: [], preset, presetEngine, state: initState,
+          l2Volumes: [], windowTurns: [rootTurn], compiled,
+          directorSheet: {
+            generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['沈砚'],
+            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+            skillDecision: { allowed: false, skillId: null, cost: 0 },
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
+          },
+          actionIntent: { text: '查案' },
+        });
+        const fullPrompt = [
+          ...assembled.systemBlocks.map((b) => b.text),
+          ...assembled.messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))),
+        ].join('\n');
+        assert.equal(fullPrompt.includes('stateRelevanceDiagnostics'), false, 'T20: 诊断字段严禁进入主笔 Prompt');
+        assert.equal(fullPrompt.includes('localFactsProtectedTail24'), false, 'T20: 诊断字段内部键不得泄漏进主笔 Prompt');
+        console.log('✅ T20 (Batch A-5) stateRelevanceDiagnostics 诊断隔离 PASSED');
+      } finally {
+        s.close();
+      }
+    }
+
+    // ==================== T21 (V-3): 最小内核零污染 + 短句篇幅优先级 + 预设无伴侣去偏置 ====================
+    {
+      const minMeta = makeMinimalKernelMeta();
+      const minState = makeMinimalKernelState('山间木屋');
+      const minEntities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_min_neighbor',
+          comment: 'L1-【角色】邻家猎户',
+          category: 'character',
+          mvuNames: ['邻家猎户'],
+          aliases: ['猎户'],
+          keywords: ['猎户', '野味'],
+          card: '邻家猎户，常送野味。',
+          content: '详卡：独居山腰的猎户。',
+        }),
+      ];
+      const minWp = seedWorldPack(
+        path.join(tmpDir, 't21_wp.sqlite'),
+        minMeta,
+        minState,
+        minEntities,
+        [],
+        [{ id: 'op_min', title: '山居序幕', description: '开篇', content: '〔暮春·清晨·山间木屋〕阿禾醒来。', initialLocation: '山间木屋' }],
+      );
+      openStores.push(minWp);
+      const s = new SaveStore(path.join(tmpDir, 't21.sqlite'));
+      openStores.push(s);
+      try {
+        const { rootTurn } = s.initNewSave({
+          id: 't21', title: 't21', worldPackId: minMeta.id, presetId: preset.id,
+          openingId: 'op_min', openingProse: '序幕文本', initialState: minState,
+        });
+        const compiled = await runPass0Compiler({
+          worldPack: minWp, meta: minMeta, saveStore: s, state: minState,
+          lineageTurns: [rootTurn], actionIntent: { text: '生火做饭' },
+          l1WindowTurnIds: new Set([rootTurn.id]),
+          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+        });
+
+        // 2. Pass 0 活体目录 0 字出现未开启能力字段
+        const dirText = compiled.liveRosterText;
+        for (const banned of ['年龄标尺', '距开局已历', '当前大区', '局势：', '子嗣:', '名分:']) {
+          assert.equal(dirText.includes(banned), false, `T21: 最小内核活体目录严禁出现「${banned}」`);
+        }
+
+        // 3. Pass 2 主笔 Prompt：短句区间优先 + 无伴侣去偏置 + 空技能 0 字
+        const assembled = assemblePass2WriterPrompt({
+          meta: minMeta, constantEntities: [], preset, presetEngine, state: minState,
+          l2Volumes: [], windowTurns: [rootTurn], compiled,
+          directorSheet: {
+            generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['阿禾'],
+            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+            skillDecision: { allowed: false, skillId: null, cost: 0 },
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 120,
+          },
+          actionIntent: { text: '生火做饭' },
+        });
+        const fullText = flattenPromptText([assembled]);
+        assert.equal(fullText.includes('120–300'), true, 'T21: 短句卡篇幅指示必须采用 120–300 汉字区间');
+        assert.equal(fullText.includes('2200'), false, 'T21: 严禁回退默认 2200 字长篇预设');
+        assert.equal(fullText.includes('核心同伴'), false, 'T21: 无伴侣名严禁插值出「核心同伴」');
+        assert.equal(fullText.includes('即便是亲近的 '), false, 'T21: 无伴侣名严禁残留「即便是亲近的 」空插值病句');
+        assert.equal(fullText.includes('显式技能与资源裁决'), false, 'T21: 空 explicitSkills 必须 0 字省略技能禁令');
+
+        // 4. 导演字数下限已从 500 放宽至 50
+        assert.equal(clampDirectorTargetMinChars(120, 120, 300), 120, 'T21: 短句卡 120 字下限必须被保留');
+        assert.equal(clampDirectorTargetMinChars(30, 50, 300), 50, 'T21: 合法短句下限必须可低至 50 字');
+
+        // 5. 场记 Prompt 0 字出现未启用能力的事件规范与古风例词
+        let capturedSystem = '';
+        let capturedUser = '';
+        await runChroniclerAndOptions({
+          meta: minMeta,
+          allEntities: minEntities,
+          currentRegion: '',
+          preset,
+          presetEngine,
+          state: minState,
+          actionIntent: { text: '生火做饭' },
+          directorSheet: {
+            generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['阿禾'],
+            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+            skillDecision: { allowed: false, skillId: null, cost: 0 },
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 120,
+          },
+          proseText: '阿禾生火做饭，炊烟袅袅。',
+          presentHints: ['阿禾'],
+          recentArcTags: [],
+          enableOptions: false,
+          deps: {
+            callAnthropicJson: (async (req: { system: Array<{ text: string }>; messages: Array<{ content: string }> }) => {
+              capturedSystem = req.system.map((b) => b.text).join('\n');
+              capturedUser = req.messages.map((m) => m.content).join('\n');
+              return {
+                data: {
+                  floorMemory: { summary: '阿禾生火做饭，度过寻常清晨。' },
+                  events: [],
+                },
+                rawText: '{}',
+                usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 },
+                latencyMs: 1,
+              };
+            }) as never,
+          },
+        });
+        const chroniclerText = `${capturedSystem}\n${capturedUser}`;
+        for (const banned of [
+          'WORLD_ENTITY_UPSERTED',
+          'MODULE_UPDATED',
+          'DIRECTIVE_STATE_CHANGED',
+          'LIST_UPDATED',
+          '北境·云州大营',
+          'METER_CHANGED',
+          'scriptState',
+          'deviationNote',
+        ]) {
+          assert.equal(chroniclerText.includes(banned), false, `T21: 场记 Prompt 严禁出现未启用能力痕迹「${banned}」`);
+        }
+        console.log('✅ T21 (V-3) 最小内核 Pass0/Pass2/Pass3 零污染 + 短句 120–300 优先 + 无伴侣去偏置 PASSED');
+      } finally {
+        s.close();
+      }
+    }
+
+    // ==================== T22 (V-3): 动态实体层 / 复合主键 / 防诈尸 / rule·item 可见性 / Top-32 归一化 ====================
+    {
+      const t22Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_entities',
+        title: '动态实体测试世界',
+        protagonistName: '阿禾',
+        capabilities: {
+          regions: true,
+          worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+        },
+        regions: [
+          { id: 'r_moon', name: '红月城', aliases: ['红月城'] },
+          { id: 'r_vault', name: '旧神仓库', aliases: ['旧神仓库'] },
+        ],
+      };
+      const t22State = makeMinimalKernelState('红月城·塔下广场');
+      const t22Entities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_rule_moon', comment: 'L1-【规则】红月守则', category: 'rule',
+          mvuNames: ['红月守则'], aliases: ['红月高塔'], keywords: ['守则', '红月'],
+          card: '红月城宵禁守则。', content: '详卡：入夜后严禁独行。', region: '红月城',
+        }),
+        makeStaticEntity({
+          id: 'ent_place_tower', comment: 'L1-【据点】红月塔', category: 'scene_geo',
+          mvuNames: ['红月塔'], aliases: ['红月高塔'], keywords: ['红月塔'],
+          card: '红月城中央高塔。', content: '详卡：观测红月之用。', region: '红月城',
+        }),
+        makeStaticEntity({
+          id: 'ent_faction_tower', comment: 'L1-【势力】红月塔会', category: 'institution',
+          mvuNames: ['红月塔会'], aliases: ['红月塔'], keywords: ['红月塔会'],
+          card: '盘踞高塔的秘密结社。', content: '详卡：成员皆戴面具。', region: '红月城',
+        }),
+        makeStaticEntity({
+          id: 'ent_char_guard', comment: 'L1-【角色】守塔人', category: 'character',
+          mvuNames: ['守塔人'], aliases: [], keywords: ['守塔人'],
+          card: '守塔人，沉默寡言。', content: '详卡：昼夜巡视塔顶。', region: '红月城',
+        }),
+      ];
+      const t22Wp = seedWorldPack(path.join(tmpDir, 't22_wp.sqlite'), t22Meta, t22State, t22Entities, [], [
+        { id: 'op_t22', title: '红月序幕', description: '开篇', content: '〔红月城·塔下广场〕阿禾抵达。', initialLocation: '红月城·塔下广场' },
+      ]);
+      openStores.push(t22Wp);
+
+      // 1. 同名 place / faction 复合主键共存互不覆盖 + 按 kind 独立归并别名
+      {
+        const weCanon = new WorldEntityCanonicalizer({ entities: t22Entities, state: t22State });
+        assert.equal(weCanon.canonicalizeName('place', '红月高塔'), '红月塔', 'T22: place 域别名「红月高塔」必须归并至「红月塔」');
+        assert.equal(weCanon.canonicalizeName('faction', '红月塔'), '红月塔会', 'T22: faction 域同名「红月塔」必须按本域规范名归并至「红月塔会」');
+        assert.equal(weCanon.canonicalizeName('place', '红月塔'), '红月塔', 'T22: place 域必须不受 faction 域别名表污染');
+        assert.equal(weCanon.canonicalizeKey('faction', '红月塔'), 'faction:红月塔会', 'T22: 复合主键必须按 kind 分域生成');
+        const st = projectWorldState(t22State, [
+          makeStoredEvent('e_p1', 't1', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'place', name: '红月塔', summary: '中央高塔据点' }),
+          makeStoredEvent('e_f1', 't1', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'faction', name: '红月塔会', summary: '秘密结社势力' }),
+        ], { meta: t22Meta, allEntities: t22Entities });
+        assert.equal(st.worldEntities?.['place:红月塔']?.summary, '中央高塔据点', 'T22: place:红月塔 必须独立存在');
+        assert.equal(st.worldEntities?.['faction:红月塔会']?.summary, '秘密结社势力', 'T22: faction:红月塔会 必须独立存在，严禁被同名 place 覆盖');
+      }
+
+      // 2. destroyed 防诈尸：chronicler 复活被拒 / user_edit 可恢复 / 目录移出并入覆灭名录
+      {
+        const destroyedSt = projectWorldState(t22State, [
+          makeStoredEvent('e_a1', 't1', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'place', name: '黑市', summary: '地下黑市' }),
+          makeStoredEvent('e_a2', 't2', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'place', name: '黑市', status: 'destroyed', summary: '已焚毁' }),
+          makeStoredEvent('e_a3', 't3', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'place', name: '黑市', status: 'active', summary: '诈尸复活' }),
+        ], { meta: t22Meta, allEntities: t22Entities });
+        assert.equal(destroyedSt.worldEntities?.['place:黑市']?.status, 'destroyed', 'T22: chronicler 对 destroyed 实体发 active 必须被拒（防诈尸）');
+        const revivedSt = projectWorldState(t22State, [
+          makeStoredEvent('e_b1', 't1', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'place', name: '黑市', summary: '地下黑市' }),
+          makeStoredEvent('e_b2', 't2', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'place', name: '黑市', status: 'destroyed' }),
+          makeStoredEvent('e_b3', 't3', 'user_edit', { type: 'WORLD_ENTITY_UPSERTED', kind: 'place', name: '黑市', status: 'active', summary: '人工复原' }),
+        ], { meta: t22Meta, allEntities: t22Entities });
+        assert.equal(revivedSt.worldEntities?.['place:黑市']?.status, 'active', 'T22: user_edit 发 active 必须允许人工恢复');
+        const dirDestroyed = buildLiveScopedDirectory({
+          state: destroyedSt, meta: t22Meta, ageReport: computeAgeReport(destroyedSt, t22Meta.calendarConfig),
+          allEntities: t22Entities, currentRegion: '红月城',
+        });
+        assert.equal(dirDestroyed.includes('[已摧毁·place] 黑市'), true, 'T22: destroyed 实体必须进入永久覆灭名录');
+        assert.equal(/据点与势力[\s\S]*?- 黑市/.test(dirDestroyed), false, 'T22: destroyed 实体必须从活体据点目录移出');
+      }
+
+      // 3. 120 条 LRU 仅裁切 consumed/lost/archived，绝不淘汰 destroyed / 生效 rule / 主角持有 item
+      {
+        const evs: StoredDomainEvent[] = [];
+        for (let i = 1; i <= 125; i += 1) {
+          evs.push(makeStoredEvent(`e_c_${i}`, `t_c_${i}`, 'chronicler', {
+            type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: `耗材${i}`, status: 'consumed', summary: `第${i}号耗材`,
+          }));
+        }
+        evs.push(makeStoredEvent('e_keep_des', 't_k1', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'faction', name: '覆灭教会', status: 'destroyed', summary: '已被剿灭' }));
+        evs.push(makeStoredEvent('e_keep_rule', 't_k2', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'rule', name: '血月禁忌', status: 'active', summary: '生效规则', detail: '血月之夜不可应门。' }));
+        evs.push(makeStoredEvent('e_keep_item', 't_k3', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '随身匕首', status: 'active', summary: '主角随身', owner: '阿禾' }));
+        const lruSt = projectWorldState(t22State, evs, { meta: t22Meta, allEntities: t22Entities });
+        const consumedCount = Object.values(lruSt.worldEntities || {}).filter((w) => w.status === 'consumed').length;
+        assert.equal(consumedCount, 120, 'T22: consumed 历史记录必须严格裁切至 120 条');
+        assert.equal(lruSt.worldEntities?.['faction:覆灭教会']?.status, 'destroyed', 'T22: destroyed 实体绝不参与 LRU 淘汰');
+        assert.equal(lruSt.worldEntities?.['rule:血月禁忌']?.status, 'active', 'T22: 生效 rule 绝不参与 LRU 淘汰');
+        assert.equal(lruSt.worldEntities?.['item:随身匕首']?.owner, '阿禾', 'T22: 主角持有 item 绝不参与 LRU 淘汰');
+      }
+
+      // 4. 静态 rule 入目录 + 当前大区活跃动态 rule 免提及展开 + 主角 item 跨区随行
+      {
+        const richState: LiveWorldState = {
+          ...makeMinimalKernelState('红月城·塔下广场'),
+          world: { ...makeMinimalKernelState().world, location: '红月城·塔下广场', region: '红月城' },
+          worldEntities: {
+            'rule:血月禁忌': {
+              key: 'rule:血月禁忌', name: '血月禁忌', kind: 'rule', status: 'active',
+              region: '红月城', summary: '血月之夜不可应门', detail: '血月升起时，凡闻敲门声三声以上，绝不可应答，亦不可窥视猫眼。',
+              createdTurnId: 't1', updatedTurnId: 't1',
+            },
+            'item:随身匕首': {
+              key: 'item:随身匕首', name: '随身匕首', kind: 'item', status: 'active',
+              region: '旧神仓库', owner: '阿禾', summary: '贴身匕首', createdTurnId: 't1', updatedTurnId: 't1',
+            },
+          },
+        };
+        const dirRich = buildLiveScopedDirectory({
+          state: richState, meta: t22Meta, ageReport: computeAgeReport(richState, t22Meta.calendarConfig),
+          allEntities: t22Entities, currentRegion: '红月城',
+        });
+        assert.equal(dirRich.includes('红月守则'), true, 'T22: 开启 rule 能力后静态 rule 必须正常进入活体目录');
+        assert.equal(dirRich.includes('随身匕首'), true, 'T22: 主角持有 item 必须跨大区随行可见');
+        assert.equal(dirRich.includes('旧神仓库'), true, 'T22: 跨区道具必须标注所属大区');
+        const liveSection = renderLiveEntitiesSection({
+          activatedEntities: [], entityDetailLevels: {}, presentList: ['阿禾'],
+          cseLinkedNames: [], mentionedContextNames: [], state: richState, meta: t22Meta,
+          currentRegion: '红月城', querySurface: '',
+        });
+        assert.equal(liveSection.includes('血月禁忌'), true, 'T22: 当前大区活跃动态 rule 必须免提及常驻展开');
+        assert.equal(liveSection.includes('绝不可应答，亦不可窥视猫眼'), true, 'T22: 活跃 rule 的 detail 原文条款必须全量展开');
+      }
+
+      // 5. Top-32 跨量纲归一化：35 个 2.8 分人物压不垮 rule/item/event 预留席位
+      {
+        const candidates: WorldPackEntity[] = [];
+        for (let i = 1; i <= 35; i += 1) {
+          candidates.push(makeStaticEntity({
+            id: `ent_char_${i}`, comment: `L1-【角色】群演${i}`, category: 'character',
+            mvuNames: [`群演${i}`], aliases: [], keywords: [`群演${i}`],
+          }));
+        }
+        for (let i = 1; i <= 3; i += 1) {
+          candidates.push(makeStaticEntity({ id: `ent_rule_${i}`, comment: `L1-【规则】律条${i}`, category: 'rule', mvuNames: [`律条${i}`], aliases: [], keywords: [`律条${i}`] }));
+          candidates.push(makeStaticEntity({ id: `ent_item_${i}`, comment: `L1-【道具】遗物${i}`, category: 'item', mvuNames: [`遗物${i}`], aliases: [], keywords: [`遗物${i}`] }));
+        }
+        for (let i = 1; i <= 2; i += 1) {
+          candidates.push(makeStaticEntity({ id: `ent_event_${i}`, comment: `L1-【事件】异象${i}`, category: 'event', mvuNames: [`异象${i}`], aliases: [], keywords: [`异象${i}`] }));
+        }
+        const routingScores: Record<string, number> = {};
+        const detailLevels: Record<string, 'full' | 'summary'> = {};
+        for (const e of candidates) {
+          routingScores[e.id] = e.category === 'character' ? 2.8 : 0.75;
+          detailLevels[e.id] = 'summary';
+        }
+        const top = selectTopActivatedEntities(candidates, detailLevels, routingScores, 32);
+        assert.equal(top.length, 32, 'T22: Top-32 截断必须严格返回 32 条');
+        const nonCharKept = top.filter((e) => e.category !== 'character');
+        assert.equal(nonCharKept.length, 8, 'T22: rule/item/event 8 席预留配额必须不被 0..3 量纲人物挤出');
+      }
+
+      // 6. Deep 导演同步后仍保留涌现动态实体的 detail 展开
+      {
+        const emergentState: LiveWorldState = {
+          ...makeMinimalKernelState('红月城·塔下广场'),
+          world: { ...makeMinimalKernelState().world, location: '红月城·塔下广场', region: '红月城' },
+          worldEntities: {
+            'item:锈蚀钥匙': {
+              key: 'item:锈蚀钥匙', name: '锈蚀钥匙', kind: 'item', status: 'active',
+              owner: '阿禾', summary: '塔顶拾得的锈蚀钥匙', detail: '钥匙齿纹呈三长两短，与塔底暗门锁孔完全吻合。',
+              createdTurnId: 't1', updatedTurnId: 't1',
+            },
+          },
+        };
+        const baseCompiled: CompiledTurnContext = {
+          ...makeMinimalCompiled(),
+          currentRegion: '红月城',
+          querySurface: '守塔人巡视塔顶',
+          presentCharacterHints: ['阿禾'],
+          routingScores: {},
+          entityDiagnostics: [],
+          memoryDiagnostics: [],
+          routingMode: 'local_graph_fts',
+        };
+        const deepSynced = reconcileDeepDirectorCast({
+          compiled: baseCompiled,
+          directorSheet: {
+            generatedBy: 'deep_director', sceneSummary: 'deep', presentCharacters: ['阿禾', '守塔人'],
+            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+            skillDecision: { allowed: false, skillId: null, cost: 0 },
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 300,
+          },
+          worldPack: t22Wp, allEntities: t22Entities, state: emergentState, meta: t22Meta,
+        });
+        assert.equal(deepSynced.activatedEntityIds.includes('ent_char_guard'), true, 'T22: Deep 同步必须激活合法在场角色');
+        assert.equal(deepSynced.liveEntitiesText.includes('钥匙齿纹呈三长两短'), true, 'T22: Deep 同步后涌现动态实体的 detail 展开必须保留（防覆盖丢失）');
+      }
+      console.log('✅ T22 (V-3) 动态实体层：复合主键/防诈尸/LRU 保护/rule·item 可见性/Top-32 归一化/Deep 保 detail PASSED');
+    }
+
+    // ==================== T23 (V-3): 三作用域 METER_CHANGED / defaultValue 基准 / 防呆拦截 ====================
+    {
+      const t23Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_meters',
+        title: '指标作用域测试世界',
+        capabilities: { entityMetrics: { protagonist: true, character: true, faction: true } },
+        meters: [
+          { key: 'mood', label: '心境', min: -100, max: 100, defaultValue: 0 },
+          { key: 'sanity', label: '理智', min: 0, max: 100, defaultValue: 100, allowChroniclerDecrease: false },
+        ],
+        characterMetrics: [
+          { key: 'favor', label: '好感', min: 0, max: 100, defaultValue: 50 },
+          { key: 'loyalty', label: '忠诚', min: 0, max: 100, defaultValue: 50, allowChroniclerDecrease: false },
+        ],
+        factionMetrics: [
+          { key: 'prestige', label: '声望', min: 0, max: 100, defaultValue: 50 },
+          { key: 'grip', label: '掌控', min: 0, max: 100, defaultValue: 50, allowChroniclerDecrease: false },
+        ],
+      };
+      const t23State = makeMinimalKernelState('红月城·塔下广场');
+      t23State.protagonist.meters = { mood: 0, sanity: 100 };
+      const t23Entities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_t23_guard', comment: 'L1-【角色】守塔人', category: 'character',
+          mvuNames: ['守塔人'], aliases: ['塔守'], keywords: ['守塔人'],
+          card: '守塔人。', content: '详卡。', region: '红月城',
+        }),
+        makeStaticEntity({
+          id: 'ent_t23_faction', comment: 'L1-【势力】红月塔会', category: 'institution',
+          mvuNames: ['红月塔会'], aliases: [], keywords: ['红月塔会'],
+          card: '秘密结社。', content: '详卡。', region: '红月城',
+        }),
+      ];
+      const t23Wp = seedWorldPack(path.join(tmpDir, 't23_wp.sqlite'), t23Meta, t23State, t23Entities, [], [
+        { id: 'op_t23', title: '序幕', description: 'd', content: 'c', initialLocation: '红月城·塔下广场' },
+      ]);
+      openStores.push(t23Wp);
+
+      // 1. protagonist 负下限指标可正常扣到负值
+      const negSt = projectWorldState(t23State, [
+        makeStoredEvent('e_n1', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'mood', delta: -30, reason: '受挫' }),
+      ], { meta: t23Meta, allEntities: t23Entities });
+      assert.equal(negSt.protagonist.meters.mood, -30, 'T23: 负下限指标必须允许扣至 -30（严禁钳回 0）');
+
+      // 2. 静态角色 / 静态势力首次收到指标事件自动水合骨架，并以 defaultValue 为增量基准
+      const notices: Array<{ title: string }> = [];
+      const hydrateSt = projectWorldState(t23State, [
+        makeStoredEvent('e_h1', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'character', target: '守塔人', meterKey: 'favor', delta: 10, reason: '示好' }),
+        makeStoredEvent('e_h2', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'faction', target: '红月塔会', meterKey: 'prestige', delta: -5, reason: '声望受损' }),
+      ], { meta: t23Meta, allEntities: t23Entities, onNotice: (n) => notices.push({ title: n.title }) });
+      assert.equal(hydrateSt.characters['守塔人']?.metrics?.favor, 60, 'T23: 静态角色必须以 defaultValue=50 为基准承接 +10');
+      assert.equal(hydrateSt.characters['守塔人']?.role, '守塔人。', 'T23: 水合骨架必须带出静态底卡身份');
+      assert.equal(hydrateSt.worldEntities?.['faction:红月塔会']?.metrics?.prestige, 45, 'T23: 静态势力必须以 defaultValue=50 为基准承接 -5');
+
+      // 3. 幻觉角色 / 势力被拒绝且触发 onNotice
+      const hallucSt = projectWorldState(t23State, [
+        makeStoredEvent('e_x1', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'character', target: '幻影角色', meterKey: 'favor', delta: 5 }),
+        makeStoredEvent('e_x2', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'faction', target: '幻影势力', meterKey: 'prestige', delta: 5 }),
+      ], { meta: t23Meta, allEntities: t23Entities, onNotice: (n) => notices.push({ title: n.title }) });
+      assert.equal(hallucSt.characters['幻影角色'], undefined, 'T23: 幻觉角色的指标事件必须被拒绝');
+      assert.equal(Object.keys(hallucSt.worldEntities || {}).length, 0, 'T23: 幻觉势力的指标事件必须被拒绝且不得新建实体');
+      assert.equal(notices.filter((n) => n.title.includes('不存在角色')).length, 1, 'T23: 幻觉角色必须触发 onNotice');
+      assert.equal(notices.filter((n) => n.title.includes('不存在势力')).length, 1, 'T23: 幻觉势力必须触发 onNotice');
+
+      // 4. sanitizeRawDomainEvent 防呆：未知 target 拒绝 / 已知角色推断 scope / 非主角剥离专属字段
+      const charCanon = new EntityCanonicalizer({ entities: t23Entities, state: t23State });
+      const weCanon = new WorldEntityCanonicalizer({ entities: t23Entities, state: t23State });
+      const sanitizeHint = { protagonistName: '阿禾', charCanonicalizer: charCanon, weCanonicalizer: weCanon };
+      assert.equal(
+        sanitizeRawDomainEvent({ type: 'METER_CHANGED', target: '完全不存在的路人', meterKey: 'favor', delta: 3 }, sanitizeHint),
+        null,
+        'T23: 缺 scope 且带未知非主角 target 的 METER_CHANGED 必须返回 null（严禁静默落到主角槽位）',
+      );
+      const inferred = sanitizeRawDomainEvent({
+        type: 'METER_CHANGED', target: '守塔人', meterKey: 'favor', delta: 3,
+        health: '轻伤', rankTitle: '塔守长', currentFocus: '巡视',
+      }, sanitizeHint) as Record<string, unknown>;
+      assert.equal(inferred?.scope, 'character', 'T23: 命中已知角色必须自动推断 scope=character');
+      assert.equal(inferred?.health, undefined, 'T23: 非 protagonist 作用域必须剥离 health');
+      assert.equal(inferred?.rankTitle, undefined, 'T23: 非 protagonist 作用域必须剥离 rankTitle');
+      assert.equal(inferred?.currentFocus, undefined, 'T23: 非 protagonist 作用域必须剥离 currentFocus');
+
+      // 5. allowChroniclerDecrease === false 在三作用域均拦截场记负数 delta 与向下 setValue
+      const guardSt = projectWorldState(t23State, [
+        makeStoredEvent('e_g1', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'sanity', delta: -10, reason: '冲击' }),
+        makeStoredEvent('e_g2', 't2', 'chronicler', { type: 'METER_CHANGED', meterKey: 'sanity', setValue: 50, reason: '压低' }),
+        makeStoredEvent('e_g3', 't3', 'chronicler', { type: 'METER_CHANGED', scope: 'character', target: '守塔人', meterKey: 'loyalty', delta: -5 }),
+        makeStoredEvent('e_g4', 't3', 'chronicler', { type: 'METER_CHANGED', scope: 'faction', target: '红月塔会', meterKey: 'grip', delta: -5 }),
+        makeStoredEvent('e_g5', 't4', 'user_edit', { type: 'METER_CHANGED', meterKey: 'sanity', delta: -10, reason: '人工校准' }),
+      ], { meta: t23Meta, allEntities: t23Entities });
+      assert.equal(guardSt.protagonist.meters.sanity, 90, 'T23: 场记禁降槽必须拦截负数 delta 与向下 setValue（仅 user_edit 可降）');
+      assert.equal(guardSt.characters['守塔人']?.metrics?.loyalty, 50, 'T23: character 作用域禁降槽必须拦截场记负数 delta');
+      assert.equal(guardSt.worldEntities?.['faction:红月塔会']?.metrics?.['grip'], 50, 'T23: faction 作用域禁降槽必须拦截场记负数 delta');
+      console.log('✅ T23 (V-3) 三作用域 METER_CHANGED：负下限/水合基准/幻觉拦截/sanitize 防呆/禁降护栏 PASSED');
+    }
+
+    // ==================== T24 (V-3): CustomModuleDef 权限/校验 / KV Cache 分层 / Widget SDK 透传 ====================
+    {
+      const t24Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_modules',
+        title: '自定义模块测试世界',
+        capabilities: {
+          regions: true,
+          worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+          entityMetrics: { protagonist: true, character: true, faction: true },
+        },
+        meters: [{ key: 'spirit', label: '灵力', min: 0, max: 100, defaultValue: 30 }],
+        characterMetrics: [{ key: 'favor', label: '好感', min: 0, max: 100, defaultValue: 50 }],
+        factionMetrics: [{ key: 'prestige', label: '声望', min: 0, max: 100, defaultValue: 50 }],
+        regions: [{ id: 'r_moon', name: '红月城', aliases: ['红月城'] }],
+        customModules: [
+          {
+            id: 'mod_core', label: '炼丹炉', schema: 'metric_map',
+            fields: [
+              { key: 'heat', label: '炉温', min: 0, max: 100, defaultValue: 20 },
+              { key: 'charge', label: '充能', defaultValue: 0, chroniclerWrite: 'increase_only' },
+            ],
+            chroniclerRule: '仅当正文提及炼丹时更新炉温。',
+            writerRule: '炉温高低直接影响丹药成色与人物决策。',
+          },
+          {
+            id: 'mod_kv', label: '密录', schema: 'kv_map',
+            fields: [{ key: 'mood', label: '心情', defaultValue: '平和' }],
+            chroniclerRule: '记录主角心情变化。', maxEntries: 2,
+          },
+          { id: 'mod_items', label: '行囊', schema: 'item_list', chroniclerRule: '记录获得与消耗的道具。', maxEntries: 2 },
+          {
+            id: 'mod_dungeon', label: '副本巡查表', schema: 'kv_map',
+            fields: [{ key: 'patrol', label: '巡查', defaultValue: '未开始' }],
+            chroniclerRule: '仅在副本内更新巡查进度。', activeWhen: { requiredRegions: ['红月城'] },
+          },
+        ],
+      };
+      const t24State = makeMinimalKernelState('山间木屋');
+      t24State.protagonist.meters = { spirit: 30 };
+      const t24Entities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_t24_pill', comment: 'L1-【道具】丹炉', category: 'item',
+          mvuNames: ['丹炉'], aliases: [], keywords: ['丹炉'],
+          card: '炼丹炉。', content: '详卡。', region: '通用',
+        }),
+      ];
+      const t24Wp = seedWorldPack(path.join(tmpDir, 't24_wp.sqlite'), t24Meta, t24State, t24Entities, [], [
+        { id: 'op_t24', title: '序幕', description: 'd', content: 'c', initialLocation: '山间木屋' },
+      ]);
+      openStores.push(t24Wp);
+
+      // 1. 三种扁平模块投影：白名单 / 默认基准 / 钳制 / readonly / increase_only / LRU / 错 op / 休眠拦截
+      const modNotices: Array<{ title: string }> = [];
+      const modSt = projectWorldState(t24State, [
+        makeStoredEvent('m1', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_kv', op: 'set', key: 'ghost', value: '入侵' }),
+        makeStoredEvent('m2', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_kv', op: 'set', key: 'mood', value: '低落' }),
+        makeStoredEvent('m3', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_kv', op: 'delta', key: 'mood', delta: 1 }),
+        makeStoredEvent('m4', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_core', op: 'delta', key: 'heat', delta: -50 }),
+        makeStoredEvent('m5', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_core', op: 'set', key: 'heat', value: 999 }),
+        makeStoredEvent('m6', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_core', op: 'delta', key: 'charge', delta: -5 }),
+        makeStoredEvent('m7', 't1', 'user_edit', { type: 'MODULE_UPDATED', moduleId: 'mod_core', op: 'delta', key: 'charge', delta: 8 }),
+        makeStoredEvent('m8', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_items', op: 'upsert', key: '甲', detail: '第一件' }),
+        makeStoredEvent('m9', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_items', op: 'upsert', key: '乙', detail: '第二件' }),
+        makeStoredEvent('m10', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_items', op: 'upsert', key: '丙', detail: '第三件' }),
+        makeStoredEvent('m11', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_dungeon', op: 'set', key: 'patrol', value: '已巡查' }),
+        makeStoredEvent('m12', 't1', 'user_edit', { type: 'MODULE_UPDATED', moduleId: 'mod_dungeon', op: 'set', key: 'patrol', value: '人工记录' }),
+      ], { meta: t24Meta, allEntities: t24Entities, onNotice: (n) => modNotices.push({ title: n.title }) });
+      assert.equal(kvEntriesOf(modSt, 'mod_kv').ghost, undefined, 'T24: kv_map 白名单必须拦截未声明字段');
+      assert.equal(kvEntriesOf(modSt, 'mod_kv').mood, '低落', 'T24: kv_map 合法字段必须正常落值');
+      assert.equal(metricValuesOf(modSt, 'mod_core').heat, 100, 'T24: metric_map 必须按 [min,max] 钳制（999→100）');
+      assert.equal(metricValuesOf(modSt, 'mod_core').charge, 8, 'T24: increase_only 必须拦截场记降值但放行 user_edit 增长');
+      const modItems = moduleItemsOf(modSt, 'mod_items');
+      assert.equal(modItems.length, 2, 'T24: item_list maxEntries=2 必须裁切至 2 条');
+      assert.deepEqual(modItems.map((i) => i.name), ['乙', '丙'], 'T24: item_list LRU 必须保留最新两条');
+      assert.equal(kvEntriesOf(modSt, 'mod_dungeon').patrol, '人工记录', 'T24: 休眠模块必须拦截 chronicler 写入但放行 user_edit');
+      assert.equal(modNotices.length, 3, 'T24: 三类 chronicler 拦截（白名单/错 op/休眠）必须逐一上报 onNotice');
+      assert.equal(modNotices.some((n) => n.title.includes('未在白名单声明')), true, 'T24: 白名单拦截必须上报');
+      assert.equal(modNotices.some((n) => n.title.includes('不兼容操作')), true, 'T24: 错 op 拦截必须上报');
+      assert.equal(modNotices.some((n) => n.title.includes('休眠模块')), true, 'T24: 休眠模块拦截必须上报');
+
+      // 2. 活跃模块仅入 Pass 2 L2 热区与 Pass 3 user；休眠模块 0 字；Pass 3 system 字节稳定
+      const s24 = new SaveStore(path.join(tmpDir, 't24.sqlite'));
+      openStores.push(s24);
+      try {
+        const { rootTurn } = s24.initNewSave({
+          id: 't24', title: 't24', worldPackId: t24Meta.id, presetId: preset.id,
+          openingId: 'op_t24', openingProse: '序幕', initialState: t24State,
+        });
+        const compiled24 = await runPass0Compiler({
+          worldPack: t24Wp, meta: t24Meta, saveStore: s24, state: t24State,
+          lineageTurns: [rootTurn], actionIntent: { text: '查看丹炉' },
+          l1WindowTurnIds: new Set([rootTurn.id]),
+          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+        });
+        assert.equal(compiled24.activeCustomModuleIds.includes('mod_core'), true, 'T24: 无 activeWhen 模块必须默认活跃');
+        assert.equal(compiled24.activeCustomModuleIds.includes('mod_dungeon'), false, 'T24: activeWhen 不满足的模块必须休眠');
+        const assembled24 = assemblePass2WriterPrompt({
+          meta: t24Meta, constantEntities: [], preset, presetEngine, state: t24State,
+          l2Volumes: [], windowTurns: [rootTurn], compiled: compiled24,
+          directorSheet: {
+            generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['阿禾'],
+            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+            skillDecision: { allowed: false, skillId: null, cost: 0 },
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 300,
+          },
+          actionIntent: { text: '查看丹炉' },
+        });
+        const l0Text = assembled24.systemBlocks[0].text;
+        assert.equal(l0Text.includes('炼丹炉'), false, 'T24: 活跃自定义模块严禁进入 Pass 2 L0_cold');
+        assert.equal(l0Text.includes('炉温'), false, 'T24: 模块实时状态严禁进入 Pass 2 L0_cold');
+        const hotMsg = String(assembled24.messages[assembled24.messages.length - 1].content);
+        assert.equal(hotMsg.includes('<custom_modules>'), true, 'T24: 活跃模块必须注入 Pass 2 L2 热区');
+        assert.equal(hotMsg.includes('炼丹炉'), true, 'T24: L2 热区必须包含活跃模块标签');
+        const flat24 = flattenPromptText([assembled24]);
+        assert.equal(flat24.includes('副本巡查表'), false, 'T24: 休眠模块在 Pass 2 Prompt 中必须 0 字出现');
+
+        const captureCall = (sink: { system: string; user: string }) =>
+          (async (req: { system: Array<{ text: string }>; messages: Array<{ content: string }> }) => {
+            sink.system = req.system.map((b) => b.text).join('\n');
+            sink.user = req.messages.map((m) => m.content).join('\n');
+            return {
+              data: { floorMemory: { summary: '阿禾查看丹炉，记录炉温与充能。' }, events: [] },
+              rawText: '{}',
+              usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 },
+              latencyMs: 1,
+            };
+          }) as never;
+        const sinkA = { system: '', user: '' };
+        const sinkB = { system: '', user: '' };
+        const chroniclerSheet = {
+          generatedBy: 'turbo_deterministic' as const, sceneSummary: 's', presentCharacters: ['阿禾'],
+          beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+          skillDecision: { allowed: false, skillId: null, cost: 0 },
+          antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 300,
+        };
+        await runChroniclerAndOptions({
+          meta: t24Meta, allEntities: t24Entities, currentRegion: '', preset, presetEngine,
+          state: { ...t24State, modules: { mod_core: { kind: 'metric_map', values: { heat: 20, charge: 0 } } } },
+          actionIntent: { text: '查看丹炉' }, directorSheet: chroniclerSheet,
+          proseText: '阿禾查看丹炉。', presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+          deps: { callAnthropicJson: captureCall(sinkA) },
+        });
+        await runChroniclerAndOptions({
+          meta: t24Meta, allEntities: t24Entities, currentRegion: '', preset, presetEngine,
+          state: { ...t24State, modules: { mod_core: { kind: 'metric_map', values: { heat: 88, charge: 3 } } } },
+          actionIntent: { text: '查看丹炉' }, directorSheet: chroniclerSheet,
+          proseText: '阿禾查看丹炉。', presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+          deps: { callAnthropicJson: captureCall(sinkB) },
+        });
+        assert.equal(sinkA.system, sinkB.system, 'T24: Pass 3 system 必须随模块状态变化保持字节稳定（前缀缓存不被击穿）');
+        assert.equal(sinkA.system.includes('炼丹炉'), false, 'T24: 模块实时状态严禁进入 Pass 3 system');
+        assert.equal(sinkA.user.includes('炼丹炉'), true, 'T24: 活跃模块快照必须进入 Pass 3 user');
+        assert.equal(sinkA.user.includes('"heat":20'), true, 'T24: Pass 3 user 必须携带模块当前值');
+        assert.equal(sinkB.user.includes('"heat":88'), true, 'T24: Pass 3 user 必须随模块状态动态更新');
+        assert.equal(`${sinkA.user}\n${sinkB.user}`.includes('副本巡查表'), false, 'T24: 休眠模块在 Pass 3 user 中必须 0 字出现');
+      } finally {
+        s24.close();
+      }
+
+      // 3. buildWidgetSnapshot 透传 capabilities / 指标 / 模块 / worldEntities / modules / directiveStates
+      const widgetState: LiveWorldState = {
+        ...t24State,
+        characters: {
+          守塔人: {
+            status: '活跃', role: '守塔人', attitude: '友好', delta: '初识',
+            tier: 'vip',
+            cse: { core: '沉静', adaptive: '缜密', situational: '观望' },
+            directedStances: {}, cseHistory: [], metrics: { favor: 60 },
+          },
+        },
+        worldEntities: {
+          'place:炼丹房': {
+            key: 'place:炼丹房', name: '炼丹房', kind: 'place', status: 'active',
+            region: '山间木屋', summary: '后间丹房', createdTurnId: 't1', updatedTurnId: 't1',
+          },
+        },
+        modules: { mod_core: { kind: 'metric_map', values: { heat: 66, charge: 2 } } },
+        directiveStates: { dir_widget: { status: 'fired', turnId: 't1' } },
+      };
+      const snap = buildWidgetSnapshot({
+        saveId: 'sv_widget', saveTitle: '微件测试', headTurnId: 'turn_x', streaming: false,
+        worldPackMeta: t24Meta, state: widgetState, latestTurn: null, latestEvents: [],
+        formatEventBadge: () => 'badge', theme: resolveUiTheme(),
+      });
+      assert.deepEqual(snap.worldPack.capabilities, t24Meta.capabilities, 'T24: 快照必须透传 capabilities');
+      assert.deepEqual(snap.worldPack.characterMetrics, t24Meta.characterMetrics, 'T24: 快照必须透传 characterMetrics');
+      assert.deepEqual(snap.worldPack.factionMetrics, t24Meta.factionMetrics, 'T24: 快照必须透传 factionMetrics');
+      assert.deepEqual(snap.worldPack.customModules, t24Meta.customModules, 'T24: 快照必须透传 customModules');
+      assert.equal(snap.state.worldEntities?.['place:炼丹房']?.name, '炼丹房', 'T24: 快照必须透传 state.worldEntities');
+      assert.equal(snap.state.modules?.['mod_core']?.kind, 'metric_map', 'T24: 快照必须透传 state.modules');
+      assert.equal(snap.state.directiveStates?.['dir_widget']?.status, 'fired', 'T24: 快照必须透传 state.directiveStates');
+      console.log('✅ T24 (V-3) CustomModuleDef 权限校验 + Pass2/Pass3 缓存分层 + Widget SDK 快照透传 PASSED');
+    }
+
+    // ==================== T25 (V-4): ConditionSpec 四作用域 + anyOf + parseTriggersSafe + always 降落 L2 ====================
+    {
+      const t25Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_cond',
+        title: '条件核测试世界',
+        capabilities: {
+          storyPhases: true,
+          regions: true,
+          worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+          entityMetrics: { protagonist: true, character: true, faction: true },
+          directives: true,
+        },
+        meters: [
+          { key: 'sanity', label: '理智', min: 0, max: 100, defaultValue: 100 },
+          { key: 'spirit', label: '灵力', min: 0, max: 100, defaultValue: 80 },
+        ],
+        characterMetrics: [
+          { key: 'favor', label: '好感', min: 0, max: 100, defaultValue: 50 },
+          { key: 'loyalty', label: '忠诚', min: 0, max: 100, defaultValue: 50 },
+        ],
+        factionMetrics: [
+          { key: 'prestige', label: '声望', min: 0, max: 100, defaultValue: 50 },
+          { key: 'grip', label: '掌控', min: 0, max: 100, defaultValue: 50 },
+        ],
+        regions: [{ id: 'r_moon', name: '红月城', aliases: ['红月城'] }],
+        customModules: [
+          { id: 'mod_kv', label: '密录', schema: 'kv_map', fields: [{ key: 'mood', label: '心情', defaultValue: '平和' }], chroniclerRule: '记录心情。' },
+          { id: 'mod_metric', label: '丹炉', schema: 'metric_map', fields: [{ key: 'heat', label: '炉温', min: 0, max: 100, defaultValue: 15 }], chroniclerRule: '记录炉温。' },
+          { id: 'mod_items', label: '行囊', schema: 'item_list', chroniclerRule: '记录道具。' },
+        ],
+        storyDirectives: [
+          { id: 'dir_a', title: '血月预警', kind: 'condition_rule', lifecycle: 'once', condition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 50 }] }, instruction: '血月临近，守则生效。' },
+        ],
+      };
+      const t25State: LiveWorldState = {
+        ...makeMinimalKernelState('红月城·塔下广场'),
+        world: {
+          phase: 2, phaseName: '第二阶段', scriptState: '探查',
+          eraDate: '红月历·第三夜', elapsedDays: 10, elapsedYears: 0,
+          location: '红月城·塔下广场', region: '红月城', weather: '红月高悬',
+        },
+        protagonist: { name: '阿禾', baseAge: 17, age: 17, meters: { sanity: 40 }, currentFocus: '压制躁动' },
+        characters: {
+          守塔人: {
+            status: '活跃', role: '守塔人', attitude: '审视', delta: '监视阿禾',
+            tier: 'vip',
+            cse: { core: '缄默', adaptive: '审慎', situational: '戒备' },
+            directedStances: {}, cseHistory: [], metrics: { favor: 70 },
+          },
+        },
+        worldEntities: {
+          'item:锈蚀钥匙': {
+            key: 'item:锈蚀钥匙', name: '锈蚀钥匙', kind: 'item', status: 'active',
+            owner: '阿禾', count: 1, summary: '塔顶拾得的钥匙', createdTurnId: 't1', updatedTurnId: 't1',
+          },
+          'faction:红月塔会': {
+            key: 'faction:红月塔会', name: '红月塔会', kind: 'faction', status: 'active',
+            region: '红月城', summary: '秘密结社', metrics: { prestige: 30 },
+            createdTurnId: 't1', updatedTurnId: 't1',
+          },
+        },
+        buckets: { plot: { 局势: '紧张' } },
+        modules: {
+          mod_kv: { kind: 'kv_map', entries: { mood: '低落' } },
+          mod_items: { kind: 'item_list', items: [{ name: '提灯', detail: '黄铜提灯', count: 2 }] },
+        },
+        directiveStates: { dir_a: { status: 'fired', turnId: 't1' } },
+      };
+      const t25Entities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_t25_guard', comment: 'L1-【角色】守塔人', category: 'character',
+          mvuNames: ['守塔人'], aliases: [], keywords: ['守塔人'],
+          card: '守塔人。', content: '详卡。', region: '红月城',
+        }),
+        makeStaticEntity({
+          id: 'ent_t25_always', comment: 'L1-【角色】塔灵', category: 'character',
+          mvuNames: ['塔灵'], aliases: [], keywords: ['塔灵'],
+          card: '塔灵，红月塔的守护意志。', content: '详卡：仅在理智濒危时显现的低语者。',
+          constant: true, activationPolicy: 'always', directoryVisibility: 'always', region: '红月城',
+          triggers: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 50 }] },
+        }),
+      ];
+
+      // 1. evaluateConditionSpec 全字段覆盖（四作用域 + defaultValue 回退 + anyOf）
+      const evalCtx = { state: t25State, currentRegion: '红月城', meta: t25Meta, allEntities: t25Entities };
+      const fullSpec: ConditionSpec = {
+        minElapsedDays: 5,
+        maxElapsedDays: 20,
+        minPhase: 2,
+        maxPhase: 3,
+        requiredRegions: ['红月城'],
+        requiredBucketMatches: [{ bucketKey: 'plot', includes: '紧张' }],
+        metricChecks: [
+          { scope: 'protagonist', key: 'sanity', op: 'lt', value: 50 },
+          { scope: 'protagonist', key: 'spirit', op: 'gte', value: 50 },
+          { scope: 'character', target: '守塔人', key: 'favor', op: 'gte', value: 60 },
+          { scope: 'character', target: '守塔人', key: 'loyalty', op: 'gte', value: 40 },
+          { scope: 'faction', target: '红月塔会', key: 'prestige', op: 'lte', value: 40 },
+          { scope: 'faction', target: '红月塔会', key: 'grip', op: 'gte', value: 40 },
+          { scope: 'module', target: 'mod_metric', key: 'heat', op: 'gte', value: 10 },
+        ],
+        moduleKvChecks: [{ moduleId: 'mod_kv', key: 'mood', includes: '低落' }],
+        moduleListChecks: [{ moduleId: 'mod_items', itemName: '提灯', minCount: 2 }],
+        characterChecks: [{ name: '守塔人', status: '活跃' }],
+        worldEntityChecks: [{ name: '锈蚀钥匙', kind: 'item', status: 'active', owner: '阿禾', minCount: 1 }],
+        requiredDirectivesFired: ['dir_a'],
+      };
+      const fullRes = evaluateConditionSpec(fullSpec, evalCtx);
+      assert.equal(fullRes.matched, true, `T25: 全字段 ConditionSpec 必须全部命中（失败项：${fullRes.failedChecks.join(';')}）`);
+      const negRes = evaluateConditionSpec({ metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'gte', value: 90 }] }, evalCtx);
+      assert.equal(negRes.matched, false, 'T25: 不满足的指标阈值必须判负');
+      assert.equal(negRes.failedChecks.some((c) => c.includes('sanity=40')), true, 'T25: 失败原因必须带出实际值与阈值差值');
+      const anyOfOk = evaluateConditionSpec({
+        anyOf: [
+          { requiredRegions: ['江南'] },
+          { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 50 }] },
+        ],
+      }, evalCtx);
+      assert.equal(anyOfOk.matched, true, 'T25: 深度 1 anyOf 任一分支命中必须整体判真');
+      const anyOfBad = evaluateConditionSpec({
+        anyOf: [{ requiredRegions: ['江南'] }, { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'gte', value: 90 }] }],
+      }, evalCtx);
+      assert.equal(anyOfBad.matched, false, 'T25: anyOf 全部分支失败必须判负');
+      assert.equal(anyOfBad.failedChecks.some((c) => c.startsWith('anyOf[')), true, 'T25: anyOf 失败必须标注分支序号');
+      const exclRes = evaluateConditionSpec({ excludedDirectivesFired: ['dir_a'] }, evalCtx);
+      assert.equal(exclRes.matched, false, 'T25: excludedDirectivesFired 命中已触发指令必须判负');
+      const ghostDirRes = evaluateConditionSpec({ requiredDirectivesFired: ['dir_ghost'] }, evalCtx);
+      assert.equal(ghostDirRes.matched, false, 'T25: requiredDirectivesFired 引用未触发指令必须判负');
+
+      // 2. parseTriggersSafe 无损回读仅含新字段的 triggers
+      const t25Wp = seedWorldPack(path.join(tmpDir, 't25_wp.sqlite'), t25Meta, t25State, t25Entities, [], [
+        { id: 'op_t25', title: '序幕', description: 'd', content: 'c', initialLocation: '红月城·塔下广场' },
+      ]);
+      openStores.push(t25Wp);
+      const newFieldTriggers: ConditionSpec = {
+        metricChecks: [{ scope: 'faction', target: '红月塔会', key: 'prestige', op: 'lte', value: 20 }],
+        worldEntityChecks: [{ name: '锈蚀钥匙', kind: 'item', owner: '阿禾' }],
+        requiredDirectivesFired: ['dir_a'],
+      };
+      t25Wp.upsertEntity(makeStaticEntity({
+        id: 'ent_t25_newtrig', comment: 'L1-【势力】塔会暗桩', category: 'institution',
+        mvuNames: ['塔会暗桩'], aliases: [], keywords: ['塔会暗桩'],
+        card: '暗桩。', content: '详卡。', region: '红月城',
+        triggers: newFieldTriggers,
+      }));
+      const reloaded = t25Wp.listEntities().find((e) => e.id === 'ent_t25_newtrig');
+      assert.deepEqual(reloaded?.triggers, newFieldTriggers, 'T25: parseTriggersSafe 必须无损回读仅含 ConditionSpec 新字段的 triggers');
+      const gateRes = evaluateConditionSpec(reloaded?.triggers, evalCtx);
+      assert.equal(gateRes.matched, false, 'T25: 回读 triggers 必须可正常求值（当前声望 30 不满足 <=20）');
+
+      // 3. always 易变条件降落 L2 热区：L0 逐字节恒等 + 满足条件时进 dynamic_constant_entities
+      const s25 = new SaveStore(path.join(tmpDir, 't25.sqlite'));
+      openStores.push(s25);
+      try {
+        const { rootTurn } = s25.initNewSave({
+          id: 't25', title: 't25', worldPackId: t25Meta.id, presetId: preset.id,
+          openingId: 'op_t25', openingProse: '序幕', initialState: t25State,
+        });
+        const t25Turn = s25.appendTurn({
+          parentId: rootTurn.id, userInput: '压低躁动', actionIntent: null,
+          proseText: '阿禾按住太阳穴，塔灵低语若隐若现。',
+          directorSheet: null, activatedLoreIds: [], metrics: {},
+        });
+        const hotState: LiveWorldState = { ...t25State, protagonist: { ...t25State.protagonist, meters: { sanity: 40 } } };
+        const coldState: LiveWorldState = { ...t25State, protagonist: { ...t25State.protagonist, meters: { sanity: 90 } } };
+        const frameHot = buildSharedContextFrame({ saveStore: s25, worldPack: t25Wp, targetTurnId: t25Turn.id });
+        const frameCold = buildSharedContextFrame({ saveStore: s25, worldPack: t25Wp, targetTurnId: t25Turn.id });
+        // 同一存档同一回合，帧内实体分流与状态无关（always 均通过 constant 准入门），仅渲染门控随状态变化
+        assert.equal(
+          frameHot.demotedAlwaysEntities.some((e) => e.id === 'ent_t25_always'),
+          true,
+          'T25: 含易变条件的 always 实体必须被分流进 demotedAlwaysEntities',
+        );
+        assert.equal(
+          frameHot.constantEntities.some((e) => e.id === 'ent_t25_always'),
+          false,
+          'T25: 含易变条件的 always 实体必须移出 constantEntities（不驻 L0）',
+        );
+        const compiledHot = await runPass0Compiler({
+          worldPack: t25Wp, meta: t25Meta, saveStore: s25, state: hotState,
+          lineageTurns: [rootTurn, t25Turn], actionIntent: { text: '压低躁动' },
+          l1WindowTurnIds: new Set([t25Turn.id]),
+          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+        });
+        const compiledCold = await runPass0Compiler({
+          worldPack: t25Wp, meta: t25Meta, saveStore: s25, state: coldState,
+          lineageTurns: [rootTurn, t25Turn], actionIntent: { text: '压低躁动' },
+          l1WindowTurnIds: new Set([t25Turn.id]),
+          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+        });
+        const sheetT25 = {
+          generatedBy: 'turbo_deterministic' as const, sceneSummary: 's', presentCharacters: ['阿禾'],
+          beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+          skillDecision: { allowed: false, skillId: null, cost: 0 },
+          antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 300,
+        };
+        const p2Hot = assemblePass2WriterPrompt({
+          meta: t25Meta, constantEntities: frameHot.constantEntities, demotedAlwaysEntities: frameHot.demotedAlwaysEntities,
+          preset, presetEngine, state: hotState, l2Volumes: [], windowTurns: [rootTurn, t25Turn],
+          compiled: compiledHot, directorSheet: sheetT25, actionIntent: { text: '压低躁动' },
+        });
+        const p2Cold = assemblePass2WriterPrompt({
+          meta: t25Meta, constantEntities: frameCold.constantEntities, demotedAlwaysEntities: frameCold.demotedAlwaysEntities,
+          preset, presetEngine, state: coldState, l2Volumes: [], windowTurns: [rootTurn, t25Turn],
+          compiled: compiledCold, directorSheet: sheetT25, actionIntent: { text: '压低躁动' },
+        });
+        assert.equal(
+          p2Hot.systemBlocks[0].text,
+          p2Cold.systemBlocks[0].text,
+          'T25: 状态变化前后 Pass 2 systemBlocks[0] 必须逐字节恒等（L0 前缀缓存不击穿）',
+        );
+        assert.equal(p2Hot.systemBlocks[0].text.includes('塔灵'), false, 'T25: 降级 always 实体严禁驻留 L0_cold');
+        const hotMsgT25 = String(p2Hot.messages[p2Hot.messages.length - 1].content);
+        const coldMsgT25 = String(p2Cold.messages[p2Cold.messages.length - 1].content);
+        assert.equal(hotMsgT25.includes('<dynamic_constant_entities>'), true, 'T25: 条件满足时实体必须出现在 L2 热区 dynamic_constant_entities');
+        assert.equal(hotMsgT25.includes('塔灵'), true, 'T25: 热区必须包含降级 always 实体正文');
+        assert.equal(coldMsgT25.includes('塔灵'), false, 'T25: 条件不满足时实体必须从热区隐去（仅 L0 保持稳定）');
+        const copHot = assembleCopilotPrompt({
+          meta: t25Meta, constantEntities: frameHot.constantEntities, demotedAlwaysEntities: frameHot.demotedAlwaysEntities,
+          preset, state: hotState, l2Volumes: [], windowTurns: [rootTurn, t25Turn],
+          compiled: compiledHot, history: [], question: '塔灵是谁',
+        });
+        const copCold = assembleCopilotPrompt({
+          meta: t25Meta, constantEntities: frameCold.constantEntities, demotedAlwaysEntities: frameCold.demotedAlwaysEntities,
+          preset, state: coldState, l2Volumes: [], windowTurns: [rootTurn, t25Turn],
+          compiled: compiledCold, history: [], question: '塔灵是谁',
+        });
+        assert.equal(
+          copHot.systemBlocks[0].text,
+          copCold.systemBlocks[0].text,
+          'T25: Copilot systemBlocks[0] 必须与 Pass 2 同源保持逐字节恒等',
+        );
+      } finally {
+        s25.close();
+      }
+      console.log('✅ T25 (V-4) ConditionSpec 四作用域/anyOf/新字段回读 + always 易变条件降落 L2 同源恒定 PASSED');
+    }
+
+    // ==================== T26 (V-4): StoryDirective 生命周期 / layer=0 诞生持久化 / layer=1 核销 / 回滚 / Copilot 防剧透 ====================
+    {
+      const t26Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_directives',
+        title: '指令生命周期测试世界',
+        capabilities: { storyPhases: true, entityMetrics: { protagonist: true }, directives: true },
+        meters: [{ key: 'sanity', label: '理智', min: 0, max: 100, defaultValue: 100, allowChroniclerDecrease: false }],
+        explicitSkills: [{
+          id: 'skill_ironwall', label: '铁壁诀', costMeterKey: 'sanity', cost: 15,
+          writerInstruction: '已授权发动【铁壁诀】，消耗 {cost} 点理智。', forbidInstruction: '未授权时严禁发动铁壁诀。',
+        }],
+        storyDirectives: [
+          {
+            id: 'dir_ending_true', title: '真结局·血月归寂', kind: 'ending', lifecycle: 'once', priority: 90,
+            exclusiveGroup: 'grp_end',
+            condition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 30 }] },
+            instruction: '阿禾在血月之中归于寂静。',
+          },
+          {
+            id: 'dir_ending_normal', title: '普通结局·撤离红月城', kind: 'ending', lifecycle: 'once', priority: 50,
+            exclusiveGroup: 'grp_end',
+            condition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 60 }] },
+            instruction: '阿禾连夜撤离红月城。',
+          },
+          {
+            id: 'dir_rule', title: '血月守则', kind: 'condition_rule', lifecycle: 'persistent',
+            condition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 50 }] },
+            instruction: '血月之夜不可应门。',
+          },
+          {
+            id: 'dir_quest', title: '塔灵低语', kind: 'scheduled_event', lifecycle: 'until_resolved',
+            condition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 50 }] },
+            resolvedCondition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'gte', value: 80 }] },
+            instruction: '塔灵在理智濒危时低声指引。',
+          },
+          {
+            id: 'dir_quest_pre', title: '旧日契约核销', kind: 'scheduled_event', lifecycle: 'until_resolved',
+            condition: { minElapsedDays: 0 },
+            resolvedCondition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lte', value: 50 }] },
+            instruction: '旧日契约已届核销之时。',
+          },
+          {
+            id: 'dir_open_quest', title: '塔顶异响', kind: 'scheduled_event', lifecycle: 'until_resolved',
+            condition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 10 }] },
+            instruction: '塔顶传来异响，需要登顶调查。',
+          },
+        ],
+      };
+      const t26State: LiveWorldState = {
+        ...makeMinimalKernelState('红月城·塔下广场'),
+        world: {
+          phase: 1, phaseName: '', scriptState: '探查',
+          eraDate: '红月历·第三夜', elapsedDays: 0, elapsedYears: 0,
+          location: '红月城·塔下广场', weather: '红月高悬',
+        },
+        protagonist: { name: '阿禾', baseAge: 17, age: 17, meters: { sanity: 20 }, currentFocus: '压制躁动' },
+      };
+      const t26Entities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_t26_tower', comment: 'L1-【据点】红月塔', category: 'scene_geo',
+          mvuNames: ['红月塔'], aliases: [], keywords: ['红月塔'],
+          card: '红月塔。', content: '详卡。', region: '红月城',
+        }),
+      ];
+      const t26Wp = seedWorldPack(path.join(tmpDir, 't26_wp.sqlite'), t26Meta, t26State, t26Entities, [], [
+        { id: 'op_t26', title: '序幕', description: 'd', content: 'c', initialLocation: '红月城·塔下广场' },
+      ]);
+      openStores.push(t26Wp);
+
+      // 1. once + exclusiveGroup：同组双结局仅最高 priority 生效，次高返回 blocked_exclusive
+      const birthEval = evaluateStoryDirectives({ meta: t26Meta, state: t26State, currentRegion: '', allEntities: t26Entities });
+      const evalById = new Map(birthEval.evaluations.map((e) => [e.id, e]));
+      assert.equal(evalById.get('dir_ending_true')?.status, 'active', 'T26: 最高 priority 结局必须生效');
+      assert.equal(evalById.get('dir_ending_normal')?.status, 'blocked_exclusive', 'T26: 同组次高优先级必须返回 blocked_exclusive');
+      assert.equal(
+        evalById.get('dir_ending_normal')?.failedChecks?.some((c) => c.includes('exclusiveGroup')),
+        true,
+        'T26: blocked_exclusive 必须带出互斥组锁定原因',
+      );
+      assert.deepEqual(birthEval.triggeredOnceDirectiveIds, ['dir_ending_true', 'dir_quest'], 'T26: once 触发列表必须仅含生效项（互斥项与已核销项除外）');
+      assert.deepEqual(birthEval.preTurnResolvedDirectiveIds, ['dir_quest_pre'], 'T26: 回合前已满足 resolvedCondition 的指令必须进入预核销列表');
+      assert.equal(birthEval.activeDirectives.some((d) => d.id === 'dir_rule'), true, 'T26: persistent 规则指令条件命中必须活跃');
+      assert.equal(birthEval.storyDirectivesText.includes('血月之夜不可应门'), true, 'T26: 激活指令必须同源生成 story_directives 文本');
+
+      // 6. Copilot 防剧透：未开天眼仅透出 condition_rule
+      const copilotNoEye = evaluateStoryDirectives({ meta: t26Meta, state: t26State, currentRegion: '', allEntities: t26Entities, copilotMode: true, unlockHiddenLore: false });
+      assert.deepEqual(copilotNoEye.visibleDirectives.map((d) => d.id), ['dir_rule'], 'T26: Copilot 未开天眼必须仅透出 condition_rule');
+      const copilotEye = evaluateStoryDirectives({ meta: t26Meta, state: t26State, currentRegion: '', allEntities: t26Entities, copilotMode: true, unlockHiddenLore: true });
+      assert.equal(copilotEye.visibleDirectives.length, 3, 'T26: 开启考据天眼后全部活跃指令必须可见');
+      assert.equal(copilotEye.visibleDirectives.some((d) => d.id === 'dir_ending_true'), true, 'T26: 天眼模式下结局指令必须可见');
+
+      const s26 = new SaveStore(path.join(tmpDir, 't26.sqlite'));
+      openStores.push(s26);
+      try {
+        const { rootTurn } = s26.initNewSave({
+          id: 't26', title: 't26', worldPackId: t26Meta.id, presetId: preset.id,
+          openingId: 'op_t26', openingProse: '序幕', initialState: t26State,
+        });
+        const t26Turn1 = s26.appendTurn({
+          parentId: rootTurn.id, userInput: '按住躁动登塔', actionIntent: null,
+          proseText: '阿禾扶着墙砖登塔，太阳穴突跳。', directorSheet: null, activatedLoreIds: [], metrics: {},
+        });
+
+        // 2. appendTurn({ initialSystemEvents }) 回合诞生原子写入 layer=0
+        const birthSystemEvents: Array<{ source: 'system_rule'; payload: StoredDomainEvent['payload'] }> = [
+          ...birthEval.triggeredOnceDirectiveIds.map((directiveId) => ({
+            source: 'system_rule' as const,
+            payload: {
+              type: 'DIRECTIVE_STATE_CHANGED', directiveId, status: 'fired', note: '回合启用自动记为已触发',
+            } as StoredDomainEvent['payload'],
+          })),
+          ...birthEval.preTurnResolvedDirectiveIds.map((directiveId) => ({
+            source: 'system_rule' as const,
+            payload: {
+              type: 'DIRECTIVE_STATE_CHANGED', directiveId, status: 'resolved', note: '回合前条件满足自动核销',
+            } as StoredDomainEvent['payload'],
+          })),
+          {
+            source: 'system_rule' as const,
+            payload: {
+              type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'sanity', delta: -15, reason: '按钮主动触发技能「铁壁诀」',
+            } as StoredDomainEvent['payload'],
+          },
+        ];
+        const t26Turn2 = s26.appendTurn({
+          parentId: t26Turn1.id, userInput: '发动铁壁诀硬抗', actionIntent: { text: '发动铁壁诀硬抗', directorMode: 'turbo', explicitSkill: { skillId: 'skill_ironwall' } },
+          proseText: '阿禾结印施展铁壁诀，血气翻涌间塔灵低语更近。', directorSheet: null, activatedLoreIds: [], metrics: {},
+          initialSystemEvents: birthSystemEvents,
+        });
+        const birthStored = s26.getTurnEvents(t26Turn2.id);
+        assert.equal(birthStored.length, 4, 'T26: 回合诞生必须原子写入 4 条 layer=0 系统事件');
+        assert.equal(birthStored.every((e) => e.layer === 0 && e.source === 'system_rule' && e.enabled), true, 'T26: 诞生事件必须全部位于 layer=0 且来源 system_rule');
+        const stateAfterBirth = s26.projectStateAt(t26Turn2.id, { meta: t26Meta, allEntities: t26Entities });
+        assert.equal(stateAfterBirth.directiveStates?.['dir_ending_true']?.status, 'fired', 'T26: once 指令必须在回合诞生即落 fired');
+        assert.equal(stateAfterBirth.directiveStates?.['dir_quest']?.status, 'fired', 'T26: 首次激活 until_resolved 必须在回合诞生落 fired');
+        assert.equal(stateAfterBirth.directiveStates?.['dir_quest_pre']?.status, 'resolved', 'T26: 回合前 resolvedCondition 必须落 layer=0 resolved');
+        assert.equal(stateAfterBirth.protagonist.meters.sanity, 5, 'T26: 显式技能扣费必须随 layer=0 原子落地（20-15=5）');
+
+        // 用户在 layer=0 上手动禁用真结局触发事件
+        const firedEvent = birthStored.find((e) => e.payload.type === 'DIRECTIVE_STATE_CHANGED' && e.payload.directiveId === 'dir_ending_true');
+        assert(firedEvent, 'T26: 必须能找到真结局 layer=0 触发事件');
+        s26.toggleEventEnabled(firedEvent.id, false);
+
+        // 3. Pass 3 快照基于 stateAfterLayer0 + 后场新满足 resolvedCondition 写 layer=1
+        let capturedChroniclerUser = '';
+        const p3Res = await runPass3Aftermath({
+          meta: t26Meta,
+          worldPackEntities: t26Entities,
+          preset,
+          presetEngine,
+          saveStore: s26,
+          stateBeforeTurn: s26.projectStateAt(t26Turn1.id, { meta: t26Meta, allEntities: t26Entities }),
+          turn: t26Turn2,
+          actionIntent: { text: '发动铁壁诀硬抗', directorMode: 'turbo', explicitSkill: { skillId: 'skill_ironwall' } },
+          directorSheet: {
+            generatedBy: 'turbo_deterministic', sceneSummary: '铁壁诀抗压', presentCharacters: ['阿禾'],
+            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+            skillDecision: { allowed: true, skillId: 'skill_ironwall', cost: 15, costMeterKey: 'sanity', skillLabel: '铁壁诀' },
+            triggeredOnceDirectiveIds: birthEval.triggeredOnceDirectiveIds,
+            resolvedDirectiveIds: birthEval.preTurnResolvedDirectiveIds,
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 300,
+          },
+          deps: {
+            embedSingle: async () => null,
+            callAnthropicJson: (async (req: { system: Array<{ text: string }>; messages: Array<{ content: string }> }) => {
+              capturedChroniclerUser = req.messages.map((m) => m.content).join('\n');
+              return {
+                data: {
+                  floorMemory: { summary: '阿禾发动铁壁诀硬抗血月压迫，理智回升后塔灵低语止息。', presentEntities: ['阿禾'], arcTag: '血月登塔' },
+                  events: [{ type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'sanity', setValue: 90, reason: '理智回升' }],
+                },
+                rawText: '{}',
+                usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 },
+                latencyMs: 1,
+              };
+            }) as never,
+          },
+        });
+        assert.equal(capturedChroniclerUser.includes('理智(sanity)=5'), true, 'T26: Pass 3 场记快照必须基于叠加本回 layer=0 后的 stateAfterLayer0（20-15=5）');
+        assert.equal(capturedChroniclerUser.includes('理智(sanity)=20'), false, 'T26: 场记快照严禁停留在回合前 stateBeforeTurn');
+        const p3Stored = s26.getTurnEvents(t26Turn2.id);
+        const layer1Events = p3Stored.filter((e) => e.layer === 1);
+        assert.equal(layer1Events.length, 2, 'T26: 场记事件与后场衍生核销必须写入 layer=1');
+        assert.equal(
+          layer1Events.some((e) => e.payload.type === 'DIRECTIVE_STATE_CHANGED' && e.payload.directiveId === 'dir_quest' && e.payload.status === 'resolved'),
+          true,
+          'T26: 后场产物新满足 resolvedCondition 必须把核销事件写入 layer=1',
+        );
+        const stateAfterP3 = s26.projectStateAt(t26Turn2.id, { meta: t26Meta, allEntities: t26Entities });
+        assert.equal(stateAfterP3.directiveStates?.['dir_quest']?.status, 'resolved', 'T26: layer=1 核销必须生效');
+        assert.equal(stateAfterP3.directiveStates?.['dir_quest_pre']?.status, 'resolved', 'T26: 回合前预核销必须保持 resolved 不重复写');
+        assert.equal(stateAfterP3.directiveStates?.['dir_ending_true'], undefined, 'T26: 用户禁用的 layer=0 事件必须被投影尊重');
+        assert.equal(stateAfterP3.protagonist.meters.sanity, 90, 'T26: 场记理智回升必须落值');
+
+        // 4. resyncTurnAftermath（replaceExisting）仅替换 layer=1，保留 layer=0/禁用开关/layer=2，撤回僵尸核销
+        s26.appendDomainEvents(t26Turn2.id, [
+          { source: 'user_edit', payload: { type: 'BUCKET_UPDATED', bucketKey: 'plot', entryKey: '人工标记', value: '玩家手改' } },
+        ]);
+        const resyncRes = await runPass3Aftermath({
+          meta: t26Meta,
+          worldPackEntities: t26Entities,
+          preset,
+          presetEngine,
+          saveStore: s26,
+          stateBeforeTurn: s26.projectStateAt(t26Turn1.id, { meta: t26Meta, allEntities: t26Entities }),
+          turn: t26Turn2,
+          actionIntent: { text: '发动铁壁诀硬抗', directorMode: 'turbo', explicitSkill: { skillId: 'skill_ironwall' } },
+          directorSheet: {
+            generatedBy: 'turbo_deterministic', sceneSummary: '铁壁诀抗压', presentCharacters: ['阿禾'],
+            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+            skillDecision: { allowed: false, skillId: null, cost: 0 },
+            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 300,
+          },
+          replaceExisting: true,
+          deps: {
+            embedSingle: async () => null,
+            callAnthropicJson: (async () => ({
+              data: {
+                floorMemory: { summary: '重同步摘要：阿禾登塔硬抗，未见塔灵指引收束。', presentEntities: ['阿禾'] },
+                events: [{ type: 'FACT_LEARNED', factId: 'fact_resync', summary: '塔灵低语与理智阈值相关', visibility: 'private', knownBy: ['阿禾'] }],
+              },
+              rawText: '{}',
+              usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 },
+              latencyMs: 1,
+            })) as never,
+          },
+        });
+        const afterResyncStored = s26.getTurnEvents(t26Turn2.id);
+        assert.equal(afterResyncStored.filter((e) => e.layer === 0).length, 4, 'T26: 重同步必须永久保留回合诞生 layer=0 事件');
+        assert.equal(
+          afterResyncStored.find((e) => e.payload.type === 'DIRECTIVE_STATE_CHANGED' && e.payload.directiveId === 'dir_ending_true')?.enabled,
+          false,
+          'T26: 用户在 layer=0 上的 enabled=0 禁用开关必须被重同步保留',
+        );
+        assert.equal(afterResyncStored.filter((e) => e.layer === 2).length, 1, 'T26: layer=2 user_edit 必须被永久保留');
+        assert.equal(afterResyncStored.filter((e) => e.layer === 1).length, 1, 'T26: 重同步必须仅替换 layer=1');
+        assert.equal(
+          afterResyncStored
+            .filter((e) => e.layer === 1)
+            .some((e) => e.payload.type === 'DIRECTIVE_STATE_CHANGED' && e.payload.directiveId === 'dir_quest'),
+          false,
+          'T26: 重同步不再产出触发条件时原 layer=1 核销必须自动撤回（无僵尸核销）',
+        );
+        const stateAfterResync = s26.projectStateAt(t26Turn2.id, { meta: t26Meta, allEntities: t26Entities });
+        assert.equal(stateAfterResync.directiveStates?.['dir_quest']?.status, 'fired', 'T26: 撤回僵尸核销后必须回落到 layer=0 诞生 fired 态');
+        assert.equal(stateAfterResync.directiveStates?.['dir_quest_pre']?.status, 'resolved', 'T26: layer=0 预核销不受重同步影响');
+        assert.equal(stateAfterResync.protagonist.meters.sanity, 5, 'T26: 重同步无理智事件时必须回落到 layer=0 投影值');
+        assert.equal(stateAfterResync.buckets.plot?.['人工标记'], '玩家手改', 'T26: layer=2 user_edit 的账本修正必须仍在投影中');
+        assert.equal(resyncRes.events.some((e) => e.payload.type === 'FACT_LEARNED'), true, 'T26: 重同步新场记事件必须正常落库');
+
+        // 5. 物理回滚后 directiveStates 100% 复原
+        const rollbackRes = s26.deleteTurnAndDescendants({ turnId: t26Turn2.id });
+        assert.equal(rollbackRes.removedCount >= 1, true, 'T26: 物理回滚必须移除目标回合及其后裔');
+        const stateAfterRollback = s26.projectStateAt(t26Turn1.id, { meta: t26Meta, allEntities: t26Entities });
+        assert.deepEqual(stateAfterRollback.directiveStates, {}, 'T26: 回滚后 directiveStates 必须 100% 复原（无残留指令态）');
+        assert.equal(stateAfterRollback.protagonist.meters.sanity, 20, 'T26: 回滚后指标必须复原至回合前');
+        console.log('✅ T26 (V-4) StoryDirective 互斥结局 / layer=0 诞生 / stateAfterLayer0 / 仅换 layer=1 / 回滚复原 / Copilot 防剧透 PASSED');
+      } finally {
+        s26.close();
+      }
+    }
+
+    // ==================== T27 (V-3/V-4): 无限流动态副本大区 / 野生 NPC 隔离 / memory_l1.region 温和加权 ====================
+    {
+      const t27Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_regions',
+        title: '无限流副本测试世界',
+        capabilities: {
+          regions: true,
+          worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+          entityMetrics: { protagonist: true },
+        },
+        regions: [
+          { id: 'r_main', name: '主神空间', aliases: ['主神空间'] },
+          { id: 'r_apt', name: '红月公寓', aliases: ['红月公寓'] },
+        ],
+        meters: [{ key: 'sanity', label: '理智', min: 0, max: 100, defaultValue: 100 }],
+      };
+      const t27State = makeMinimalKernelState('主神空间·广场');
+      t27State.world.region = '主神空间';
+      t27State.protagonist.meters = { sanity: 100 };
+      const t27Entities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_t27_main', comment: 'L1-【据点】主神广场', category: 'scene_geo',
+          mvuNames: ['主神广场'], aliases: [], keywords: ['主神广场'],
+          card: '主神空间中央广场。', content: '详卡。', region: '主神空间',
+        }),
+      ];
+      const t27Wp = seedWorldPack(path.join(tmpDir, 't27_wp.sqlite'), t27Meta, t27State, t27Entities, [], [
+        { id: 'op_t27', title: '序幕', description: 'd', content: 'c', initialLocation: '主神空间·广场' },
+      ]);
+      openStores.push(t27Wp);
+      const s27 = new SaveStore(path.join(tmpDir, 't27.sqlite'));
+      openStores.push(s27);
+      try {
+        const { rootTurn } = s27.initNewSave({
+          id: 't27', title: 't27', worldPackId: t27Meta.id, presetId: preset.id,
+          openingId: 'op_t27', openingProse: '序幕', initialState: t27State,
+        });
+        const clockEvent = (location: string, region?: string) => ({
+          source: 'system_rule' as const,
+          payload: {
+            type: 'CLOCK_ADVANCED' as const, daysDelta: 0, newYearCrossed: false, location, ...(region ? { region } : {}),
+          } as StoredDomainEvent['payload'],
+        });
+        const t27a = s27.appendTurn({
+          parentId: rootTurn.id, userInput: '推门进入404室', actionIntent: null,
+          proseText: '阿禾穿过光幕，落进红月公寓 404 室。', directorSheet: null, activatedLoreIds: [], metrics: {},
+          initialSystemEvents: [clockEvent('404室', '红月公寓')],
+        });
+        const t27b = s27.appendTurn({
+          parentId: t27a.id, userInput: '沿三楼走廊摸黑前行', actionIntent: null,
+          proseText: '阿禾沿三楼走廊摸黑前行。', directorSheet: null, activatedLoreIds: [], metrics: {},
+          initialSystemEvents: [clockEvent('三楼走廊')],
+        });
+
+        // 1. 第 2 回仅更新未登记地点（无 region）必须粘性停留在副本大区，严禁弹回旧主城
+        const st27b = s27.projectStateAt(t27b.id, { meta: t27Meta, allEntities: t27Entities });
+        assert.equal(st27b.world.region, '红月公寓', 'T27: 显式 region 必须持久化入 state.world.region');
+        assert.equal(st27b.world.location, '三楼走廊');
+        const frame27 = buildSharedContextFrame({ saveStore: s27, worldPack: t27Wp, targetTurnId: t27b.id });
+        assert.equal(frame27.currentRegion, '红月公寓', 'T27: 第 2 回未登记地点必须粘性停留在「红月公寓」，严禁弹回旧主城「主神空间」');
+
+        // 2. 动态 place 的 region 必须被 resolveCurrentRegion 反查命中
+        s27.appendDomainEvents(t27b.id, [
+          { source: 'chronicler', payload: { type: 'WORLD_ENTITY_UPSERTED', kind: 'place', name: '三楼走廊', region: '红月公寓', summary: '副本三楼走廊' } },
+        ]);
+        const st27Place = s27.projectStateAt(t27b.id, { meta: t27Meta, allEntities: t27Entities });
+        assert.equal(
+          resolveCurrentRegion('三楼走廊', t27Meta, t27Entities, st27Place.worldEntities),
+          '红月公寓',
+          'T27: 动态 place:三楼走廊 必须反查命中所属大区',
+        );
+
+        // 3. 副本野生 NPC 切回主神空间后被彻底隔离（NPC_CREATED 由当前大区自动继承 region）
+        s27.appendDomainEvents(t27b.id, [
+          { source: 'chronicler', payload: { type: 'NPC_CREATED', name: '宿管大爷', tier: 'minor', role: '副本宿管', attitude: '麻木', delta: '初登场', location: '红月公寓·404室' } },
+        ]);
+        const st27Npc = s27.projectStateAt(t27b.id, { meta: t27Meta, allEntities: t27Entities });
+        assert.equal(st27Npc.characters['宿管大爷']?.region, '红月公寓', 'T27: 野生 NPC 必须在创建时继承当前副本大区');
+        assert.equal(
+          evaluateCharacterPresence('宿管大爷', st27Npc, '红月公寓', { meta: t27Meta, allEntities: t27Entities }).allowed,
+          true,
+          'T27: 控制组：副本内野生 NPC 必须可见',
+        );
+        const t27c = s27.appendTurn({
+          parentId: t27b.id, userInput: '破门返回主神空间', actionIntent: null,
+          proseText: '阿禾破门而出，重回主神空间广场。', directorSheet: null, activatedLoreIds: [], metrics: {},
+          initialSystemEvents: [clockEvent('主神空间·广场', '主神空间')],
+        });
+        const st27Back = s27.projectStateAt(t27c.id, { meta: t27Meta, allEntities: t27Entities });
+        const presenceBack = evaluateCharacterPresence('宿管大爷', st27Back, '主神空间', { meta: t27Meta, allEntities: t27Entities });
+        assert.equal(presenceBack.allowed, false, 'T27: 切回主神空间后野生 NPC 必须被 evaluateCharacterPresence 彻底隔离');
+        assert.equal(presenceBack.reason, 'region_mismatch', 'T27: 隔离原因必须为大区不匹配');
+        const dirBack = buildLiveScopedDirectory({
+          state: st27Back, meta: t27Meta, ageReport: computeAgeReport(st27Back, t27Meta.calendarConfig),
+          allEntities: t27Entities, currentRegion: '主神空间',
+        });
+        assert.equal(dirBack.includes('宿管大爷'), false, 'T27: 活体目录严禁残留已隔离的副本野生 NPC');
+        const dirApt = buildLiveScopedDirectory({
+          state: st27Back, meta: t27Meta, ageReport: computeAgeReport(st27Back, t27Meta.calendarConfig),
+          allEntities: t27Entities, currentRegion: '红月公寓',
+        });
+        assert.equal(dirApt.includes('宿管大爷'), true, 'T27: 控制组：红月公寓视角下该 NPC 必须仍可见');
+
+        // 4. memory_l1.region 温和同区加权（不硬屏蔽跨区追忆）+ 展示头带大区前缀
+        const memSummary = '三长两短的敲门声在楼道里回荡，应门者气息冰冷。';
+        const t27m1 = s27.appendTurn({
+          parentId: t27c.id, userInput: '回忆404室', actionIntent: null,
+          proseText: '阿禾回想起 404 室的敲门声。', directorSheet: null, activatedLoreIds: [], metrics: {},
+        });
+        s27.upsertFloorMemory({
+          turnId: t27m1.id, turnIndex: t27m1.turnIndex, eraDate: '红月历·第三夜', elapsedDays: 3,
+          location: '楼道', region: '红月公寓', summary: memSummary, presentEntities: ['阿禾'],
+          mentionedEntities: [], locations: ['楼道'], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
+        });
+        const t27m2 = s27.appendTurn({
+          parentId: t27m1.id, userInput: '回忆主神空间', actionIntent: null,
+          proseText: '阿禾回想起主神空间的敲门暗号。', directorSheet: null, activatedLoreIds: [], metrics: {},
+        });
+        s27.upsertFloorMemory({
+          turnId: t27m2.id, turnIndex: t27m2.turnIndex, eraDate: '红月历·第三夜', elapsedDays: 3,
+          location: '楼道', region: '主神空间', summary: memSummary, presentEntities: ['阿禾'],
+          mentionedEntities: [], locations: ['楼道'], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
+        });
+        const t27m3 = s27.appendTurn({
+          parentId: t27m2.id, userInput: '继续调查', actionIntent: null,
+          proseText: '阿禾继续调查敲门暗号的来历。', directorSheet: null, activatedLoreIds: [], metrics: {},
+        });
+        const searchOpts = { ftsPriorityText: '三长两短 敲门', preferredRegion: '红月公寓' };
+        const hitsApt = s27.searchLineageMemoriesDetailed(t27m3.id, '三长两短 敲门', new Set([t27m3.id]), 24, null, [], searchOpts);
+        const rankAptSame = hitsApt.findIndex((h) => h.record.turnId === t27m1.id);
+        const rankAptCross = hitsApt.findIndex((h) => h.record.turnId === t27m2.id);
+        assert.equal(rankAptSame >= 0 && rankAptCross >= 0, true, 'T27: 跨区记忆严禁被硬屏蔽（必须仍可召回）');
+        assert.equal(rankAptSame < rankAptCross, true, 'T27: 同区记忆必须被温和提升至跨区记忆之前');
+        const hitsMain = s27.searchLineageMemoriesDetailed(t27m3.id, '三长两短 敲门', new Set([t27m3.id]), 24, null, [], { ftsPriorityText: '三长两短 敲门', preferredRegion: '主神空间' });
+        assert.equal(
+          hitsMain.findIndex((h) => h.record.turnId === t27m2.id) < hitsMain.findIndex((h) => h.record.turnId === t27m1.id),
+          true,
+          'T27: 偏好主神空间时必须反向温和提升（证明加权可复现而非偶然）',
+        );
+        const memRecords = s27.getFloorMemoriesByTurnIds([t27m1.id, t27m2.id]);
+        const recApt = memRecords.find((m) => m.turnId === t27m1.id);
+        assert(recApt, 'T27: 同区记忆必须可读回');
+        assert.equal(
+          formatFloorMemoryForRerank(recApt).includes('红月公寓·楼道'),
+          true,
+          'T27: formatFloorMemoryForRerank 必须展示大区前缀',
+        );
+        const rendered = formatRecalledMemoriesWithBudget(memRecords, 160_000, undefined, undefined, { currentElapsedDays: 3, daysPerYear: 365 });
+        assert.equal(rendered.includes('region="红月公寓"'), true, 'T27: formatRecalledMemoriesWithBudget 必须标注大区');
+        assert.equal(rendered.includes('红月公寓·楼道'), true, 'T27: 召回展示头必须带大区前缀');
+        console.log('✅ T27 (V-3/V-4) 无限流大区粘性 / 动态 place 反查 / 野生 NPC 隔离 / 记忆同区温和加权 PASSED');
+      } finally {
+        s27.close();
+      }
+    }
+
+    // ==================== T28 (V-4): WorldPackLinter C-4 全部新增静态契约体检 ====================
+    {
+      const t28State = makeMinimalKernelState('测试据点');
+      const t28Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_lint',
+        title: '违例契约测试世界',
+        // 故意不开 entityMetrics 却声明指标 → CAPABILITY_CONFIG_MISMATCH(warn)
+        capabilities: {
+          directives: true,
+          worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+        },
+        meters: [{ key: 'sanity', label: '理智', min: 0, max: 100, defaultValue: 100 }],
+        characterMetrics: [{ key: 'favor', label: '好感', min: 0, max: 100, defaultValue: 50 }],
+        customModules: [
+          { id: 'mod_kv_bad', label: '密录甲', schema: 'kv_map', fields: [{ key: 'f1', label: 'F1', chroniclerWrite: 'increase_only' }], chroniclerRule: '记录甲。' },
+          { id: 'mod_range_bad', label: '密录乙', schema: 'kv_map', fields: [{ key: 'f2', label: 'F2', min: 10, max: 5 }], chroniclerRule: '记录乙。' },
+          { id: 'mod_extra1', label: '行囊', schema: 'item_list', chroniclerRule: '记录道具。' },
+          { id: 'mod_extra2', label: '札记', schema: 'kv_map', chroniclerRule: '随手记。' },
+          { id: 'mod_extra3', label: '日程', schema: 'kv_map', chroniclerRule: '记日程。' },
+          {
+            id: 'mod_dangling', label: '副本巡查', schema: 'kv_map',
+            fields: [{ key: 'x', label: 'X' }], chroniclerRule: '巡查。',
+            activeWhen: { moduleKvChecks: [{ moduleId: 'mod_ghost', key: 'x', includes: 'y' }] },
+          },
+        ],
+        storyDirectives: [
+          { id: 'dir_cyc_a', title: '循环甲', kind: 'condition_rule', lifecycle: 'once', condition: { requiredDirectivesFired: ['dir_cyc_b'] }, instruction: '甲指令。' },
+          { id: 'dir_cyc_b', title: '循环乙', kind: 'condition_rule', lifecycle: 'once', condition: { requiredDirectivesFired: ['dir_cyc_a'] }, instruction: '乙指令。' },
+          { id: 'dir_persist', title: '常驻指令', kind: 'condition_rule', lifecycle: 'persistent', condition: { minElapsedDays: 0 }, instruction: '常驻规则。' },
+          { id: 'dir_ref_persist', title: '引用常驻', kind: 'condition_rule', lifecycle: 'once', condition: { requiredDirectivesFired: ['dir_persist'] }, instruction: '引用常驻指令。' },
+          { id: 'dir_excl_bad', title: '非法互斥', kind: 'ending', lifecycle: 'persistent', exclusiveGroup: 'g1', condition: { minElapsedDays: 0 }, instruction: '非法互斥结局。' },
+          { id: 'dir_dangling', title: '悬空引用', kind: 'condition_rule', lifecycle: 'once', condition: { requiredDirectivesFired: ['dir_ghost'] }, instruction: '悬空引用指令。' },
+        ],
+      };
+      const t28Entities: WorldPackEntity[] = [
+        makeStaticEntity({ id: 'ent_dup', comment: 'L1-【角色】重复甲', category: 'character', mvuNames: ['重复甲'], aliases: [], keywords: ['重复甲'] }),
+        makeStaticEntity({ id: 'ent_dup', comment: 'L1-【角色】重复乙', category: 'character', mvuNames: ['重复乙'], aliases: [], keywords: ['重复乙'] }),
+        makeStaticEntity({
+          id: 'ent_always_volatile', comment: 'L1-【角色】常驻异变者', category: 'character',
+          mvuNames: ['常驻异变者'], aliases: [], keywords: ['常驻异变者'],
+          activationPolicy: 'always',
+          triggers: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 50 }] },
+        }),
+        makeStaticEntity({
+          id: 'ent_dangling_metric', comment: 'L1-【角色】悬空指标者', category: 'character',
+          mvuNames: ['悬空指标者'], aliases: [], keywords: ['悬空指标者'],
+          triggers: { metricChecks: [{ scope: 'protagonist', key: 'ghost_key', op: 'gte', value: 1 }] },
+        }),
+      ];
+      const t28Report = lintWorldPack({
+        meta: t28Meta,
+        initialState: t28State,
+        entities: t28Entities,
+        relations: [],
+        openings: [{ id: 'op_t28', title: '序幕', description: 'd', content: 'c', initialLocation: '测试据点' }],
+      });
+      assert.equal(t28Report.ok, false, 'T28: 违例 WorldPack 必须整体判定不通过');
+      const errIssues = t28Report.errors;
+      const warnIssues = t28Report.warnings;
+      assert.equal(errIssues.every((i) => i.severity === 'error'), true, 'T28: errors 数组必须全部为 error 级');
+      assert.equal(warnIssues.every((i) => i.severity === 'warn'), true, 'T28: warnings 数组必须全部为 warn 级');
+      const countErr = (code: string) => errIssues.filter((i) => i.code === code).length;
+      const countWarn = (code: string) => warnIssues.filter((i) => i.code === code).length;
+      assert.equal(countErr('ALWAYS_VOLATILE_CONDITION'), 1, 'T28: 必须精准捕获 always 挂载易变条件');
+      assert.equal(errIssues.find((i) => i.code === 'ALWAYS_VOLATILE_CONDITION')?.targetId, 'ent_always_volatile', 'T28: ALWAYS_VOLATILE_CONDITION 必须定位到具体实体');
+      assert.equal(countErr('DANGLING_METRIC_KEY'), 1, 'T28: 必须精准捕获悬空指标 key');
+      assert.equal(errIssues.find((i) => i.code === 'DANGLING_METRIC_KEY')?.targetId, 'ent_dangling_metric', 'T28: DANGLING_METRIC_KEY 必须定位到引用方');
+      assert.equal(countErr('DANGLING_MODULE_ID'), 1, 'T28: 必须精准捕获悬空 moduleId');
+      assert.equal(errIssues.find((i) => i.code === 'DANGLING_MODULE_ID')?.targetId, 'mod_dangling', 'T28: DANGLING_MODULE_ID 必须定位到引用方模块');
+      assert.equal(countErr('DANGLING_DIRECTIVE_ID'), 1, 'T28: 必须精准捕获悬空指令 ID');
+      assert.equal(errIssues.find((i) => i.code === 'DANGLING_DIRECTIVE_ID')?.targetId, 'dir_dangling', 'T28: DANGLING_DIRECTIVE_ID 必须定位到引用方指令');
+      assert.equal(countErr('INVALID_DIRECTIVE_LIFECYCLE_REF'), 2, 'T28: 必须同时捕获「引用 persistent」与「非 once 设 exclusiveGroup」两类生命周期违例');
+      assert.deepEqual(
+        errIssues.filter((i) => i.code === 'INVALID_DIRECTIVE_LIFECYCLE_REF').map((i) => i.targetId).sort(),
+        ['dir_excl_bad', 'dir_ref_persist'],
+        'T28: 两类 INVALID_DIRECTIVE_LIFECYCLE_REF 必须分别定位到违例指令',
+      );
+      assert.equal(countErr('DIRECTIVE_CYCLE'), 1, 'T28: 必须精准捕获指令前置循环依赖');
+      assert.equal(
+        errIssues.find((i) => i.code === 'DIRECTIVE_CYCLE')?.message.includes('循环依赖'),
+        true,
+        'T28: DIRECTIVE_CYCLE 必须带出循环链路说明',
+      );
+      assert.equal(countErr('DUPLICATE_ID'), 1, 'T28: 必须精准捕获重复实体 ID');
+      assert.equal(errIssues.find((i) => i.code === 'DUPLICATE_ID')?.targetId, 'ent_dup', 'T28: DUPLICATE_ID 必须定位到重复 ID');
+      assert.equal(countErr('INVALID_MODULE_WRITE_POLICY'), 2, 'T28: 必须同时捕获 kv_map 设 increase_only 与 min>max');
+      assert.deepEqual(
+        errIssues.filter((i) => i.code === 'INVALID_MODULE_WRITE_POLICY').map((i) => i.targetId).sort(),
+        ['mod_kv_bad', 'mod_range_bad'],
+        'T28: INVALID_MODULE_WRITE_POLICY 必须分别定位到违例模块',
+      );
+      assert.equal(countWarn('CAPABILITY_CONFIG_MISMATCH') >= 1, true, 'T28: 必须捕获能力开关与配置矛盾（warn）');
+      assert.equal(
+        warnIssues.some((i) => i.code === 'CAPABILITY_CONFIG_MISMATCH' && i.targetId === 'capabilities.entityMetrics.protagonist'),
+        true,
+        'T28: CAPABILITY_CONFIG_MISMATCH 必须定位到 protagonist 指标能力',
+      );
+      assert.equal(countWarn('TOO_MANY_ALWAYS_ON_MODULES'), 1, 'T28: 必须捕获常驻自定义模块超 4 个（warn）');
+      assert.equal(
+        warnIssues.find((i) => i.code === 'TOO_MANY_ALWAYS_ON_MODULES')?.message.includes('5'),
+        true,
+        'T28: TOO_MANY_ALWAYS_ON_MODULES 必须报出实际常驻模块数',
+      );
+
+      // 反向对照：逐项修复后必须 0 error（证明上述捕获精准、无误伤）
+      const fixedEntities = t28Entities
+        .filter((e) => e.comment !== 'L1-【角色】重复乙')
+        .map((e) => (e.id === 'ent_always_volatile' ? { ...e, activationPolicy: 'semantic' as const, triggers: undefined } : e))
+        .map((e) => (e.id === 'ent_dangling_metric' ? { ...e, triggers: { metricChecks: [{ scope: 'protagonist' as const, key: 'sanity', op: 'gte' as const, value: 1 }] } } : e));
+      const fixedMeta: WorldPackMeta = {
+        ...t28Meta,
+        capabilities: {
+          directives: true,
+          worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+          entityMetrics: { protagonist: true, character: true },
+        },
+        customModules: [
+          { id: 'mod_kv_bad', label: '密录甲', schema: 'kv_map', fields: [{ key: 'f1', label: 'F1' }], chroniclerRule: '记录甲。' },
+          { id: 'mod_range_bad', label: '密录乙', schema: 'kv_map', fields: [{ key: 'f2', label: 'F2', min: 0, max: 100 }], chroniclerRule: '记录乙。' },
+          { id: 'mod_extra1', label: '行囊', schema: 'item_list', chroniclerRule: '记录道具。' },
+          {
+            id: 'mod_dangling', label: '副本巡查', schema: 'kv_map',
+            fields: [{ key: 'x', label: 'X' }], chroniclerRule: '巡查。',
+            activeWhen: { moduleKvChecks: [{ moduleId: 'mod_kv_bad', key: 'f1', includes: 'ok' }] },
+          },
+        ],
+        storyDirectives: [
+          { id: 'dir_cyc_a', title: '循环甲', kind: 'condition_rule', lifecycle: 'once', condition: { minElapsedDays: 0 }, instruction: '甲指令。' },
+          { id: 'dir_cyc_b', title: '循环乙', kind: 'condition_rule', lifecycle: 'once', condition: { minElapsedDays: 0 }, instruction: '乙指令。' },
+          { id: 'dir_persist', title: '常驻指令', kind: 'condition_rule', lifecycle: 'persistent', condition: { minElapsedDays: 0 }, instruction: '常驻规则。' },
+          { id: 'dir_ref_persist', title: '引用常驻', kind: 'condition_rule', lifecycle: 'once', condition: { requiredDirectivesFired: ['dir_cyc_a'] }, instruction: '引用常驻指令。' },
+          { id: 'dir_excl_bad', title: '合法互斥', kind: 'ending', lifecycle: 'once', exclusiveGroup: 'g1', condition: { minElapsedDays: 0 }, instruction: '合法互斥结局。' },
+          { id: 'dir_dangling', title: '合法引用', kind: 'condition_rule', lifecycle: 'once', condition: { requiredDirectivesFired: ['dir_cyc_a'] }, instruction: '合法引用指令。' },
+        ],
+      };
+      const fixedReport = lintWorldPack({
+        meta: fixedMeta,
+        initialState: t28State,
+        entities: fixedEntities,
+        relations: [],
+        openings: [{ id: 'op_t28', title: '序幕', description: 'd', content: 'c', initialLocation: '测试据点' }],
+      });
+      assert.equal(fixedReport.errors.length, 0, `T28: 逐项修复后必须 0 error（实际：${fixedReport.errors.map((e) => e.code).join(',')}）`);
+      console.log('✅ T28 (V-4) WorldPackLinter C-4 十大静态契约精准捕获 + 修复后零误伤 PASSED');
+    }
+
+    // ==================== T29 (V-5): 六大场景模拟卡端到端（小说改编 / 恋爱养成 / 自由群像权谋） ====================
+    interface ScenarioE2eResult {
+      wp: WorldPackStore;
+      save: SaveStore;
+      compiled: CompiledTurnContext;
+      p2: ReturnType<typeof assemblePass2WriterPrompt>;
+      p3: ReturnType<typeof buildChroniclerPromptInputs>;
+      projected: LiveWorldState;
+    }
+
+    function makeScenarioSheet(protagonistName: string, extra: Partial<DirectorBeatSheet> = {}): DirectorBeatSheet {
+      return {
+        generatedBy: 'turbo_deterministic',
+        sceneSummary: '场景推进',
+        presentCharacters: [protagonistName],
+        beats: [{ act: 1, goal: '推进情节', tensionOrTwist: '暗流试探', characterAgendas: [] }],
+        skillDecision: { allowed: false, skillId: null, cost: 0 },
+        antiComplianceNotes: [],
+        safetyNails: [],
+        handoffHook: '交权留钩',
+        targetMinChars: 800,
+        ...extra,
+      };
+    }
+
+    /** 单场景端到端冒烟：lintWorldPack(0 error) + projectWorldState + Pass0 + Pass2 + Pass3 输入构造 */
+    async function runScenarioE2E(params: {
+      label: string;
+      meta: WorldPackMeta;
+      initState: LiveWorldState;
+      entities: WorldPackEntity[];
+      opening: WorldPackOpening;
+      actionText: string;
+      proseText: string;
+      fileBase: string;
+      relations?: WorldPackRelation[];
+      directorSheet?: DirectorBeatSheet;
+    }): Promise<ScenarioE2eResult> {
+      const lintReport = lintWorldPack({
+        meta: params.meta,
+        initialState: params.initState,
+        entities: params.entities,
+        relations: params.relations ?? [],
+        openings: [params.opening],
+      });
+      assert.equal(
+        lintReport.errors.length,
+        0,
+        `${params.label}: lintWorldPack 必须 0 error（实际：${lintReport.errors.map((e) => `${e.code}@${e.targetId}`).join(',')}）`,
+      );
+      const wp = seedWorldPack(
+        path.join(tmpDir, `${params.fileBase}_wp.sqlite`),
+        params.meta,
+        params.initState,
+        params.entities,
+        params.relations ?? [],
+        [params.opening],
+      );
+      openStores.push(wp);
+      const save = new SaveStore(path.join(tmpDir, `${params.fileBase}_save.sqlite`));
+      openStores.push(save);
+      const { rootTurn } = save.initNewSave({
+        id: params.fileBase,
+        title: params.label,
+        worldPackId: params.meta.id,
+        presetId: preset.id,
+        openingId: params.opening.id,
+        openingProse: params.opening.content,
+        initialState: params.initState,
+      });
+      const sheet = params.directorSheet ?? makeScenarioSheet(params.meta.protagonistName);
+      const turn = save.appendTurn({
+        parentId: rootTurn.id,
+        userInput: params.actionText,
+        actionIntent: { text: params.actionText, directorMode: 'turbo' },
+        proseText: params.proseText,
+        directorSheet: sheet,
+        activatedLoreIds: [],
+        metrics: {},
+      });
+      const actionIntent = { text: params.actionText };
+      const compiled = await runPass0Compiler({
+        worldPack: wp,
+        meta: params.meta,
+        saveStore: save,
+        state: params.initState,
+        lineageTurns: [rootTurn, turn],
+        actionIntent,
+        l1WindowTurnIds: new Set([turn.id]),
+        routerProviderOverride: 'local_graph_fts',
+        queryRewriteModeOverride: 'off',
+      });
+      const projected = projectWorldState(
+        params.initState,
+        save.getTurnEvents(turn.id),
+        { meta: params.meta, allEntities: params.entities },
+      );
+      const p2 = assemblePass2WriterPrompt({
+        meta: params.meta,
+        constantEntities: [],
+        preset,
+        presetEngine,
+        state: params.initState,
+        l2Volumes: [],
+        windowTurns: [rootTurn, turn],
+        compiled,
+        directorSheet: sheet,
+        actionIntent,
+      });
+      const p3 = buildChroniclerPromptInputs({
+        meta: params.meta,
+        state: params.initState,
+        actionIntent,
+        directorSheet: sheet,
+        proseText: params.proseText,
+        presentHints: [params.meta.protagonistName],
+      });
+      return { wp, save, compiled, p2, p3, projected };
+    }
+
+    {
+      // ① 小说改编：复验《姜大人》已升级库（能力全集 + storyDirectives 触发）零退化
+      const realSrc = path.join(WORLDPACKS_DIR, 'jiang_daren.worldpack.sqlite');
+      assert.equal(fs.existsSync(realSrc), true, 'T29①: 必须先存在已升级的《姜大人》世界包库');
+      const jdCopy = path.join(tmpDir, 't29_jiangdaren_wp.sqlite');
+      fs.copyFileSync(realSrc, jdCopy);
+      const jdWp = new WorldPackStore(jdCopy);
+      openStores.push(jdWp);
+      const jdMeta = jdWp.getMeta();
+      const jdEntities = jdWp.listEntities();
+      const jdInit = jdWp.getInitialState();
+      const jdReport = lintWorldPack({
+        meta: jdMeta, initialState: jdInit, entities: jdEntities,
+        relations: jdWp.listRelations(), openings: jdWp.listOpenings(),
+      });
+      assert.equal(jdReport.errors.length, 0, `T29①: 《姜大人》升级库必须 0 error（实际：${jdReport.errors.map((e) => e.code).join(',')}）`);
+      assert.equal(resolveWorldCapabilities(jdMeta).referenceTimeline, true, 'T29①: 《姜大人》必须显式声明原著参考轨能力');
+      const jdState: LiveWorldState = {
+        ...jdInit,
+        world: { ...jdInit.world, elapsedDays: 200, elapsedYears: 0, location: '文州·集英书院', region: '文州' },
+      };
+      const jdProjected = projectWorldState(jdInit, [], { meta: jdMeta, allEntities: jdEntities });
+      assert.equal(jdProjected.world.location, jdInit.world.location, 'T29①: projectWorldState 空事件必须保持初始状态');
+      const jdSave = new SaveStore(path.join(tmpDir, 't29_jd_save.sqlite'));
+      openStores.push(jdSave);
+      const jdSheet = makeScenarioSheet(jdMeta.protagonistName, { targetMinChars: 2200 });
+      const { rootTurn: jdRoot } = jdSave.initNewSave({
+        id: 't29_jd', title: '姜大人复验', worldPackId: jdMeta.id, presetId: preset.id,
+        openingId: 'opening_1', openingProse: '序幕', initialState: jdState,
+      });
+      const jdTurn = jdSave.appendTurn({
+        parentId: jdRoot.id, userInput: '赴郊野冬狩', actionIntent: { text: '赴郊野冬狩', directorMode: 'turbo' },
+        proseText: '岁末文州官绅与书院学子赴郊野冬狩，围场暗流涌动。', directorSheet: jdSheet, activatedLoreIds: [], metrics: {},
+      });
+      const jdCompiled = await runPass0Compiler({
+        worldPack: jdWp, meta: jdMeta, saveStore: jdSave, state: jdState,
+        lineageTurns: [jdRoot, jdTurn], actionIntent: { text: '赴郊野冬狩' },
+        l1WindowTurnIds: new Set([jdTurn.id]),
+        routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+      });
+      assert.equal(
+        jdCompiled.activeDirectives.some((d) => d.id === 'sched_winter_hunt'),
+        true,
+        'T29①: 第 200 日文州冬狩日程指令必须被触发',
+      );
+      assert.equal(jdCompiled.storyDirectivesText.includes('冬狩'), true, 'T29①: 激活指令必须同源进入 story_directives');
+      assert.equal(jdCompiled.liveRosterText.includes('顾清晏'), true, 'T29①: 活体目录必须包含主角');
+      const jdP2 = assemblePass2WriterPrompt({
+        meta: jdMeta, constantEntities: [], preset, presetEngine, state: jdState,
+        l2Volumes: [], windowTurns: [jdRoot, jdTurn], compiled: jdCompiled, directorSheet: jdSheet,
+        actionIntent: { text: '赴郊野冬狩' },
+      });
+      const jdP2Text = flattenPromptText([jdP2]);
+      assert.equal(jdP2Text.includes('<story_directives>'), true, 'T29①: 主笔热区必须注入 story_directives');
+      assert.equal(jdP2Text.includes('纪铮'), true, 'T29①: 主笔 Prompt 必须携带核心同伴底卡信息');
+      const jdP3 = buildChroniclerPromptInputs({
+        meta: jdMeta, state: jdState, actionIntent: { text: '赴郊野冬狩' }, directorSheet: jdSheet,
+        proseText: '岁末冬狩，围场暗流涌动。', presentHints: [jdMeta.protagonistName],
+      });
+      assert.equal(jdP3.meterSchemaDoc.includes('points'), true, 'T29①: 场记必须携带主角指标规范');
+      console.log('✅ T29① 小说改编（《姜大人》升级库 lint 0 error + storyDirectives 触发 + 四段链路） PASSED');
+    }
+
+    {
+      // ② 恋爱养成：好感负下限 + 多结局 exclusiveGroup + 无结局自由模式
+      const loveMeta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_love',
+        title: '恋爱养成测试世界',
+        protagonistName: '林砚',
+        companionName: '苏晚',
+        capabilities: { storyPhases: true, entityMetrics: { protagonist: true, character: true }, directives: true },
+        meters: [{ key: 'charm', label: '魅力', min: 0, max: 100, defaultValue: 50 }],
+        characterMetrics: [{ key: 'favor', label: '好感', min: -100, max: 100, defaultValue: 0 }],
+        storyDirectives: [
+          { id: 'end_true', title: '真结局·白首之约', kind: 'ending', lifecycle: 'once', priority: 90, exclusiveGroup: 'grp_love', condition: { metricChecks: [{ scope: 'character', target: '苏晚', key: 'favor', op: 'gte', value: 80 }] }, instruction: '苏晚应允白首之约。' },
+          { id: 'end_friend', title: '结局·知己之交', kind: 'ending', lifecycle: 'once', priority: 40, exclusiveGroup: 'grp_love', condition: { metricChecks: [{ scope: 'character', target: '苏晚', key: 'favor', op: 'gte', value: 30 }] }, instruction: '苏晚愿结知己之交。' },
+          { id: 'rule_date', title: '约会契机', kind: 'condition_rule', lifecycle: 'persistent', condition: { metricChecks: [{ scope: 'character', target: '苏晚', key: 'favor', op: 'gte', value: 20 }] }, instruction: '苏晚主动发出约会邀约。' },
+        ],
+      };
+      const loveChar = (favor: number) => ({
+        status: '活跃' as const, role: '书院同窗', attitude: '若即若离', delta: '暗生情愫',
+        tier: 'core' as const,
+        cse: { core: '外冷内热', adaptive: '矜持', situational: '偷瞄林砚' },
+        directedStances: {}, cseHistory: [], metrics: { favor },
+      });
+      const loveEntities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_love_su', comment: 'L1-【角色】苏晚', category: 'character',
+          mvuNames: ['苏晚'], aliases: ['晚姑娘'], keywords: ['苏晚'],
+          card: '苏晚，书院同窗。', content: '详卡：外冷内热的将门之女。',
+        }),
+      ];
+      const loveState: LiveWorldState = {
+        ...makeMinimalKernelState('书院·梅园'),
+        protagonist: { name: '林砚', baseAge: 19, age: 19, meters: { charm: 50 }, currentFocus: '准备生辰礼' },
+        characters: { 苏晚: loveChar(25) },
+      };
+      const loveNeg = projectWorldState(loveState, [
+        makeStoredEvent('lv1', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'character', target: '苏晚', meterKey: 'favor', delta: -150, reason: '误会' }),
+      ], { meta: loveMeta, allEntities: loveEntities });
+      assert.equal(loveNeg.characters['苏晚']?.metrics?.favor, -100, 'T29②: 好感负下限必须支持扣至 -100（严禁钳回 0）');
+      const loveHigh: LiveWorldState = { ...loveState, characters: { 苏晚: loveChar(90) } };
+      const loveEval = evaluateStoryDirectives({ meta: loveMeta, state: loveHigh, currentRegion: '', allEntities: loveEntities });
+      assert.equal(loveEval.activeDirectives.some((d) => d.id === 'end_true'), true, 'T29②: 好感 90 时真结局必须生效');
+      assert.equal(loveEval.evaluations.find((e) => e.id === 'end_friend')?.status, 'blocked_exclusive', 'T29②: 同组次高优先级结局必须被互斥封锁');
+      assert.equal(loveEval.visibleDirectives.some((d) => d.id === 'end_friend'), false, 'T29②: 被封锁结局严禁透出');
+      // 无结局自由模式：好感 25 时无任何结局命中，仅条件规则演出
+      const loveFree = await runScenarioE2E({
+        label: '恋爱养成', meta: loveMeta, initState: loveState, entities: loveEntities,
+        opening: { id: 'op_love', title: '梅园初逢', description: 'd', content: '〔书院·梅园〕林砚与苏晚初逢。', initialLocation: '书院·梅园' },
+        actionText: '递上生辰礼', proseText: '林砚将生辰礼递到苏晚面前，梅瓣落在礼盒上。',
+        fileBase: 't29_love',
+      });
+      assert.equal(loveFree.compiled.activeDirectives.some((d) => d.kind === 'ending'), false, 'T29②: 好感 25 时严禁强制进入任何结局（自由模式）');
+      assert.equal(loveFree.compiled.activeDirectives.some((d) => d.id === 'rule_date'), true, 'T29②: 条件规则指令必须正常演出');
+      assert.equal(loveFree.compiled.storyDirectivesText.includes('约会邀约'), true, 'T29②: story_directives 必须携带规则演出文本');
+      assert.equal(loveFree.compiled.activeDirectives.some((d) => d.id === 'rule_date'), true);
+      const loveP2Text = flattenPromptText([loveFree.p2]);
+      assert.equal(loveP2Text.includes('苏晚'), true, 'T29②: 主笔 Prompt 必须携带女主档案');
+      assert.equal(loveFree.p3.charMeterSchemaDoc.includes('favor'), true, 'T29②: 场记必须携带角色指标规范');
+      assert.equal(loveFree.projected.characters['苏晚']?.metrics?.favor, 25, 'T29②: projectWorldState 必须保留角色指标');
+      console.log('✅ T29② 恋爱养成（好感负下限 + exclusiveGroup 互斥结局 + 无结局自由模式） PASSED');
+    }
+
+    {
+      // ③ 自由群像权谋：自建势力 + 势力指标 + 势力覆灭防诈尸
+      const schemeMeta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_scheme',
+        title: '自由群像权谋测试世界',
+        protagonistName: '萧衡',
+        capabilities: {
+          storyPhases: true,
+          regions: true,
+          worldEntities: { enabled: true, kinds: ['place', 'faction'] },
+          entityMetrics: { protagonist: true, faction: true },
+        },
+        meters: [{ key: 'influence', label: '影响力', min: 0, max: 100, defaultValue: 10 }],
+        factionMetrics: [{ key: 'power', label: '实力', min: 0, max: 100, defaultValue: 50 }],
+        regions: [{ id: 'r_cap', name: '京城' }, { id: 'r_border', name: '北疆' }],
+      };
+      const schemeEntities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_scheme_palace', comment: 'L1-【据点】皇宫', category: 'scene_geo',
+          mvuNames: ['皇宫'], aliases: [], keywords: ['皇宫'],
+          card: '京城皇宫。', content: '详卡。', region: '京城',
+        }),
+        makeStaticEntity({
+          id: 'ent_scheme_jin', comment: 'L1-【势力】锦王府', category: 'institution',
+          mvuNames: ['锦王府'], aliases: [], keywords: ['锦王府'],
+          card: '锦王府，朝中旧勋。', content: '详卡。', region: '京城',
+        }),
+        makeStaticEntity({
+          id: 'ent_scheme_counsel', comment: 'L1-【角色】谋士岑台', category: 'character',
+          mvuNames: ['岑台'], aliases: [], keywords: ['岑台'],
+          card: '岑台，寒门谋士。', content: '详卡。', region: '京城',
+        }),
+      ];
+      const schemeState: LiveWorldState = {
+        ...makeMinimalKernelState('京城·皇宫'),
+        world: { ...makeMinimalKernelState().world, location: '京城·皇宫', region: '京城', phase: 2, phaseName: '第二阶段' },
+        protagonist: { name: '萧衡', baseAge: 26, age: 26, meters: { influence: 10 }, currentFocus: '培植寒门势力' },
+        characters: {
+          岑台: {
+            status: '活跃', role: '寒门谋士', attitude: '倾心辅佐', delta: '初入府幕',
+            tier: 'core',
+            cse: { core: '机敏', adaptive: '隐忍', situational: '献策' },
+            directedStances: {}, cseHistory: [],
+          },
+        },
+      };
+      // 自建势力 + 势力指标水合 + 覆灭防诈尸
+      const schemeSt = projectWorldState(schemeState, [
+        makeStoredEvent('sc1', 't1', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'faction', name: '寒门盟', region: '京城', summary: '萧衡新立的寒门盟约' }),
+        makeStoredEvent('sc2', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'faction', target: '寒门盟', meterKey: 'power', delta: 20, reason: '吸纳新员' }),
+        makeStoredEvent('sc3', 't2', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'faction', name: '寒门盟', status: 'destroyed', summary: '遭锦王府剿灭' }),
+        makeStoredEvent('sc4', 't3', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'faction', name: '寒门盟', status: 'active', summary: '诈尸重组' }),
+      ], { meta: schemeMeta, allEntities: schemeEntities });
+      assert.equal(schemeSt.worldEntities?.['faction:寒门盟']?.metrics?.power, 70, 'T29③: 自建势力必须以 defaultValue=50 为基准承接指标');
+      assert.equal(schemeSt.worldEntities?.['faction:寒门盟']?.status, 'destroyed', 'T29③: 覆灭势力严禁被场记复活');
+      // 端到端：以「未覆灭」的另一自建势力跑全链
+      const schemeLive: LiveWorldState = {
+        ...schemeState,
+        worldEntities: {
+          'faction:寒门盟': {
+            key: 'faction:寒门盟', name: '寒门盟', kind: 'faction', status: 'active',
+            region: '京城', summary: '萧衡新立的寒门盟约', metrics: { power: 70 },
+            createdTurnId: 't1', updatedTurnId: 't1',
+          },
+        },
+      };
+      const schemeRun = await runScenarioE2E({
+        label: '自由群像权谋', meta: schemeMeta, initState: schemeLive, entities: schemeEntities,
+        opening: { id: 'op_scheme', title: '入京', description: 'd', content: '〔京城·皇宫〕萧衡入京赴考。', initialLocation: '京城·皇宫' },
+        actionText: '与岑台密议扩盟', proseText: '萧衡与岑台在值房中密议寒门盟的扩盟事宜。',
+        fileBase: 't29_scheme',
+      });
+      assert.equal(schemeRun.compiled.liveRosterText.includes('寒门盟'), true, 'T29③: 自建势力必须进入活体目录');
+      assert.equal(schemeRun.compiled.liveRosterText.includes('实力:70'), true, 'T29③: 势力指标必须随目录渲染');
+      assert.equal(schemeRun.p3.factionMeterSchemaDoc.includes('power'), true, 'T29③: 场记必须携带势力指标规范');
+      const schemeP2Text = flattenPromptText([schemeRun.p2]);
+      assert.equal(schemeP2Text.includes('寒门盟'), true, 'T29③: 主笔 Prompt 必须携带自建势力');
+      console.log('✅ T29③ 自由群像权谋（自建势力 + 势力指标 + 覆灭防诈尸 + 全链路） PASSED');
+    }
+
+    // ==================== T30 (V-5): 六大场景模拟卡端到端（RPG 跑团 / 升级冒险 / 规则怪谈无限流） ====================
+    {
+      // ④ RPG 跑团冒险：队友角色指标 + 主角随身道具跨区 + 自定义技能表 item_list
+      const rpgMeta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_rpg',
+        title: 'RPG 跑团测试世界',
+        protagonistName: '旅人',
+        capabilities: {
+          storyPhases: true,
+          regions: true,
+          worldEntities: { enabled: true, kinds: ['place', 'faction', 'item'] },
+          entityMetrics: { protagonist: true, character: true },
+          directives: true,
+        },
+        meters: [{ key: 'hp', label: '生命', min: 0, max: 100, defaultValue: 100 }],
+        characterMetrics: [
+          { key: 'hp', label: '生命', min: 0, max: 100, defaultValue: 60 },
+          { key: 'mp', label: '法力', min: 0, max: 60, defaultValue: 20 },
+        ],
+        customModules: [
+          { id: 'mod_skills', label: '技能熟练度', schema: 'item_list', chroniclerRule: '正文中使用技能后提升其熟练度。', maxEntries: 8 },
+        ],
+        storyDirectives: [
+          { id: 'quest_relic', title: '遗迹探寻任务', kind: 'scheduled_event', lifecycle: 'until_resolved', condition: { requiredRegions: ['遗迹'] }, instruction: '遗迹深处的祭坛封印尚未解除。' },
+        ],
+        regions: [{ id: 'r_town', name: '新手村' }, { id: 'r_dungeon', name: '遗迹' }],
+      };
+      const rpgEntities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_rpg_mage', comment: 'L1-【角色】法师米拉', category: 'character',
+          mvuNames: ['米拉'], aliases: [], keywords: ['米拉'],
+          card: '米拉，队中法师。', content: '详卡：擅长火球与护盾。', region: '新手村',
+        }),
+        makeStaticEntity({
+          id: 'ent_rpg_town', comment: 'L1-【据点】新手村', category: 'scene_geo',
+          mvuNames: ['新手村'], aliases: [], keywords: ['新手村'],
+          card: '冒险者据点。', content: '详卡。', region: '新手村',
+        }),
+        makeStaticEntity({
+          id: 'ent_rpg_dungeon', comment: 'L1-【据点】遗迹', category: 'scene_geo',
+          mvuNames: ['遗迹'], aliases: [], keywords: ['遗迹'],
+          card: '古代遗迹。', content: '详卡。', region: '遗迹',
+        }),
+        makeStaticEntity({
+          id: 'ent_rpg_stone', comment: 'L1-【道具】传送石', category: 'item',
+          mvuNames: ['传送石'], aliases: [], keywords: ['传送石'],
+          card: '可往返据点与遗迹的传送石。', content: '详卡。', region: '遗迹',
+        }),
+      ];
+      const rpgState: LiveWorldState = {
+        ...makeMinimalKernelState('新手村·广场'),
+        world: { ...makeMinimalKernelState().world, location: '新手村·广场', region: '新手村', phase: 1 },
+        protagonist: { name: '旅人', baseAge: 20, age: 20, meters: { hp: 100 }, currentFocus: '整备出发' },
+        characters: {
+          米拉: {
+            status: '活跃', role: '法师', attitude: '信赖', delta: '结伴冒险',
+            tier: 'core',
+            cse: { core: '冷静', adaptive: '博学', situational: '蓄势待发' },
+            directedStances: {}, cseHistory: [], metrics: { hp: 60, mp: 20 },
+          },
+        },
+        modules: { mod_skills: { kind: 'item_list', items: [{ name: '火球术', detail: '熟练度3级', count: 3 }] } },
+      };
+      // 队友角色指标水合与增长
+      const rpgMeterSt = projectWorldState(rpgState, [
+        makeStoredEvent('rp1', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'character', target: '米拉', meterKey: 'mp', delta: 10, reason: '法力药水' }),
+      ], { meta: rpgMeta, allEntities: rpgEntities });
+      assert.equal(rpgMeterSt.characters['米拉']?.metrics?.mp, 30, 'T30④: 队友指标必须以 defaultValue=20 为基准增长');
+      // 主角随身道具跨区随行
+      const rpgCrossState: LiveWorldState = {
+        ...rpgState,
+        worldEntities: {
+          'item:传送石': {
+            key: 'item:传送石', name: '传送石', kind: 'item', status: 'active',
+            owner: '旅人', region: '遗迹', summary: '可往返据点与遗迹的传送石', createdTurnId: 't1', updatedTurnId: 't1',
+          },
+        },
+      };
+      const rpgDir = buildLiveScopedDirectory({
+        state: rpgCrossState, meta: rpgMeta, ageReport: computeAgeReport(rpgCrossState, rpgMeta.calendarConfig),
+        allEntities: rpgEntities, currentRegion: '新手村',
+      });
+      assert.equal(rpgDir.includes('传送石'), true, 'T30④: 主角随身道具必须跨大区随行可见');
+      const rpgRun = await runScenarioE2E({
+        label: 'RPG 跑团冒险', meta: rpgMeta, initState: rpgCrossState, entities: rpgEntities,
+        opening: { id: 'op_rpg', title: '集结新手村', description: 'd', content: '〔新手村·广场〕旅人与米拉集结。', initialLocation: '新手村·广场' },
+        actionText: '检查技能熟练度后出发', proseText: '旅人翻开技能册，米拉校准了火球术的熟练度。',
+        fileBase: 't30_rpg',
+      });
+      assert.equal(rpgRun.compiled.liveRosterText.includes('米拉'), true, 'T30④: 队友必须进入活体目录');
+      assert.equal(rpgRun.compiled.liveRosterText.includes('生命:60'), true, 'T30④: 队友角色指标必须随目录渲染');
+      assert.equal(rpgRun.compiled.customModulesText.includes('技能熟练度'), true, 'T30④: 自定义技能表必须进入 Pass 2 热区');
+      assert.equal(rpgRun.compiled.customModulesText.includes('火球术'), true, 'T30④: 技能表条目必须随状态渲染');
+      assert.equal(rpgRun.p3.charMeterSchemaDoc.includes('mp'), true, 'T30④: 场记必须携带队友指标规范');
+      const rpgP2Text = flattenPromptText([rpgRun.p2]);
+      assert.equal(rpgP2Text.includes('<custom_modules>'), true, 'T30④: 主笔热区必须注入 custom_modules');
+      console.log('✅ T30④ RPG 跑团冒险（队友指标 + 随身道具跨区 + item_list 技能表） PASSED');
+    }
+
+    {
+      // ⑤ 升级冒险：阶段跃迁指令 + 数值成长
+      const growthMeta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_growth',
+        title: '升级冒险测试世界',
+        protagonistName: '陈渊',
+        capabilities: { storyPhases: true, regions: true, entityMetrics: { protagonist: true }, directives: true },
+        meters: [
+          { key: 'exp', label: '经验', min: 0, max: 9999, defaultValue: 0 },
+          { key: 'realm', label: '境界', min: 1, max: 9, defaultValue: 1 },
+        ],
+        phaseNames: { 1: '炼体', 2: '凝气', 3: '筑基' },
+        storyDirectives: [
+          { id: 'stage_qi', title: '阶段跃迁·凝气', kind: 'stage_shift', lifecycle: 'once', priority: 80, condition: { minPhase: 2, metricChecks: [{ scope: 'protagonist', key: 'exp', op: 'gte', value: 100 }] }, instruction: '陈渊突破至凝气期，气息绵长。' },
+          { id: 'stage_base', title: '阶段跃迁·筑基', kind: 'stage_shift', lifecycle: 'once', priority: 90, condition: { minPhase: 3, metricChecks: [{ scope: 'protagonist', key: 'exp', op: 'gte', value: 500 }] }, instruction: '陈渊筑基成功，道台稳固。' },
+        ],
+        regions: [{ id: 'r_sect', name: '青云宗' }],
+      };
+      const growthEntities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_growth_sect', comment: 'L1-【据点】青云宗', category: 'scene_geo',
+          mvuNames: ['青云宗'], aliases: [], keywords: ['青云宗'],
+          card: '青云宗山门。', content: '详卡。', region: '青云宗',
+        }),
+        makeStaticEntity({
+          id: 'ent_growth_elder', comment: 'L1-【角色】传功长老', category: 'character',
+          mvuNames: ['传功长老'], aliases: [], keywords: ['传功长老'],
+          card: '传功长老。', content: '详卡。', region: '青云宗',
+        }),
+      ];
+      const growthState: LiveWorldState = {
+        ...makeMinimalKernelState('青云宗·演武场'),
+        world: { ...makeMinimalKernelState().world, location: '青云宗·演武场', region: '青云宗', phase: 2, phaseName: '凝气' },
+        protagonist: { name: '陈渊', baseAge: 16, age: 16, meters: { exp: 150, realm: 2 }, currentFocus: '冲击瓶颈' },
+      };
+      // 数值成长与上限钳制
+      const growthSt = projectWorldState(growthState, [
+        makeStoredEvent('gr1', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'exp', delta: 250, reason: '剿灭妖兽' }),
+        makeStoredEvent('gr2', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'realm', setValue: 9, reason: '突破' }),
+      ], { meta: growthMeta, allEntities: growthEntities });
+      assert.equal(growthSt.protagonist.meters.exp, 400, 'T30⑤: 经验必须按增量成长（150+250）');
+      assert.equal(growthSt.protagonist.meters.realm, 9, 'T30⑤: 境界必须尊重 setValue 并受 max 钳制');
+      // 阶段跃迁指令门控
+      const growthEvalQi = evaluateStoryDirectives({ meta: growthMeta, state: growthState, currentRegion: '青云宗', allEntities: growthEntities });
+      assert.equal(growthEvalQi.activeDirectives.some((d) => d.id === 'stage_qi'), true, 'T30⑤: 凝气期 + 经验 150 必须触发阶段跃迁指令');
+      assert.equal(growthEvalQi.activeDirectives.some((d) => d.id === 'stage_base'), false, 'T30⑤: 未达筑基门槛严禁越阶触发');
+      const growthStateLate: LiveWorldState = {
+        ...growthState,
+        world: { ...growthState.world, phase: 3, phaseName: '筑基' },
+        protagonist: { name: '陈渊', baseAge: 16, age: 16, meters: { exp: 600, realm: 3 }, currentFocus: '稳固道台' },
+      };
+      const growthEvalBase = evaluateStoryDirectives({ meta: growthMeta, state: growthStateLate, currentRegion: '青云宗', allEntities: growthEntities });
+      assert.equal(growthEvalBase.activeDirectives.some((d) => d.id === 'stage_base'), true, 'T30⑤: 筑基期 + 经验 600 必须触发高阶跃迁指令');
+      const growthRun = await runScenarioE2E({
+        label: '升级冒险', meta: growthMeta, initState: growthState, entities: growthEntities,
+        opening: { id: 'op_growth', title: '入宗', description: 'd', content: '〔青云宗·演武场〕陈渊入宗修行。', initialLocation: '青云宗·演武场' },
+        actionText: '冲击凝气瓶颈', proseText: '陈渊在演武场冲击瓶颈，气息节节攀升。',
+        fileBase: 't30_growth',
+      });
+      assert.equal(growthRun.compiled.storyDirectivesText.includes('凝气期'), true, 'T30⑤: 阶段跃迁指令必须同源进入 story_directives');
+      assert.equal(growthRun.compiled.liveRosterText.includes('经验：150'), true, 'T30⑤: 数值成长必须随活体目录渲染');
+      assert.equal(growthRun.p3.meterSchemaDoc.includes('exp'), true, 'T30⑤: 场记必须携带成长指标规范');
+      console.log('✅ T30⑤ 升级冒险（阶段跃迁指令门控 + 数值成长与钳制） PASSED');
+    }
+
+    {
+      // ⑥ 规则怪谈与无限流：理智 defaultValue 阈值指令 + 副本 region 切换模块启停 + 生效 rule 免提及展开
+      const horrorMeta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'test_inv_horror',
+        title: '规则怪谈无限流测试世界',
+        protagonistName: '阿禾',
+        capabilities: {
+          regions: true,
+          worldEntities: { enabled: true, kinds: ['item', 'rule'] },
+          entityMetrics: { protagonist: true },
+          directives: true,
+        },
+        meters: [{ key: 'sanity', label: '理智', min: 0, max: 100, defaultValue: 100 }],
+        customModules: [
+          {
+            id: 'mod_patrol', label: '副本巡查表', schema: 'kv_map',
+            fields: [{ key: 'patrol', label: '巡查', defaultValue: '未开始' }],
+            chroniclerRule: '进入副本后更新巡查进度。', activeWhen: { requiredRegions: ['红月公寓'] },
+          },
+        ],
+        storyDirectives: [
+          {
+            id: 'rule_madness', title: '理智崩塌预警', kind: 'condition_rule', lifecycle: 'until_resolved',
+            condition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 30 }] },
+            resolvedCondition: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'gte', value: 60 }] },
+            instruction: '理智濒危，幻听加剧，守则条款开始扭曲。',
+          },
+        ],
+        regions: [{ id: 'r_main', name: '主神空间' }, { id: 'r_apt', name: '红月公寓' }],
+      };
+      const horrorEntities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_horror_rule', comment: 'L1-【规则】红月公寓守则', category: 'rule',
+          mvuNames: ['红月公寓守则'], aliases: [], keywords: ['守则'],
+          card: '红月公寓住户守则。', content: '详卡：共十二条。', region: '红月公寓',
+        }),
+        makeStaticEntity({
+          id: 'ent_horror_key', comment: 'L1-【道具】锈蚀钥匙', category: 'item',
+          mvuNames: ['锈蚀钥匙'], aliases: [], keywords: ['钥匙'],
+          card: '塔顶拾得的锈蚀钥匙。', content: '详卡。', region: '红月公寓',
+        }),
+      ];
+      const horrorBaseState: LiveWorldState = {
+        ...makeMinimalKernelState('红月公寓·404室'),
+        world: {
+          phase: 1, phaseName: '', scriptState: '求生',
+          eraDate: '红月历·第三夜', elapsedDays: 3, elapsedYears: 0,
+          location: '红月公寓·404室', region: '红月公寓', weather: '红月高悬',
+        },
+        protagonist: { name: '阿禾', baseAge: 17, age: 17, meters: {}, currentFocus: '弄清守则' },
+        worldEntities: {
+          'rule:血月禁忌': {
+            key: 'rule:血月禁忌', name: '血月禁忌', kind: 'rule', status: 'active',
+            region: '红月公寓', summary: '血月之夜不可应门',
+            detail: '血月升起时，凡闻敲门声三声以上，绝不可应答，亦不可窥视猫眼。',
+            createdTurnId: 't1', updatedTurnId: 't1',
+          },
+        },
+      };
+      // 理智 defaultValue=100：开局未写过事件时严禁误判为 0 触发疯结局指令
+      const horrorFresh = evaluateStoryDirectives({ meta: horrorMeta, state: horrorBaseState, currentRegion: '红月公寓', allEntities: horrorEntities });
+      assert.equal(horrorFresh.activeDirectives.some((d) => d.id === 'rule_madness'), false, 'T30⑥: 理智 defaultValue=100 必须防止开局误触发崩塌指令');
+      const horrorLow: LiveWorldState = {
+        ...horrorBaseState,
+        protagonist: { ...horrorBaseState.protagonist, meters: { sanity: 20 } },
+      };
+      const horrorLowEval = evaluateStoryDirectives({ meta: horrorMeta, state: horrorLow, currentRegion: '红月公寓', allEntities: horrorEntities });
+      assert.equal(horrorLowEval.activeDirectives.some((d) => d.id === 'rule_madness'), true, 'T30⑥: 理智跌破 30 必须触发阈值指令');
+      assert.equal(horrorLowEval.triggeredOnceDirectiveIds.includes('rule_madness'), true, 'T30⑥: 阈值指令必须进入回合诞生触发列表');
+      // 端到端（副本内）：模块激活 + 生效 rule 免提及展开
+      const horrorRun = await runScenarioE2E({
+        label: '规则怪谈与无限流', meta: horrorMeta, initState: horrorLow, entities: horrorEntities,
+        opening: { id: 'op_horror', title: '坠入红月公寓', description: 'd', content: '〔红月公寓·404室〕阿禾坠入副本。', initialLocation: '红月公寓·404室' },
+        actionText: '对照守则检查房门', proseText: '阿禾对照守则检查房门，敲门声恰好在此时响起第三声。',
+        fileBase: 't30_horror',
+      });
+      assert.equal(horrorRun.compiled.activeCustomModuleIds.includes('mod_patrol'), true, 'T30⑥: 进入副本大区后副本专属模块必须自动激活');
+      assert.equal(horrorRun.compiled.customModulesText.includes('副本巡查表'), true, 'T30⑥: 激活模块必须进入 Pass 2 热区');
+      assert.equal(horrorRun.compiled.liveEntitiesText.includes('绝不可应答，亦不可窥视猫眼'), true, 'T30⑥: 当前大区生效动态 rule 必须免提及常驻展开 detail 原文条款');
+      assert.equal(horrorRun.compiled.liveRosterText.includes('红月公寓守则'), true, 'T30⑥: 静态 rule 必须正常进入活体目录');
+      const horrorP3UserHasPatrol = horrorRun.p3.worldEntitiesSnap.includes('血月禁忌');
+      assert.equal(horrorP3UserHasPatrol, true, 'T30⑥: 场记快照必须携带生效规则实体');
+      // 切回主神空间：副本模块必须 0 字休眠（activeWhen 自动启停）
+      const horrorMainState: LiveWorldState = {
+        ...horrorBaseState,
+        world: { ...horrorBaseState.world, location: '主神空间·广场', region: '主神空间' },
+        protagonist: { ...horrorBaseState.protagonist, meters: { sanity: 80 } },
+      };
+      const horrorMainRun = await runScenarioE2E({
+        label: '规则怪谈与无限流·主神空间', meta: horrorMeta, initState: horrorMainState, entities: horrorEntities,
+        opening: { id: 'op_horror_main', title: '回归主神空间', description: 'd', content: '〔主神空间·广场〕阿禾脱离副本。', initialLocation: '主神空间·广场' },
+        actionText: '清点收获', proseText: '阿禾回到主神空间广场，副本的守则再也想不真切。',
+        fileBase: 't30_horror_main',
+      });
+      assert.equal(horrorMainRun.compiled.activeCustomModuleIds.length, 0, 'T30⑥: 离开副本后专属模块必须自动卸载');
+      assert.equal(horrorMainRun.compiled.customModulesText, '', 'T30⑥: 休眠模块在 Pass 2 中必须 0 字出现');
+      const horrorMainText = flattenPromptText([horrorMainRun.p2]);
+      assert.equal(horrorMainText.includes('副本巡查表'), false, 'T30⑥: 休眠模块在整份主笔 Prompt 中必须 0 字出现');
+      assert.equal(horrorMainRun.compiled.liveEntitiesText.includes('绝不可应答，亦不可窥视猫眼'), false, 'T30⑥: 离区后旧副本 rule 条款必须 0 字卸载');
+      assert.equal(horrorMainRun.compiled.activeDirectives.some((d) => d.id === 'rule_madness'), false, 'T30⑥: 理智回升至 80 后阈值指令必须退场');
+      console.log('✅ T30⑥ 规则怪谈与无限流（理智默认值防误触 + 副本模块启停 + rule 免提及展开与卸载） PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.4.9–v0.7 上下文生命周期与世界包契约不变量对抗套件（T1–T30）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

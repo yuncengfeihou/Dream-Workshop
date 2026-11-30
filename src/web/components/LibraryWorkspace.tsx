@@ -24,6 +24,7 @@ import {
 import type { WorldPackUiConfig } from '../../shared/types.js';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type { UiShelfGroup, UiShelfSettings } from '../../shared/ui-state.js';
+import { WORLDPACK_TEMPLATES, type WorldPackTemplateId } from '../../shared/worldpack-templates.js';
 import {
   api,
   assetUrl,
@@ -136,9 +137,11 @@ export const LibraryWorkspace: React.FC<Props> = ({
 
   // 新建作品弹窗
   const [createOpen, setCreateOpen] = useState(false);
+  const [createTemplateId, setCreateTemplateId] = useState<WorldPackTemplateId>('blank');
   const [createTitle, setCreateTitle] = useState('');
   const [createGenre, setCreateGenre] = useState('');
   const [createProtagonist, setCreateProtagonist] = useState('');
+  const [createCompanion, setCreateCompanion] = useState('');
   const [createTagsText, setCreateTagsText] = useState('');
 
   // 封面与场景背景弹窗
@@ -337,19 +340,25 @@ export const LibraryWorkspace: React.FC<Props> = ({
             .filter(Boolean),
         ),
       ).slice(0, 20);
+      const selectedTpl =
+        WORLDPACK_TEMPLATES.find((t) => t.id === createTemplateId) || WORLDPACK_TEMPLATES[0];
       const { id } = await api.createWorldPack({
+        templateId: createTemplateId,
         title: createTitle.trim(),
         genre: createGenre.trim(),
         tags,
         protagonistName: createProtagonist.trim(),
+        ...(createCompanion.trim() ? { companionName: createCompanion.trim() } : {}),
       });
       setCreateOpen(false);
+      setCreateTemplateId('blank');
       setCreateTitle('');
       setCreateGenre('');
       setCreateProtagonist('');
+      setCreateCompanion('');
       setCreateTagsText('');
       await onRefresh();
-      pushSuccess('空白作品已创建，可补全设定或直接开一局');
+      pushSuccess(`已按「${selectedTpl.name}」创建作品，可继续微调设定或直接开局`);
       onEnterStudio(id);
     } catch (err) {
       onError('新建作品', '创建作品失败', err);
@@ -1960,60 +1969,166 @@ export const LibraryWorkspace: React.FC<Props> = ({
         document.body,
       )}
 
-      {/* 新建作品弹窗 */}
-      {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4" onClick={() => setCreateOpen(false)}>
-          <div className="df-popover w-full max-w-md space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                新建作品
-              </h3>
-              <button type="button" onClick={() => setCreateOpen(false)} className="df-btn-ghost h-7 w-7 p-0">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <input
-              value={createTitle}
-              onChange={(e) => setCreateTitle(e.target.value)}
-              placeholder="作品标题（必填）"
-              className="df-input h-9 w-full px-3 text-xs"
-              autoFocus
-            />
-            <input
-              value={createGenre}
-              onChange={(e) => setCreateGenre(e.target.value)}
-              placeholder="题材分类，如：古风权谋 / 科幻悬疑"
-              className="df-input h-9 w-full px-3 text-xs"
-            />
-            <input
-              value={createTagsText}
-              onChange={(e) => setCreateTagsText(e.target.value)}
-              placeholder="标签（可选，空格或逗号分隔，如：纯爱 群像）"
-              className="df-input h-9 w-full px-3 text-xs"
-            />
-            <input
-              value={createProtagonist}
-              onChange={(e) => setCreateProtagonist(e.target.value)}
-              placeholder="主角名（可选，默认「主角」）"
-              className="df-input h-9 w-full px-3 text-xs"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setCreateOpen(false)} className="df-btn-ghost h-8 px-3 text-xs">
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={!createTitle.trim() || busy === 'create'}
-                onClick={() => void handleCreateWork()}
-                className="df-btn-primary h-8 gap-1.5 px-4 text-xs disabled:opacity-50"
+      {/* 新建作品弹窗（D-1：五套声明式开局脚手架模板） */}
+      {createOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-black/55 p-3 sm:p-4"
+            onClick={() => setCreateOpen(false)}
+          >
+            <div
+              className="df-popover flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="flex items-center justify-between border-b px-4 py-3"
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
-                {busy === 'create' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-                <span>创建并编辑</span>
-              </button>
+                <div>
+                  <h3 className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
+                    新建原创作品
+                  </h3>
+                  <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    选择开局脚手架模板，未开启的能力模块在运行时保持 0 字零负担
+                  </p>
+                </div>
+                <button type="button" onClick={() => setCreateOpen(false)} className="df-btn-ghost h-7 w-7 p-0">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                <div className="space-y-2">
+                  <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    1. 选择声明式开局模板
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {WORLDPACK_TEMPLATES.map((tpl) => {
+                      const active = createTemplateId === tpl.id;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => setCreateTemplateId(tpl.id)}
+                          data-template-id={tpl.id}
+                          className="rounded-xl border p-3 text-left transition-all"
+                          style={{
+                            background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+                            borderColor: active ? 'var(--border-strong)' : 'var(--border-subtle)',
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className="text-xs font-semibold"
+                              style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}
+                            >
+                              {tpl.name}
+                            </span>
+                            {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />}
+                          </div>
+                          <div className="mt-0.5 text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            {tpl.tagline}
+                          </div>
+                          <div className="mt-1 line-clamp-2 text-[10.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                            {tpl.description}
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {tpl.capabilityBadges.map((b) => (
+                              <span
+                                key={b}
+                                className="rounded-md px-1.5 py-0.5 text-[9.5px] font-medium"
+                                style={{
+                                  background: active ? 'var(--bg-page)' : 'var(--bg-panel)',
+                                  color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                }}
+                              >
+                                {b}
+                              </span>
+                            ))}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {(() => {
+                  const selectedTpl =
+                    WORLDPACK_TEMPLATES.find((t) => t.id === createTemplateId) || WORLDPACK_TEMPLATES[0];
+                  const showCompanion =
+                    createTemplateId === 'romance_multi_ending' || createTemplateId === 'rpg_tabletop';
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        2. 填写基础信息
+                      </div>
+                      <input
+                        value={createTitle}
+                        onChange={(e) => setCreateTitle(e.target.value)}
+                        placeholder="作品标题（必填）"
+                        className="df-input h-9 w-full px-3 text-xs"
+                        autoFocus
+                      />
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <input
+                          value={createGenre}
+                          onChange={(e) => setCreateGenre(e.target.value)}
+                          placeholder={`题材分类（留空默认：${selectedTpl.defaultGenre}）`}
+                          className="df-input h-9 w-full px-3 text-xs"
+                        />
+                        <input
+                          value={createTagsText}
+                          onChange={(e) => setCreateTagsText(e.target.value)}
+                          placeholder={`标签（留空默认：${selectedTpl.defaultTags.join(' ')}）`}
+                          className="df-input h-9 w-full px-3 text-xs"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <input
+                          value={createProtagonist}
+                          onChange={(e) => setCreateProtagonist(e.target.value)}
+                          placeholder="主角名（可选，默认「主角」）"
+                          className="df-input h-9 w-full px-3 text-xs"
+                        />
+                        {showCompanion && (
+                          <input
+                            value={createCompanion}
+                            onChange={(e) => setCreateCompanion(e.target.value)}
+                            placeholder={
+                              createTemplateId === 'romance_multi_ending'
+                                ? '核心攻略对象名（留空默认「林知夏」）'
+                                : '同行队友名（留空默认「艾琳」）'
+                            }
+                            className="df-input h-9 w-full px-3 text-xs"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div
+                className="flex items-center justify-end gap-2 border-t px-4 py-3"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <button type="button" onClick={() => setCreateOpen(false)} className="df-btn-ghost h-8 px-3 text-xs">
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={!createTitle.trim() || busy === 'create'}
+                  onClick={() => void handleCreateWork()}
+                  className="df-btn-primary h-8 gap-1.5 px-4 text-xs disabled:opacity-50"
+                >
+                  {busy === 'create' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                  <span>按模板创建并编辑</span>
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
       {/* 封面与场景背景弹窗 */}
       {appearanceFor &&

@@ -1,8 +1,8 @@
 # 造梦工坊 · DreamForge
 
-> 面向**长篇小说改编**与**纯原创设定集**的本地自研 AI 交互文游独立引擎（当前版本：**`v0.4.9`**）。
+> 面向**长篇小说改编**与**纯原创设定集**的本地自研 AI 交互文游独立引擎（当前版本：**`v0.6.0`**，`SAVE_SCHEMA_VERSION = 7`）。
 
-造梦工坊采用 **Pass 0–3 多段式管线 + SQLite Event Sourcing（Git-like 分支 DAG）+ 6 层千轮上下文与记忆 Harness**，将状态投影、长程记忆召回、导演调度与纯文学流式正文写作彻底解耦，摆脱传统单 Pass 角色卡的宏胶水与上下文腐烂问题。
+造梦工坊采用 **Pass 0–3 多段式管线 + SQLite Event Sourcing（单根单链线性时间线 + `VACUUM INTO` 独立分叉）+ 6 层千轮上下文与记忆 Harness**，将状态投影、长程记忆召回、导演调度与纯文学流式正文写作彻底解耦，摆脱传统单 Pass 角色卡的宏胶水与上下文腐烂问题。
 
 ---
 
@@ -11,9 +11,9 @@
 - **6 层上下文与千轮记忆 Harness**：
   - `L0` 静态世界公理与核心锚点 + Append-Only `L2` 阶段卷宗；
   - `L1` 可配置滑动窗口（默认 `6→12`，支持 `4→8 / 6→12 / 8→16`）与双向切档 `<window_bridge_summary>` 零缺口自愈；
-  - `L2` 热区实时分域活体目录（自动剔除亡者、隐藏 `hidden` 秘密）、Graph-First 图谱联动 + 可插拔语义路由（Jev / 快模型 / 本地 FTS 降级）+ 四路召回精排与核心无损原稿直出。
-- **Event Sourcing & Git-like 分支 DAG**：
-  - `turns` 与 `domain_events` 分离落库，任意回合支持编辑正文、重新抽取场记、平行分支切换与原子状态重投；
+  - `L2` 热区实时分域活体目录（自动剔除亡者、隐藏 `hidden` 秘密）、唯一实体准入/渲染核、可插拔语义路由（Jev / 快模型 / 本地 FTS 降级）+ 四路召回精排与核心无损原稿直出。
+- **Event Sourcing & 线性时间线原子生命周期**：
+  - `turns` 与 `domain_events`（`layer = 0/1/2` 分层）分离落库，支持仅保存正文、保存并重抽场记、物理回滚、原子覆盖重续、`VACUUM INTO` 物理分叉与第 0 回切开场白；
   - 思维链（`<thinking>`）与正文物理隔离，绝不污染历史上下文。
 - **WorldPack v3 与静态契约体检**：
   - 支持多区地理、一实体一行基因静底卡、动态 CSE 三层演变、`triggers` 防剧透门控与 `worldpack-linter` 静态校验；
@@ -97,8 +97,10 @@ pnpm start
 pnpm run typecheck        # 全量 TypeScript 类型检查
 pnpm run build            # 前端构建 + TS 校验
 pnpm run lint:worldpack   # WorldPack 静态契约体检
-pnpm run test:invariants  # 上下文生命周期数学不变量对抗测试 (T1–T11)
-pnpm run test:v2          # 记忆分区、DAG 与审查修复回归套件
+pnpm run test:lifecycle   # v0.6.0 生命周期加固并发与负例对抗测试 (H-1–H-12)
+pnpm run test:rollback    # 线性时间线物理回滚、重续与物理分叉对抗测试 (R-T1–R-T9)
+pnpm run test:invariants  # 上下文生命周期数学不变量对抗测试 (T1–T14)
+pnpm run test:v2          # 记忆分区、线性时间线与审查修复回归套件
 pnpm run test:phase3      # 全栈 CRUD、主题与零作品硬编码审计
 pnpm run test:phase4      # 沙盒 iframe 安全审计与微件协议校验
 ```

@@ -11,6 +11,8 @@ import { PRESETS_DIR } from '../config.js';
 export interface PresetInterpolationVars {
   protagonist?: string;
   companion?: string;
+  targetMinCharsOverride?: number;
+  targetMaxCharsOverride?: number;
 }
 
 export interface CompiledAgentPreset {
@@ -47,8 +49,13 @@ const AGENCY_TEXT: Record<NarrativeSpec['agencyMode'], string> = {
 
 export function interpolatePresetText(text: string, vars?: PresetInterpolationVars): string {
   const protagonist = vars?.protagonist?.trim() || '主角';
-  const companion = vars?.companion?.trim() || '核心同伴';
-  return text.replace(/\{\{(protagonist|user|companion|char)\}\}/gi, (_match, key: string) => {
+  const hasCompanion = Boolean(vars?.companion?.trim());
+  const companion = vars?.companion?.trim() || '重要互动角色';
+  let result = text;
+  if (!hasCompanion) {
+    result = result.replace(/即便是亲近的\s*\{\{(?:companion|char)\}\}/gi, '即便是亲近之人');
+  }
+  return result.replace(/\{\{(protagonist|user|companion|char)\}\}/gi, (_match, key: string) => {
     const lower = key.toLowerCase();
     return lower === 'protagonist' || lower === 'user' ? protagonist : companion;
   });
@@ -64,10 +71,14 @@ function compileSpecBlock(
     lines.push(`- 人称视角：${POV_TEXT[spec.pov]}`);
     lines.push(`- 叙事重心：${FOCUS_TEXT[spec.focus]}`);
     lines.push(`- 玩家主体边界：${AGENCY_TEXT[spec.agencyMode]}`);
-    if (spec.targetMaxChars && spec.targetMaxChars > spec.targetMinChars) {
-      lines.push(`- 目标篇幅：约 ${spec.targetMinChars}–${spec.targetMaxChars} 汉字，不注水亦不草草收束`);
+    const effectiveMin = vars?.targetMinCharsOverride ?? spec.targetMinChars;
+    const effectiveMax = vars?.targetMaxCharsOverride ?? spec.targetMaxChars;
+    if (effectiveMax && effectiveMax > effectiveMin) {
+      lines.push(`- 目标篇幅：约 ${effectiveMin}–${effectiveMax} 汉字，不注水亦不草草收束`);
+    } else if (effectiveMax && effectiveMax <= effectiveMin) {
+      lines.push(`- 目标篇幅：约 ${effectiveMin}–${effectiveMax} 汉字`);
     } else {
-      lines.push(`- 目标篇幅：不少于 ${spec.targetMinChars} 汉字（上不封顶），靠扎实场景推进与多轮实景互动自然写厚`);
+      lines.push(`- 目标篇幅：不少于 ${effectiveMin} 汉字（上不封顶），靠扎实场景推进与多轮实景互动自然写厚`);
     }
     if (spec.dialogueMedianChars || spec.noColonRatioTarget || spec.dialogueRatioHint) {
       const parts: string[] = [];
@@ -194,7 +205,7 @@ export function buildDefaultNativePreset(): PresetDocument {
       layer: 'dramaPrinciples',
       order: 120,
       content:
-        '- 拒绝塑造围着 {{protagonist}} 打转的工具人或恋爱脑。每个人物都有自身的利益、骄傲、盲区与底线，{{protagonist}} 不是世界的圆心。\n- 情感深度严格匹配共同经历与事件分量：陌生/公事/对立期保持审视权衡与立场交锋，绝不无来由心动吃醋或瞬间软化；即便是亲近的 {{companion}}，面对不认同的妥协或外部羞辱时也保持独立性格与棱角。',
+        '- 拒绝塑造围着 {{protagonist}} 打转的工具人或恋爱脑。每个人物都有自身的利益、骄傲、盲区与底线，{{protagonist}} 不是世界的圆心。\n- 情感深度严格匹配共同经历与事件分量：陌生/公事/对立期保持审视权衡与立场交锋，绝不无来由心动吃醋或瞬间软化；即便是亲近之人，面对不认同的妥协或外部羞辱时也保持独立性格与棱角。',
     },
     {
       id: 'native_drama_no_horny',
