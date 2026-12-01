@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
 > **引擎版本**：`DreamForge v0.8.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`，服务端口 `127.0.0.1:3789`）  
-> **当前状态**：**v0.8-lite（Batch 8A 自定义 UI 面板 SDK + 8C 规则试演台 + 8B-lite `onFireEffects`）已落地，叠加 v0.7 Batch A+B+C+D 全量收口**——7 项正交能力动态裁剪、统一动态世界实体、三作用域指标、扁平自定义模块、`ConditionSpec + StoryDirective`、`layer = 0/1` 指令消费与重同步分界、多区/无限流记忆闭环、21 项 WorldPack 静态检查，以及五套声明式开局模板、游玩台自适应状态抽屉与一键核销、动态实体/野生 NPC 固化升格与百科工坊可视化配置/保存前实时 Lint 均已生效；已通过 `typecheck`、`build`、`test:batch-d`、`lint:worldpack`、`test:lifecycle`、`test:rollback`、`test:invariants`（T1–T34）、`test:v2`、`test:phase3` / `phase4`；服务已重启，`/api/health` 返回 `v0.8.0` HTTP 200（详见第十一节）。  
+> **当前状态**：**v0.8-lite（Batch 8A 自定义 UI 面板 SDK + 8C 规则试演台 + 8B-lite `onFireEffects`）已落地，叠加 v0.7 Batch A+B+C+D 全量收口**——7 项正交能力动态裁剪、统一动态世界实体、三作用域指标、扁平自定义模块、`ConditionSpec + StoryDirective`、`layer = 0/1` 指令消费与重同步分界、多区/无限流记忆闭环、21 项 WorldPack 静态检查，以及五套声明式开局模板、游玩台自适应状态抽屉与一键核销、动态实体/野生 NPC 固化升格与百科工坊可视化配置/保存前实时 Lint 均已生效；已通过 `typecheck`、`build`、`test:batch-d`、`lint:worldpack`、`test:lifecycle`、`test:rollback`、`test:invariants`（T1–T34）、`test:v2`、`test:phase3` / `phase4`，并完成 Playwright 浏览器实机与 `step-5` 真模型回合冒烟；服务已重启，`/api/health` 返回 `v0.8.0` HTTP 200（详见第十一节）。
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -29,8 +29,9 @@
     │   ├── 造梦工坊v0.6上下文生命周期原子化工程加固方案.md # 【定稿·全部 [√]】v0.6.0 原子化工程加固蓝图（Schema v7 / SaveLifecycleService / 唯一实体准入渲染核 / 前端单调状态机 / H-1–H-12 对抗门禁）
     │   ├── 上下文状态记忆语义盲区讨论与最小改造方案.md # 【讨论稿·已被 v0.7 统一方案吸收修正】EpistemicFacts/OpenLoops 语义盲区、召回前 Agent 过度设计讨论与 Phase 0 0ms 相关性面方案
     │   ├── 造梦工坊v0.7统一世界引擎与状态记忆演进方案.md # 【三审定稿 v0.7-rev4 · Batch A–D 与复审收口全部完成】7 项能力插拔 + 动态实体/野生 NPC 大区隔离 + memory_l1.region + 动态 rule 展开 + layer=0/1 核销分界 + 无限流边界 + Batch A–D 路线图
-    │   └── 造梦工坊v0.8创作扩展接口与确定性结算演进方案.md # 【v0.8-lite · 已落地验收 · 浏览器实机验收见第十一节】彻底砍掉内置骰子/onResolveEffects/伪 FTS，并移除旧微件模板 `widget-templates.ts` 与历史导入器 `import-jiangdaren.ts / jiangdaren-decomposed.ts`（保留通用开局样板 `worldpack-templates.ts`）；聚焦三块独立轻量体验升级：Batch 8A 自定义 UI 面板 SDK 底座 + 清理历史包袱 + SDK 开发文档、Batch 8C 纯确定性规则试演台（`/simulate` 取代 `/directory-preview` 并同步迁移 `verify-phase3`）、Batch 8B-lite（可选：仅单点 `layer=0` 的 `onFireEffects`）
+    │   └── 造梦工坊v0.8创作扩展接口与确定性结算演进方案.md # 【v0.8-lite · 已落地验收 · 浏览器与真模型验收见第十一节】彻底砍掉内置骰子/onResolveEffects/伪 FTS，并移除旧微件模板 `widget-templates.ts` 与历史导入器 `import-jiangdaren.ts / jiangdaren-decomposed.ts`（保留通用开局样板 `worldpack-templates.ts`）；聚焦三块独立轻量体验升级：Batch 8A 自定义 UI 面板 SDK 底座 + 清理历史包袱 + SDK 开发文档、Batch 8C 纯确定性规则试演台（`/simulate` 取代 `/directory-preview` 并同步迁移 `verify-phase3`）、Batch 8B-lite（可选：仅单点 `layer=0` 的 `onFireEffects`）
     └── reports/
+        ├── v0.8.0创作扩展接口与确定性结算验收报告.md # 【v0.8.0 主报告】浏览器实机 + step-5 真模型回合冒烟，覆盖 8A / 8C / 8B-lite 剩余验收项
         ├── v0.6.0上下文生命周期原子化工程加固验收报告.md # 【v0.6.0 主报告】全量离线/千轮/真模型/实机浏览器 E2E 验收（含 H-1–H-12 对抗结果与已实测/未覆盖清单）
         ├── v0.5.0上下文生命周期二次复测与门禁盲区审查报告.md # 【v0.5.0 二次复测】turbo↔deep 模式切换、L2/回滚链路、P2-1 deep trigger 硬门控绕过、P2-2 头回合 user_edit 反序与门禁盲区审计（只读，未改源码）
         ├── v0.4.8源码复审与聊天上下文生命周期专项报告.md # 【v0.4.8 复审主报告】主笔链路无系统性污染；P2-1 复活墓碑孤岛、P2-2 非头重抽并发、P3-1~P3-6 边界项与回卷/删除语义核验
@@ -181,6 +182,6 @@
 - **8A 自定义 UI 面板 SDK**：`emitStateEvents`（回合间写 `layer=2`，409 `AFTERMATH_BUSY` 快返）、`stageTurnPayload`（本回原子绑定 `layer=0`）、`action_popover` 槽位、`TurnCard` 只读徽章、`countDelta` / `consumeOnZero`、`METER_CHANGED.skillId` 幂等；开发指南见 [自定义UI面板SDK开发指南.md](./guides/自定义UI面板SDK开发指南.md)。已移除旧微件模板库与历史作品专用导入器。
 - **8C 规则试演台**：`POST /api/worldpacks/:id/simulate`（0 模型调用，支持未保存草稿 + 同作品存档底板 + 覆写），取代 `GET /directory-preview`。
 - **8B-lite**：`StoryDirective.onFireEffects`（5 类原子 `StateEffect`，仅 `once` / `until_resolved`，仅在 `triggeredOnce` 单点 `layer=0` 结算）；Linter 18 → 21 项。
-- **已实测**：`typecheck`、`build`、`lint:worldpack`（0 error）、`test:invariants`（T1–T34）、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:phase3`（含 `/simulate`、0 硬编码）、`test:phase4`；服务重启后 `GET /api/health` 返回 `v0.8.0` HTTP 200。
-- **夹具/离线复现**：`/state-events` 与 `/turns/stream` 的 400/409、`/simulate` 全分支均为进程内 Hono `app.request` 夹具；Pass 1/2/3 提示词注入为离线组装断言（LLM 全程 stub）。
-- **未覆盖**：浏览器实机（扩展微件 / 规则试演台 / `StateEffectEditor` / `action_popover` / 暂存胶囊 / `TurnCard` 徽章）因 browser 子代理额度耗尽且用户拍板跳过，未做；真模型回合冒烟未做；`test:phase1` / `phase2` / `phase5` / `playtest` / `test:lifecycle-live` 本轮未重跑。
+- **已实测**：`typecheck`、`build`、`lint:worldpack`（0 error）、`test:invariants`（T1–T34）、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:phase3`（含 `/simulate`、0 硬编码）、`test:phase4`；Playwright 浏览器实机覆盖扩展微件 / 规则试演台 / `StateEffectEditor` / `action_popover` / 暂存胶囊 / `TurnCard` 徽章；`step-5` 真模型回合冒烟通过；服务重启后 `GET /api/health` 返回 `v0.8.0` HTTP 200。详见 [v0.8.0 验收报告](./reports/v0.8.0创作扩展接口与确定性结算验收报告.md)。
+- **夹具/离线复现**：`/state-events` 与 `/turns/stream` 的 400/409、`/simulate` 全分支均为进程内 Hono `app.request` 夹具；Pass 1/2/3 提示词注入另有离线组装断言（LLM stub）。
+- **未覆盖**：`test:phase1` / `phase2` / `phase5` / `playtest` / `test:lifecycle-live` 本轮未重跑；多标签页并发未做。上述项目不属于 v0.8-lite 收口门禁，相关生命周期边界由既有离线套件覆盖。
