@@ -599,7 +599,9 @@ export async function runChroniclerAndOptions(params: {
     .join('；');
 
   const clockFieldsSpec = [
-    caps.calendarAging ? '"daysDelta":整数, "newYearCrossed":布尔, "eraDate"?' : '"daysDelta":0, "newYearCrossed":false',
+    caps.calendarAging
+      ? '"daysDelta":整数, "newYearCrossed":布尔, "eraDate"?'
+      : '"daysDelta":0, "newYearCrossed":false, "eraDate"?:"可选自由日期或倒计时标签"',
     '"location"?',
     caps.regions ? '"region"?' : '',
     '"weather"?',
@@ -632,6 +634,8 @@ export async function runChroniclerAndOptions(params: {
     '- PROTAGONIST_UPDATED: { "type":"PROTAGONIST_UPDATED", "health"?, "rankTitle"?, "currentFocus"? }',
     `- ENTITY_UPDATED: { "type":"ENTITY_UPDATED", "name":"人物规范名", "status"?:"未登场|活跃|外放退场|已故", "role"?, "attitude"?, "delta"?, "location"?:"当前地点"${
       caps.regions ? ', "region"?:"所属大区/副本"' : ''
+    }${
+      caps.calendarAging ? ', "title"?, "children"?' : ''
     }, "cseCore"?, "cseAdaptive"?:"仅自身长期底色(增量合并)", "cseSituational"?:"当下临场情绪", "stances"?:[{ "toward":"目标人物规范名", "stance":"单向态度描述", "visibility"?:"private|observable|expressed", "quote"?:"原话" }], "cseVisibility"?:"private|observable|expressed", "cseQuote"? }`,
     '- ENTITY_DIED: { "type":"ENTITY_DIED", "name":"人物规范名", "tombstone":"姓名（死因）", "cause"? }',
     `- NPC_CREATED: { "type":"NPC_CREATED", "name":"人物名", "tier":"minor|promoted", "role":"身份", "attitude"?, "delta"?, "location"?${
@@ -642,39 +646,14 @@ export async function runChroniclerAndOptions(params: {
     } }`,
     ...(caps.worldEntitiesEnabled && worldEntityKindsSpec
       ? [
-          `- WORLD_ENTITY_UPSERTED: { "type":"WORLD_ENTITY_UPSERTED", "kind":"${worldEntityKindsSpec}", "name":"实体规范名", "status"?:"active|destroyed|consumed|lost|archived"${
+          `- WORLD_ENTITY_UPSERTED: { "type":"WORLD_ENTITY_UPSERTED", "kind":"${worldEntityKindsSpec}", "name":"实体规范名", "status"?:"active|destroyed|consumed|lost|sealed|archived"${
             caps.regions ? ', "region"?:"大区/副本名(rule通用可略)"' : ''
           }, "owner"?:"归属人物名", "count"?:整数, "tag"?, "summary":"12-60字最新摘要", "detail"?:"细则" }`,
-        ]
-      : []),
-    ...(hasCustomModules
-      ? [
-          '- MODULE_UPDATED: { "type":"MODULE_UPDATED", "moduleId":"模块ID", "op":"set|delta|upsert|remove", "key":"字段/条目标题", "value"?:字符串或数值, "delta"?:数值, "detail"?, "tag"?, "count"?:整数 }',
-        ]
-      : []),
-    ...(caps.directives
-      ? [
-          '- DIRECTIVE_STATE_CHANGED: { "type":"DIRECTIVE_STATE_CHANGED", "directiveId":"指令ID", "status":"resolved", "note"?:"完结说明" }',
         ]
       : []),
     '- OPEN_LOOP_UPSERTED: { "type":"OPEN_LOOP_UPSERTED", "loopId":"loop_xxx", "kind":"promise|appointment|clue|threat|secret_code|task", "title":"简短标题", "detail":"详情", "owner"?, "counterparty"?, "dueHint"?, "triggerAfterDay"?:整数, "exactQuote"?, "status":"open|progressed|resolved|broken|abandoned", "resolutionNote"? }',
     '- FACT_LEARNED: { "type":"FACT_LEARNED", "factId":"fact_xxx", "summary":"事实概要", "visibility":"private|local|public", "knownBy":["规范名"], "quote"? }',
   ];
-
-  const allowedEventTypesUnion = [
-    'CLOCK_ADVANCED',
-    ...(anyMetricsEnabled ? ['METER_CHANGED'] : []),
-    'PROTAGONIST_UPDATED',
-    'ENTITY_UPDATED',
-    'ENTITY_DIED',
-    'NPC_CREATED',
-    'BUCKET_UPDATED',
-    ...(caps.worldEntitiesEnabled && worldEntityKindsSpec ? ['WORLD_ENTITY_UPSERTED'] : []),
-    ...(hasCustomModules ? ['MODULE_UPDATED'] : []),
-    ...(caps.directives ? ['DIRECTIVE_STATE_CHANGED'] : []),
-    'OPEN_LOOP_UPSERTED',
-    'FACT_LEARNED',
-  ].join('|');
 
   const system = `你是「造梦工坊」的【精密场记、证据化记忆编修官${enableOptions ? '与下一步选项策划师' : ''}（Pass 3 Chronicler）】。
 请从刚刚生成的本轮小说正文中，一次输出合法严格的纯 JSON，包含以下部分：
@@ -722,7 +701,7 @@ ${optionsPreset?.coldText ? `\n【行动选项风味参考】\n${optionsPreset.c
 
   const customModulesUserBlock =
     activeModulesRes.activeModules.length > 0
-      ? `\n可用自定义状态模块（仅写入下方活跃模块；遵守 readonly/increase_only 权限）：\n${activeModulesRes.activeModules
+      ? `\n可用自定义状态模块（仅写入下方活跃模块；遵守 readonly/increase_only 权限）：\n- 事件规范 MODULE_UPDATED: { "type":"MODULE_UPDATED", "moduleId":"模块ID", "op":"set|delta|upsert|remove", "key":"字段/条目标题", "value"?:字符串或数值, "delta"?:数值, "detail"?, "tag"?, "count"?:整数 }\n${activeModulesRes.activeModules
           .map((mod) => {
             const live = state.modules?.[mod.id];
             const fieldsDoc = (mod.fields || [])
@@ -765,10 +744,25 @@ ${optionsPreset?.coldText ? `\n【行动选项风味参考】\n${optionsPreset.c
 
   const directivesUserBlock =
     openDirectivesToResolve.length > 0
-      ? `\n当前待核销剧情指令（仅当正文已明确完成/终结该阶段目标时发 DIRECTIVE_STATE_CHANGED(status:"resolved")）：\n${openDirectivesToResolve
+      ? `\n当前待核销剧情指令（仅当正文已明确完成/终结该阶段目标时发 DIRECTIVE_STATE_CHANGED(status:"resolved")）：\n- 事件规范 DIRECTIVE_STATE_CHANGED: { "type":"DIRECTIVE_STATE_CHANGED", "directiveId":"指令ID", "status":"resolved", "note"?:"完结说明" }\n${openDirectivesToResolve
           .map((d) => `- directiveId="${d.id}" 【${d.title}】：${d.instruction}`)
           .join('\n')}`
       : '';
+
+  const allowedEventTypesUnion = [
+    'CLOCK_ADVANCED',
+    ...(anyMetricsEnabled ? ['METER_CHANGED'] : []),
+    'PROTAGONIST_UPDATED',
+    'ENTITY_UPDATED',
+    'ENTITY_DIED',
+    'NPC_CREATED',
+    'BUCKET_UPDATED',
+    ...(caps.worldEntitiesEnabled && worldEntityKindsSpec ? ['WORLD_ENTITY_UPSERTED'] : []),
+    ...(activeModulesRes.activeModules.length > 0 ? ['MODULE_UPDATED'] : []),
+    ...(openDirectivesToResolve.length > 0 ? ['DIRECTIVE_STATE_CHANGED'] : []),
+    'OPEN_LOOP_UPSERTED',
+    'FACT_LEARNED',
+  ].join('|');
 
   const headerTimeSeg = caps.calendarAging
     ? `${state.world.eraDate}（已历${state.world.elapsedYears}年/${state.world.elapsedDays}天）`
@@ -1601,7 +1595,9 @@ export async function runPass3Aftermath(params: {
   if (!preservedUserMemory) {
     // 4. 先完成记忆向量化（不提前落任何事件/状态），落盘前统一事务 + prose_version 乐观锁原子提交
     const charCanonFm = canonicalizer.canonicalizeFloorMemoryInput(chronicler.floorMemory);
-    const rawFm = weCanonicalizer.canonicalizeFloorMemoryNonChar(charCanonFm);
+    const rawFm = weCanonicalizer.canonicalizeFloorMemoryNonChar(charCanonFm, (n) =>
+      canonicalizer.hasKnownCharacter(n),
+    );
     const fm = {
       ...rawFm,
       summary: sanitizeProseForPrompt(rawFm.summary, textRules),
@@ -1940,7 +1936,7 @@ export async function parseManualStateInstruction(params: {
     '- { "type": "BUCKET_UPDATED", "bucketKey": "桶键", "entryKey": "条目名", "value": "内容", "deviationNote": "可选" }',
     ...(caps.worldEntitiesEnabled && caps.worldEntityKinds.size > 0
       ? [
-          `- { "type": "WORLD_ENTITY_UPSERTED", "kind": "${[...caps.worldEntityKinds].join('|')}", "name": "实体名", "status": "active|destroyed|consumed|lost|archived"${
+          `- { "type": "WORLD_ENTITY_UPSERTED", "kind": "${[...caps.worldEntityKinds].join('|')}", "name": "实体名", "status": "active|destroyed|consumed|lost|sealed|archived"${
             caps.regions ? ', "region": "可选"' : ''
           }, "owner": "可选", "count": 整数可选, "tag": "可选", "summary": "摘要", "detail": "可选" }`,
         ]

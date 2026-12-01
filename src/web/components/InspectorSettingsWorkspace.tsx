@@ -12,6 +12,7 @@ import {
   Database,
   Eye,
   FileText,
+  Filter,
   Image as ImageIcon,
   Keyboard,
   Layers,
@@ -65,6 +66,7 @@ import {
 } from '../api.js';
 import { DfSelect } from './DfSelect.js';
 import { LogsPanel } from './LogsPanel.js';
+import { TurnStateDiagnosticsPanel } from './TurnStateDiagnosticsPanel.js';
 import { TurnTracePanel } from './TurnTracePanel.js';
 import type { ThemeTransitionOrigin } from '../theme.js';
 
@@ -102,7 +104,7 @@ interface Props {
   onNotice?: (notice: PipelineNotice) => void;
 }
 
-type InspectSubTab = 'trace' | 'entities' | 'memories' | 'prompt';
+type InspectSubTab = 'trace' | 'entities' | 'memories' | 'state' | 'prompt';
 
 interface ModelDraftItem {
   baseUrl: string;
@@ -770,6 +772,13 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                         ['trace', `处理流程 (${(snapshot.trace || []).length}步)`, ListChecks],
                         ['entities', `设定路由 (${snapshot.activatedEntities.length}/${snapshot.candidateEntities.length})`, Layers],
                         ['memories', `记忆精排 (${snapshot.recalledMemories.length}/${snapshot.candidateMemories.length})`, Database],
+                        [
+                          'state',
+                          (snapshot.directiveEvaluations?.length ?? 0) > 0
+                            ? `状态与指令 (${snapshot.directiveEvaluations!.filter((d) => d.status === 'active').length}/${snapshot.directiveEvaluations!.length})`
+                            : '状态与指令',
+                          Filter,
+                        ],
                       ] as const
                     ).map(([id, label, Icon]) => (
                       <button
@@ -1009,6 +1018,13 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {inspectSubTab === 'state' && (
+                    <TurnStateDiagnosticsPanel
+                      stateRelevanceDiagnostics={snapshot.stateRelevanceDiagnostics}
+                      directiveEvaluations={snapshot.directiveEvaluations}
+                    />
                   )}
                 </div>
               </>

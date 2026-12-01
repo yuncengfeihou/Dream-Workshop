@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { hasAnyCondition } from '../../shared/world-capabilities.js';
 import type {
@@ -68,6 +68,42 @@ function splitCsv(raw: string): string[] {
     ),
   );
 }
+
+const CsvTextInput: React.FC<{
+  values?: string[];
+  onCommit: (next?: string[]) => void;
+  placeholder?: string;
+  className?: string;
+}> = ({ values, onCommit, placeholder, className }) => {
+  const joined = (values || []).join(', ');
+  const [draft, setDraft] = useState(joined);
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(joined);
+  }, [joined, focused]);
+
+  return (
+    <input
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => {
+        const nextRaw = e.target.value;
+        setDraft(nextRaw);
+        const parsed = splitCsv(nextRaw);
+        onCommit(parsed.length ? parsed : undefined);
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = splitCsv(draft);
+        onCommit(parsed.length ? parsed : undefined);
+        setDraft(parsed.join(', '));
+      }}
+      placeholder={placeholder}
+      className={className}
+    />
+  );
+};
 
 function cleanAtomic(atom: AtomicCondition): AtomicCondition {
   const out: AtomicCondition = {};
@@ -207,12 +243,9 @@ const AtomicConditionFields: React.FC<{
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div className="space-y-1">
           <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>限定大区（满足任一即可）</span>
-          <input
-            value={(value.requiredRegions || []).join(', ')}
-            onChange={(e) => {
-              const list = splitCsv(e.target.value);
-              patch({ requiredRegions: list.length ? list : undefined });
-            }}
+          <CsvTextInput
+            values={value.requiredRegions}
+            onCommit={(list) => patch({ requiredRegions: list })}
             placeholder="留空不限，逗号分隔"
             className="df-input h-7 w-full px-2 text-xs"
           />
@@ -241,12 +274,9 @@ const AtomicConditionFields: React.FC<{
         </div>
         <div className="space-y-1">
           <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>排除大区（所在大区不可为以下）</span>
-          <input
-            value={(value.excludedRegions || []).join(', ')}
-            onChange={(e) => {
-              const list = splitCsv(e.target.value);
-              patch({ excludedRegions: list.length ? list : undefined });
-            }}
+          <CsvTextInput
+            values={value.excludedRegions}
+            onCommit={(list) => patch({ excludedRegions: list })}
             placeholder="留空不限，逗号分隔"
             className="df-input h-7 w-full px-2 text-xs"
           />
@@ -715,6 +745,9 @@ const AtomicConditionFields: React.FC<{
                     {listModules.map((m) => (
                       <option key={m.id} value={m.id}>{m.label}</option>
                     ))}
+                    {!listModules.some((m) => m.id === lc.moduleId) && lc.moduleId && (
+                      <option value={lc.moduleId}>{lc.moduleId} (未定义)</option>
+                    )}
                   </select>
                   <input
                     value={lc.itemName}

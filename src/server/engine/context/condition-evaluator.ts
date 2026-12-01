@@ -236,7 +236,13 @@ function evaluateAtomicCondition(
       }
 
       if (wc.absent) {
-        if (matchedEnt && matchedEnt.status !== 'destroyed' && matchedEnt.status !== 'consumed' && matchedEnt.status !== 'archived') {
+        if (
+          matchedEnt &&
+          matchedEnt.status !== 'destroyed' &&
+          matchedEnt.status !== 'consumed' &&
+          matchedEnt.status !== 'lost' &&
+          matchedEnt.status !== 'archived'
+        ) {
           failed.push(`worldEntity "${wc.name}" unexpectedly present (${matchedEnt.status})`);
         }
         continue;

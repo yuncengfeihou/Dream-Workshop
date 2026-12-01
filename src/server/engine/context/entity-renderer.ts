@@ -146,7 +146,9 @@ function renderWorldEntityLiveOverlay(
           ? '已消耗'
           : we.status === 'lost'
             ? '已失踪'
-            : '已归档';
+            : we.status === 'sealed'
+              ? '已封印'
+              : '已归档';
   const extras: string[] = [];
   if (caps.regions && we.region) extras.push(`域:${we.region}`);
   if (we.owner) extras.push(`归属:${we.owner}`);
@@ -398,30 +400,34 @@ export function renderLiveEntitiesSection(params: {
   }
 
   // 动态/当前地域生效规则（rule）与被提及的涌现世界实体全貌补充展开
-  const normCurrRegion = normalizeRegionName(currentRegion);
+  const normCurrRegion = normalizeRegionName(currentRegion, meta);
   const dynamicExpandLines: string[] = [];
   const presentOrMentioned = new Set([...presentList, ...mentionedContextNames]);
-  for (const [key, we] of Object.entries(state.worldEntities || {})) {
-    if (we.status !== 'active' || coveredFullWorldKeys.has(key)) continue;
-    const isCurrentRegionRule =
-      we.kind === 'rule' &&
-      caps.worldEntityKinds.has('rule') &&
-      Boolean(we.detail?.trim()) &&
-      (!we.region || !normCurrRegion || normalizeRegionName(we.region) === normCurrRegion);
-    const isRelevantEmergent =
-      Boolean(we.detail?.trim()) &&
-      (we.owner === meta.protagonistName ||
-        presentOrMentioned.has(we.name) ||
-        (querySurface && we.name.length >= 2 && querySurface.includes(we.name)));
-    if (!isCurrentRegionRule && !isRelevantEmergent) continue;
-    const scopeNotes: string[] = [];
-    if (caps.regions && we.region) scopeNotes.push(`域:${we.region}`);
-    if (we.owner) scopeNotes.push(`归属:${we.owner}`);
-    if (we.count !== undefined) scopeNotes.push(`数量:${we.count}`);
-    const scopeStr = scopeNotes.length > 0 ? `（${scopeNotes.join('，')}）` : '';
-    dynamicExpandLines.push(
-      `- [${we.kind}] **${we.name}**${scopeStr}：${we.summary}\n  详情：${we.detail!.trim()}`,
-    );
+  if (caps.worldEntitiesEnabled) {
+    for (const [key, we] of Object.entries(state.worldEntities || {})) {
+      if (we.status !== 'active' || coveredFullWorldKeys.has(key)) continue;
+      if (!caps.worldEntityKinds.has(we.kind)) continue;
+      const normWeReg = we.region && we.region !== '通用' ? normalizeRegionName(we.region, meta) : '';
+      const isCurrentRegionRule =
+        we.kind === 'rule' &&
+        caps.worldEntityKinds.has('rule') &&
+        Boolean(we.detail?.trim()) &&
+        (!normWeReg || !normCurrRegion || normWeReg === normCurrRegion);
+      const isRelevantEmergent =
+        Boolean(we.detail?.trim()) &&
+        (we.owner === meta.protagonistName ||
+          presentOrMentioned.has(we.name) ||
+          (querySurface && we.name.length >= 2 && querySurface.includes(we.name)));
+      if (!isCurrentRegionRule && !isRelevantEmergent) continue;
+      const scopeNotes: string[] = [];
+      if (caps.regions && we.region) scopeNotes.push(`域:${we.region}`);
+      if (we.owner) scopeNotes.push(`归属:${we.owner}`);
+      if (we.count !== undefined) scopeNotes.push(`数量:${we.count}`);
+      const scopeStr = scopeNotes.length > 0 ? `（${scopeNotes.join('，')}）` : '';
+      dynamicExpandLines.push(
+        `- [${we.kind}] **${we.name}**${scopeStr}：${we.summary}\n  详情：${we.detail!.trim()}`,
+      );
+    }
   }
   if (dynamicExpandLines.length > 0) {
     entitySections.push(`【当前生效动态规则与涌现设定全貌】\n${dynamicExpandLines.join('\n')}`);

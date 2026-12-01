@@ -173,8 +173,20 @@ export function projectWorldState(
   if (!state.worldEntities) state.worldEntities = {};
   if (!state.modules) state.modules = {};
   if (!state.directiveStates) state.directiveStates = {};
-  if (!Array.isArray(state.openLoops)) state.openLoops = [];
+  if (!state.openLoops) state.openLoops = [];
   if (!state.protagonist.meters) state.protagonist.meters = {};
+
+  // 当开启 regions 且初始态未显式写 world.region 时，从初始 location 推导一次粘性基准大区，
+  // 防止后续移步未知子地名时 getEffectiveCurrentRegionForProjection / MODULE_UPDATED 丢失所在大区
+  if (caps.regions && meta && !state.world.region?.trim() && state.world.location) {
+    const initReg = resolveCurrentRegion(
+      state.world.location,
+      meta as WorldPackMeta,
+      allEntities,
+      state.worldEntities,
+    );
+    if (initReg) state.world.region = initReg;
+  }
 
   const charStaticByName = new Map<string, WorldPackEntity>();
   for (const e of allEntities) {
@@ -372,6 +384,9 @@ export function projectWorldState(
         if (isManualRevival) {
           state.tombstones = state.tombstones.filter((t) => !matchesTombstone(t, entityName));
         }
+        const explicitRegionRaw =
+          caps.regions && p.region && p.region.trim() ? normalizeRegionName(p.region, meta) : '';
+        const explicitRegion = explicitRegionRaw && explicitRegionRaw !== '通用' ? explicitRegionRaw : '';
         const prev = existingChar
           ? ensureCharacterDefaults(existingChar)
           : ensureCharacterDefaults({
@@ -380,7 +395,19 @@ export function projectWorldState(
               attitude: p.attitude || '审慎观望',
               delta: p.delta || '暂无偏离',
               location: p.location?.trim() || undefined,
-              region: caps.regions && state.world.region ? state.world.region : undefined,
+              region: caps.regions
+                ? explicitRegion ||
+                  (p.location?.trim() && meta
+                    ? resolveCurrentRegion(
+                        p.location.trim(),
+                        meta as WorldPackMeta,
+                        allEntities,
+                        state.worldEntities,
+                      )
+                    : '') ||
+                  state.world.region ||
+                  undefined
+                : undefined,
               tier: p.tier || 'promoted',
             });
 
@@ -414,7 +441,7 @@ export function projectWorldState(
         if (p.children) prev.children = p.children;
         if (p.location && p.location.trim()) {
           prev.location = p.location.trim();
-          if (caps.regions && meta) {
+          if (caps.regions && !explicitRegion && meta) {
             const locReg = resolveCurrentRegion(
               prev.location,
               meta as WorldPackMeta,
@@ -424,6 +451,9 @@ export function projectWorldState(
             if (locReg) prev.region = locReg;
             else if (state.world.region) prev.region = state.world.region;
           }
+        }
+        if (explicitRegion) {
+          prev.region = explicitRegion;
         }
 
         if (p.cseCore && p.cseCore !== prev.cse.core) {
@@ -545,7 +575,10 @@ export function projectWorldState(
           const loc = p.location?.trim() || undefined;
           let npcRegion: string | undefined;
           if (caps.regions) {
-            if (loc && meta) {
+            const rawReg = p.region && p.region.trim() ? normalizeRegionName(p.region, meta) : '';
+            if (rawReg && rawReg !== '通用') {
+              npcRegion = rawReg;
+            } else if (loc && meta) {
               npcRegion =
                 resolveCurrentRegion(loc, meta as WorldPackMeta, allEntities, state.worldEntities) ||
                 state.world.region ||

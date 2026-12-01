@@ -818,6 +818,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     title: z.string().optional(),
     children: z.string().optional(),
     location: z.string().optional(),
+    region: z.string().optional(),
     // CSE 三层增量与多对象单向态度更新
     cseCore: z.string().optional(),
     cseAdaptive: z.string().optional(),
@@ -850,6 +851,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     attitude: z.string().default('审慎观望'),
     delta: z.string().default('初登场'),
     location: z.string().optional(),
+    region: z.string().optional(),
     cseCore: z.string().optional(),
     cseAdaptive: z.string().optional(),
     cseSituational: z.string().optional(),

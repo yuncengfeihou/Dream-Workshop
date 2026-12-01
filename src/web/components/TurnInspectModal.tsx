@@ -8,6 +8,7 @@ import {
   Copy,
   Database,
   FileText,
+  Filter,
   Layers,
   ListChecks,
   X,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { TurnInspectSnapshot, TurnTraceStep } from '../../shared/types.js';
 import { api } from '../api.js';
+import { TurnStateDiagnosticsPanel } from './TurnStateDiagnosticsPanel.js';
 import { TurnTracePanel } from './TurnTracePanel.js';
 
 interface Props {
@@ -28,7 +30,7 @@ interface Props {
   onClose: () => void;
 }
 
-export type InspectTab = 'trace' | 'entities' | 'memories' | 'prompt';
+export type InspectTab = 'trace' | 'entities' | 'memories' | 'state' | 'prompt';
 
 const LAYER_META: Record<
   'L0_cold' | 'L0_l2_volumes' | 'L1_window' | 'L2_hot',
@@ -304,6 +306,14 @@ export const TurnInspectModal: React.FC<Props> = ({
                     { id: 'trace', label: `处理流程 (${traceSteps.length})`, icon: ListChecks },
                     { id: 'entities', label: `设定召回 (${snapshot.activatedEntities.length}/${snapshot.candidateEntities.length})`, icon: Layers },
                     { id: 'memories', label: `记忆召回 (${snapshot.recalledMemories.length}/${snapshot.candidateMemories.length})`, icon: Database },
+                    {
+                      id: 'state',
+                      label:
+                        (snapshot.directiveEvaluations?.length ?? 0) > 0
+                          ? `状态与指令 (${snapshot.directiveEvaluations!.filter((d) => d.status === 'active').length}/${snapshot.directiveEvaluations!.length})`
+                          : '状态与指令',
+                      icon: Filter,
+                    },
                     { id: 'prompt', label: `完整 Prompt (${snapshot.promptSegments.length} 段)`, icon: FileText },
                   ] as const
                 ).map((item) => {
@@ -615,6 +625,13 @@ export const TurnInspectModal: React.FC<Props> = ({
                     })
                   )}
                 </div>
+              )}
+
+              {tab === 'state' && (
+                <TurnStateDiagnosticsPanel
+                  stateRelevanceDiagnostics={snapshot.stateRelevanceDiagnostics}
+                  directiveEvaluations={snapshot.directiveEvaluations}
+                />
               )}
             </div>
           </div>

@@ -67,6 +67,7 @@ import {
   normalizeDeepDirectorPresentCharacters,
   normalizeDirectorBeats,
   normalizeStringArray,
+  resolveExplicitSkillDecision,
 } from '../../src/server/engine/pass1-director.js';
 import { assemblePass2WriterPrompt } from '../../src/server/engine/pass2-writer.js';
 import {
@@ -3742,7 +3743,222 @@ async function runTests() {
       console.log('✅ T30⑥ 规则怪谈与无限流（理智默认值防误触 + 副本模块启停 + rule 免提及展开与卸载） PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.4.9–v0.7 上下文生命周期与世界包契约不变量对抗套件（T1–T30）全部通过！');
+    // ==================== T31 (v0.7 复审收口回归): region 保留 / Pass3 条件裁剪与 eraDate / 通用动态实体 / lost=absent / 粘性基准 ====================
+    {
+      const t31Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'wp_t31_audit_fix',
+        capabilities: {
+          referenceTimeline: false,
+          storyPhases: true,
+          calendarAging: false,
+          regions: true,
+          worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+          entityMetrics: { protagonist: true },
+          directives: true,
+        },
+        regions: [
+          { id: 'r_hub', name: '中转大厅', aliases: ['大厅'] },
+          { id: 'r_ward0', name: '零号病房', aliases: ['0号病房'] },
+        ],
+        meters: [{ key: 'energy', label: '灵能', min: 0, max: 100, defaultValue: 50 }],
+        explicitSkills: [
+          {
+            id: 'scan',
+            label: '灵能扫描',
+            costMeterKey: 'energy',
+            cost: 10,
+            writerInstruction: '允许扫描',
+            forbidInstruction: '禁止扫描',
+          },
+        ],
+        customModules: [
+          {
+            id: 'mod_ward',
+            label: '病房线索板',
+            schema: 'kv_map',
+            fields: [{ key: 'clue', label: '线索' }],
+            chroniclerRule: '记录线索',
+            activeWhen: { requiredRegions: ['零号病房'] },
+          },
+        ],
+        storyDirectives: [
+          {
+            id: 'dir_manual',
+            title: '查明院长去向',
+            kind: 'custom',
+            lifecycle: 'until_resolved',
+            condition: { requiredRegions: ['零号病房'] },
+            instruction: '调查院长失踪真相。',
+          },
+        ],
+      };
+
+      // 1. ENTITY_UPDATED & NPC_CREATED 显式 region 必须通过 Schema 并按大区别名归一化写入状态
+      const parsedNpc = DomainEventSchema.safeParse({
+        type: 'NPC_CREATED',
+        name: '值班护士',
+        tier: 'minor',
+        role: '夜班护士',
+        location: '未知暗门',
+        region: '0号病房',
+      });
+      assert.equal(parsedNpc.success, true, 'T31: NPC_CREATED.region 必须通过 DomainEventSchema');
+      const parsedUpd = DomainEventSchema.safeParse({
+        type: 'ENTITY_UPDATED',
+        name: '值班护士',
+        location: '地下走廊',
+        region: '大厅',
+      });
+      assert.equal(parsedUpd.success, true, 'T31: ENTITY_UPDATED.region 必须通过 DomainEventSchema');
+      const initNoRegion = makeMinimalKernelState('零号病房·接待处');
+      delete initNoRegion.world.region;
+      const st31 = projectWorldState(
+        initNoRegion,
+        [
+          makeStoredEvent('e31_1', 't1', 'chronicler', parsedNpc.data!),
+          // 移步未知子地名后，基于初始 location 推导出的粘性基准大区「零号病房」仍应允许病房模块写入
+          makeStoredEvent('e31_2', 't1', 'chronicler', { type: 'CLOCK_ADVANCED', daysDelta: 0, newYearCrossed: false, location: '地下未知暗道' }),
+          makeStoredEvent('e31_3', 't1', 'chronicler', { type: 'MODULE_UPDATED', moduleId: 'mod_ward', op: 'set', key: 'clue', value: '红钥匙' }),
+        ],
+        { meta: t31Meta, allEntities: [] },
+      );
+      assert.equal(st31.world.region, '零号病房', 'T31: 未显式写 world.region 时必须从初始 location 推导并保持粘性大区');
+      assert.equal(st31.characters['值班护士']?.region, '零号病房', 'T31: NPC_CREATED.region 必须经别名归一化写入角色大区');
+      assert.equal(
+        st31.modules?.mod_ward?.kind === 'kv_map' ? st31.modules.mod_ward.entries.clue : undefined,
+        '红钥匙',
+        'T31: 粘性大区保持后，未知子地名下病房模块写入必须被放行',
+      );
+      const st31Moved = projectWorldState(
+        st31,
+        [makeStoredEvent('e31_4', 't2', 'chronicler', parsedUpd.data!)],
+        { meta: t31Meta, allEntities: [] },
+      );
+      assert.equal(st31Moved.characters['值班护士']?.region, '中转大厅', 'T31: ENTITY_UPDATED.region 必须归一化更新角色大区');
+
+      // 2. Pass 3 Prompt：关算岁仍保留 eraDate；休眠模块与未激活指令在 system & user 均 0 字；激活后仅入 user 且 system 字节稳定；开算岁含 title/children
+      const capture31 = (sink: { system: string; user: string }) =>
+        (async (req: { system: Array<{ text: string }>; messages: Array<{ content: string }> }) => {
+          sink.system = req.system.map((b) => b.text).join('\n');
+          sink.user = req.messages.map((m) => m.content).join('\n');
+          return {
+            data: { floorMemory: { summary: '测试摘要。' }, events: [] },
+            rawText: '{}',
+            usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            latencyMs: 1,
+          };
+        }) as never;
+      const sheet31: DirectorBeatSheet = {
+        generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['阿禾'],
+        beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+        skillDecision: { allowed: false, skillId: null, cost: 0 },
+        antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 300,
+      };
+      const sinkDormant = { system: '', user: '' };
+      await runChroniclerAndOptions({
+        meta: t31Meta, allEntities: [], currentRegion: '中转大厅', preset, presetEngine,
+        state: makeMinimalKernelState('中转大厅·广场'),
+        actionIntent: { text: '休整' }, directorSheet: sheet31, proseText: '阿禾在大厅休整。',
+        presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+        deps: { callAnthropicJson: capture31(sinkDormant) },
+      });
+      assert.equal(sinkDormant.system.includes('"eraDate"?'), true, 'T31: 关闭 calendarAging 时 CLOCK_ADVANCED 仍须保留 eraDate 表达倒计时/日期');
+      assert.equal(sinkDormant.system.includes('sealed'), true, 'T31: WORLD_ENTITY_UPSERTED 枚举必须包含 sealed');
+      assert.equal(`${sinkDormant.system}\n${sinkDormant.user}`.includes('MODULE_UPDATED'), false, 'T31: 全部模块休眠时 Pass 3 严禁出现 MODULE_UPDATED');
+      assert.equal(`${sinkDormant.system}\n${sinkDormant.user}`.includes('DIRECTIVE_STATE_CHANGED'), false, 'T31: 无待核销指令时 Pass 3 严禁出现 DIRECTIVE_STATE_CHANGED');
+
+      const sinkActive = { system: '', user: '' };
+      await runChroniclerAndOptions({
+        meta: t31Meta, allEntities: [], currentRegion: '零号病房', preset, presetEngine,
+        state: st31,
+        actionIntent: { text: '查看线索' }, directorSheet: sheet31, proseText: '阿禾在零号病房翻找病历。',
+        presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+        deps: { callAnthropicJson: capture31(sinkActive) },
+      });
+      assert.equal(sinkDormant.system, sinkActive.system, 'T31: 模块与指令启停切换时 Pass 3 system 必须保持字节完全一致');
+      assert.equal(sinkActive.user.includes('MODULE_UPDATED'), true, 'T31: 模块激活时 Pass 3 user 必须包含 MODULE_UPDATED 规范与快照');
+      assert.equal(sinkActive.user.includes('DIRECTIVE_STATE_CHANGED'), true, 'T31: 待核销指令激活时 Pass 3 user 必须包含 DIRECTIVE_STATE_CHANGED 规范');
+
+      const sinkAging = { system: '', user: '' };
+      await runChroniclerAndOptions({
+        meta: { ...t31Meta, capabilities: { ...t31Meta.capabilities, calendarAging: true } },
+        allEntities: [], currentRegion: '中转大厅', preset, presetEngine,
+        state: makeMinimalKernelState('中转大厅·广场'),
+        actionIntent: { text: '问候' }, directorSheet: sheet31, proseText: '阿禾问候众人。',
+        presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+        deps: { callAnthropicJson: capture31(sinkAging) },
+      });
+      assert.equal(sinkAging.system.includes('"title"?, "children"?'), true, 'T31: 开启 calendarAging 时 ENTITY_UPDATED 必须暴露 title 与 children');
+
+      // 3. region:'通用' 动态实体、大区别名、sealed 渲染、lost 判 absent 与 explicitSkill 默认值
+      const st31Entities: LiveWorldState = {
+        ...st31,
+        worldEntities: {
+          'rule:全区通用守则': {
+            key: 'rule:全区通用守则', name: '全区通用守则', kind: 'rule', status: 'active',
+            region: '通用', summary: '任何副本不可直视镜面', detail: '镜面条款全文：遇镜必闭目三息。',
+            createdTurnId: 't1', updatedTurnId: 't1',
+          },
+          'item:封印玉匣': {
+            key: 'item:封印玉匣', name: '封印玉匣', kind: 'item', status: 'sealed',
+            owner: '阿禾', summary: '被三道封条锁死', createdTurnId: 't1', updatedTurnId: 't1',
+          },
+          'item:遗失挂坠': {
+            key: 'item:遗失挂坠', name: '遗失挂坠', kind: 'item', status: 'lost',
+            summary: '遗失在走廊', createdTurnId: 't1', updatedTurnId: 't1',
+          },
+        },
+      };
+      const dir31 = buildLiveScopedDirectory({
+        state: st31Entities, meta: t31Meta, ageReport: computeAgeReport(st31Entities),
+        allEntities: [], currentRegion: '0号病房',
+      });
+      assert.equal(dir31.includes('全区通用守则'), true, 'T31: region=通用 的动态规则在大区视角下必须可见');
+      const staticBox = makeStaticEntity({
+        id: 'ent_box', comment: 'L1-【道具】封印玉匣', category: 'item',
+        mvuNames: ['封印玉匣'], aliases: [], keywords: ['玉匣'], card: '古匣', content: '详卡',
+      });
+      const liveSec31 = renderLiveEntitiesSection({
+        activatedEntities: [staticBox],
+        entityDetailLevels: { [staticBox.id]: 'full' },
+        cseLinkedNames: [],
+        mentionedContextNames: [],
+        state: st31Entities,
+        meta: t31Meta,
+        currentRegion: '0号病房',
+        presentList: ['阿禾'],
+      });
+      assert.equal(liveSec31.includes('镜面条款全文'), true, 'T31: region=通用 动态 rule 必须跨区免提及展开详情');
+      assert.equal(liveSec31.includes('已封印'), true, 'T31: status=sealed 必须渲染为「已封印」而非「已归档」');
+      const liveSec31Disabled = renderLiveEntitiesSection({
+        activatedEntities: [],
+        entityDetailLevels: {},
+        cseLinkedNames: [],
+        mentionedContextNames: ['全区通用守则'],
+        state: st31Entities,
+        meta: { ...t31Meta, capabilities: { ...t31Meta.capabilities, worldEntities: { enabled: false, kinds: [] } } },
+        currentRegion: '0号病房',
+        presentList: ['阿禾'],
+      });
+      assert.equal(liveSec31Disabled.includes('镜面条款全文'), false, 'T31: 关闭 worldEntities 能力后严禁展开动态涌现实体详情');
+
+      const lostAbsentCheck = evaluateConditionSpec(
+        { worldEntityChecks: [{ kind: 'item', name: '遗失挂坠', absent: true }] },
+        { state: st31Entities, currentRegion: '零号病房', meta: t31Meta, allEntities: [] },
+      );
+      assert.equal(lostAbsentCheck.matched, true, 'T31: worldEntityChecks.absent 必须将 status=lost 视为不在场');
+
+      const skillDec = resolveExplicitSkillDecision(
+        { text: '扫描房间', explicitSkill: { skillId: 'scan' } },
+        makeMinimalKernelState('中转大厅·广场'),
+        t31Meta,
+      );
+      assert.equal(skillDec.allowed, true, 'T31: resolveExplicitSkillDecision 在槽位未写入前必须采用 meter.defaultValue(50)');
+      console.log('✅ T31 (v0.7 审计收口) region 保留 / Pass3 条件裁剪与 eraDate / 通用动态实体 / lost=absent / 粘性大区 PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.4.9–v0.7 上下文生命周期与世界包契约不变量对抗套件（T1–T31）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

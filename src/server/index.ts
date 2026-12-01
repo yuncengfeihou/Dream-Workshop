@@ -1878,8 +1878,15 @@ app.post('/api/saves', async (c) => {
     : openings.find((o) => o.id === body.openingId) || openings[0];
   if (!chosenOpening) return c.json({ error: 'WorldPack has no openings' }, 400);
 
+  const wpEntities = wp.listEntities();
   const initialState = wp.getInitialState();
-  if (chosenOpening.initialLocation) initialState.world.location = chosenOpening.initialLocation;
+  if (chosenOpening.initialLocation) {
+    initialState.world.location = chosenOpening.initialLocation;
+    if (resolveWorldCapabilities(wpMeta).regions) {
+      const openingRegion = resolveCurrentRegion(chosenOpening.initialLocation, wpMeta, wpEntities);
+      if (openingRegion) initialState.world.region = openingRegion;
+    }
+  }
   if (chosenOpening.initialWeather) initialState.world.weather = chosenOpening.initialWeather;
 
   const presetId = body.presetId || presetEngine.list()[0]?.id || 'default';
@@ -2401,7 +2408,17 @@ app.patch('/api/saves/:id/opening', async (c) => {
       }
 
       const initialState = wp.getInitialState();
-      if (chosenOpening.initialLocation) initialState.world.location = chosenOpening.initialLocation;
+      if (chosenOpening.initialLocation) {
+        initialState.world.location = chosenOpening.initialLocation;
+        if (resolveWorldCapabilities(wpMeta).regions) {
+          const openingRegion = resolveCurrentRegion(
+            chosenOpening.initialLocation,
+            wpMeta,
+            wp.listEntities(),
+          );
+          if (openingRegion) initialState.world.region = openingRegion;
+        }
+      }
       if (chosenOpening.initialWeather) initialState.world.weather = chosenOpening.initialWeather;
 
       const cleanTitlePrefix = wpMeta.title.split(/[（(]/)[0].trim().slice(0, 14) || wpMeta.title.slice(0, 14);

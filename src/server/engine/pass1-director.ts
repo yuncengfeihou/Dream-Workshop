@@ -10,7 +10,7 @@ import type {
   WorldPackMeta,
 } from '../../shared/types.js';
 import { mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
-import { resolveTargetCharBounds } from '../../shared/world-capabilities.js';
+import { resolveMeterDefault, resolveTargetCharBounds } from '../../shared/world-capabilities.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import { callAnthropicJson } from '../llm/anthropic.js';
 import { formatRecalledMemoriesWithBudget, wrapXmlSection } from '../llm/retrieval.js';
@@ -169,7 +169,8 @@ export function resolveExplicitSkillDecision(
   if (actionIntent.explicitSkill?.skillId) {
     const skill = skills.find((s) => s.id === actionIntent.explicitSkill?.skillId);
     if (skill) {
-      const currentVal = Number(state.protagonist.meters[skill.costMeterKey] ?? 0);
+      const meterDef = meta.meters.find((m) => m.key === skill.costMeterKey);
+      const currentVal = Number(state.protagonist.meters[skill.costMeterKey] ?? resolveMeterDefault(meterDef));
       if (currentVal >= skill.cost) {
         return buildApproved(skill, actionIntent.explicitSkill.targetName);
       }
@@ -184,7 +185,8 @@ export function resolveExplicitSkillDecision(
     try {
       const re = new RegExp(skill.triggerRegex);
       if (re.test(text)) {
-        const currentVal = Number(state.protagonist.meters[skill.costMeterKey] ?? 0);
+        const meterDef = meta.meters.find((m) => m.key === skill.costMeterKey);
+        const currentVal = Number(state.protagonist.meters[skill.costMeterKey] ?? resolveMeterDefault(meterDef));
         if (currentVal >= skill.cost) {
           return buildApproved(skill);
         }

@@ -252,7 +252,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     try {
       const res = await api.previewPresetCompile(presetId, {
         protagonist: worldPackMeta?.protagonistName || '主角',
-        companion: worldPackMeta?.companionName || '核心同伴',
+        companion: worldPackMeta?.companionName || '重要互动角色',
       });
       if (seq !== previewSeqRef.current) return;
       setPreviewData(res.agents);
@@ -625,7 +625,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           options={[
                             { value: 'floating', label: '自由随戏眼游走' },
                             { value: 'protagonist', label: '紧贴主角视角' },
-                            { value: 'companion', label: '锚定核心同伴' },
+                            { value: 'companion', label: '锚定重要互动角色' },
                             { value: 'ensemble', label: '群像平衡张力' },
                           ]}
                         />
@@ -1067,7 +1067,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                     )}
                   </div>
                   <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    主角：{worldPackMeta?.protagonistName || '主角'} · 同伴：{worldPackMeta?.companionName || '核心同伴'}
+                    主角：{worldPackMeta?.protagonistName || '主角'}
+                    {worldPackMeta?.companionName ? ` · 重要互动角色：${worldPackMeta.companionName}` : ''}
                   </div>
                   <div className="df-segmented mt-2.5 w-full">
                     {(['writer', 'director', 'options', 'critic'] as const).map((ag) => (

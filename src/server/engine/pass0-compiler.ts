@@ -431,7 +431,7 @@ export function buildLiveScopedDirectory(params: {
   const { state, meta, ageReport, allEntities, currentRegion } = params;
   const unlockHiddenLore = Boolean(params.unlockHiddenLore);
   const caps = resolveWorldCapabilities(meta);
-  const normCurrRegion = normalizeRegionName(currentRegion);
+  const normCurrRegion = normalizeRegionName(currentRegion, meta);
 
   const timeSeg = caps.calendarAging
     ? `${state.world.eraDate}（距开局已历 ${ageReport.elapsedYears} 年 / ${state.world.elapsedDays} 天）`
@@ -612,8 +612,8 @@ export function buildLiveScopedDirectory(params: {
   for (const [key, we] of Object.entries(worldEntitiesMap)) {
     if (coveredWorldKeys.has(key) || we.status !== 'active') continue;
     if (!caps.worldEntityKinds.has(we.kind)) continue;
-    if (caps.regions && normCurrRegion && we.region) {
-      const sameReg = normalizeRegionName(we.region) === normCurrRegion;
+    if (caps.regions && normCurrRegion && we.region && we.region !== '通用') {
+      const sameReg = normalizeRegionName(we.region, meta) === normCurrRegion;
       const isProtagonistItem = we.kind === 'item' && we.owner === state.protagonist.name;
       if (!sameReg && !isProtagonistItem) continue;
     }
@@ -1564,13 +1564,19 @@ export async function runPass0Compiler(params: {
     if (wpEnt) {
       return isEntityRegionCompatible(wpEnt, state, currentRegion, meta, allEntities, name);
     }
+    const normCurr = normalizeRegionName(currentRegion, meta);
     const liveChar = state.characters[name];
     if (liveChar?.location) {
-      const dynRegion = resolveCurrentRegion(liveChar.location, meta, allEntities);
-      if (dynRegion) return dynRegion === currentRegion;
+      const dynRegion = resolveCurrentRegion(liveChar.location, meta, allEntities, state.worldEntities);
+      if (dynRegion) return normalizeRegionName(dynRegion, meta) === normCurr;
     }
     const ent = entityByMvuName.get(name);
-    if (!ent) return true;
+    if (!ent) {
+      if (liveChar?.region && liveChar.region !== '通用') {
+        return normalizeRegionName(liveChar.region, meta) === normCurr;
+      }
+      return true;
+    }
     return isEntityRegionCompatible(ent, state, currentRegion, meta, allEntities, name);
   };
 
