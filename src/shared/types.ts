@@ -297,6 +297,54 @@ export type CustomModuleLiveState =
 export type StoryDirectiveKind = 'scheduled_event' | 'stage_shift' | 'condition_rule' | 'ending' | 'custom';
 export type StoryDirectiveLifecycle = 'once' | 'persistent' | 'until_resolved';
 
+export type StateEffect =
+  | {
+      kind: 'meter';
+      scope: 'protagonist' | 'character' | 'faction';
+      target?: string;
+      meterKey: string;
+      op: 'delta' | 'set';
+      value: number;
+      reason?: string;
+    }
+  | {
+      kind: 'module';
+      moduleId: string;
+      op: 'set' | 'delta' | 'upsert' | 'remove';
+      key: string;
+      value?: string | number;
+      delta?: number;
+      detail?: string;
+      tag?: string;
+      count?: number;
+      countDelta?: number;
+    }
+  | {
+      kind: 'phase';
+      phase: number;
+      scriptState?: string;
+    }
+  | {
+      kind: 'world_entity';
+      entityKind: WorldEntityKind;
+      name: string;
+      status?: WorldEntityStatus;
+      region?: string;
+      owner?: string;
+      count?: number;
+      countDelta?: number;
+      consumeOnZero?: boolean;
+      tag?: string;
+      summary?: string;
+      detail?: string;
+    }
+  | {
+      kind: 'bucket';
+      bucketKey: string;
+      entryKey: string;
+      value: string;
+    };
+
 export interface StoryDirective {
   id: string;
   title: string;
@@ -309,6 +357,8 @@ export interface StoryDirective {
   instruction: string;
   /** 统一复用 ConditionSpec 进行确定性自动核销 */
   resolvedCondition?: ConditionSpec;
+  /** 可选：仅限 lifecycle === 'once' | 'until_resolved'，首次触发时于回合诞生期 layer=0 单点确定性结算（严禁 persistent 挂载） */
+  onFireEffects?: StateEffect[];
 }
 
 export interface DirectiveStateEntry {
@@ -324,6 +374,60 @@ export interface DirectiveEvaluationDetail {
   lifecycle: StoryDirectiveLifecycle;
   status: 'active' | 'fired_once' | 'resolved' | 'blocked_exclusive' | 'unmet';
   failedChecks?: string[];
+  onFireEffectsSummary?: string[];
+}
+
+export interface WorldPackSimulateOverrides {
+  phase?: number;
+  elapsedDays?: number;
+  currentRegion?: string;
+  metrics?: Record<string, number>;
+  modules?: Record<string, CustomModuleLiveState>;
+  worldEntities?: Record<string, WorldEntityLiveState>;
+  characters?: Record<string, Partial<CharacterLiveState>>;
+  directiveStates?: Record<string, DirectiveStateEntry | null>;
+}
+
+export interface WorldPackSimulateRequest {
+  baseSaveId?: string;
+  draftMeta?: Partial<WorldPackMeta>;
+  overrides?: WorldPackSimulateOverrides;
+}
+
+export interface WorldPackSimulateEntityResult {
+  id: string;
+  comment: string;
+  category: EntityCategory;
+  policy: ActivationPolicy;
+  status: 'always' | 'demoted_always' | 'auto_active' | 'eligible' | 'blocked_by_gate';
+  reason?: string;
+  region?: string;
+}
+
+export interface WorldPackSimulateResponse {
+  source: 'save_live' | 'initial_state';
+  baseSaveId: string | null;
+  currentRegion: string;
+  phase: number;
+  phaseName: string;
+  elapsedDays: number;
+  location: string;
+  effectiveState: LiveWorldState;
+  entities: {
+    alwaysAndAuto: WorldPackSimulateEntityResult[];
+    semantic: WorldPackSimulateEntityResult[];
+  };
+  customModules: Array<{
+    id: string;
+    label: string;
+    schema: CustomModuleSchemaKind;
+    active: boolean;
+    showInPrompt: boolean;
+  }>;
+  storyDirectives: DirectiveEvaluationDetail[];
+  directoryText: string;
+  chars: number;
+  estTokens: number;
 }
 
 // ==================== Three-Scope Declarative Text Transform Rules (P2.4) ====================
@@ -462,7 +566,7 @@ export interface WorldPackUiConfig {
 
 // ==================== Sandboxed GUI Widget Extensions & DreamForgeUI SDK (P4.1) ====================
 
-export type UiExtensionSlot = 'sidebar_tab' | 'inline_widget';
+export type UiExtensionSlot = 'sidebar_tab' | 'inline_widget' | 'action_popover';
 
 export interface WorldPackUiExtension {
   id: string;
@@ -474,7 +578,7 @@ export interface WorldPackUiExtension {
   enabled?: boolean;
   /** 可选简介，供世界百科工坊展示 */
   description?: string;
-  /** 可选最小高度（px），默认 sidebar_tab=420 / inline_widget=160 */
+  /** 可选最小高度（px），默认 sidebar_tab=420 / inline_widget=160 / action_popover=220 */
   minHeight?: number;
   /** 完整可运行的 HTML/CSS/JS 微件包，在 sandbox="allow-scripts" 强隔离 iframe 中运行 */
   htmlBundle: string;
@@ -485,6 +589,53 @@ export interface DreamForgeWidgetInlineContext {
   attributes: Record<string, string>;
   innerText: string;
   turnId?: string;
+}
+
+export interface ActionExtensionContextItem {
+  /** 由宿主按微件真实 extension.id 自动注入，防伪造 */
+  extensionId: string;
+  title?: string;
+  /** 统一注入 Pass 1 深谋导演与 Pass 2 L2 热区（单条 ≤ 2000 字，全回合计 ≤ 6000 字） */
+  content: string;
+}
+
+export interface ActionExtensionBadge {
+  extensionId: string;
+  /** 展示在 TurnCard 顶部的只读单行摘要（≤ 120 字，最多 6 条；不混入 proseText 与导出） */
+  text: string;
+  tone?: 'neutral' | 'success' | 'warn' | 'danger';
+}
+
+export interface DreamForgeStageTurnPayloadPatch {
+  extensionContext?: string | { title?: string; content: string } | null;
+  extensionBadge?:
+    | string
+    | { text: string; tone?: 'neutral' | 'success' | 'warn' | 'danger' }
+    | null;
+  stagedStateEvents?: DomainEventPayload[] | null;
+  text?: string;
+  overwriteText?: boolean;
+}
+
+export interface DreamForgeWidgetSubmitIntent {
+  text: string;
+  directorMode?: DirectorMode;
+  directorNote?: string;
+  explicitSkill?: {
+    skillId: string;
+    targetName?: string;
+  };
+  extensionContext?: string | { title?: string; content: string };
+  extensionBadge?: string | { text: string; tone?: 'neutral' | 'success' | 'warn' | 'danger' };
+  stagedStateEvents?: DomainEventPayload[];
+}
+
+export interface DreamForgeWidgetDirectiveStatus {
+  id: string;
+  title: string;
+  kind: StoryDirectiveKind;
+  lifecycle: StoryDirectiveLifecycle;
+  status: DirectiveEvaluationDetail['status'];
 }
 
 export interface DreamForgeTriggerSkillOptions {
@@ -505,6 +656,11 @@ export interface DreamForgeWidgetSnapshot {
   headTurnId: string;
   turnIndex: number;
   streaming: boolean;
+  aftermathPending: boolean;
+  resyncing: boolean;
+  activeModuleIds: string[];
+  stagedExtensionIds: string[];
+  directiveEvaluations: DreamForgeWidgetDirectiveStatus[];
   worldPack: {
     id: string;
     title: string;
@@ -797,6 +953,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     delta: z.number().min(-10000).max(10000).default(0),
     setValue: z.number().optional(),
     reason: z.string().default(''),
+    skillId: z.string().min(1).optional(),
     health: z.string().optional(),
     rankTitle: z.string().optional(),
     currentFocus: z.string().optional(),
@@ -871,6 +1028,8 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     region: z.string().optional(),
     owner: z.string().optional(),
     count: z.number().int().optional(),
+    countDelta: z.number().int().min(-10000).max(10000).optional(),
+    consumeOnZero: z.boolean().optional(),
     tag: z.string().optional(),
     summary: z.string().optional(),
     detail: z.string().optional(),
@@ -885,6 +1044,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     detail: z.string().optional(),
     tag: z.string().optional(),
     count: z.number().int().optional(),
+    countDelta: z.number().int().min(-10000).max(10000).optional(),
     reason: z.string().optional(),
   }),
   z.object({
@@ -936,12 +1096,15 @@ export type DirectorMode = 'turbo' | 'deep';
 
 export interface ActionIntent {
   text: string;
-  directorMode?: DirectorMode | 'fast' | 'direct';
+  directorMode?: DirectorMode;
   directorNote?: string;
   explicitSkill?: {
     skillId: string;
     targetName?: string;
   };
+  extensionContexts?: ActionExtensionContextItem[];
+  extensionBadges?: ActionExtensionBadge[];
+  stagedStateEvents?: DomainEventPayload[];
 }
 
 export interface CanonExcerpt {
@@ -1421,6 +1584,8 @@ export type TurnSSEEvent =
       data: {
         turn: TurnRecord;
         state: LiveWorldState;
+        directiveEvaluations?: DirectiveEvaluationDetail[];
+        activeModuleIds?: string[];
         aftermathQueued?: boolean;
         operation?: 'append' | 'replace';
         replacedTurnId?: string;

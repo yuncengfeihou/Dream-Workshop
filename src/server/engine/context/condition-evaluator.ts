@@ -1,3 +1,4 @@
+import { summarizeStateEffects } from '../../../shared/state-effects.js';
 import {
   hasAnyCondition,
   makeWorldEntityKey,
@@ -345,7 +346,14 @@ const DIRECTIVE_KIND_LABELS: Record<StoryDirective['kind'], string> = {
   custom: '特殊指令',
 };
 
-export function formatStoryDirectivesXmlText(directives: StoryDirective[]): string {
+export function formatStoryDirectivesXmlText(
+  directives: StoryDirective[],
+  options?: {
+    triggeredOnceIdSet?: Set<string>;
+    meta?: WorldPackMeta;
+    suppressEffects?: boolean;
+  },
+): string {
   if (directives.length === 0) return '';
   return directives
     .map((d) => {
@@ -356,7 +364,23 @@ export function formatStoryDirectivesXmlText(directives: StoryDirective[]): stri
           : d.lifecycle === 'until_resolved'
             ? '持续至核销'
             : '条件常驻';
-      return `- [${kindLabel}·${lifeLabel}] ${d.title}：${d.instruction}`;
+      let line = `- [${kindLabel}·${lifeLabel}] ${d.title}：${d.instruction}`;
+      if (
+        !options?.suppressEffects &&
+        options?.meta &&
+        options.triggeredOnceIdSet?.has(d.id) &&
+        d.lifecycle !== 'persistent' &&
+        Array.isArray(d.onFireEffects) &&
+        d.onFireEffects.length > 0
+      ) {
+        const summaries = summarizeStateEffects(d.onFireEffects, options.meta);
+        if (summaries.length > 0) {
+          const hasPhase = d.onFireEffects.some((e) => e.kind === 'phase');
+          const phaseNote = hasPhase ? '；含阶段跃迁，新阶段词条与目录自下一回展开' : '';
+          line += `\n  ↳ 本回触发自动结算（随本回落笔后结算生效${phaseNote}）：${summaries.join('；')}`;
+        }
+      }
+      return line;
     })
     .join('\n');
 }
@@ -562,7 +586,11 @@ export function evaluateStoryDirectives(params: {
     triggeredOnceDirectiveIds,
     preTurnResolvedDirectiveIds,
     evaluations,
-    storyDirectivesText: formatStoryDirectivesXmlText(visibleDirectives),
+    storyDirectivesText: formatStoryDirectivesXmlText(visibleDirectives, {
+      triggeredOnceIdSet: new Set(triggeredOnceDirectiveIds),
+      meta: params.meta,
+      suppressEffects: Boolean(params.copilotMode && !params.unlockHiddenLore),
+    }),
   };
 }
 

@@ -4,30 +4,51 @@ import {
   filterL2VolumesBeforeWindow,
   findUnarchivedGapTurns,
 } from '../../shared/memory-partition.js';
+import { compileStateEffectsToEvents } from '../../shared/state-effects.js';
 import { mergeTextRules } from '../../shared/text-rules.js';
 import type {
   ActionIntent,
   DirectorBeatSheet,
   DirectorMode,
   DomainEventPayload,
+  LiveWorldState,
   RouterProviderKind,
+  SkillExecutionDecision,
+  StoredDomainEvent,
   TurnInspectLayerSummary,
   TurnInspectPromptSegment,
   TurnInspectSnapshot,
   TurnSSEEvent,
+  WorldPackEntity,
+  WorldPackMeta,
 } from '../../shared/types.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
-import { RevisionConflictError, type SaveStore } from '../db/save-store.js';
+import {
+  RevisionConflictError,
+  type DomainEventWriteInput,
+  type SaveStore,
+} from '../db/save-store.js';
 import type { WorldPackStore } from '../db/worldpack.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
 import { aftermathQueue, type AftermathQueueManager } from './aftermath-queue.js';
 import { buildSharedContextFrame } from './context/context-frame.js';
+import { resolveStickyCurrentRegion } from './context/entity-gate.js';
 import { reconcileDeepDirectorCast } from './context/entity-renderer.js';
-import { EntityCanonicalizer } from './entity-canonicalizer.js';
+import { computeSaveLiveDiagnostics } from './context/live-diagnostics.js';
+import {
+  buildWorldExtensionContextText,
+  sanitizeInheritedActionIntent,
+} from './context/user-state-validation.js';
+import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import { runPass0Compiler, type CompiledTurnContext } from './pass0-compiler.js';
-import { normalizeDirectorMode, runPass1Director } from './pass1-director.js';
+import {
+  normalizeDirectorMode,
+  resolveExplicitSkillDecision,
+  runPass1Director,
+} from './pass1-director.js';
 import { runPass2WriterStream } from './pass2-writer.js';
 import { runPass3Aftermath } from './pass3-aftermath.js';
+import { projectWorldState } from './state-projector.js';
 import { TurnTrace, type TraceHandle } from './turn-trace.js';
 
 /** 玩家在回合落库前关闭页面 / 断开 SSE：管线主动中止，既省 token 也不落库玩家没看到的回合 */
@@ -99,25 +120,41 @@ function buildInspectSnapshot(params: {
   };
 }
 
-function buildTurnBirthSystemEvents(
-  directorSheet: DirectorBeatSheet,
-  actionIntent: ActionIntent,
-): Array<{ source: 'system_rule'; payload: DomainEventPayload }> {
-  const events: Array<{ source: 'system_rule'; payload: DomainEventPayload }> = [];
-  for (const directiveId of directorSheet.triggeredOnceDirectiveIds || []) {
-    events.push({
+/**
+ * 按严格四段因果序构造回合诞生 layer=0 领域事件：
+ * ① preTurnResolvedDirectiveIds → ② triggeredOnceDirectiveIds（+ 8B-lite onFireEffects）
+ * → ③ 显式按钮技能扣费 → ④ stagedStateEvents（layer=0, source='user_edit'）
+ */
+export function buildTurnBirthEventsSegmented(params: {
+  preTurnResolvedDirectiveIds: string[];
+  triggeredOnceDirectiveIds: string[];
+  skillDecision: SkillExecutionDecision;
+  actionIntent: ActionIntent;
+  wpMeta: WorldPackMeta;
+  charCanonicalizer: EntityCanonicalizer;
+  weCanonicalizer: WorldEntityCanonicalizer;
+}): {
+  stage123Events: DomainEventWriteInput[];
+  stage4Events: DomainEventWriteInput[];
+  allEvents: DomainEventWriteInput[];
+} {
+  const {
+    preTurnResolvedDirectiveIds,
+    triggeredOnceDirectiveIds,
+    skillDecision: sd,
+    actionIntent,
+    wpMeta,
+    charCanonicalizer,
+    weCanonicalizer,
+  } = params;
+  const stage123Events: DomainEventWriteInput[] = [];
+  const directiveById = new Map((wpMeta.storyDirectives || []).map((d) => [d.id, d]));
+
+  // ① 回合前已满足 resolvedCondition 的自动核销
+  for (const directiveId of preTurnResolvedDirectiveIds || []) {
+    stage123Events.push({
       source: 'system_rule',
-      payload: {
-        type: 'DIRECTIVE_STATE_CHANGED',
-        directiveId,
-        status: 'fired',
-        note: '回合启用自动记为已触发',
-      },
-    });
-  }
-  for (const directiveId of directorSheet.resolvedDirectiveIds || []) {
-    events.push({
-      source: 'system_rule',
+      layer: 0,
       payload: {
         type: 'DIRECTIVE_STATE_CHANGED',
         directiveId,
@@ -126,26 +163,106 @@ function buildTurnBirthSystemEvents(
       },
     });
   }
-  const sd = directorSheet.skillDecision;
+
+  // ② 本回首次触发的 once / until_resolved 指令，紧随单点写入其 onFireEffects（统一 layer=0, source='system_rule'）
+  for (const directiveId of triggeredOnceDirectiveIds || []) {
+    stage123Events.push({
+      source: 'system_rule',
+      layer: 0,
+      payload: {
+        type: 'DIRECTIVE_STATE_CHANGED',
+        directiveId,
+        status: 'fired',
+        note: '回合启用自动记为已触发',
+      },
+    });
+    const dir = directiveById.get(directiveId);
+    if (dir && dir.lifecycle !== 'persistent' && Array.isArray(dir.onFireEffects) && dir.onFireEffects.length > 0) {
+      const compiledEffects = compileStateEffectsToEvents(dir.onFireEffects, {
+        meta: wpMeta,
+        canonicalizeCharacter: (n) => charCanonicalizer.canonicalizeName(n),
+        canonicalizeWorldEntity: (k, n) => weCanonicalizer.canonicalizeName(k, n),
+        defaultReason: `指令「${dir.title}」首次触发自动结算`,
+      });
+      for (const effPayload of compiledEffects) {
+        stage123Events.push({
+          source: 'system_rule',
+          layer: 0,
+          payload: effPayload,
+        });
+      }
+    }
+  }
+
+  // ③ 显式按钮发动技能的确定性资源扣减（带结构化 skillId）
   if (
     sd.allowed &&
+    sd.skillId &&
     sd.cost > 0 &&
     sd.costMeterKey &&
     actionIntent.explicitSkill?.skillId &&
     actionIntent.explicitSkill.skillId === sd.skillId
   ) {
-    events.push({
+    stage123Events.push({
       source: 'system_rule',
+      layer: 0,
       payload: {
         type: 'METER_CHANGED',
         scope: 'protagonist',
         meterKey: sd.costMeterKey,
         delta: -sd.cost,
+        skillId: sd.skillId,
         reason: `按钮主动触发技能「${sd.skillLabel || sd.skillId}」`,
       },
     });
   }
-  return events;
+
+  // ④ 扩展面板随回合原子绑定的 stagedStateEvents（layer=0 随回合诞生固化，source='user_edit' 绕过只读/休眠限制，严禁 DIRECTIVE_STATE_CHANGED）
+  const stage4Events: DomainEventWriteInput[] = [];
+  for (const rawEv of actionIntent.stagedStateEvents || []) {
+    if (rawEv.type === 'DIRECTIVE_STATE_CHANGED') continue;
+    const canonicalized = weCanonicalizer.canonicalizeEvent(
+      charCanonicalizer.canonicalizeEvent(rawEv),
+    );
+    stage4Events.push({
+      source: 'user_edit',
+      layer: 0,
+      payload: canonicalized,
+    });
+  }
+
+  return {
+    stage123Events,
+    stage4Events,
+    allEvents: [...stage123Events, ...stage4Events],
+  };
+}
+
+function computeBirthLiveDiagnostics(params: {
+  saveStore: SaveStore;
+  turnId: string;
+  stateAfterBirth: LiveWorldState;
+  wpMeta: WorldPackMeta;
+  allWpEntities: WorldPackEntity[];
+}) {
+  const { saveStore, turnId, stateAfterBirth, wpMeta, allWpEntities } = params;
+  const initSt = saveStore.getInitialState();
+  const currentRegion = resolveStickyCurrentRegion({
+    currentLocation: stateAfterBirth.world.location,
+    currentWorldRegion: stateAfterBirth.world.region,
+    worldEntities: stateAfterBirth.worldEntities,
+    meta: wpMeta,
+    allEntities: allWpEntities,
+    locationHistory: saveStore.getLineageLocationHistory(turnId),
+    initialLocation: initSt.world.location,
+    initialRegion: initSt.world.region,
+  }).region;
+  return computeSaveLiveDiagnostics({
+    state: stateAfterBirth,
+    wpMeta,
+    allEntities: allWpEntities,
+    currentRegion,
+  });
 }
 export interface TurnPipelineParams {
   worldPack: WorldPackStore;
@@ -411,6 +528,7 @@ async function generateTurnFromParent(
     lineageTurns,
     state: stateBefore,
     canonicalizer: runtimeCanonicalizer,
+    worldEntityCanonicalizer,
     windowTurns,
     windowTurnIds,
     l2Volumes,
@@ -449,6 +567,53 @@ async function generateTurnFromParent(
     },
   });
 
+  // ==================== 四段因果序预投影与 <world_extension_context> 摘要（展示严格分流） ====================
+  const preSkillDecision = resolveExplicitSkillDecision(actionIntent, stateBefore, wpMeta);
+  const birthSegmented = buildTurnBirthEventsSegmented({
+    preTurnResolvedDirectiveIds: compiled.preTurnResolvedDirectiveIds,
+    triggeredOnceDirectiveIds: compiled.triggeredOnceDirectiveIds,
+    skillDecision: preSkillDecision,
+    actionIntent,
+    wpMeta,
+    charCanonicalizer: runtimeCanonicalizer,
+    weCanonicalizer: worldEntityCanonicalizer,
+  });
+  let worldExtensionContextText = '';
+  if ((actionIntent.extensionContexts?.length ?? 0) > 0 || birthSegmented.stage4Events.length > 0) {
+    const stateBeforeStage4 =
+      birthSegmented.stage123Events.length > 0
+        ? projectWorldState(
+            stateBefore,
+            birthSegmented.stage123Events.map(
+              (ev, idx): StoredDomainEvent => ({
+                id: `preview_l0_${idx}`,
+                turnId: 'pending',
+                layer: 0,
+                seq: idx + 1,
+                payload: ev.payload,
+                enabled: true,
+                source: ev.source,
+                createdAt: 0,
+              }),
+            ),
+            {
+              meta: wpMeta,
+              allEntities: allWpEntities,
+              canonicalizeName: (n) => runtimeCanonicalizer.canonicalizeName(n),
+            },
+          )
+        : stateBefore;
+    worldExtensionContextText = buildWorldExtensionContextText({
+      actionIntent,
+      stateBeforeStage4,
+      stagedEvents: birthSegmented.stage4Events.map((e) => e.payload),
+      wpMeta,
+      allEntities: allWpEntities,
+      charCanonicalizer: runtimeCanonicalizer,
+      weCanonicalizer: worldEntityCanonicalizer,
+    });
+  }
+
   // ==================== Pass 1（turbo 0ms 瞬时直通；deep 一键启用深谋导演） ====================
   const directorStep =
     effectiveDirectorMode === 'deep'
@@ -465,6 +630,7 @@ async function generateTurnFromParent(
     allEntities: allWpEntities,
     currentRegion: compiled.currentRegion,
     canonicalizeName: (n) => runtimeCanonicalizer.canonicalizeName(n),
+    worldExtensionContextText,
     signal,
   });
   const { sheet: directorSheet, latencyMs: pass1Ms, directorMode } = directorRes;
@@ -515,6 +681,7 @@ async function generateTurnFromParent(
     compiled: effectiveCompiled,
     directorSheet,
     actionIntent,
+    worldExtensionContextText,
     signal,
     onPromptReady: ({ layerSummary, promptSegmentsCount, promptSegments }) => {
       promptStep.done(`${promptSegmentsCount} 段 · 约 ${layerSummary.totalEstTokens.toLocaleString()} tokens`, [
@@ -652,6 +819,7 @@ async function generateTurnFromParent(
     directorMode,
     directorSheet,
     effectiveCompiled,
+    initialSystemEvents: birthSegmented.allEvents,
     writerRes,
     metrics,
     inspectSnapshot,
@@ -783,7 +951,7 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
   await coordinator.abortAndWaitCopilotForSave(metaBefore.id);
   if (signal?.aborted) throw new TurnAbortedError();
 
-  const initialSystemEvents = buildTurnBirthSystemEvents(gen.directorSheet, actionIntent);
+  const initialSystemEvents = gen.initialSystemEvents;
   const newTurn = saveStore.appendTurn({
     parentId: metaBefore.headTurnId,
     userInput: actionIntent.text,
@@ -804,12 +972,21 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
     meta: gen.wpMeta,
     allEntities: gen.allWpEntities,
   });
+  const birthDiag = computeBirthLiveDiagnostics({
+    saveStore,
+    turnId: newTurn.id,
+    stateAfterBirth,
+    wpMeta: gen.wpMeta,
+    allWpEntities: gen.allWpEntities,
+  });
 
   emit({
     event: 'prose_done',
     data: {
       turn: newTurn,
       state: stateAfterBirth,
+      directiveEvaluations: birthDiag.directiveEvaluations,
+      activeModuleIds: birthDiag.activeModuleIds,
       aftermathQueued: backgroundAftermath,
       operation: 'append',
       timelineRevision: latestMeta.timelineRevision,
@@ -866,7 +1043,7 @@ async function runRegenerateTurnPipeline(
     throw new Error('无法重续序幕或不存在的回合');
   }
 
-  const effectiveActionIntent: ActionIntent = {
+  const rawInheritedIntent: ActionIntent = {
     text: targetTurn.userInput,
     directorMode: params.directorMode ?? normalizeDirectorMode(targetTurn.actionIntent?.directorMode),
     ...(params.directorNote !== undefined
@@ -878,6 +1055,15 @@ async function runRegenerateTurnPipeline(
         : {}),
     ...(targetTurn.actionIntent?.explicitSkill
       ? { explicitSkill: targetTurn.actionIntent.explicitSkill }
+      : {}),
+    ...(targetTurn.actionIntent?.extensionContexts
+      ? { extensionContexts: targetTurn.actionIntent.extensionContexts }
+      : {}),
+    ...(targetTurn.actionIntent?.extensionBadges
+      ? { extensionBadges: targetTurn.actionIntent.extensionBadges }
+      : {}),
+    ...(targetTurn.actionIntent?.stagedStateEvents
+      ? { stagedStateEvents: targetTurn.actionIntent.stagedStateEvents }
       : {}),
   };
 
@@ -896,6 +1082,20 @@ async function runRegenerateTurnPipeline(
     if (signal?.aborted) throw new TurnAbortedError();
     throw err;
   }
+
+  // 进入 generateTurnFromParent 之前即完成对继承 stagedStateEvents / 扩展载荷的安全清洗与双归并器归一化
+  const regenWpMeta = worldPack.getMeta();
+  const regenAllEntities = worldPack.listEntities();
+  const regenParentState = saveStore.projectStateAt(targetTurn.parentId, {
+    meta: regenWpMeta,
+    allEntities: regenAllEntities,
+  });
+  const effectiveActionIntent = sanitizeInheritedActionIntent({
+    intent: rawInheritedIntent,
+    wpMeta: regenWpMeta,
+    charCanonicalizer: new EntityCanonicalizer({ entities: regenAllEntities, state: regenParentState }),
+    weCanonicalizer: new WorldEntityCanonicalizer({ entities: regenAllEntities, state: regenParentState }),
+  });
 
   const gen = await generateTurnFromParent(
     {
@@ -919,10 +1119,7 @@ async function runRegenerateTurnPipeline(
   queue.clearStatusFromTurnIndex(metaBefore.id, targetTurn.turnIndex);
   if (signal?.aborted) throw new TurnAbortedError();
 
-  const initialSystemEvents = buildTurnBirthSystemEvents(
-    gen.directorSheet,
-    effectiveActionIntent,
-  );
+  const initialSystemEvents = gen.initialSystemEvents;
   const replaced = saveStore.replaceTurnSuffixAtomic({
     targetTurnId: targetTurn.id,
     expectedParentId: targetTurn.parentId,
@@ -943,12 +1140,21 @@ async function runRegenerateTurnPipeline(
     meta: gen.wpMeta,
     allEntities: gen.allWpEntities,
   });
+  const birthDiag = computeBirthLiveDiagnostics({
+    saveStore,
+    turnId: replaced.newTurn.id,
+    stateAfterBirth,
+    wpMeta: gen.wpMeta,
+    allWpEntities: gen.allWpEntities,
+  });
 
   emit({
     event: 'prose_done',
     data: {
       turn: replaced.newTurn,
       state: stateAfterBirth,
+      directiveEvaluations: birthDiag.directiveEvaluations,
+      activeModuleIds: birthDiag.activeModuleIds,
       aftermathQueued: backgroundAftermath,
       operation: 'replace',
       replacedTurnId: targetTurn.id,

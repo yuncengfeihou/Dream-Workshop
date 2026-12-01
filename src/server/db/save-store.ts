@@ -52,6 +52,12 @@ export function getDomainEventLayer(source: StoredDomainEvent['source']): 0 | 1 
   return 1;
 }
 
+export interface DomainEventWriteInput {
+  payload: DomainEventPayload;
+  source: StoredDomainEvent['source'];
+  layer?: 0 | 1 | 2;
+}
+
 export interface MemoryL2Volume {
   id: string;
   toTurnId: string;
@@ -749,7 +755,7 @@ export class SaveStore {
     metrics: TokenUsageSummary;
     routingScores?: Record<string, number>;
     inspectSnapshot?: TurnInspectSnapshot;
-    initialSystemEvents?: Array<{ payload: DomainEventPayload; source: 'system_rule' }>;
+    initialSystemEvents?: DomainEventWriteInput[];
     expectedRevision?: number;
     clearDraft?: boolean;
   }): TurnRecord {
@@ -1034,7 +1040,7 @@ export class SaveStore {
     metrics: TokenUsageSummary;
     routingScores?: Record<string, number>;
     inspectSnapshot?: TurnInspectSnapshot;
-    initialSystemEvents?: Array<{ payload: DomainEventPayload; source: 'system_rule' }>;
+    initialSystemEvents?: DomainEventWriteInput[];
   }): {
     newTurn: TurnRecord;
     removedTurnIds: string[];
@@ -1320,7 +1326,7 @@ export class SaveStore {
 
   private appendDomainEventsNoTx(
     turnId: string,
-    events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>,
+    events: DomainEventWriteInput[],
   ): StoredDomainEvent[] {
     if (events.length === 0) return [];
     const maxRows = this.db
@@ -1343,7 +1349,8 @@ export class SaveStore {
       'INSERT INTO domain_events (id, turn_id, layer, seq, payload_json, enabled, source, created_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
     );
     for (const ev of events) {
-      const layer = getDomainEventLayer(ev.source);
+      const layer: 0 | 1 | 2 =
+        ev.layer === 0 || ev.layer === 1 || ev.layer === 2 ? ev.layer : getDomainEventLayer(ev.source);
       const seq = (seqByLayer.get(layer) ?? 0) + 1;
       seqByLayer.set(layer, seq);
       const id = `ev_${crypto.randomBytes(5).toString('hex')}`;
@@ -1364,7 +1371,7 @@ export class SaveStore {
 
   public appendDomainEvents(
     turnId: string,
-    events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>,
+    events: DomainEventWriteInput[],
   ): StoredDomainEvent[] {
     if (events.length === 0) return [];
     this.db.exec('BEGIN IMMEDIATE');
@@ -1468,7 +1475,7 @@ export class SaveStore {
 
   private replaceTurnAftermathEventsNoTx(
     turnId: string,
-    events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>,
+    events: DomainEventWriteInput[],
   ): StoredDomainEvent[] {
     // 严格按分层删除：重同步仅替换 layer = 1（chronicler 与后场衍生核销），永久保留 layer = 0（回合诞生确定性事件与手工禁用态）及 layer = 2（user_edit）
     this.db.prepare('DELETE FROM domain_events WHERE turn_id = ? AND layer = 1').run(turnId);
@@ -1477,7 +1484,7 @@ export class SaveStore {
 
   public replaceTurnAftermathEvents(
     turnId: string,
-    events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>,
+    events: DomainEventWriteInput[],
   ): StoredDomainEvent[] {
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -2246,8 +2253,8 @@ export class SaveStore {
     expectedProseVersion: number;
     replaceExisting: boolean;
     forceOverwriteUserMemory?: boolean;
-    events: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }>;
-    layer0IdempotentEvents?: Array<{ payload: DomainEventPayload; source: 'system_rule' }>;
+    events: DomainEventWriteInput[];
+    layer0IdempotentEvents?: DomainEventWriteInput[];
     options: TurnOptionsItem[];
     guardrailAlerts: GuardrailAlert[];
     floorMemory?: Omit<FloorMemoryRecord, 'id' | 'createdAt' | 'elapsedDays' | 'source'> & {

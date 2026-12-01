@@ -32,11 +32,13 @@ import type {
   WorldPackOpening,
   WorldPackRelation,
 } from '../../src/shared/types.js';
+import { compileStateEffectsToEvents, summarizeStateEffects } from '../../src/shared/state-effects.js';
 import { lintWorldPack } from '../../src/shared/worldpack-linter.js';
 import { resolveWorldCapabilities } from '../../src/shared/world-capabilities.js';
 import { buildWidgetSnapshot } from '../../src/shared/widget-sdk.js';
-import { DomainEventSchema } from '../../src/shared/types.js';
+import { DomainEventSchema, type StateEffect } from '../../src/shared/types.js';
 import { getEngineConfig, WORLDPACKS_DIR } from '../../src/server/config.js';
+import { createAppContext } from '../../src/server/index.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
@@ -52,7 +54,14 @@ import {
   renderLiveEntitiesSection,
   selectTopActivatedEntities,
 } from '../../src/server/engine/context/entity-renderer.js';
+import {
+  buildWorldExtensionContextText,
+  sanitizeInheritedActionIntent,
+  validateAndNormalizeActionIntent,
+  validateUserStateEventsAgainstMeta,
+} from '../../src/server/engine/context/user-state-validation.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../../src/server/engine/entity-canonicalizer.js';
+import { buildTurnBirthEventsSegmented, SaveMutationCoordinator } from '../../src/server/engine/orchestrator.js';
 import {
   buildEpistemicMatrix,
   buildLiveScopedDirectory,
@@ -388,7 +397,7 @@ function moduleItemsOf(state: LiveWorldState, moduleId: string): Array<{ name: s
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.4.9–v0.7 不变量与资产契约对抗测试（T1–T30）...\n');
+    console.log('🛡️ 启动 DreamForge v0.4.9–v0.8 不变量与资产契约对抗测试（T1–T34）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -3958,7 +3967,760 @@ async function runTests() {
       console.log('✅ T31 (v0.7 审计收口) region 保留 / Pass3 条件裁剪与 eraDate / 通用动态实体 / lost=absent / 粘性大区 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.4.9–v0.7 上下文生命周期与世界包契约不变量对抗套件（T1–T31）全部通过！');
+    // ==================== T32: v0.8 Batch 8A（SDK 协议 / countDelta 全边界 / 400&409 强校验 / stagedStateEvents 四段序与 L0 零污染 / skillId 幂等） ====================
+    {
+      const t32Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'wp_t32_8a',
+        title: 'v0.8 8A 扩展底座测试卡',
+        protagonistName: '林风',
+        capabilities: {
+          storyPhases: true,
+          regions: true,
+          worldEntities: { enabled: true, kinds: ['item', 'faction', 'place', 'rule'] },
+          entityMetrics: { protagonist: true, character: true, faction: true },
+          directives: true,
+        },
+        regions: [{ id: 'r_town', name: '青石镇' }],
+        meters: [
+          { key: 'mp', label: '灵气', min: 0, max: 100, defaultValue: 60, allowChroniclerDecrease: false },
+          { key: 'gold', label: '金币', min: 0, max: 9999, defaultValue: 100 },
+        ],
+        characterMetrics: [{ key: 'trust', label: '信任', min: -100, max: 100, defaultValue: 0 }],
+        factionMetrics: [{ key: 'reputation', label: '声望', min: 0, max: 100, defaultValue: 50 }],
+        customModules: [
+          {
+            id: 'bag',
+            label: '行囊清单',
+            schema: 'item_list',
+            chroniclerRule: '记录消耗品',
+            showInPrompt: true,
+          },
+          {
+            id: 'combat_log',
+            label: '战备只读舱',
+            schema: 'metric_map',
+            fields: [
+              { key: 'combo', label: '连击', min: 0, max: 20, defaultValue: 0, chroniclerWrite: 'readonly' },
+            ],
+            chroniclerRule: '只读',
+            activeWhen: { minPhase: 2 },
+            showInPrompt: false,
+          },
+        ],
+        explicitSkills: [
+          {
+            id: 'skill_slash',
+            label: '裂空斩',
+            costMeterKey: 'mp',
+            cost: 15,
+            triggerRegex: '裂空斩',
+            proseMatchKeyword: '裂空斩',
+            writerInstruction: '扣减 {cost} 灵气施展裂空斩。',
+            forbidInstruction: '未发动时禁扣灵气。',
+          },
+        ],
+        storyDirectives: [
+          {
+            id: 'dir_once_8a',
+            title: '试炼开启',
+            kind: 'stage_shift',
+            lifecycle: 'once',
+            condition: { minPhase: 1 },
+            instruction: '试炼钟声敲响。',
+          },
+        ],
+        phaseNames: { 1: '初入', 2: '历练' },
+      };
+
+      const t32Init: LiveWorldState = {
+        ...makeMinimalKernelState('青石镇·坊市'),
+        world: { ...makeMinimalKernelState('青石镇·坊市').world, region: '青石镇', phase: 1, phaseName: '初入' },
+        protagonist: { name: '林风', baseAge: 20, age: 20, meters: { mp: 60, gold: 100 }, currentFocus: '整备' },
+        worldEntities: {
+          'item:回气丹': {
+            key: 'item:回气丹', name: '回气丹', kind: 'item', status: 'active',
+            owner: '林风', count: 1, summary: '恢复灵气', createdTurnId: 't0', updatedTurnId: 't0',
+          },
+          'item:断刃': {
+            key: 'item:断刃', name: '断刃', kind: 'item', status: 'destroyed',
+            owner: '林风', count: 1, summary: '已折断', createdTurnId: 't0', updatedTurnId: 't0',
+          },
+          'item:旧符箓': {
+            key: 'item:旧符箓', name: '旧符箓', kind: 'item', status: 'consumed',
+            owner: '林风', count: 5, summary: '曾用完', createdTurnId: 't0', updatedTurnId: 't0',
+          },
+        },
+        modules: {
+          bag: { kind: 'item_list', items: [{ name: '火把', detail: '照明', count: 2 }] },
+        },
+      };
+
+      // 1. countDelta 全边界投影断言（WORLD_ENTITY_UPSERTED + MODULE_UPDATED item_list）
+      const projCountDelta = projectWorldState(
+        t32Init,
+        [
+          // 不存在 + countDelta <= 0 -> no-op，严禁生幽灵实体
+          makeStoredEvent('cd1', 't1', 'user_edit', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '幽灵石', countDelta: -1 }),
+          // 不存在 + countDelta > 0 -> baseCount=0 => count=3
+          makeStoredEvent('cd2', 't1', 'user_edit', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '灵石', countDelta: 3 }),
+          // active(count=1) + countDelta=-1 默认 consumeOnZero => count=0, status='consumed'
+          makeStoredEvent('cd3', 't1', 'user_edit', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '回气丹', countDelta: -1 }),
+          // consumed(旧 count=5) + countDelta<=0 -> no-op
+          makeStoredEvent('cd4', 't1', 'user_edit', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '旧符箓', countDelta: -2 }),
+          // consumed(旧 count=5) + countDelta=+2 -> 以 baseCount=0 起算得 2 并复原 active
+          makeStoredEvent('cd5', 't1', 'user_edit', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '旧符箓', countDelta: 2 }),
+          // destroyed + chronicler countDelta=+1 + status=active -> 拦截
+          makeStoredEvent('cd6', 't1', 'chronicler', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '断刃', countDelta: 1, status: 'active' }),
+          // destroyed + user_edit countDelta=+1 (无显式 status) -> no-op，严禁隐式复原或改写计数
+          makeStoredEvent('cd7', 't1', 'user_edit', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '断刃', countDelta: 1 }),
+          // consumeOnZero: false 归零保持 active
+          makeStoredEvent('cd8', 't1', 'user_edit', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '灵石', countDelta: -3, consumeOnZero: false }),
+          // 绝对 count 与 countDelta 同传 -> 绝对 count 优先
+          makeStoredEvent('cd9', 't1', 'user_edit', { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '灵石', count: 9, countDelta: -2 }),
+          // item_list 不存在 + countDelta <= 0 -> no-op
+          makeStoredEvent('cd10', 't1', 'user_edit', { type: 'MODULE_UPDATED', moduleId: 'bag', op: 'upsert', key: '空瓶', countDelta: -1 }),
+          // item_list 存在(count=2) + countDelta=-2 -> 移除
+          makeStoredEvent('cd11', 't1', 'user_edit', { type: 'MODULE_UPDATED', moduleId: 'bag', op: 'upsert', key: '火把', countDelta: -2 }),
+          // item_list 不存在 + countDelta=+4 -> 新增 count=4
+          makeStoredEvent('cd12', 't1', 'user_edit', { type: 'MODULE_UPDATED', moduleId: 'bag', op: 'upsert', key: '干粮', countDelta: 4, detail: '行军口粮' }),
+        ],
+        { meta: t32Meta, allEntities: [] },
+      );
+      assert.equal(projCountDelta.worldEntities?.['item:幽灵石'], undefined, 'T32: 不存在实体 countDelta<=0 必须 no-op');
+      assert.equal(projCountDelta.worldEntities?.['item:回气丹']?.count, 0, 'T32: 回气丹减至 0');
+      assert.equal(projCountDelta.worldEntities?.['item:回气丹']?.status, 'consumed', 'T32: 减至 0 默认自动置 consumed');
+      assert.equal(projCountDelta.worldEntities?.['item:旧符箓']?.count, 2, 'T32: consumed 复原必须以 baseCount=0 起算');
+      assert.equal(projCountDelta.worldEntities?.['item:旧符箓']?.status, 'active', 'T32: consumed 增数自动复原 active');
+      assert.equal(projCountDelta.worldEntities?.['item:断刃']?.status, 'destroyed', 'T32: destroyed 无显式 status 时 countDelta 严禁隐式复原');
+      assert.equal(projCountDelta.worldEntities?.['item:断刃']?.count, 1, 'T32: destroyed 无显式 status 时 countDelta 严禁改写计数');
+      assert.equal(projCountDelta.worldEntities?.['item:灵石']?.count, 9, 'T32: 绝对 count 与 countDelta 同传时绝对 count 优先');
+      assert.equal(projCountDelta.worldEntities?.['item:灵石']?.status, 'active', 'T32: consumeOnZero=false 归零后保持 active');
+      const bagMod = projCountDelta.modules?.bag;
+      assert.equal(bagMod?.kind === 'item_list' && bagMod.items.some((x) => x.name === '空瓶'), false, 'T32: item_list 不存在项 countDelta<=0 跳过');
+      assert.equal(bagMod?.kind === 'item_list' && bagMod.items.some((x) => x.name === '火把'), false, 'T32: item_list 减至 <=0 自动移除');
+      assert.equal(bagMod?.kind === 'item_list' && bagMod.items.find((x) => x.name === '干粮')?.count, 4, 'T32: item_list 新建 countDelta=+4 得 4');
+      assert.equal(sanitizeRawDomainEvent({ type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '灵石', countDelta: '-2' })?.countDelta, -2, 'T32: sanitizeRawDomainEvent 须转换字符串 countDelta');
+
+      // 2. <world_extension_context> 仅入 L2 热区，L0_cold 与 L1_window 字节级 0 污染；无载荷严格 0 字节
+      const charCanon32 = new EntityCanonicalizer({ entities: [], state: t32Init });
+      const weCanon32 = new WorldEntityCanonicalizer({ entities: [], state: t32Init });
+      const p0Compiled32: CompiledTurnContext = {
+        ...makeMinimalCompiled(),
+        presentCharacterHints: ['林风'],
+        currentRegion: '青石镇',
+      };
+      const sheet32 = makeScenarioSheet('林风');
+      const baseTurn0: TurnRecord = {
+        id: 't0', parentId: null, turnIndex: 0, userInput: '', actionIntent: null,
+        proseText: '序幕：青石镇微雨。', proseVersion: 1, directorSheet: null, options: [],
+        guardrailAlerts: [], activatedLoreIds: [], metrics: {}, aftermathStatus: 'complete', createdAt: 1,
+      };
+      const p2Plain = assemblePass2WriterPrompt({
+        meta: t32Meta, constantEntities: [], preset, presetEngine, state: t32Init,
+        l2Volumes: [], windowTurns: [baseTurn0], compiled: p0Compiled32, directorSheet: sheet32,
+        actionIntent: { text: '巡视坊市' },
+      });
+      assert.equal(flattenPromptText([p2Plain]).includes('<world_extension_context>'), false, 'T32: 无微件载荷时严禁出现 <world_extension_context>');
+      const p2WithExt = assemblePass2WriterPrompt({
+        meta: t32Meta, constantEntities: [], preset, presetEngine, state: t32Init,
+        l2Volumes: [], windowTurns: [baseTurn0], compiled: p0Compiled32, directorSheet: sheet32,
+        actionIntent: {
+          text: '服下回气丹巡视坊市',
+          extensionContexts: [{ extensionId: 'dice_panel', title: '检定面板', content: '洞察检定 18/12 成功' }],
+          stagedStateEvents: [
+            { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '回气丹', countDelta: -1 },
+            { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '幽灵石', countDelta: -1 }, // no-op 须自动跳过
+          ],
+        },
+      });
+      assert.equal(p2Plain.systemBlocks[0].text, p2WithExt.systemBlocks[0].text, 'T32: L0_cold 前缀必须 100% 字节恒定零污染');
+      assert.equal(p2Plain.messages[0].content, p2WithExt.messages[0].content, 'T32: L1_window 必须零污染');
+      const hotMsg32 = String(p2WithExt.messages[p2WithExt.messages.length - 1].content);
+      assert.ok(hotMsg32.includes('<world_extension_context>') && hotMsg32.includes('洞察检定 18/12 成功'), 'T32: L2 热区必须包含扩展上下文');
+      assert.ok(hotMsg32.includes('回气丹') && hotMsg32.includes('consumed'), 'T32: L2 热区必须包含有效 stagedStateEvents 段前→段后摘要');
+      assert.equal(hotMsg32.includes('幽灵石'), false, 'T32: no-op stagedStateEvents 必须自动跳过不污染摘要');
+
+      // 3. 隔离 Hono HTTP 验收：/state-events 400 引用校验 + 409 rejectIfAftermathBusy + /turns/stream 入流前 400 强校验
+      const t32AppDir = path.join(tmpDir, 't32_app');
+      const t32WpDir = path.join(t32AppDir, 'worldpacks');
+      const t32SaveDir = path.join(t32AppDir, 'saves');
+      fs.mkdirSync(t32WpDir, { recursive: true });
+      fs.mkdirSync(t32SaveDir, { recursive: true });
+      const t32WpStore = new WorldPackStore(path.join(t32WpDir, `${t32Meta.id}.worldpack.sqlite`));
+      t32WpStore.writeBundle({
+        meta: t32Meta, initialState: t32Init,
+        openings: [{ id: 'op1', title: '初入', description: 'd', content: '青石镇初晴。', initialLocation: '青石镇·坊市' }],
+        entities: [], relations: [],
+      });
+      t32WpStore.close();
+
+      const t32Queue = new AftermathQueueManager();
+      const t32Coord = new SaveMutationCoordinator();
+      const t32Ctx = createAppContext({
+        savesDir: t32SaveDir, worldPacksDir: t32WpDir,
+        aftermathQueue: t32Queue, coordinator: t32Coord, skipProcessHooks: true,
+      });
+      try {
+        const createRes = await t32Ctx.app.request('/api/saves', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ worldPackId: t32Meta.id, openingId: 'op1', title: 'T32 存档' }),
+        });
+        assert.equal(createRes.status, 200);
+        const created32 = (await createRes.json()) as { meta: { id: string; headTurnId: string } };
+        const svId32 = created32.meta.id;
+
+        // 3a. /state-events 拼错 meterKey / 缺 target / 未知 moduleId / 白名单外 key / 非法 op -> 400
+        const badCases: unknown[][] = [
+          [{ type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'nonexistent_mp', delta: -5, reason: 'x' }],
+          [{ type: 'METER_CHANGED', scope: 'character', meterKey: 'trust', delta: 5, reason: 'missing target' }],
+          [{ type: 'MODULE_UPDATED', moduleId: 'no_such_mod', op: 'set', key: 'a', value: 'b' }],
+          [{ type: 'MODULE_UPDATED', moduleId: 'combat_log', op: 'set', key: 'illegal_key', value: 1 }],
+          [{ type: 'MODULE_UPDATED', moduleId: 'bag', op: 'set', key: '火把', value: 'x' }],
+        ];
+        for (const evs of badCases) {
+          const r = await t32Ctx.app.request(`/api/saves/${svId32}/state-events`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ events: evs }),
+          });
+          assert.equal(r.status, 400, `T32: /state-events 必须以 400 拒绝非法引用 ${JSON.stringify(evs)}`);
+        }
+
+        // 3b. /turns/stream 入 streamSSE 前强校验（含禁 DIRECTIVE_STATE_CHANGED 与非法引用 -> HTTP 400 JSON）
+        const badStreamDir = await t32Ctx.app.request(`/api/saves/${svId32}/turns/stream`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            text: '试探',
+            stagedStateEvents: [{ type: 'DIRECTIVE_STATE_CHANGED', directiveId: 'dir_once_8a', status: 'resolved' }],
+          }),
+        });
+        assert.equal(badStreamDir.status, 400, 'T32: /turns/stream 必须以 400 拒绝 stagedStateEvents 含 DIRECTIVE_STATE_CHANGED');
+        const badStreamRef = await t32Ctx.app.request(`/api/saves/${svId32}/turns/stream`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            text: '试探',
+            stagedStateEvents: [{ type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'ghost_meter', delta: 1, reason: 'x' }],
+          }),
+        });
+        assert.equal(badStreamRef.status, 400, 'T32: /turns/stream 必须以 400 拒绝 stagedStateEvents 非法指标引用');
+
+        // 3c. /state-events rejectIfAftermathBusy=true 在后台场记忙碌时立返 409 AFTERMATH_BUSY（不挂起等待 drain）
+        let releaseAftermath!: () => void;
+        const holdPromise = new Promise<void>((resolve) => { releaseAftermath = resolve; });
+        const busyJob = t32Queue.enqueue({
+          saveId: svId32, turnId: created32.meta.headTurnId, turnIndex: 0, proseVersion: 1,
+          task: async () => { await holdPromise; },
+        });
+        const t0Busy = Date.now();
+        const busyRes = await t32Ctx.app.request(`/api/saves/${svId32}/state-events`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            rejectIfAftermathBusy: true,
+            events: [{ type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'gold', delta: 5, reason: 'test' }],
+          }),
+        });
+        const busyElapsed = Date.now() - t0Busy;
+        const busyJson = (await busyRes.json()) as { code?: string };
+        releaseAftermath();
+        await busyJob;
+        assert.equal(busyRes.status, 409, 'T32: rejectIfAftermathBusy 忙碌时必须返 409');
+        assert.equal(busyJson.code, 'AFTERMATH_BUSY', 'T32: 409 必须携带 code=AFTERMATH_BUSY');
+        assert.ok(busyElapsed < 1500, `T32: 409 必须在 validate 阶段立即快返（实测 ${busyElapsed}ms）`);
+
+        // 3d. 合法 /state-events 写入返回 200 并更新 state
+        const okEvRes = await t32Ctx.app.request(`/api/saves/${svId32}/state-events`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            rejectIfAftermathBusy: true,
+            events: [{ type: 'MODULE_UPDATED', moduleId: 'combat_log', op: 'set', key: 'combo', value: 5 }],
+          }),
+        });
+        assert.equal(okEvRes.status, 200, 'T32: 合法微件 state-events 写入只读/休眠模块必须成功（user_edit 权限）');
+        const okEvBody = (await okEvRes.json()) as { state: LiveWorldState };
+        assert.equal(
+          okEvBody.state.modules?.combat_log?.kind === 'metric_map' && okEvBody.state.modules.combat_log.values.combo,
+          5,
+          'T32: user_edit 写入只读/休眠模块必须生效',
+        );
+      } finally {
+        t32Ctx.closeAll();
+      }
+
+      // 4. stagedStateEvents 四段序落 (layer=0, source='user_edit') + 删回清零 + resync 保留 + regenerate 清洗 + skillId 幂等不撞车 + Pass3 <turn_layer0_settled>
+      const t32Store = new SaveStore(path.join(tmpDir, 't32_layer0.sqlite'));
+      openStores.push(t32Store);
+      const { rootTurn: t32Root } = t32Store.initNewSave({
+        id: 'sv_t32_l0', title: 'L0/skillId', worldPackId: t32Meta.id,
+        presetId: preset.id, openingId: 'op1', openingProse: '序幕', initialState: t32Init,
+      });
+      // 模拟同回合 stagedStateEvents 改动与技能同名 meterKey('mp')，同时正文正则命中技能「裂空斩」
+      const t32Birth = buildTurnBirthEventsSegmented({
+        preTurnResolvedDirectiveIds: [],
+        triggeredOnceDirectiveIds: [],
+        skillDecision: { allowed: true, skillId: 'skill_slash', skillLabel: '裂空斩', costMeterKey: 'mp', cost: 15, proseMatchKeyword: '裂空斩' },
+        actionIntent: {
+          text: '顺手消耗灵气并挥出裂空斩',
+          stagedStateEvents: [
+            { type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'mp', delta: -5, reason: '微件辅助消耗' },
+            { type: 'MODULE_UPDATED', moduleId: 'combat_log', op: 'set', key: 'combo', value: 3 },
+          ],
+        },
+        wpMeta: t32Meta,
+        charCanonicalizer: charCanon32,
+        weCanonicalizer: weCanon32,
+      });
+      const t32Turn1 = t32Store.appendTurn({
+        parentId: t32Root.id,
+        userInput: '顺手消耗灵气并挥出裂空斩',
+        actionIntent: {
+          text: '顺手消耗灵气并挥出裂空斩',
+          stagedStateEvents: [
+            { type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'mp', delta: -5, reason: '微件辅助消耗' },
+            { type: 'MODULE_UPDATED', moduleId: 'combat_log', op: 'set', key: 'combo', value: 3 },
+          ],
+        },
+        proseText: '林风运起灵气，挥出一记裂空斩破开浓雾。',
+        directorSheet: {
+          ...sheet32,
+          skillDecision: { allowed: true, skillId: 'skill_slash', skillLabel: '裂空斩', costMeterKey: 'mp', cost: 15, proseMatchKeyword: '裂空斩' },
+        },
+        activatedLoreIds: [],
+        metrics: {},
+        initialSystemEvents: t32Birth.allEvents,
+      });
+      const storedT1Events = t32Store.getTurnEvents(t32Turn1.id);
+      assert.equal(storedT1Events.length, 2);
+      assert.ok(storedT1Events.every((e) => e.layer === 0 && e.source === 'user_edit'), 'T32: stagedStateEvents 必须落 (layer=0, source=user_edit)');
+
+      // 运行 Pass 3（Mock 逻辑模型）：验证 ① Pass 3 user 携带 <turn_layer0_settled> 且 system 不变；② 同名 mp 的 staged user_edit 不误吞 skill_slash 正则扣费；③ 再重抽 resync 不重复扣 skill_slash 且保留 layer=0 staged 事件！
+      let capturedP3System = '';
+      let capturedP3User = '';
+      const mockP3Json = (async (p: { system: Array<{ text: string }>; messages: Array<{ content: string }> }) => {
+        capturedP3System = p.system.map((s) => s.text).join('\n');
+        capturedP3User = p.messages.map((m) => String(m.content)).join('\n');
+        return {
+          data: {
+            floorMemory: { summary: '林风挥出裂空斩破雾。', presentEntities: ['林风'], locations: ['青石镇·坊市'] },
+            events: [{ type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'gold', delta: 10, reason: '拾得战利品' }],
+            nextOptions: [],
+          },
+          latencyMs: 5,
+          usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 },
+        };
+      }) as any;
+      const p3First = await runPass3Aftermath({
+        meta: t32Meta, worldPackEntities: [], preset, presetEngine, saveStore: t32Store,
+        stateBeforeTurn: t32Init, turn: t32Turn1,
+        actionIntent: t32Turn1.actionIntent!,
+        directorSheet: t32Turn1.directorSheet!,
+        deps: { callAnthropicJson: mockP3Json, embedSingle: async () => null },
+      });
+      assert.ok(capturedP3User.includes('<turn_layer0_settled>'), 'T32: Pass 3 user 必须包含 <turn_layer0_settled> 回执');
+      assert.equal(capturedP3System.includes('<turn_layer0_settled>'), false, 'T32: Pass 3 system 严禁被动态 layer0 回执污染');
+      assert.equal(p3First.newState.protagonist.meters.mp, 40, 'T32: mp=60 -5(staged) -15(skill_slash正则) = 40，严禁被同名 staged 误吞技能扣费');
+      assert.equal(p3First.newState.protagonist.meters.gold, 110);
+
+      // 重同步 resync（replaceExisting: true）：必须保留 layer=0 的 staged 与 skill_slash 且不二次扣费
+      const p3Resync = await runPass3Aftermath({
+        meta: t32Meta, worldPackEntities: [], preset, presetEngine, saveStore: t32Store,
+        stateBeforeTurn: t32Init, turn: t32Turn1,
+        actionIntent: t32Turn1.actionIntent!,
+        directorSheet: t32Turn1.directorSheet!,
+        replaceExisting: true,
+        deps: { callAnthropicJson: mockP3Json, embedSingle: async () => null },
+      });
+      assert.equal(p3Resync.newState.protagonist.meters.mp, 40, 'T32: resync 必须保留 layer=0 staged 且由 skillId 幂等防止重复扣技能费');
+      assert.equal(
+        p3Resync.newState.modules?.combat_log?.kind === 'metric_map' && p3Resync.newState.modules.combat_log.values.combo,
+        3,
+        'T32: resync 必须保留 layer=0 的 staged 模块写入',
+      );
+
+      // regenerate 继承清洗：若世界包在线删掉了 combat_log，清洗层自动剔除失效引用保留合法事件
+      const shrunkMeta: WorldPackMeta = { ...t32Meta, customModules: [t32Meta.customModules![0]] };
+      const sanitizedInherited = sanitizeInheritedActionIntent({
+        intent: {
+          text: '重生成动作',
+          stagedStateEvents: [
+            { type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'mp', delta: -5, reason: '合法' },
+            { type: 'MODULE_UPDATED', moduleId: 'combat_log', op: 'set', key: 'combo', value: 3 },
+            { type: 'DIRECTIVE_STATE_CHANGED', directiveId: 'dir_once_8a', status: 'resolved' },
+          ],
+        },
+        wpMeta: shrunkMeta,
+        charCanonicalizer: charCanon32,
+        weCanonicalizer: weCanon32,
+      });
+      assert.equal(sanitizedInherited.stagedStateEvents?.length, 1, 'T32: regenerate 继承清洗必须跳过已删模块与 DIRECTIVE_STATE_CHANGED');
+      assert.equal(sanitizedInherited.stagedStateEvents?.[0].type, 'METER_CHANGED');
+
+      // 删回级联清零
+      t32Store.deleteTurnAndDescendants({ turnId: t32Turn1.id });
+      assert.equal(t32Store.getTurnEvents(t32Turn1.id).length, 0, 'T32: deleteTurnAndDescendants 必须级联清除 layer=0 stagedStateEvents');
+      console.log('✅ T32 (v0.8 Batch 8A) countDelta 全边界 / L0 零污染 / 400&409 强校验 / layer=0 四段序与 skillId 幂等 PASSED');
+    }
+
+    // ==================== T33: v0.8 Batch 8C（纯确定性规则试演台 POST /api/worldpacks/:id/simulate） ====================
+    {
+      const t33AppDir = path.join(tmpDir, 't33_app');
+      const t33WpDir = path.join(t33AppDir, 'worldpacks');
+      const t33SaveDir = path.join(t33AppDir, 'saves');
+      fs.mkdirSync(t33WpDir, { recursive: true });
+      fs.mkdirSync(t33SaveDir, { recursive: true });
+
+      const wpAMeta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'wp_t33_a',
+        title: '试演作品 A',
+        protagonistName: '沈砚',
+        capabilities: {
+          storyPhases: true,
+          regions: true,
+          entityMetrics: { protagonist: true },
+          directives: true,
+        },
+        regions: [{ id: 'r1', name: '王城' }, { id: 'r2', name: '边关' }],
+        meters: [{ key: 'fame', label: '声望', min: 0, max: 100, defaultValue: 10 }],
+        customModules: [
+          {
+            id: 'mod_p2',
+            label: '二阶段密录',
+            schema: 'kv_map',
+            chroniclerRule: '记录密录',
+            activeWhen: { minPhase: 2 },
+          },
+        ],
+        storyDirectives: [
+          {
+            id: 'dir_fame50',
+            title: '名动王城',
+            kind: 'stage_shift',
+            lifecycle: 'once',
+            condition: { metricChecks: [{ scope: 'protagonist', key: 'fame', op: 'gte', value: 50 }] },
+            instruction: '王城百姓传颂其名。',
+          },
+        ],
+        phaseNames: { 1: '潜龙', 2: '出渊' },
+      };
+      const wpAInit: LiveWorldState = {
+        ...makeMinimalKernelState('王城·书局'),
+        world: { ...makeMinimalKernelState('王城·书局').world, region: '王城', phase: 1, phaseName: '潜龙' },
+        protagonist: { name: '沈砚', baseAge: 22, age: 22, meters: { fame: 10 }, currentFocus: '读书' },
+      };
+      const wpAEntities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_a_always', comment: 'L0-【规则】王城禁令', category: 'rule',
+          activationPolicy: 'always', constant: true, card: '禁令', content: '详卡',
+        }),
+        makeStaticEntity({
+          id: 'ent_a_p2', comment: 'L1-【角色】边关大将', category: 'character',
+          activationPolicy: 'semantic', minPhase: 2, region: '边关',
+          mvuNames: ['韩烈'], card: '边关大将', content: '详卡',
+        }),
+      ];
+      const wpAStore = new WorldPackStore(path.join(t33WpDir, 'wp_t33_a.worldpack.sqlite'));
+      wpAStore.writeBundle({
+        meta: wpAMeta, initialState: wpAInit,
+        openings: [{ id: 'op_a', title: '开篇', description: 'd', content: '王城清晨。', initialLocation: '王城·书局' }],
+        entities: wpAEntities, relations: [],
+      });
+      wpAStore.close();
+
+      const wpBMeta: WorldPackMeta = { ...makeMinimalKernelMeta(), id: 'wp_t33_b', title: '试演作品 B' };
+      const wpBStore = new WorldPackStore(path.join(t33WpDir, 'wp_t33_b.worldpack.sqlite'));
+      wpBStore.writeBundle({
+        meta: wpBMeta, initialState: makeMinimalKernelState('港口'),
+        openings: [{ id: 'op_b', title: 'B', description: 'd', content: '港口。' }],
+        entities: [], relations: [],
+      });
+      wpBStore.close();
+
+      const t33Ctx = createAppContext({
+        savesDir: t33SaveDir, worldPacksDir: t33WpDir,
+        aftermathQueue: new AftermathQueueManager(), coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      try {
+        // 1. 初始态试演 + 旧 /directory-preview 路由已移除
+        const oldRouteRes = await t33Ctx.app.request('/api/worldpacks/wp_t33_a/directory-preview');
+        assert.equal(oldRouteRes.status, 404, 'T33: 旧 GET /directory-preview 必须彻底移除');
+
+        const simInitRes = await t33Ctx.app.request('/api/worldpacks/wp_t33_a/simulate', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(simInitRes.status, 200);
+        const simInit = (await simInitRes.json()) as any;
+        assert.equal(simInit.currentRegion, '王城');
+        assert.equal(simInit.customModules.find((m: any) => m.id === 'mod_p2')?.active, false, 'T33: 阶段 1 时 mod_p2 休眠');
+        assert.equal(simInit.storyDirectives.find((d: any) => d.id === 'dir_fame50')?.status, 'unmet');
+        assert.equal(simInit.entities.semantic.find((e: any) => e.id === 'ent_a_p2')?.status, 'blocked_by_gate');
+        assert.ok(simInit.directoryText.includes('沈砚'));
+
+        // 2. 覆写 phase=2 + currentRegion=边关 + fame=60 -> 模块激活、指令激活、语义词条放行
+        const simOvRes = await t33Ctx.app.request('/api/worldpacks/wp_t33_a/simulate', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            overrides: { phase: 2, currentRegion: '边关', metrics: { fame: 60 } },
+          }),
+        });
+        assert.equal(simOvRes.status, 200);
+        const simOv = (await simOvRes.json()) as any;
+        assert.equal(simOv.customModules.find((m: any) => m.id === 'mod_p2')?.active, true);
+        assert.equal(simOv.storyDirectives.find((d: any) => d.id === 'dir_fame50')?.status, 'active');
+        assert.equal(simOv.entities.semantic.find((e: any) => e.id === 'ent_a_p2')?.status, 'eligible');
+
+        // 3. 创建作品 A 存档与作品 B 存档：跨作品 baseSaveId 拦 400；同作品 baseSaveId + draftMeta 用 effectiveMeta 重放联动
+        const saveARes = await t33Ctx.app.request('/api/saves', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ worldPackId: 'wp_t33_a', openingId: 'op_a', title: 'A存档' }),
+        });
+        const saveA = (await saveARes.json()) as { meta: { id: string } };
+        const saveBRes = await t33Ctx.app.request('/api/saves', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ worldPackId: 'wp_t33_b', openingId: 'op_b', title: 'B存档' }),
+        });
+        const saveB = (await saveBRes.json()) as { meta: { id: string } };
+
+        const crossRes = await t33Ctx.app.request('/api/worldpacks/wp_t33_a/simulate', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ baseSaveId: saveB.meta.id }),
+        });
+        assert.equal(crossRes.status, 400, 'T33: baseSaveId 跨作品必须返 HTTP 400');
+
+        // 先在存档 A 写入 fame=65，再用 draftMeta 新加一条要求 fame>=60 的未保存指令试演，验证 effectiveMeta 重放联动
+        await t33Ctx.app.request(`/api/saves/${saveA.meta.id}/state-events`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            events: [{ type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'fame', delta: 55, reason: '功绩' }],
+          }),
+        });
+        const draftSimRes = await t33Ctx.app.request('/api/worldpacks/wp_t33_a/simulate', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            baseSaveId: saveA.meta.id,
+            draftMeta: {
+              storyDirectives: [
+                ...wpAMeta.storyDirectives!,
+                {
+                  id: 'dir_draft_only',
+                  title: '草稿试演指令',
+                  kind: 'custom',
+                  lifecycle: 'once',
+                  condition: { metricChecks: [{ scope: 'protagonist', key: 'fame', op: 'gte', value: 60 }] },
+                  instruction: '草稿指令生效。',
+                },
+              ],
+            },
+          }),
+        });
+        assert.equal(draftSimRes.status, 200);
+        const draftSim = (await draftSimRes.json()) as any;
+        assert.equal(draftSim.source, 'save_live');
+        assert.equal(draftSim.storyDirectives.find((d: any) => d.id === 'dir_draft_only')?.status, 'active', 'T33: baseSaveId + draftMeta 必须联动生效');
+
+        // 4. 畸形覆写返 400
+        const badOv1 = await t33Ctx.app.request('/api/worldpacks/wp_t33_a/simulate', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ overrides: { phase: 99 } }),
+        });
+        const badOv2 = await t33Ctx.app.request('/api/worldpacks/wp_t33_a/simulate', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ overrides: { metrics: { fame: 'not_a_number' } } }),
+        });
+        const badOv3 = await t33Ctx.app.request('/api/worldpacks/wp_t33_a/simulate', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ overrides: { directiveStates: { dir_fame50: { status: 'invalid' } } } }),
+        });
+        assert.equal(badOv1.status, 400, 'T33: phase 越界必须返 400');
+        assert.equal(badOv2.status, 400, 'T33: metrics 非数字必须返 400');
+        assert.equal(badOv3.status, 400, 'T33: directiveStates 畸形必须返 400');
+      } finally {
+        t33Ctx.closeAll();
+      }
+      console.log('✅ T33 (v0.8 Batch 8C) /simulate 初始态 / 跨作品 400 / baseSaveId+draftMeta 联动 / 畸形覆写 400 PASSED');
+    }
+
+    // ==================== T34: v0.8 Batch 8B-lite（StateEffect 五原语裁剪 / 单点 layer=0 onFireEffects / preTurnResolved 防误跑 / 21 项 Linter） ====================
+    {
+      const t34Meta: WorldPackMeta = {
+        ...makeMinimalKernelMeta(),
+        id: 'wp_t34_8b',
+        title: 'v0.8 8B-lite 测试卡',
+        protagonistName: '顾宁',
+        capabilities: {
+          referenceTimeline: false, // 刻意关闭参考轨，测 phase 保留 + scriptState 剥离
+          storyPhases: true,
+          worldEntities: { enabled: true, kinds: ['item'] },
+          entityMetrics: { protagonist: true, character: false, faction: false },
+          directives: true,
+        },
+        meters: [{ key: 'merit', label: '功勋', min: 0, max: 100, defaultValue: 0 }],
+        buckets: [{ key: 'chronicle', label: '纪事' }],
+        customModules: [
+          {
+            id: 'awards',
+            label: '勋章舱',
+            schema: 'kv_map',
+            fields: [{ key: 'badge', label: '勋章', chroniclerWrite: 'readonly' }],
+            chroniclerRule: '只读',
+          },
+        ],
+        phaseNames: { 1: '初卷', 2: '次卷' },
+        storyDirectives: [
+          {
+            id: 'dir_promote_p2',
+            title: '立功晋阶',
+            kind: 'stage_shift',
+            lifecycle: 'once',
+            condition: { metricChecks: [{ scope: 'protagonist', key: 'merit', op: 'gte', value: 10 }] },
+            instruction: '顾宁因功升入次卷。',
+            onFireEffects: [
+              { kind: 'meter', scope: 'protagonist', meterKey: 'merit', op: 'delta', value: 5 },
+              { kind: 'meter', scope: 'character', target: '某人', meterKey: 'favor', op: 'delta', value: 5 }, // characterMetrics 关闭 -> 须裁剪
+              { kind: 'module', moduleId: 'awards', op: 'set', key: 'badge', value: '青铜勋章' },
+              { kind: 'phase', phase: 2, scriptState: '偏离原著' }, // referenceTimeline=false -> 保留 phase=2、剥离 scriptState
+              { kind: 'world_entity', entityKind: 'item', name: '功勋令牌', countDelta: 1, owner: '顾宁' },
+              { kind: 'world_entity', entityKind: 'place', name: '禁地', summary: 'place 未启用' }, // place 未开启 -> 须裁剪
+              { kind: 'bucket', bucketKey: 'chronicle', entryKey: '初捷', value: '首功入册' },
+            ],
+          },
+          {
+            id: 'dir_pre_resolved',
+            title: '回合前即完成任务',
+            kind: 'scheduled_event',
+            lifecycle: 'until_resolved',
+            condition: { minPhase: 1 },
+            resolvedCondition: { metricChecks: [{ scope: 'protagonist', key: 'merit', op: 'gte', value: 10 }] },
+            instruction: '不应误发奖励。',
+            onFireEffects: [
+              { kind: 'meter', scope: 'protagonist', meterKey: 'merit', op: 'delta', value: 50 },
+            ],
+          },
+        ],
+      };
+
+      // 1. compileStateEffectsToEvents 五原语与能力精确裁剪
+      const compiledEffs = compileStateEffectsToEvents(t34Meta.storyDirectives![0].onFireEffects, {
+        meta: t34Meta,
+        defaultReason: '测试',
+      });
+      assert.equal(compiledEffs.length, 5, 'T34: 未开启的 character meter 与 place 实体必须被精准裁剪，保留其余 5 条');
+      const phaseEv = compiledEffs.find((e) => e.type === 'CLOCK_ADVANCED');
+      assert.ok(phaseEv && phaseEv.type === 'CLOCK_ADVANCED' && phaseEv.phase === 2 && phaseEv.scriptState === undefined, 'T34: phase 必须保留且 scriptState 按 referenceTimeline=false 单独剥离');
+      const noPhaseMeta: WorldPackMeta = {
+        ...t34Meta,
+        capabilities: { ...t34Meta.capabilities, storyPhases: false },
+      };
+      assert.equal(
+        compileStateEffectsToEvents([{ kind: 'phase', phase: 2 }], { meta: noPhaseMeta }).length,
+        0,
+        'T34: storyPhases=false 时 phase 副作用必须被裁剪',
+      );
+
+      // 2. evaluateStoryDirectives + 单点 layer=0 落盘 + preTurnResolved 不误跑 onFireEffects + Pass 2 摘要分流 + Copilot 隔离
+      const st34: LiveWorldState = {
+        ...makeMinimalKernelState('官署'),
+        protagonist: { name: '顾宁', baseAge: 21, age: 21, meters: { merit: 10 }, currentFocus: '汇报' },
+      };
+      const eval34 = evaluateStoryDirectives({
+        meta: t34Meta, state: st34, currentRegion: '', allEntities: [],
+      });
+      assert.deepEqual(eval34.triggeredOnceDirectiveIds, ['dir_promote_p2']);
+      assert.deepEqual(eval34.preTurnResolvedDirectiveIds, ['dir_pre_resolved']);
+      assert.ok(
+        eval34.storyDirectivesText.includes('本回触发自动结算') && eval34.storyDirectivesText.includes('阶段跃迁→第2阶段'),
+        'T34: Pass 2 <story_directives> 必须附 1 行 onFireEffects 只读摘要',
+      );
+      const eval34Copilot = evaluateStoryDirectives({
+        meta: t34Meta, state: st34, currentRegion: '', allEntities: [],
+        copilotMode: true, unlockHiddenLore: false,
+      });
+      assert.equal(eval34Copilot.storyDirectivesText.includes('本回触发自动结算'), false, 'T34: 未开天眼 Copilot 严禁泄露隐藏 onFireEffects');
+
+      const birth34 = buildTurnBirthEventsSegmented({
+        preTurnResolvedDirectiveIds: eval34.preTurnResolvedDirectiveIds,
+        triggeredOnceDirectiveIds: eval34.triggeredOnceDirectiveIds,
+        skillDecision: { allowed: false, skillId: null, cost: 0 },
+        actionIntent: { text: '呈递捷报' },
+        wpMeta: t34Meta,
+        charCanonicalizer: new EntityCanonicalizer({ entities: [], state: st34 }),
+        weCanonicalizer: new WorldEntityCanonicalizer({ entities: [], state: st34 }),
+      });
+      assert.ok(birth34.allEvents.every((e) => e.layer === 0 && e.source === 'system_rule'), 'T34: onFireEffects 全部落 (layer=0, source=system_rule)');
+      const projected34 = projectWorldState(
+        st34,
+        birth34.allEvents.map((e, i) => ({
+          id: `e34_${i}`, turnId: 't1', layer: 0, seq: i + 1,
+          payload: e.payload, enabled: true, source: e.source, createdAt: 0,
+        })),
+        { meta: t34Meta, allEntities: [] },
+      );
+      assert.equal(projected34.protagonist.meters.merit, 15, 'T34: 仅执行 dir_promote_p2(+5)，preTurnResolved 的 +50 严禁误跑');
+      assert.equal(projected34.world.phase, 2, 'T34: phase 跃迁至 2');
+      assert.equal(projected34.worldEntities?.['item:功勋令牌']?.count, 1, 'T34: world_entity countDelta=+1 生效');
+      assert.equal(
+        projected34.modules?.awards?.kind === 'kv_map' && projected34.modules.awards.entries.badge,
+        '青铜勋章',
+        'T34: system_rule 写入只读自定义模块生效',
+      );
+      assert.equal(projected34.buckets.chronicle?.初捷, '首功入册', 'T34: bucket 写入生效');
+      assert.equal(projected34.directiveStates?.dir_pre_resolved?.status, 'resolved');
+
+      // 展示严格分流：无微件上下文/stagedStateEvents 时 <world_extension_context> 保持 0 字节，绝不重复塞入 onFireEffects
+      const extText34 = buildWorldExtensionContextText({
+        actionIntent: { text: '呈递捷报' },
+        stateBeforeStage4: projected34,
+        stagedEvents: [],
+        wpMeta: t34Meta,
+        allEntities: [],
+        charCanonicalizer: new EntityCanonicalizer({ entities: [], state: st34 }),
+        weCanonicalizer: new WorldEntityCanonicalizer({ entities: [], state: st34 }),
+      });
+      assert.equal(extText34, '', 'T34: onFireEffects 严禁重复注入 <world_extension_context>');
+
+      // 3. WorldPackLinter 新增 3 项副作用体检（18 → 21 项）
+      const badEffectsMeta: WorldPackMeta = {
+        ...t34Meta,
+        storyDirectives: [
+          {
+            id: 'dir_bad_persist',
+            title: '非法常驻带副作用',
+            kind: 'condition_rule',
+            lifecycle: 'persistent',
+            condition: {},
+            instruction: '常驻',
+            onFireEffects: [{ kind: 'meter', scope: 'protagonist', meterKey: 'merit', op: 'delta', value: 1 }],
+          },
+          {
+            id: 'dir_bad_refs',
+            title: '悬空引用测试',
+            kind: 'custom',
+            lifecycle: 'once',
+            condition: {},
+            instruction: '悬空',
+            onFireEffects: [
+              { kind: 'meter', scope: 'protagonist', meterKey: 'unknown_m', op: 'delta', value: 1 },
+              { kind: 'module', moduleId: 'awards', op: 'set', key: 'bad_field', value: 'x', countDelta: 1 },
+              { kind: 'phase', phase: 9, scriptState: 's' },
+              { kind: 'bucket', bucketKey: 'no_bucket', entryKey: 'k', value: 'v' },
+              { kind: 'world_entity', entityKind: 'place', name: '旧城', count: 2, countDelta: 1 },
+            ],
+          },
+        ],
+      };
+      const lint34 = lintWorldPack({
+        meta: badEffectsMeta, initialState: st34, entities: [], relations: [], openings: [],
+      });
+      assert.ok(lint34.errors.some((e) => e.code === 'EFFECT_FORBIDDEN_ON_PERSISTENT'), 'T34: 必须检出 EFFECT_FORBIDDEN_ON_PERSISTENT error');
+      assert.ok(lint34.errors.some((e) => e.code === 'EFFECT_DANGLING_REF'), 'T34: 必须检出 EFFECT_DANGLING_REF error');
+      assert.ok(lint34.warnings.some((w) => w.code === 'EFFECT_DANGLING_REF' && w.message.includes('countDelta')), 'T34: 同配 count+countDelta 必须告警');
+      assert.ok(lint34.warnings.some((w) => w.code === 'EFFECT_CAPABILITY_DISABLED'), 'T34: 必须检出 EFFECT_CAPABILITY_DISABLED warn');
+      assert.ok(summarizeStateEffects(t34Meta.storyDirectives![0].onFireEffects, t34Meta).length === 5);
+      console.log('✅ T34 (v0.8 Batch 8B-lite) 五原语裁剪 / 单点 layer=0 / preTurnResolved 防误跑 / 21 项 Linter PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.4.9–v0.8 上下文生命周期与世界包契约不变量对抗套件（T1–T34）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

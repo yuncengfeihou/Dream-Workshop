@@ -627,9 +627,37 @@ export function projectWorldState(
         if (existing?.status === 'destroyed' && ev.source !== 'user_edit') {
           break;
         }
+
+        const hasCountDelta = p.count === undefined && p.countDelta !== undefined;
+        let nextStatus: WorldEntityLiveState['status'] = p.status ?? existing?.status ?? 'active';
+        let nextCount: number | undefined = p.count !== undefined ? p.count : existing?.count;
+        if (hasCountDelta) {
+          const delta = p.countDelta!;
+          if (existing?.status === 'destroyed' && p.status === undefined) {
+            break;
+          }
+          if (!existing && delta <= 0) {
+            break;
+          }
+          if (
+            existing &&
+            (existing.status === 'consumed' || existing.status === 'lost' || existing.status === 'archived') &&
+            p.status === undefined
+          ) {
+            if (delta <= 0) break;
+            nextCount = Math.max(0, delta);
+            nextStatus = 'active';
+          } else {
+            const baseCount = !existing ? 0 : (existing.count ?? 1);
+            nextCount = Math.max(0, baseCount + delta);
+            if (delta < 0 && nextCount === 0 && p.consumeOnZero !== false && p.status === undefined) {
+              nextStatus = 'consumed';
+            }
+          }
+        }
+
         weCanon.registerDynamic(p.kind, canonicalName);
 
-        const nextStatus = p.status ?? existing?.status ?? 'active';
         const nextOwner = p.owner !== undefined ? canon(p.owner) || undefined : existing?.owner;
         let nextRegion: string | undefined = existing?.region;
         if (p.region !== undefined) {
@@ -647,7 +675,7 @@ export function projectWorldState(
           status: nextStatus,
           ...(nextRegion ? { region: nextRegion } : {}),
           ...(nextOwner ? { owner: nextOwner } : {}),
-          ...(p.count !== undefined ? { count: p.count } : existing?.count !== undefined ? { count: existing.count } : {}),
+          ...(nextCount !== undefined ? { count: nextCount } : {}),
           ...(p.tag !== undefined ? { tag: p.tag } : existing?.tag !== undefined ? { tag: existing.tag } : {}),
           summary: p.summary !== undefined ? p.summary : existing?.summary || canonicalName,
           ...(p.detail !== undefined ? { detail: p.detail } : existing?.detail !== undefined ? { detail: existing.detail } : {}),
@@ -818,15 +846,27 @@ export function projectWorldState(
             if (idx >= 0) items.splice(idx, 1);
           } else {
             const prevItem = idx >= 0 ? items[idx] : undefined;
+            const hasCountDelta = p.count === undefined && p.countDelta !== undefined;
+            let resolvedCount: number | undefined = p.count !== undefined ? p.count : prevItem?.count;
+            if (hasCountDelta) {
+              const delta = p.countDelta!;
+              if (!prevItem && delta <= 0) {
+                break;
+              }
+              const baseCount = !prevItem ? 0 : (prevItem.count ?? 1);
+              const nextCount = baseCount + delta;
+              if (delta < 0 && nextCount <= 0) {
+                if (idx >= 0) items.splice(idx, 1);
+                state.modules[modDef.id] = { kind: 'item_list', items };
+                break;
+              }
+              resolvedCount = Math.max(0, nextCount);
+            }
             const nextItem = {
               name: p.key,
               detail: p.detail ?? (p.value !== undefined ? String(p.value) : prevItem?.detail || ''),
               ...(p.tag !== undefined ? { tag: p.tag } : prevItem?.tag !== undefined ? { tag: prevItem.tag } : {}),
-              ...(p.count !== undefined
-                ? { count: p.count }
-                : prevItem?.count !== undefined
-                  ? { count: prevItem.count }
-                  : {}),
+              ...(resolvedCount !== undefined ? { count: resolvedCount } : {}),
             };
             if (idx >= 0) {
               items.splice(idx, 1);

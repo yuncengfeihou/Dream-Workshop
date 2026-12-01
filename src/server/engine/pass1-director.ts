@@ -215,6 +215,7 @@ export async function runPass1Director(params: {
   allEntities?: WorldPackEntity[];
   currentRegion?: string;
   canonicalizeName?: (name: string) => string;
+  worldExtensionContextText?: string;
   signal?: AbortSignal;
 }): Promise<{
   sheet: DirectorBeatSheet;
@@ -414,6 +415,11 @@ ${directorRulesList.join('\n')}`,
         'ooc_director_note',
         `（最高风味指引！自然融入分镜安排，绝不可让角色在对话里说出纸条本身）\n${actionIntent.directorNote.trim()}`,
       ),
+    );
+  }
+  if (params.worldExtensionContextText?.trim()) {
+    dirContextSections.push(
+      wrapXmlSection('world_extension_context', params.worldExtensionContextText.trim()),
     );
   }
 

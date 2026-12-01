@@ -21,7 +21,6 @@ import {
 import { mergeUiStatePatch, sanitizeUiState } from '../../src/shared/ui-state.js';
 import { resolveUiTheme } from '../../src/shared/themes.js';
 import { buildWidgetSnapshot, compileSandboxWidgetSrcDoc } from '../../src/shared/widget-sdk.js';
-import { BUILTIN_WIDGET_TEMPLATES } from '../../src/shared/widget-templates.js';
 import type {
   ActionIntent,
   CopilotMessageRecord,
@@ -1240,10 +1239,13 @@ async function main() {
       'B1-10: 出现 2 次应触发动作黑名单提醒',
     );
 
-    // B2-4: 微件 CSP 与模板单引号转义
-    const tplExt = BUILTIN_WIDGET_TEMPLATES[0].create();
+    // B2-4: 微件 CSP 与 SDK 编译安全断言
+    const inlineFixtureHtml = `<div id="root"></div><script>
+const s = window.DreamForgeUI.getSnapshot();
+document.getElementById('root').textContent = s.saveTitle;
+</script>`;
     const compiledWidget = compileSandboxWidgetSrcDoc({
-      htmlBundle: tplExt.htmlBundle,
+      htmlBundle: inlineFixtureHtml,
       channelId: 'ch_sec_test',
       initialSnapshot: buildWidgetSnapshot({
         saveId: 'sv',
@@ -1257,13 +1259,16 @@ async function main() {
         formatEventBadge: () => '',
         theme: resolveUiTheme(meta.uiConfig, {}),
       }),
-      slot: tplExt.slot,
+      slot: 'action_popover',
     });
     assert.ok(compiledWidget.includes("Content-Security-Policy") && compiledWidget.includes("connect-src 'none'"));
-    for (const tplMeta of BUILTIN_WIDGET_TEMPLATES) {
-      const html = tplMeta.create().htmlBundle;
-      assert.ok(html.includes('&#39;'), `B2-4: 内置模板 ${tplMeta.key} esc() 必须包含单引号转义 &#39;`);
-    }
+    assert.ok(
+      compiledWidget.includes('emitStateEvents') &&
+        compiledWidget.includes('stageTurnPayload') &&
+        compiledWidget.includes('closePopover') &&
+        compiledWidget.includes('df:visibility_shown'),
+      'B2-4: 编译后 SDK 必须内置 v0.8 读写状态/暂存/关浮层与显隐重测协议',
+    );
     console.log('✅ [9/13] v0.4.4 Batch 1 & Batch 2 专项回归断言全部通过');
 
     // ==================== 10. Batch 3 长档递归 CTE / 批量去 N+1 / 分页 与 Batch 4 XML 专项断言 ====================

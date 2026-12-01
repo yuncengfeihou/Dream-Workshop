@@ -1,4 +1,5 @@
 import type {
+  DirectiveEvaluationDetail,
   LiveWorldState,
   SaveMeta,
   StoredDomainEvent,
@@ -25,6 +26,8 @@ export type ActiveSaveMergeAction =
       isReplace?: boolean;
       removedTurnIds?: string[];
       state?: LiveWorldState;
+      directiveEvaluations?: DirectiveEvaluationDetail[];
+      activeModuleIds?: string[];
       uiState?: SaveUiStateRecord;
       timelineRevision?: number;
       contentRevision?: number;
@@ -262,6 +265,12 @@ export function reduceActiveSave(
           nextTurns.length > 0 ? nextTurns[nextTurns.length - 1].turnIndex : action.turn.turnIndex,
         hasMoreAfter: action.isReplace ? false : current.hasMoreAfter,
         state: action.state ?? current.state,
+        ...(action.directiveEvaluations !== undefined
+          ? { directiveEvaluations: action.directiveEvaluations }
+          : {}),
+        ...(action.activeModuleIds !== undefined
+          ? { activeModuleIds: action.activeModuleIds }
+          : {}),
         uiState: action.uiState ?? current.uiState,
       };
     }

@@ -46,9 +46,8 @@ import type {
 import { hasVolatileCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import type { WorldPackLintReport } from '../../shared/worldpack-linter.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
-import { BUILTIN_WIDGET_TEMPLATES } from '../../shared/widget-templates.js';
 import { estimateTokens, formatTokens } from '../../shared/tokens.js';
-import { api, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
+import { api, type SaveListItem, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
 import { ConditionSpecEditor } from './ConditionSpecEditor.js';
 import { CustomModulesEditor } from './CustomModulesEditor.js';
 import { DfSelect } from './DfSelect.js';
@@ -57,10 +56,12 @@ import { formatEventBadge } from './SandboxDrawer.js';
 import { SandboxWidgetFrame } from './SandboxWidgetFrame.js';
 import { StoryDirectivesEditor } from './StoryDirectivesEditor.js';
 import { WorldPackCapabilitiesPanel } from './WorldPackCapabilitiesPanel.js';
+import { WorldPackSimulatorPanel } from './WorldPackSimulatorPanel.js';
 
 interface Props {
   isMobile?: boolean;
   worldpacks: WorldPackListItem[];
+  saves?: SaveListItem[];
   preferredWorldPackId?: string | null;
   preferredNonce?: number;
   activeWorldPackId?: string;
@@ -116,6 +117,7 @@ function splitList(raw: string): string[] {
 export const WorldPackStudio: React.FC<Props> = ({
   isMobile = false,
   worldpacks,
+  saves = [],
   preferredWorldPackId,
   preferredNonce,
   activeWorldPackId,
@@ -159,22 +161,6 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [isNewEntity, setIsNewEntity] = useState(false);
   const [savingEntity, setSavingEntity] = useState(false);
 
-  // Directory preview tab state
-  const [dirSourceSave, setDirSourceSave] = useState(true);
-  const [dirRegion, setDirRegion] = useState<string>('');
-  const [dirPhase, setDirPhase] = useState<string>('');
-  const [dirPreview, setDirPreview] = useState<{
-    source: string;
-    currentRegion: string;
-    phase: number;
-    location: string;
-    chars: number;
-    estTokens: number;
-    text: string;
-  } | null>(null);
-  const [dirLoading, setDirLoading] = useState(false);
-  const [copiedDir, setCopiedDir] = useState(false);
-
   // Relations tab state
   const [relSearch, setRelSearch] = useState('');
   const [relAutoOnly, setRelAutoOnly] = useState(false);
@@ -208,7 +194,6 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [widgetPreviewLogs, setWidgetPreviewLogs] = useState<string[]>([]);
   const [debouncedWidgetHtml, setDebouncedWidgetHtml] = useState('');
   const wpLoadSeqRef = useRef(0);
-  const dirSeqRef = useRef(0);
 
   const pushError = useCallback(
     (stage: string, title: string, err: unknown) => {
@@ -325,32 +310,6 @@ export const WorldPackStudio: React.FC<Props> = ({
   useEffect(() => {
     if (selectedWpId) void loadWorldPack(selectedWpId, false);
   }, [selectedWpId]);
-
-  const loadDirectoryPreview = async () => {
-    if (!selectedWpId) return;
-    const seq = ++dirSeqRef.current;
-    setDirLoading(true);
-    try {
-      const res = await api.previewWorldPackDirectory(selectedWpId, {
-        saveId: dirSourceSave && activeSaveId && selectedWpId === activeWorldPackId ? activeSaveId : undefined,
-        region: dirRegion || undefined,
-        phase: dirPhase ? Number(dirPhase) : undefined,
-      });
-      if (seq !== dirSeqRef.current) return;
-      setDirPreview(res);
-    } catch (err) {
-      if (seq !== dirSeqRef.current) return;
-      pushError('L2 活体目录', '预览目录失败', err);
-    } finally {
-      if (seq === dirSeqRef.current) setDirLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (tab === 'directory' && selectedWpId) {
-      void loadDirectoryPreview();
-    }
-  }, [tab, selectedWpId, dirSourceSave, dirRegion, dirPhase]);
 
   const allRegions = useMemo(() => {
     if (!detail) return [];
@@ -628,16 +587,6 @@ export const WorldPackStudio: React.FC<Props> = ({
     await persistUiExtensions(nextList, '已移除扩展微件', nextList[0]?.id || null);
   };
 
-  const handleInstallTemplateWidget = async (tplExt: WorldPackUiExtension) => {
-    if (!detail) return;
-    const existing = detail.meta.uiExtensions || [];
-    const existsIdx = existing.findIndex((w) => w.id === tplExt.id);
-    const nextList = [...existing];
-    if (existsIdx >= 0) nextList[existsIdx] = tplExt;
-    else nextList.push(tplExt);
-    await persistUiExtensions(nextList, `已载入参考微件「${tplExt.title}」`, tplExt.id);
-  };
-
   const previewWidgetExtension = useMemo(
     () => (widgetDraft ? { ...widgetDraft, htmlBundle: debouncedWidgetHtml } : null),
     [widgetDraft, debouncedWidgetHtml],
@@ -701,7 +650,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     { id: 'entities', label: '设定词条', icon: Layers, count: detail?.entities.length },
     { id: 'capabilities', label: '能力与模块', icon: Sliders, count: metaDraft?.customModules?.length || 0 },
     { id: 'directives', label: '指令与结局', icon: Flag, count: metaDraft?.storyDirectives?.length || 0 },
-    { id: 'directory', label: '注入预览', icon: Eye },
+    { id: 'directory', label: '规则试演台', icon: Eye },
     { id: 'relations', label: '关系网', icon: GitFork, count: detail?.relations.length },
     { id: 'openings', label: '开场白', icon: BookOpen, count: detail?.openings.length },
     { id: 'widgets', label: '扩展微件', icon: Puzzle, count: detail?.meta.uiExtensions?.length || 0 },
@@ -1537,126 +1486,18 @@ export const WorldPackStudio: React.FC<Props> = ({
         </div>
       )}
 
-      {/* ==================== TAB 2: 注入目录预览 ==================== */}
+      {/* ==================== TAB 2: 确定性规则试演台（Batch 8C） ==================== */}
       {tab === 'directory' && detail && (
-        <div className="flex-1 overflow-y-auto p-3 sm:p-6">
-          <div className="mx-auto max-w-5xl space-y-4">
-            <div className="df-card flex flex-wrap items-end justify-between gap-3 p-3.5 text-xs sm:p-4">
-              <div className="grid w-full grid-cols-1 gap-3 sm:flex sm:w-auto sm:flex-wrap sm:items-end">
-                <div className="flex flex-col gap-1.5">
-                  <span className="block text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    状态来源
-                  </span>
-                  <DfSelect
-                    value={dirSourceSave ? 'save' : 'initial'}
-                    onChange={(val) => setDirSourceSave(val === 'save')}
-                    size="sm"
-                    className="w-full sm:w-52"
-                    minMenuWidth={240}
-                    options={[
-                      {
-                        value: 'save',
-                        label: '当前存档实时状态',
-                        description: '含人物升迁、已故与新增角色',
-                        disabled: !activeSaveId || selectedWpId !== activeWorldPackId,
-                      },
-                      { value: 'initial', label: '作品初始状态' },
-                    ]}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <span className="block text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    模拟大区
-                  </span>
-                  <DfSelect
-                    value={dirRegion}
-                    onChange={setDirRegion}
-                    size="sm"
-                    className="w-full sm:w-44"
-                    options={[
-                      { value: '', label: '自动按当前地点解析' },
-                      { value: '__ALL__', label: '全区（不过滤）' },
-                      ...allRegions.map((r) => ({ value: r, label: r })),
-                    ]}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <span className="block text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    模拟阶段
-                  </span>
-                  <DfSelect
-                    value={dirPhase}
-                    onChange={setDirPhase}
-                    size="sm"
-                    className="w-full sm:w-40"
-                    options={[
-                      { value: '', label: '当前真实阶段' },
-                      ...Object.entries(detail.meta.phaseNames).map(([p, name]) => ({
-                        value: p,
-                        label: `第${p}阶段 · ${name}`,
-                      })),
-                    ]}
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => void loadDirectoryPreview()}
-                  className="df-btn px-3 py-1.5 text-xs"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${dirLoading ? 'animate-spin' : ''}`} />
-                  <span>刷新预览</span>
-                </button>
-                {dirPreview && (
-                  <button
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(dirPreview.text);
-                      setCopiedDir(true);
-                      setTimeout(() => setCopiedDir(false), 1500);
-                    }}
-                    className="df-btn-primary px-3 py-1.5 text-xs"
-                  >
-                    {copiedDir ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedDir ? '已复制' : '复制全文'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {dirPreview && (
-              <div className="df-card overflow-hidden">
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5 text-xs sm:px-4"
-                  style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
-                      style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                    >
-                      当前大区：{dirPreview.currentRegion || '全区/通用'}
-                    </span>
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      地点：{dirPreview.location} · 第{dirPreview.phase}阶段
-                    </span>
-                  </div>
-                  <span className="font-mono text-[11px]" style={{ color: 'var(--accent-secondary)' }}>
-                    ~{dirPreview.estTokens.toLocaleString()} tok
-                  </span>
-                </div>
-                <pre
-                  className="max-h-[64vh] overflow-auto whitespace-pre-wrap p-3.5 font-mono text-xs leading-relaxed sm:p-5"
-                  style={{ color: 'var(--text-main)' }}
-                >
-                  {dirPreview.text}
-                </pre>
-              </div>
-            )}
-          </div>
-        </div>
+        <WorldPackSimulatorPanel
+          worldPackId={detail.meta.id}
+          effectiveMeta={metaDraft ?? detail.meta}
+          metaDirty={metaDirty}
+          allRegions={allRegions}
+          saves={saves}
+          activeSaveId={activeSaveId}
+          activeWorldPackId={activeWorldPackId}
+          onError={pushError}
+        />
       )}
 
       {/* ==================== TAB 3: 关系网 ==================== */}
@@ -2082,11 +1923,17 @@ export const WorldPackStudio: React.FC<Props> = ({
             <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
               {(detail.meta.uiExtensions || []).length === 0 ? (
                 <div className="df-surface p-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  当前作品尚未添加扩展微件。可在下方一键载入内置范本，或点击「新建」编写。
+                  当前作品尚未添加扩展微件。点击上方「新建」编写自定义 HTML/CSS/JS 沙盒面板。
                 </div>
               ) : (
                 (detail.meta.uiExtensions || []).map((ext) => {
                   const selected = selectedWidgetId === ext.id && !widgetIsNew;
+                  const slotLabel =
+                    ext.slot === 'sidebar_tab'
+                      ? '沙盘页签'
+                      : ext.slot === 'action_popover'
+                        ? '输入栏浮层'
+                        : `<${ext.matchTag || 'tag'}>`;
                   return (
                     <button
                       key={ext.id}
@@ -2120,7 +1967,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                                 : 'var(--accent-secondary)',
                           }}
                         >
-                          {ext.slot === 'sidebar_tab' ? '沙盘页签' : `<${ext.matchTag || 'tag'}>`}
+                          {slotLabel}
                         </span>
                       </div>
                       <div className="mt-1 flex items-center justify-between text-[10px]" style={{ color: 'var(--text-muted)' }}>
@@ -2132,31 +1979,27 @@ export const WorldPackStudio: React.FC<Props> = ({
                 })
               )}
 
-              {/* 载入内置范本 */}
+              {/* DreamForgeUI SDK 简明说明 */}
               <div className="pt-3">
-                <div className="mb-2 flex items-center gap-1.5 px-1 text-[11px] font-semibold" style={{ color: 'var(--accent-secondary)' }}>
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>载入内置范本</span>
-                </div>
-                <div className="space-y-2">
-                  {BUILTIN_WIDGET_TEMPLATES.map((tpl) => (
-                    <div key={tpl.key} className="df-surface space-y-1.5 p-2.5 text-[11px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold">{tpl.label}</span>
-                        <button
-                          disabled={savingWidget}
-                          onClick={() => void handleInstallTemplateWidget(tpl.create())}
-                          className="df-btn shrink-0 px-2 py-0.5 text-[10px]"
-                          style={{ color: 'var(--accent-secondary)', borderColor: 'var(--accent-secondary)' }}
-                        >
-                          载入
-                        </button>
-                      </div>
-                      <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                        {tpl.summary}
-                      </div>
-                    </div>
-                  ))}
+                <div className="df-surface space-y-1.5 p-3 text-[10.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  <div className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                    DreamForgeUI v0.8 SDK 速查
+                  </div>
+                  <div>
+                    · <code className="font-mono">getSnapshot() / onStateChange(cb)</code>：读取世界状态、自定义模块与指令态
+                  </div>
+                  <div>
+                    · <code className="font-mono">emitStateEvents(events)</code>：回合间读写状态与模块（走服务端强校验）
+                  </div>
+                  <div>
+                    · <code className="font-mono">stageTurnPayload(patch)</code>：按微件分槽暂存本回上下文、徽章与状态事件
+                  </div>
+                  <div>
+                    · <code className="font-mono">submitAction(intent)</code> / <code className="font-mono">closePopover()</code>：一键直发行动或关闭浮层
+                  </div>
+                  <div className="pt-1 text-[10px] opacity-80">
+                    完整接口文档见 <code className="font-mono">docs/guides/自定义UI面板SDK开发指南.md</code>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2265,17 +2108,28 @@ export const WorldPackStudio: React.FC<Props> = ({
                       <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>显示位置</span>
                       <DfSelect
                         value={widgetDraft.slot}
-                        onChange={(val) =>
+                        onChange={(val) => {
+                          const nextSlot = val as UiExtensionSlot;
                           setWidgetDraft({
                             ...widgetDraft,
-                            slot: val as UiExtensionSlot,
-                            matchTag: val === 'inline_widget' ? widgetDraft.matchTag || 'intel_phone' : undefined,
-                          })
-                        }
+                            slot: nextSlot,
+                            matchTag:
+                              nextSlot === 'inline_widget'
+                                ? widgetDraft.matchTag || 'intel_phone'
+                                : undefined,
+                            minHeight:
+                              nextSlot === 'sidebar_tab'
+                                ? 420
+                                : nextSlot === 'action_popover'
+                                  ? 240
+                                  : 170,
+                          });
+                        }}
                         size="sm"
                         className="w-full"
                         options={[
                           { value: 'sidebar_tab', label: '右侧沙盘页签' },
+                          { value: 'action_popover', label: '输入栏弹出浮层' },
                           { value: 'inline_widget', label: '正文内嵌卡片' },
                         ]}
                       />
@@ -2347,7 +2201,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                     <div className="space-y-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       <div className="font-medium">微件代码（HTML / CSS / JS）</div>
                       <div className="font-mono text-[10px] opacity-85">
-                        内置接口：DreamForgeUI.getSnapshot() · onStateChange(cb) · fillInput(text) · submitAction(intent) · triggerSkill(id, target)
+                        内置接口：DreamForgeUI.getSnapshot() · onStateChange(cb) · emitStateEvents(evs) · stageTurnPayload(patch) · submitAction(intent) · fillInput(text) · triggerSkill(id, target) · closePopover()
                       </div>
                     </div>
                     <textarea
@@ -2409,8 +2263,28 @@ export const WorldPackStudio: React.FC<Props> = ({
                           setWidgetPreviewLogs((prev) => [`[fillInput] ${txt}`, ...prev].slice(0, 8));
                         }}
                         onSubmitAction={(intent) => {
-                          setWidgetPreviewLogs((prev) => [`[submitAction] ${intent.text}`, ...prev].slice(0, 8));
+                          setWidgetPreviewLogs((prev) =>
+                            [
+                              `[submitAction] ${intent.text}${intent.stagedStateEvents?.length ? ` (+${intent.stagedStateEvents.length} events)` : ''}`,
+                              ...prev,
+                            ].slice(0, 8),
+                          );
                           return { ok: true };
+                        }}
+                        onEmitStateEvents={async (events) => {
+                          setWidgetPreviewLogs((prev) =>
+                            [`[emitStateEvents · 预览拦截] ${events.length} 条事件（仅游玩时真实写盘）`, ...prev].slice(0, 8),
+                          );
+                          return { ok: false, error: '百科工坊预览态禁止写入真实存档状态' };
+                        }}
+                        onStageTurnPayload={(extId, _title, patch) => {
+                          setWidgetPreviewLogs((prev) =>
+                            [`[stageTurnPayload · ${extId}] ${JSON.stringify(patch).slice(0, 90)}`, ...prev].slice(0, 8),
+                          );
+                          return { ok: true };
+                        }}
+                        onClosePopover={() => {
+                          setWidgetPreviewLogs((prev) => ['[closePopover] 请求关闭弹出浮层', ...prev].slice(0, 8));
                         }}
                         onTriggerSkill={(skillId, target) => {
                           setWidgetPreviewLogs((prev) =>

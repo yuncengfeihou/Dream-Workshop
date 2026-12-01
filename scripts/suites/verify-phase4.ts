@@ -19,12 +19,6 @@ import {
   compileSandboxWidgetSrcDoc,
   DREAMFORGE_WIDGET_PROTOCOL,
 } from '../../src/shared/widget-sdk.js';
-import {
-  buildClassicScrollPanelExtension,
-  buildInlineIntelPhoneExtension,
-  buildModernIntelTerminalExtension,
-  BUILTIN_WIDGET_TEMPLATES,
-} from '../../src/shared/widget-templates.js';
 import { getExternalPaths, PROJECT_ROOT, SAVES_DIR, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
@@ -102,16 +96,44 @@ async function main() {
 
   // ==================== 2. SDK 编译、安全转义与 inline_widget 解析/Markdown 降级 ====================
   console.log('--- [2/5] 验证 DreamForgeUI SDK 编译、流式安全 inline_widget 解析与 Markdown 降级 ---');
-  assert.equal(BUILTIN_WIDGET_TEMPLATES.length, 3, '应内置 3 套可复用标杆微件模板');
+  const modernPhone: WorldPackUiExtension = {
+    id: 'test_sidebar_panel',
+    slot: 'sidebar_tab',
+    title: '情报终端面板',
+    enabled: true,
+    minHeight: 360,
+    htmlBundle: `<div id="app"></div><script>
+const snap = window.DreamForgeUI.getSnapshot();
+document.getElementById('app').textContent = snap.state.world.location;
+</script>`,
+  };
+  const inlinePhone: WorldPackUiExtension = {
+    id: 'test_inline_phone',
+    slot: 'inline_widget',
+    title: '通讯终端来讯',
+    matchTag: 'intel_phone',
+    enabled: true,
+    minHeight: 160,
+    htmlBundle: `<div id="msg"></div><script>
+const snap = window.DreamForgeUI.getSnapshot();
+document.getElementById('msg').textContent = (snap.inlineContext && snap.inlineContext.innerText) || '';
+</script>`,
+  };
+  const actionPopoverExt: WorldPackUiExtension = {
+    id: 'test_action_popover',
+    slot: 'action_popover',
+    title: '快捷行动浮层',
+    enabled: true,
+    minHeight: 220,
+    htmlBundle: `<button id="go">stage</button><script>
+document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPayload({ extensionContext: '测试浮层上下文' });
+</script>`,
+  };
 
-  const classicScroll = buildClassicScrollPanelExtension();
-  const modernPhone = buildModernIntelTerminalExtension();
-  const inlinePhone = buildInlineIntelPhoneExtension();
-
-  assert.equal(classicScroll.slot, 'sidebar_tab');
   assert.equal(modernPhone.slot, 'sidebar_tab');
   assert.equal(inlinePhone.slot, 'inline_widget');
   assert.equal(inlinePhone.matchTag, 'intel_phone');
+  assert.equal(actionPopoverExt.slot, 'action_popover');
 
   const sampleProse = `〔2099-11-04 · 下城九区 · 酸雨〕
 霓虹在湿漉漉的柏油路面上拉出长影。

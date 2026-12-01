@@ -1,9 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Puzzle, RotateCw, ShieldCheck } from 'lucide-react';
 import type {
+  ActionExtensionBadge,
+  ActionExtensionContextItem,
   ActionIntent,
+  DomainEventPayload,
+  DreamForgeStageTurnPayloadPatch,
   DreamForgeTriggerSkillOptions,
   DreamForgeWidgetSnapshot,
+  DreamForgeWidgetSubmitIntent,
+  LiveWorldState,
   WorldPackUiExtension,
 } from '../../shared/types.js';
 import {
@@ -15,18 +21,30 @@ import {
 
 export interface WidgetHostActions {
   onFillInput?: (text: string) => void | Promise<void>;
-  onSubmitAction?: (intent: ActionIntent) => { ok: boolean; error?: string } | void | Promise<{ ok: boolean; error?: string } | void>;
+  onSubmitAction?: (
+    intent: ActionIntent,
+  ) => { ok: boolean; error?: string } | void | Promise<{ ok: boolean; error?: string } | void>;
   onTriggerSkill?: (
     skillId: string,
     targetName?: string,
     options?: DreamForgeTriggerSkillOptions,
   ) => { ok: boolean; error?: string } | Promise<{ ok: boolean; error?: string }>;
+  onEmitStateEvents?: (
+    events: DomainEventPayload[],
+  ) => Promise<{ ok: boolean; error?: string; state?: LiveWorldState }>;
+  onStageTurnPayload?: (
+    extensionId: string,
+    extensionTitle: string,
+    patch: DreamForgeStageTurnPayloadPatch,
+  ) => { ok: boolean; error?: string } | void | Promise<{ ok: boolean; error?: string } | void>;
+  onClosePopover?: () => void;
 }
 
 interface Props extends WidgetHostActions {
   extension: WorldPackUiExtension;
   snapshot: DreamForgeWidgetSnapshot;
   showHeader?: boolean;
+  visible?: boolean;
   className?: string;
 }
 
@@ -46,6 +64,52 @@ function computeSnapshotSignature(snapshot: DreamForgeWidgetSnapshot): string {
   }
 }
 
+function normalizeWidgetBadgeTone(raw: unknown): ActionExtensionBadge['tone'] {
+  return raw === 'success' || raw === 'warn' || raw === 'danger' || raw === 'neutral'
+    ? raw
+    : undefined;
+}
+
+function normalizeWidgetContextItem(
+  extensionId: string,
+  extensionTitle: string,
+  raw: unknown,
+): ActionExtensionContextItem | undefined {
+  if (typeof raw === 'string') {
+    const content = raw.trim().slice(0, 2000);
+    return content ? { extensionId, title: extensionTitle.slice(0, 80), content } : undefined;
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { title?: unknown; content?: unknown };
+    const content = typeof obj.content === 'string' ? obj.content.trim().slice(0, 2000) : '';
+    if (!content) return undefined;
+    const title =
+      typeof obj.title === 'string' && obj.title.trim()
+        ? obj.title.trim().slice(0, 80)
+        : extensionTitle.slice(0, 80);
+    return { extensionId, title, content };
+  }
+  return undefined;
+}
+
+function normalizeWidgetBadgeItem(
+  extensionId: string,
+  raw: unknown,
+): ActionExtensionBadge | undefined {
+  if (typeof raw === 'string') {
+    const text = raw.trim().slice(0, 120);
+    return text ? { extensionId, text } : undefined;
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { text?: unknown; tone?: unknown };
+    const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 120) : '';
+    if (!text) return undefined;
+    const tone = normalizeWidgetBadgeTone(obj.tone);
+    return { extensionId, text, ...(tone ? { tone } : {}) };
+  }
+  return undefined;
+}
+
 /**
  * P4.1 受控沙盒微件容器（强隔离 sandbox="allow-scripts" iframe + 自动高度同步 + 主题透传 + DreamForgeUI postMessage SDK）
  */
@@ -53,12 +117,18 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
   extension,
   snapshot,
   showHeader = true,
+  visible = true,
   className = '',
   onFillInput,
   onSubmitAction,
   onTriggerSkill,
+  onEmitStateEvents,
+  onStageTurnPayload,
+  onClosePopover,
 }) => {
-  const defaultMinHeight = extension.minHeight ?? (extension.slot === 'sidebar_tab' ? 420 : 168);
+  const defaultMinHeight =
+    extension.minHeight ??
+    (extension.slot === 'sidebar_tab' ? 420 : extension.slot === 'action_popover' ? 220 : 168);
   const [height, setHeight] = useState<number>(defaultMinHeight);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [ready, setReady] = useState<boolean>(false);
@@ -68,13 +138,24 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
   const latestSnapshotRef = useRef<DreamForgeWidgetSnapshot>(snapshot);
   latestSnapshotRef.current = snapshot;
   const lastSentSigRef = useRef<string | null>(null);
+  const prevVisibleRef = useRef<boolean>(visible);
 
   const actionsRef = useRef<WidgetHostActions>({
     onFillInput,
     onSubmitAction,
     onTriggerSkill,
+    onEmitStateEvents,
+    onStageTurnPayload,
+    onClosePopover,
   });
-  actionsRef.current = { onFillInput, onSubmitAction, onTriggerSkill };
+  actionsRef.current = {
+    onFillInput,
+    onSubmitAction,
+    onTriggerSkill,
+    onEmitStateEvents,
+    onStageTurnPayload,
+    onClosePopover,
+  };
 
   const { channelId, srcDoc } = useMemo(() => {
     const chId = createChannelId(extension.id);
@@ -120,6 +201,19 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
   }, [snapshot, ready, channelId]);
 
   useEffect(() => {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = visible;
+    if (visible && !wasVisible && ready) {
+      postToWidget({
+        protocol: DREAMFORGE_WIDGET_PROTOCOL,
+        channelId,
+        type: 'df:visibility_shown',
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, ready, channelId]);
+
+  useEffect(() => {
     const handleMessage = (ev: MessageEvent) => {
       if (!iframeRef.current || ev.source !== iframeRef.current.contentWindow) return;
       const data = ev.data as WidgetToHostMessage | undefined;
@@ -149,7 +243,7 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
         return;
       }
 
-      const ack = (requestId: string, ok: boolean, error?: string) => {
+      const ack = (requestId: string, ok: boolean, error?: string, extraData?: Record<string, unknown>) => {
         postToWidget({
           protocol: DREAMFORGE_WIDGET_PROTOCOL,
           channelId,
@@ -157,8 +251,15 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
           requestId,
           ok,
           error,
+          ...(extraData ? { data: extraData } : {}),
         });
       };
+
+      if (data.type === 'df:close_popover') {
+        actionsRef.current.onClosePopover?.();
+        if (data.requestId) ack(data.requestId, true);
+        return;
+      }
 
       if (data.type === 'df:fill_input') {
         const cleanText = String(data.text || '').slice(0, 4000);
@@ -173,12 +274,56 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
         return;
       }
 
-      if (data.type === 'df:submit_action') {
-        if (latestSnapshotRef.current.streaming) {
-          ack(data.requestId, false, '当前回合正在推演中，请稍候再试');
+      if (data.type === 'df:emit_state_events') {
+        const handler = actionsRef.current.onEmitStateEvents;
+        if (!handler) {
+          ack(data.requestId, false, '当前预览环境不支持写入游戏状态');
           return;
         }
-        const rawIntent = data.intent;
+        if (!Array.isArray(data.events) || data.events.length === 0) {
+          ack(data.requestId, false, '请提供至少一条待写入的状态事件');
+          return;
+        }
+        if (data.events.length > 20) {
+          ack(data.requestId, false, '单次最多提交 20 条状态事件');
+          return;
+        }
+        Promise.resolve(handler(data.events))
+          .then((res) =>
+            ack(data.requestId, res.ok, res.error, res.state ? { state: res.state } : undefined),
+          )
+          .catch((err) => ack(data.requestId, false, err instanceof Error ? err.message : String(err)));
+        return;
+      }
+
+      if (data.type === 'df:stage_turn_payload') {
+        const handler = actionsRef.current.onStageTurnPayload;
+        if (!handler) {
+          ack(data.requestId, false, '当前预览环境不支持暂存本回合载荷');
+          return;
+        }
+        const rawPatch =
+          data.patch && typeof data.patch === 'object'
+            ? (data.patch as DreamForgeStageTurnPayloadPatch)
+            : {};
+        Promise.resolve(handler(extension.id, extension.title, rawPatch))
+          .then((res) => {
+            if (res && typeof res === 'object' && 'ok' in res) {
+              ack(data.requestId, res.ok, res.error);
+            } else {
+              ack(data.requestId, true);
+            }
+          })
+          .catch((err) => ack(data.requestId, false, err instanceof Error ? err.message : String(err)));
+        return;
+      }
+
+      if (data.type === 'df:submit_action') {
+        if (latestSnapshotRef.current.streaming || latestSnapshotRef.current.resyncing) {
+          ack(data.requestId, false, '当前回合正在推演或重同步场记中，请稍候再试');
+          return;
+        }
+        const rawIntent = data.intent as DreamForgeWidgetSubmitIntent | undefined;
         const cleanText = String(rawIntent?.text || '').trim().slice(0, 4000);
         if (!cleanText) {
           ack(data.requestId, false, '行动文本不能为空');
@@ -189,6 +334,12 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
           ack(data.requestId, false, '当前预览环境不支持直接提交行动');
           return;
         }
+        const ctxItem = normalizeWidgetContextItem(extension.id, extension.title, rawIntent?.extensionContext);
+        const badgeItem = normalizeWidgetBadgeItem(extension.id, rawIntent?.extensionBadge);
+        const stagedEvents =
+          Array.isArray(rawIntent?.stagedStateEvents) && rawIntent.stagedStateEvents.length > 0
+            ? rawIntent.stagedStateEvents.slice(0, 20)
+            : undefined;
         const sanitizedIntent: ActionIntent = {
           text: cleanText,
           directorMode:
@@ -204,6 +355,9 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
                   : undefined,
               }
             : undefined,
+          ...(ctxItem ? { extensionContexts: [ctxItem] } : {}),
+          ...(badgeItem ? { extensionBadges: [badgeItem] } : {}),
+          ...(stagedEvents ? { stagedStateEvents: stagedEvents } : {}),
         };
         Promise.resolve(handler(sanitizedIntent))
           .then((res) => {
@@ -256,7 +410,7 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [channelId, defaultMinHeight]);
+  }, [channelId, defaultMinHeight, extension.id, extension.title]);
 
   return (
     <div

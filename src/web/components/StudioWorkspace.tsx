@@ -9,7 +9,7 @@ import type {
   UiColorMode,
   WorldPackMeta,
 } from '../../shared/types.js';
-import type { WorldPackListItem } from '../api.js';
+import type { SaveListItem, WorldPackListItem } from '../api.js';
 import { PresetsRulesWorkspace } from './PresetsRulesWorkspace.js';
 import { WorldPackStudio } from './WorldPackStudio.js';
 
@@ -21,6 +21,7 @@ interface Props {
   isMobile?: boolean;
   // WorldPackStudio props
   worldpacks: WorldPackListItem[];
+  saves?: SaveListItem[];
   preferredWorldPackId?: string | null;
   preferredNonce?: number;
   activeWorldPackId?: string;
@@ -45,6 +46,7 @@ export const StudioWorkspace: React.FC<Props> = ({
   onSectionChange,
   isMobile = false,
   worldpacks,
+  saves = [],
   preferredWorldPackId,
   preferredNonce,
   activeWorldPackId,
@@ -115,6 +117,7 @@ export const StudioWorkspace: React.FC<Props> = ({
         <WorldPackStudio
           isMobile={isMobile}
           worldpacks={worldpacks}
+          saves={saves}
           preferredWorldPackId={preferredWorldPackId}
           preferredNonce={preferredNonce}
           activeWorldPackId={activeWorldPackId}

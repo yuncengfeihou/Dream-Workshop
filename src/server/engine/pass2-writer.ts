@@ -21,6 +21,8 @@ import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import type { MemoryL2Volume } from '../db/save-store.js';
 import { evaluateEntityAccess } from './context/entity-gate.js';
 import { renderFullEntityCard } from './context/entity-renderer.js';
+import { buildWorldExtensionContextText } from './context/user-state-validation.js';
+import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import {
   streamAnthropicText,
   type AnthropicUsage,
@@ -82,6 +84,7 @@ export interface AssemblePass2PromptParams {
   compiled: CompiledTurnContext;
   directorSheet: DirectorBeatSheet;
   actionIntent: ActionIntent;
+  worldExtensionContextText?: string;
 }
 
 export interface AssembledPass2Prompt {
@@ -399,7 +402,31 @@ ${directorSheet.beats
   if (windowBridgeBlock) hotContextSections.push(windowBridgeBlock);
   if (recalledMemoryBlock) hotContextSections.push(recalledMemoryBlock);
   if (dueEventsBlock) hotContextSections.push(dueEventsBlock);
+  const effectiveWorldExtText =
+    params.worldExtensionContextText !== undefined
+      ? params.worldExtensionContextText.trim()
+      : (actionIntent.extensionContexts?.length || actionIntent.stagedStateEvents?.length)
+        ? buildWorldExtensionContextText({
+            actionIntent,
+            stateBeforeStage4: state,
+            stagedEvents: actionIntent.stagedStateEvents || [],
+            wpMeta: meta,
+            allEntities: [...constantEntities, ...(demotedAlwaysEntities || [])],
+            charCanonicalizer: new EntityCanonicalizer({
+              entities: [...constantEntities, ...(demotedAlwaysEntities || [])],
+              state,
+            }),
+            weCanonicalizer: new WorldEntityCanonicalizer({
+              entities: [...constantEntities, ...(demotedAlwaysEntities || [])],
+              state,
+            }),
+          }).trim()
+        : '';
+
   if (oocNoteBlock) hotContextSections.push(oocNoteBlock);
+  if (effectiveWorldExtText) {
+    hotContextSections.push(wrapXmlSection('world_extension_context', effectiveWorldExtText));
+  }
   if (hotPerturbationsBlock) hotContextSections.push(hotPerturbationsBlock);
   hotContextSections.push(directorBlock);
 

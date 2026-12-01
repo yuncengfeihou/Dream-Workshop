@@ -10,11 +10,13 @@ import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import { computeAgeReport } from '../shared/calendar.js';
+import { summarizeStateEffects } from '../shared/state-effects.js';
 import { lintWorldPack } from '../shared/worldpack-linter.js';
 import { applyTextRules, mergeTextRules } from '../shared/text-rules.js';
 import {
   cleanEntityDisplayName,
   hasAnyCondition,
+  hasVolatileCondition,
   makeWorldEntityKey,
   resolveWorldCapabilities,
   STATIC_TO_WORLD_ENTITY_KIND,
@@ -30,9 +32,12 @@ import {
   DomainEventSchema,
   type ActionIntent,
   type ActivationPolicy,
+  type CharacterLiveState,
   type CopilotMessageRecord,
   type CopilotPersona,
+  type CustomModuleLiveState,
   type DirectoryVisibility,
+  type DirectiveStateEntry,
   type DirectorMode,
   type DomainEventPayload,
   type FloorMemoryRecord,
@@ -50,11 +55,15 @@ import {
   type TextTransformRule,
   type TurnInspectSnapshot,
   type WorldEntityKind,
+  type WorldEntityLiveState,
   type WorldEntityStatus,
   type WorldPackEntity,
   type WorldPackMeta,
   type WorldPackOpening,
   type WorldPackRelation,
+  type WorldPackSimulateEntityResult,
+  type WorldPackSimulateRequest,
+  type WorldPackSimulateResponse,
 } from '../shared/types.js';
 import {
   ASSETS_DIR,
@@ -92,6 +101,12 @@ import {
   evaluateConditionSpec,
   evaluateStoryDirectives,
 } from './engine/context/condition-evaluator.js';
+import { evaluateEntityAccess } from './engine/context/entity-gate.js';
+import { computeSaveLiveDiagnostics } from './engine/context/live-diagnostics.js';
+import {
+  validateAndNormalizeActionIntent,
+  validateUserStateEventsAgainstMeta,
+} from './engine/context/user-state-validation.js';
 import { runCopilotTurn } from './engine/copilot-chat.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './engine/entity-canonicalizer.js';
 import {
@@ -138,7 +153,7 @@ import {
 import { buildDefaultNativePreset, PresetEngine } from './preset/preset-engine.js';
 import { importSillyTavernPreset, StPresetValidationError, validateStPresetRaw } from './preset/st-importer.js';
 
-export const ENGINE_VERSION = 'v0.7.0';
+export const ENGINE_VERSION = 'v0.8.0';
 
 export interface CreateAppOptions {
   savesDir?: string;
@@ -562,64 +577,6 @@ function projectCanonicalState(store: SaveStore, wp: WorldPackStore, targetTurnI
     meta: wp.getMeta(),
     allEntities: wp.listEntities(),
   });
-}
-
-function computeSaveLiveDiagnostics(params: {
-  state: LiveWorldState;
-  wpMeta: WorldPackMeta;
-  allEntities: WorldPackEntity[];
-  currentRegion: string;
-}) {
-  const { state, wpMeta, allEntities, currentRegion } = params;
-  const charCanonicalizer = new EntityCanonicalizer({ entities: allEntities, state });
-  const worldEntityCanonicalizer = new WorldEntityCanonicalizer({ entities: allEntities, state });
-  const caps = resolveWorldCapabilities(wpMeta);
-  const directiveEval = caps.directives
-    ? evaluateStoryDirectives({
-        meta: wpMeta,
-        state,
-        currentRegion,
-        allEntities,
-        charCanonicalizer,
-        worldEntityCanonicalizer,
-      })
-    : null;
-  const activeMods = evaluateActiveCustomModules({
-    meta: wpMeta,
-    state,
-    currentRegion,
-    allEntities,
-    charCanonicalizer,
-    worldEntityCanonicalizer,
-  });
-
-  const staticCharNames = new Set<string>();
-  const staticWorldEntityKeys = new Set<string>();
-  for (const e of allEntities) {
-    if (e.category === 'character') {
-      for (const mn of e.mvuNames || []) {
-        const clean = mn.trim();
-        if (clean) staticCharNames.add(clean);
-      }
-      const fallback = cleanEntityDisplayName(e).trim();
-      if (fallback && (e.mvuNames?.length ?? 0) === 0) staticCharNames.add(fallback);
-    } else {
-      const kind = STATIC_TO_WORLD_ENTITY_KIND[e.category];
-      if (kind) {
-        const canonical = cleanEntityDisplayName(e).trim();
-        if (canonical) staticWorldEntityKeys.add(makeWorldEntityKey(kind, canonical));
-      }
-    }
-  }
-
-  return {
-    directiveEvaluations: directiveEval?.evaluations || [],
-    activeModuleIds: activeMods.activeModuleIds,
-    staticEntityKeys: {
-      characters: [...staticCharNames],
-      worldEntities: [...staticWorldEntityKeys],
-    },
-  };
 }
 
 function appendAutoResolvedDirectivesAfterUserEdit(params: {
@@ -1289,6 +1246,41 @@ app.get('/api/worldpacks/:id/lint', (c) => {
   return c.json({ report });
 });
 
+function mergeDraftWorldPackMeta(
+  curMeta: WorldPackMeta,
+  patch?: Partial<WorldPackMeta>,
+): WorldPackMeta {
+  if (!patch) return curMeta;
+  return {
+    ...curMeta,
+    ...patch,
+    id: curMeta.id,
+    capabilities:
+      patch.capabilities !== undefined
+        ? {
+            ...(curMeta.capabilities || {}),
+            ...patch.capabilities,
+            worldEntities:
+              patch.capabilities.worldEntities !== undefined
+                ? {
+                    enabled: patch.capabilities.worldEntities.enabled,
+                    kinds: Array.isArray(patch.capabilities.worldEntities.kinds)
+                      ? [...patch.capabilities.worldEntities.kinds]
+                      : [...(curMeta.capabilities?.worldEntities?.kinds || [])],
+                  }
+                : curMeta.capabilities?.worldEntities,
+            entityMetrics:
+              patch.capabilities.entityMetrics !== undefined
+                ? {
+                    ...(curMeta.capabilities?.entityMetrics || {}),
+                    ...patch.capabilities.entityMetrics,
+                  }
+                : curMeta.capabilities?.entityMetrics,
+          }
+        : curMeta.capabilities,
+  };
+}
+
 app.post('/api/worldpacks/:id/lint', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -1298,34 +1290,7 @@ app.post('/api/worldpacks/:id/lint', async (c) => {
     relation?: WorldPackRelation;
   };
   const curMeta = wp.getMeta();
-  const draftMeta: WorldPackMeta = body.meta
-    ? {
-        ...curMeta,
-        ...body.meta,
-        id: curMeta.id,
-        capabilities:
-          body.meta.capabilities !== undefined
-            ? {
-                ...(curMeta.capabilities || {}),
-                ...body.meta.capabilities,
-                worldEntities:
-                  body.meta.capabilities.worldEntities !== undefined
-                    ? {
-                        enabled: body.meta.capabilities.worldEntities.enabled,
-                        kinds: [...body.meta.capabilities.worldEntities.kinds],
-                      }
-                    : curMeta.capabilities?.worldEntities,
-                entityMetrics:
-                  body.meta.capabilities.entityMetrics !== undefined
-                    ? {
-                        ...(curMeta.capabilities?.entityMetrics || {}),
-                        ...body.meta.capabilities.entityMetrics,
-                      }
-                    : curMeta.capabilities?.entityMetrics,
-              }
-            : curMeta.capabilities,
-      }
-    : curMeta;
+  const draftMeta = mergeDraftWorldPackMeta(curMeta, body.meta);
 
   let draftEntities = wp.listEntities();
   if (body.entity && typeof body.entity === 'object' && body.entity.id) {
@@ -1584,74 +1549,456 @@ app.delete('/api/worldpacks/:id/openings/:openingId', (c) => {
   return c.json({ ok: true });
 });
 
-app.get('/api/worldpacks/:id/directory-preview', (c) => {
-  const wp = openWorldPack(c.req.param('id'));
-  const wpMeta = wp.getMeta();
-  const allEntities = wp.listEntities();
-  const saveId = c.req.query('saveId');
-  const regionOverride = c.req.query('region');
-  const phaseOverride = c.req.query('phase');
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
 
-  let state = wp.getInitialState();
+app.post('/api/worldpacks/:id/simulate', async (c) => {
+  const wp = openWorldPack(c.req.param('id'));
+  const curMeta = wp.getMeta();
+  const allEntities = wp.listEntities();
+
+  const rawBody = await c.req.json().catch(() => null);
+  if (rawBody !== null && !isPlainObject(rawBody)) {
+    return c.json({ error: '请求体必须为 JSON 对象' }, 400);
+  }
+  const body = (rawBody || {}) as WorldPackSimulateRequest;
+
+  if (body.draftMeta !== undefined && !isPlainObject(body.draftMeta)) {
+    return c.json({ error: 'draftMeta 必须为合法对象' }, 400);
+  }
+  if (body.overrides !== undefined && !isPlainObject(body.overrides)) {
+    return c.json({ error: 'overrides 必须为合法对象' }, 400);
+  }
+
+  let effectiveMeta: WorldPackMeta;
+  try {
+    effectiveMeta = mergeDraftWorldPackMeta(curMeta, body.draftMeta);
+  } catch (err) {
+    return c.json(
+      { error: `草稿配置合并失败：${err instanceof Error ? err.message : String(err)}` },
+      400,
+    );
+  }
+
+  let state: LiveWorldState = structuredClone(wp.getInitialState());
   let source: 'save_live' | 'initial_state' = 'initial_state';
+  let resolvedBaseSaveId: string | null = null;
   let locationHistory: Array<{ location?: string; region?: string }> = [];
   let initialLocation = state.world.location;
   let initialRegion = state.world.region || '';
-  if (saveId) {
-    try {
-      const store = openSave(saveId);
-      const saveMeta = store.getMeta();
-      if (saveMeta.worldPackId === wpMeta.id) {
-        state = projectCanonicalState(store, wp, saveMeta.headTurnId);
-        locationHistory = store.getLineageLocationHistory(saveMeta.headTurnId);
-        const initSt = store.getInitialState();
-        initialLocation = initSt.world.location;
-        initialRegion = initSt.world.region || '';
-        source = 'save_live';
-      }
-    } catch {
-      // fallback to initialState
+
+  if (typeof body.baseSaveId === 'string' && body.baseSaveId.trim()) {
+    const baseSaveId = body.baseSaveId.trim();
+    const store = openSave(baseSaveId);
+    const saveMeta = store.getMeta();
+    if (saveMeta.worldPackId !== curMeta.id) {
+      return c.json({ error: '所选存档不属于当前世界包，拒绝跨作品试演' }, 400);
     }
+    state = structuredClone(
+      store.projectStateAt(saveMeta.headTurnId, {
+        meta: effectiveMeta,
+        allEntities,
+      }),
+    );
+    locationHistory = store.getLineageLocationHistory(saveMeta.headTurnId);
+    const initSt = store.getInitialState();
+    initialLocation = initSt.world.location;
+    initialRegion = initSt.world.region || '';
+    source = 'save_live';
+    resolvedBaseSaveId = saveMeta.id;
   }
-  if (phaseOverride && Number.isFinite(Number(phaseOverride))) {
-    const p = Number(phaseOverride);
-    state = {
-      ...state,
-      world: { ...state.world, phase: p, phaseName: wpMeta.phaseNames[p] || state.world.phaseName },
-    };
+
+  const overrides = body.overrides || {};
+  let currentRegionOverride: string | undefined;
+
+  try {
+    if (overrides.phase !== undefined) {
+      const p = Number(overrides.phase);
+      if (!Number.isInteger(p) || p < 1 || p > 20) {
+        return c.json({ error: 'overrides.phase 必须为 1–20 的整数' }, 400);
+      }
+      state.world = {
+        ...state.world,
+        phase: p,
+        phaseName: effectiveMeta.phaseNames?.[p] || state.world.phaseName,
+      };
+    }
+
+    if (overrides.elapsedDays !== undefined) {
+      const d = Number(overrides.elapsedDays);
+      if (!Number.isFinite(d) || d < 0 || d > 365000) {
+        return c.json({ error: 'overrides.elapsedDays 必须为 0–365000 之间的有限数值' }, 400);
+      }
+      const daysPerYear = Math.max(1, effectiveMeta.calendarConfig?.daysPerYear || 365);
+      const elapsedYears = Math.floor(d / daysPerYear);
+      state.world = { ...state.world, elapsedDays: d, elapsedYears };
+      state.protagonist = {
+        ...state.protagonist,
+        age: (state.protagonist.baseAge ?? 20) + elapsedYears,
+      };
+    }
+
+    if (overrides.currentRegion !== undefined) {
+      if (typeof overrides.currentRegion !== 'string') {
+        return c.json({ error: 'overrides.currentRegion 必须为字符串' }, 400);
+      }
+      currentRegionOverride = overrides.currentRegion;
+    }
+
+    if (overrides.metrics !== undefined) {
+      if (!isPlainObject(overrides.metrics)) {
+        return c.json({ error: 'overrides.metrics 必须为键值数字映射' }, 400);
+      }
+      const nextMeters = { ...state.protagonist.meters };
+      for (const [k, v] of Object.entries(overrides.metrics)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          return c.json({ error: `overrides.metrics.${k} 必须为有限数字` }, 400);
+        }
+        nextMeters[k] = v;
+      }
+      state.protagonist = { ...state.protagonist, meters: nextMeters };
+    }
+
+    if (overrides.modules !== undefined) {
+      if (!isPlainObject(overrides.modules)) {
+        return c.json({ error: 'overrides.modules 必须为对象' }, 400);
+      }
+      const nextMods = { ...(state.modules || {}) };
+      for (const [modId, rawMod] of Object.entries(overrides.modules)) {
+        if (!isPlainObject(rawMod)) {
+          return c.json({ error: `overrides.modules.${modId} 格式非法` }, 400);
+        }
+        const kind = rawMod.kind;
+        if (kind === 'kv_map' && isPlainObject(rawMod.entries)) {
+          const entries: Record<string, string> = {};
+          for (const [ek, ev] of Object.entries(rawMod.entries)) {
+            entries[ek] = String(ev ?? '');
+          }
+          nextMods[modId] = { kind: 'kv_map', entries };
+        } else if (kind === 'metric_map' && isPlainObject(rawMod.values)) {
+          const values: Record<string, number> = {};
+          for (const [mk, mv] of Object.entries(rawMod.values)) {
+            if (typeof mv !== 'number' || !Number.isFinite(mv)) {
+              return c.json({ error: `overrides.modules.${modId}.values.${mk} 必须为有限数字` }, 400);
+            }
+            values[mk] = mv;
+          }
+          nextMods[modId] = { kind: 'metric_map', values };
+        } else if (kind === 'item_list' && Array.isArray(rawMod.items)) {
+          const items: Array<{ name: string; detail: string; tag?: string; count?: number }> = [];
+          for (const it of rawMod.items) {
+            if (!isPlainObject(it) || typeof it.name !== 'string' || !it.name.trim()) {
+              return c.json({ error: `overrides.modules.${modId}.items 元素缺少有效 name` }, 400);
+            }
+            items.push({
+              name: it.name.trim(),
+              detail: typeof it.detail === 'string' ? it.detail : '',
+              ...(typeof it.tag === 'string' && it.tag ? { tag: it.tag } : {}),
+              ...(typeof it.count === 'number' && Number.isFinite(it.count) ? { count: Math.round(it.count) } : {}),
+            });
+          }
+          nextMods[modId] = { kind: 'item_list', items };
+        } else {
+          return c.json(
+            { error: `overrides.modules.${modId} 必须符合 kv_map / metric_map / item_list 结构` },
+            400,
+          );
+        }
+      }
+      state.modules = nextMods;
+    }
+
+    if (overrides.worldEntities !== undefined) {
+      if (!isPlainObject(overrides.worldEntities)) {
+        return c.json({ error: 'overrides.worldEntities 必须为对象' }, 400);
+      }
+      const validKinds = new Set<WorldEntityKind>(['place', 'faction', 'item', 'rule']);
+      const validStatuses = new Set<WorldEntityStatus>([
+        'active',
+        'destroyed',
+        'consumed',
+        'lost',
+        'sealed',
+        'archived',
+      ]);
+      const nextWe: Record<string, WorldEntityLiveState> = { ...(state.worldEntities || {}) };
+      for (const [k, rawEnt] of Object.entries(overrides.worldEntities)) {
+        if (rawEnt === null) {
+          delete nextWe[k];
+          continue;
+        }
+        if (
+          !isPlainObject(rawEnt) ||
+          typeof rawEnt.name !== 'string' ||
+          !rawEnt.name.trim() ||
+          !validKinds.has(rawEnt.kind as WorldEntityKind) ||
+          !validStatuses.has((rawEnt.status ?? 'active') as WorldEntityStatus)
+        ) {
+          return c.json(
+            { error: `overrides.worldEntities.${k} 必须包含合法 name / kind / status` },
+            400,
+          );
+        }
+        const kind = rawEnt.kind as WorldEntityKind;
+        const status = (rawEnt.status ?? 'active') as WorldEntityStatus;
+        const key = makeWorldEntityKey(kind, rawEnt.name.trim());
+        nextWe[key] = {
+          ...(nextWe[key] || {}),
+          key,
+          name: rawEnt.name.trim(),
+          kind,
+          status,
+          summary: typeof rawEnt.summary === 'string' ? rawEnt.summary : nextWe[key]?.summary || rawEnt.name.trim(),
+          ...(typeof rawEnt.region === 'string' && rawEnt.region ? { region: rawEnt.region } : {}),
+          ...(typeof rawEnt.owner === 'string' && rawEnt.owner ? { owner: rawEnt.owner } : {}),
+          ...(typeof rawEnt.count === 'number' && Number.isFinite(rawEnt.count) ? { count: Math.round(rawEnt.count) } : {}),
+          ...(typeof rawEnt.tag === 'string' && rawEnt.tag ? { tag: rawEnt.tag } : {}),
+          ...(typeof rawEnt.detail === 'string' && rawEnt.detail ? { detail: rawEnt.detail } : {}),
+          ...(isPlainObject(rawEnt.metrics)
+            ? {
+                metrics: Object.fromEntries(
+                  Object.entries(rawEnt.metrics).filter(([, mv]) => typeof mv === 'number' && Number.isFinite(mv)) as Array<[string, number]>,
+                ),
+              }
+            : {}),
+          createdTurnId: nextWe[key]?.createdTurnId || 'sim',
+          updatedTurnId: 'sim',
+        };
+      }
+      state.worldEntities = nextWe;
+    }
+
+    if (overrides.characters !== undefined) {
+      if (!isPlainObject(overrides.characters)) {
+        return c.json({ error: 'overrides.characters 必须为对象' }, 400);
+      }
+      const nextChars: Record<string, CharacterLiveState> = { ...state.characters };
+      for (const [cname, rawCh] of Object.entries(overrides.characters)) {
+        if (!isPlainObject(rawCh)) {
+          return c.json({ error: `overrides.characters.${cname} 必须为对象` }, 400);
+        }
+        const prevCh = nextChars[cname];
+        const mergedMetrics = isPlainObject(rawCh.metrics)
+          ? {
+              ...(prevCh?.metrics || {}),
+              ...(Object.fromEntries(
+                Object.entries(rawCh.metrics).filter(([, mv]) => typeof mv === 'number' && Number.isFinite(mv)),
+              ) as Record<string, number>),
+            }
+          : prevCh?.metrics;
+        nextChars[cname] = {
+          status: (rawCh.status as LifeStatus) || prevCh?.status || '活跃',
+          role: typeof rawCh.role === 'string' ? rawCh.role : prevCh?.role || '角色',
+          attitude: typeof rawCh.attitude === 'string' ? rawCh.attitude : prevCh?.attitude || '',
+          delta: typeof rawCh.delta === 'string' ? rawCh.delta : prevCh?.delta || '',
+          ...(typeof rawCh.location === 'string'
+            ? { location: rawCh.location }
+            : prevCh?.location
+              ? { location: prevCh.location }
+              : {}),
+          ...(typeof rawCh.region === 'string'
+            ? { region: rawCh.region }
+            : prevCh?.region
+              ? { region: prevCh.region }
+              : {}),
+          tier:
+            rawCh.tier === 'core' || rawCh.tier === 'vip' || rawCh.tier === 'promoted' || rawCh.tier === 'minor'
+              ? rawCh.tier
+              : prevCh?.tier || 'vip',
+          ...(mergedMetrics ? { metrics: mergedMetrics } : {}),
+          cse: prevCh?.cse || { core: '', adaptive: '', situational: '' },
+          directedStances: prevCh?.directedStances || {},
+          cseHistory: prevCh?.cseHistory || [],
+        };
+      }
+      state.characters = nextChars;
+    }
+
+    if (overrides.directiveStates !== undefined) {
+      if (!isPlainObject(overrides.directiveStates)) {
+        return c.json({ error: 'overrides.directiveStates 必须为对象' }, 400);
+      }
+      const nextDs: Record<string, DirectiveStateEntry> = { ...(state.directiveStates || {}) };
+      for (const [did, rawDs] of Object.entries(overrides.directiveStates)) {
+        if (rawDs === null) {
+          delete nextDs[did];
+          continue;
+        }
+        if (
+          !isPlainObject(rawDs) ||
+          (rawDs.status !== 'fired' && rawDs.status !== 'resolved')
+        ) {
+          return c.json(
+            { error: `overrides.directiveStates.${did} 必须为 null 或 status='fired'|'resolved'` },
+            400,
+          );
+        }
+        nextDs[did] = {
+          status: rawDs.status,
+          turnId: typeof rawDs.turnId === 'string' && rawDs.turnId ? rawDs.turnId : 'sim',
+          ...(typeof rawDs.note === 'string' && rawDs.note ? { note: rawDs.note } : {}),
+        };
+      }
+      state.directiveStates = nextDs;
+    }
+  } catch (err) {
+    return c.json(
+      { error: `状态覆盖参数解析异常：${err instanceof Error ? err.message : String(err)}` },
+      400,
+    );
   }
+
+  const caps = resolveWorldCapabilities(effectiveMeta);
   const currentRegion =
-    regionOverride !== undefined && regionOverride !== ''
-      ? regionOverride === '__ALL__'
+    currentRegionOverride !== undefined && currentRegionOverride !== ''
+      ? currentRegionOverride === '__ALL__'
         ? ''
-        : regionOverride
+        : currentRegionOverride
       : resolveStickyCurrentRegion({
           currentLocation: state.world.location,
           currentWorldRegion: state.world.region,
           worldEntities: state.worldEntities,
-          meta: wpMeta,
+          meta: effectiveMeta,
           allEntities,
           locationHistory,
           initialLocation,
           initialRegion,
         }).region;
-  const ageReport = computeAgeReport(state, wpMeta.calendarConfig);
-  const text = buildLiveScopedDirectory({
+  if (caps.regions && currentRegionOverride !== undefined && currentRegionOverride !== '' && currentRegionOverride !== '__ALL__') {
+    state.world = { ...state.world, region: currentRegion };
+  }
+
+  const charCanon = new EntityCanonicalizer({ entities: allEntities, state });
+  const weCanon = new WorldEntityCanonicalizer({ entities: allEntities, state });
+
+  const alwaysAndAuto: WorldPackSimulateEntityResult[] = [];
+  const semantic: WorldPackSimulateEntityResult[] = [];
+  for (const ent of allEntities) {
+    const pol: ActivationPolicy = ent.activationPolicy || (ent.constant ? 'always' : 'semantic');
+    if (pol === 'always') {
+      const access = evaluateEntityAccess(ent, state, currentRegion, {
+        purpose: 'constant',
+        meta: effectiveMeta,
+        allEntities,
+      });
+      alwaysAndAuto.push({
+        id: ent.id,
+        comment: ent.comment,
+        category: ent.category,
+        policy: 'always',
+        status: !access.allowed
+          ? 'blocked_by_gate'
+          : hasVolatileCondition(ent.triggers)
+            ? 'demoted_always'
+            : 'always',
+        reason: !access.allowed
+          ? access.reason
+          : hasVolatileCondition(ent.triggers)
+            ? '含易变条件：运行时降落至 L2 热区'
+            : undefined,
+        region: ent.region,
+      });
+    } else if (pol === 'auto') {
+      const access = evaluateEntityAccess(ent, state, currentRegion, {
+        purpose: 'directory',
+        meta: effectiveMeta,
+        allEntities,
+      });
+      alwaysAndAuto.push({
+        id: ent.id,
+        comment: ent.comment,
+        category: ent.category,
+        policy: 'auto',
+        status: access.allowed ? 'auto_active' : 'blocked_by_gate',
+        reason: access.allowed ? undefined : access.reason,
+        region: ent.region,
+      });
+    } else {
+      const access = evaluateEntityAccess(ent, state, currentRegion, {
+        purpose: 'semantic_pool',
+        meta: effectiveMeta,
+        allEntities,
+      });
+      semantic.push({
+        id: ent.id,
+        comment: ent.comment,
+        category: ent.category,
+        policy: 'semantic',
+        status: access.allowed ? 'eligible' : 'blocked_by_gate',
+        reason: access.allowed ? undefined : access.reason,
+        region: ent.region,
+      });
+    }
+  }
+
+  const activeModsRes = evaluateActiveCustomModules({
+    meta: effectiveMeta,
     state,
-    meta: wpMeta,
+    currentRegion,
+    allEntities,
+    charCanonicalizer: charCanon,
+    worldEntityCanonicalizer: weCanon,
+  });
+  const activeModIdSet = new Set(activeModsRes.activeModuleIds);
+  const customModules = (effectiveMeta.customModules || []).map((m) => ({
+    id: m.id,
+    label: m.label,
+    schema: m.schema,
+    active: activeModIdSet.has(m.id),
+    showInPrompt: m.showInPrompt !== false,
+  }));
+
+  const directiveEval = caps.directives
+    ? evaluateStoryDirectives({
+        meta: effectiveMeta,
+        state,
+        currentRegion,
+        allEntities,
+        charCanonicalizer: charCanon,
+        worldEntityCanonicalizer: weCanon,
+      })
+    : null;
+
+  const directiveById = new Map((effectiveMeta.storyDirectives || []).map((d) => [d.id, d]));
+  const storyDirectives = (directiveEval?.evaluations || []).map((ev) => {
+    const def = directiveById.get(ev.id);
+    if (def && def.lifecycle !== 'persistent' && def.onFireEffects?.length) {
+      const summary = summarizeStateEffects(def.onFireEffects, effectiveMeta);
+      if (summary.length > 0) {
+        return { ...ev, onFireEffectsSummary: summary };
+      }
+    }
+    return ev;
+  });
+
+  const ageReport = computeAgeReport(state, effectiveMeta.calendarConfig);
+  const directoryText = buildLiveScopedDirectory({
+    state,
+    meta: effectiveMeta,
     ageReport,
     allEntities,
     currentRegion,
   });
-  return c.json({
+
+  const response: WorldPackSimulateResponse = {
     source,
+    baseSaveId: resolvedBaseSaveId,
     currentRegion,
     phase: state.world.phase,
+    phaseName: effectiveMeta.phaseNames?.[state.world.phase] || state.world.phaseName,
+    elapsedDays: state.world.elapsedDays,
     location: state.world.location,
-    chars: text.length,
-    estTokens: estimateTokens(text),
-    text,
-  });
+    effectiveState: state,
+    entities: { alwaysAndAuto, semantic },
+    customModules,
+    storyDirectives,
+    directoryText,
+    chars: directoryText.length,
+    estTokens: estimateTokens(directoryText),
+  };
+
+  return c.json(response);
 });
 
 // ==================== Multi-Agent Presets (原生四层预设与规则台) ====================
@@ -3000,6 +3347,7 @@ app.post('/api/saves/:id/manual-event', async (c) => {
 app.post('/api/saves/:id/state-events', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     events?: unknown[];
+    rejectIfAftermathBusy?: boolean;
   };
   if (!Array.isArray(body.events) || body.events.length === 0) {
     return c.json({ error: '请提供至少一条待写入的状态事件' }, 400);
@@ -3024,9 +3372,23 @@ app.post('/api/saves/:id/state-events', async (c) => {
     label: '手动微调状态',
     drain: { kind: 'save_idle' },
     abortCopilot: true,
-    run: (store, meta) => {
+    validate: (_store, meta) => {
+      if (body.rejectIfAftermathBusy === true && lifecycle.getAftermathStatus(meta.id).busy) {
+        throw new SaveLifecycleHttpError(
+          '后台场记正在结算上一回合，请稍候片刻再写入状态',
+          409,
+          'AFTERMATH_BUSY',
+        );
+      }
       const wp = openWorldPack(meta.worldPackId);
       const wpMeta = wp.getMeta();
+      const refCheck = validateUserStateEventsAgainstMeta(parsedPayloads, wpMeta);
+      if (!refCheck.ok) {
+        throw new SaveLifecycleHttpError(refCheck.error, 400, 'INVALID_STATE_EVENT_REF');
+      }
+      return { wp, wpMeta };
+    },
+    run: (store, meta, { wp, wpMeta }) => {
       const allEntities = wp.listEntities();
       const curState = projectCanonicalState(store, wp, meta.headTurnId);
       const canon = new EntityCanonicalizer({ entities: allEntities, state: curState });
@@ -3464,10 +3826,11 @@ app.patch('/api/saves/:id/events/:eventId', async (c) => {
 // ==================== Core Streaming Turn Execution & Atomic Regenerate (SSE) ====================
 
 app.post('/api/saves/:id/turns/stream', async (c) => {
-  const body = (await c.req.json()) as ActionIntent & { expectedRevision?: number };
-  const { expectedRevision, ...actionIntent } = body || ({} as ActionIntent & { expectedRevision?: number });
+  const body = (await c.req.json().catch(() => ({}))) as ActionIntent & { expectedRevision?: number };
+  const { expectedRevision, ...rawActionIntent } =
+    body || ({} as ActionIntent & { expectedRevision?: number });
 
-  if (!actionIntent?.text?.trim()) {
+  if (!rawActionIntent?.text?.trim()) {
     return c.json({ error: '请输入行动内容' }, 400);
   }
   const { store, meta } = lifecycle.prepareAppendStream({
@@ -3475,6 +3838,11 @@ app.post('/api/saves/:id/turns/stream', async (c) => {
     expectedRevision,
   });
   const wp = openWorldPack(meta.worldPackId);
+  const validatedIntent = validateAndNormalizeActionIntent(rawActionIntent, wp.getMeta());
+  if (!validatedIntent.ok) {
+    return c.json({ error: validatedIntent.error }, 400);
+  }
+  const actionIntent = validatedIntent.intent;
 
   return streamSSE(c, async (stream) => {
     const abortController = new AbortController();

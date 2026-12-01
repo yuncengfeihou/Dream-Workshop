@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Check,
@@ -8,6 +8,7 @@ import {
   Compass,
   Eye,
   Lightbulb,
+  Puzzle,
   Send,
   Sparkles,
   Square,
@@ -17,14 +18,19 @@ import {
 } from 'lucide-react';
 import { formatTokens } from '../../shared/tokens.js';
 import type {
+  ActionExtensionBadge,
+  ActionExtensionContextItem,
   ActionIntent,
   DirectorMode,
+  DomainEventPayload,
+  DreamForgeWidgetSnapshot,
   LiveWorldState,
   TurnOptionsItem,
   TurnRecord,
   UiTerminology,
   WorldPackMeta,
 } from '../../shared/types.js';
+import { SandboxWidgetFrame, type WidgetHostActions } from './SandboxWidgetFrame.js';
 import {
   buildTelemetryMetrics,
   formatTelemetryMs,
@@ -33,14 +39,24 @@ import {
   type LiveUsageInfo,
 } from './TurnTelemetryBar.js';
 
+export interface StagedWidgetTurnPayload {
+  extensionId: string;
+  extensionTitle: string;
+  extensionContext?: ActionExtensionContextItem;
+  extensionBadge?: ActionExtensionBadge;
+  stagedStateEvents?: DomainEventPayload[];
+}
+
 export interface ExternalActionDraft {
   nonce: number;
   text?: string;
+  /** 为 true 且非 forceReplace 时，仅在当前输入框为空时才写入 text（用于 stageTurnPayload 默认 overwriteText=false） */
+  onlyIfEmpty?: boolean;
   /** 外部通道（外置大脑等）填入导演纸条草稿 */
   directorNote?: string;
   /** true（默认）时在已有纸条后换行追加，false 时覆盖 */
   appendDirectorNote?: boolean;
-  /** true 时强制完整替换 text 与 directorNote（含清空空纸条），用于撤销/回滚恢复 */
+  /** true 时强制完整替换 text 与 directorNote（含清空空纸条），用于撤销/回滚恢复与 prose_done 清空 */
   forceReplace?: boolean;
   /** 是否自动展开导演纸条栏（默认 true） */
   openNote?: boolean;
@@ -51,6 +67,7 @@ export interface ExternalActionDraft {
 }
 
 interface Props {
+  saveId: string;
   worldPackMeta: WorldPackMeta;
   state: LiveWorldState;
   options: TurnOptionsItem[];
@@ -75,13 +92,17 @@ interface Props {
   streamingChars?: number;
   liveContext?: LiveContextInfo | null;
   liveUsage?: LiveUsageInfo | null;
+  stagedPayloads?: StagedWidgetTurnPayload[];
+  onRemoveStagedPayload?: (extensionId: string) => void;
+  widgetSnapshot?: DreamForgeWidgetSnapshot;
+  widgetHostActions?: WidgetHostActions;
   onOpenInspect?: (
     turnId: string,
     turnIndex: number,
     initialTab?: 'trace' | 'entities' | 'memories' | 'prompt',
   ) => void;
   onDirectorModeChange: (mode: DirectorMode) => void;
-  onSubmit: (intent: ActionIntent) => void;
+  onSubmit: (intent: ActionIntent) => void | Promise<{ ok: boolean; error?: string }>;
   onAbort?: () => void;
   onInspectLive?: () => void;
 }
@@ -110,6 +131,7 @@ const DIRECTOR_MODES: Array<{
 ];
 
 export const ActionDock: React.FC<Props> = ({
+  saveId,
   worldPackMeta,
   state,
   options,
@@ -133,6 +155,10 @@ export const ActionDock: React.FC<Props> = ({
   streamingChars = 0,
   liveContext = null,
   liveUsage = null,
+  stagedPayloads = [],
+  onRemoveStagedPayload,
+  widgetSnapshot,
+  widgetHostActions,
   onOpenInspect,
   onDirectorModeChange,
   onSubmit,
@@ -143,6 +169,9 @@ export const ActionDock: React.FC<Props> = ({
   const [skillOpen, setSkillOpen] = useState(false);
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [directorMenuOpen, setDirectorMenuOpen] = useState(false);
+  const [activePopoverExtId, setActivePopoverExtId] = useState<string | null>(null);
+  const [mountedPopoverIds, setMountedPopoverIds] = useState<string[]>([]);
+  const [popoverMenuOpen, setPopoverMenuOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [directorNote, setDirectorNote] = useState('');
   const [selectedSkillId, setSelectedSkillId] = useState<string>('');
@@ -160,12 +189,45 @@ export const ActionDock: React.FC<Props> = ({
   const telemetryBtnRef = useRef<HTMLButtonElement>(null);
   const directorPopoverRef = useRef<HTMLDivElement>(null);
   const directorBtnRef = useRef<HTMLButtonElement>(null);
+  const widgetPopoverHostRef = useRef<HTMLDivElement>(null);
+  const widgetPopoverBtnsRef = useRef<HTMLDivElement>(null);
+  const widgetPopoverMenuRef = useRef<HTMLDivElement>(null);
   const optionsStripRef = useRef<HTMLDivElement>(null);
   // externalDraft 是跨组件异步通道：effect 闭包必须读取最新草稿，避免互相覆盖
   const textRef = useRef(text);
   const noteRef = useRef(directorNote);
   textRef.current = text;
   noteRef.current = directorNote;
+
+  const popoverExtensions = useMemo(
+    () =>
+      (worldPackMeta.uiExtensions || []).filter(
+        (ext) => ext.slot === 'action_popover' && ext.enabled !== false,
+      ),
+    [worldPackMeta.uiExtensions],
+  );
+
+  const togglePopoverExtension = useCallback((extId: string) => {
+    setSkillOpen(false);
+    setTelemetryOpen(false);
+    setDirectorMenuOpen(false);
+    setPopoverMenuOpen(false);
+    setMountedPopoverIds((prev) => (prev.includes(extId) ? prev : [...prev, extId]));
+    setActivePopoverExtId((cur) => (cur === extId ? null : extId));
+  }, []);
+
+  useEffect(() => {
+    // 切存档时彻底卸载重置 action_popover 浮层状态
+    setActivePopoverExtId(null);
+    setMountedPopoverIds([]);
+    setPopoverMenuOpen(false);
+  }, [saveId]);
+
+  useEffect(() => {
+    const validIds = new Set(popoverExtensions.map((e) => e.id));
+    setMountedPopoverIds((prev) => prev.filter((id) => validIds.has(id)));
+    setActivePopoverExtId((cur) => (cur && validIds.has(cur) ? cur : null));
+  }, [popoverExtensions]);
 
   useEffect(() => {
     if (!draftSeed) return;
@@ -204,7 +266,9 @@ export const ActionDock: React.FC<Props> = ({
   }, [directorNote, noteOpen]);
 
   useEffect(() => {
-    if (!skillOpen && !telemetryOpen && !directorMenuOpen) return;
+    if (!skillOpen && !telemetryOpen && !directorMenuOpen && !activePopoverExtId && !popoverMenuOpen) {
+      return;
+    }
     const onPointerDown = (ev: MouseEvent) => {
       const target = ev.target as Node | null;
       if (target) {
@@ -226,16 +290,28 @@ export const ActionDock: React.FC<Props> = ({
         ) {
           return;
         }
+        if (
+          (activePopoverExtId || popoverMenuOpen) &&
+          (widgetPopoverHostRef.current?.contains(target) ||
+            widgetPopoverBtnsRef.current?.contains(target) ||
+            widgetPopoverMenuRef.current?.contains(target))
+        ) {
+          return;
+        }
       }
       setSkillOpen(false);
       setTelemetryOpen(false);
       setDirectorMenuOpen(false);
+      setActivePopoverExtId(null);
+      setPopoverMenuOpen(false);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         setSkillOpen(false);
         setTelemetryOpen(false);
         setDirectorMenuOpen(false);
+        setActivePopoverExtId(null);
+        setPopoverMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -244,12 +320,13 @@ export const ActionDock: React.FC<Props> = ({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [skillOpen, telemetryOpen, directorMenuOpen]);
+  }, [skillOpen, telemetryOpen, directorMenuOpen, activePopoverExtId, popoverMenuOpen]);
 
   useEffect(() => {
     if (!streaming) return;
     setTelemetryOpen(false);
     setDirectorMenuOpen(false);
+    setPopoverMenuOpen(false);
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [streaming]);
@@ -322,9 +399,11 @@ export const ActionDock: React.FC<Props> = ({
         if (externalDraft.openNote !== false) setNoteOpen(true);
       }
       if (externalDraft.text !== undefined) {
-        textRef.current = externalDraft.text;
-        setText(externalDraft.text);
-        onDraftChange?.({ text: externalDraft.text, directorNote: nextNote });
+        if (!externalDraft.onlyIfEmpty || !textRef.current.trim()) {
+          textRef.current = externalDraft.text;
+          setText(externalDraft.text);
+          onDraftChange?.({ text: externalDraft.text, directorNote: nextNote });
+        }
       } else if (externalDraft.directorNote !== undefined) {
         onDraftChange?.({ text: textRef.current, directorNote: nextNote });
       }
@@ -340,7 +419,9 @@ export const ActionDock: React.FC<Props> = ({
       setTimeout(() => textareaRef.current?.focus(), 30);
       return () => window.clearTimeout(t);
     }
-    setTimeout(() => textareaRef.current?.focus(), 30);
+    if (!externalDraft.forceReplace || (externalDraft.text && externalDraft.text.trim())) {
+      setTimeout(() => textareaRef.current?.focus(), 30);
+    }
     return undefined;
   }, [externalDraft]);
 
@@ -371,6 +452,22 @@ export const ActionDock: React.FC<Props> = ({
   const handleSend = (overrideText?: string) => {
     const finalText = (overrideText ?? text).trim();
     if (!finalText || streaming || resyncing) return;
+
+    const extensionContexts: ActionExtensionContextItem[] = [];
+    const extensionBadges: ActionExtensionBadge[] = [];
+    const stagedStateEvents: DomainEventPayload[] = [];
+    for (const slot of stagedPayloads) {
+      if (slot.extensionContext) extensionContexts.push(slot.extensionContext);
+      if (slot.extensionBadge && extensionBadges.length < 6) {
+        extensionBadges.push(slot.extensionBadge);
+      }
+      if (slot.stagedStateEvents?.length) {
+        for (const ev of slot.stagedStateEvents) {
+          if (stagedStateEvents.length < 20) stagedStateEvents.push(ev);
+        }
+      }
+    }
+
     const intent: ActionIntent = {
       text: finalText,
       directorMode,
@@ -382,16 +479,19 @@ export const ActionDock: React.FC<Props> = ({
               targetName: activeSkill.requiresTarget ? skillTarget.trim() || undefined : undefined,
             }
           : undefined,
+      ...(extensionContexts.length > 0 ? { extensionContexts } : {}),
+      ...(extensionBadges.length > 0 ? { extensionBadges } : {}),
+      ...(stagedStateEvents.length > 0 ? { stagedStateEvents } : {}),
     };
-    onSubmit(intent);
-    setText('');
-    setDirectorNote('');
-    setSelectedSkillId('');
-    setSkillTarget('');
     setSkillOpen(false);
-    setNoteOpen(false);
-    onDraftClear?.();
+    setTelemetryOpen(false);
+    setDirectorMenuOpen(false);
+    setActivePopoverExtId(null);
+    setPopoverMenuOpen(false);
+    // 流式推演期间冻结草稿与暂存槽；仅在 prose_done 确认新回合落盘后统一清空（报错/中止无损恢复）
+    void onSubmit(intent);
   };
+  void onDraftClear;
 
   const hasNoteDraft = Boolean(directorNote.trim());
   const notePreview = directorNote.trim().replace(/\s+/g, ' ').slice(0, 10);
@@ -552,6 +652,75 @@ export const ActionDock: React.FC<Props> = ({
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             )}
+          </div>
+        )}
+
+        {/* 扩展面板本回合暂存胶囊（按微件分槽可见可删，推演期间冻结，prose_done 统一清空） */}
+        {stagedPayloads.length > 0 && (
+          <div
+            className="df-fade-in flex flex-wrap items-center gap-1.5 px-0.5"
+            data-staged-payloads="true"
+          >
+            {stagedPayloads.map((slot) => {
+              const evCount = slot.stagedStateEvents?.length ?? 0;
+              const badgeTone = slot.extensionBadge?.tone;
+              const toneStyle =
+                badgeTone === 'success'
+                  ? {
+                      background: 'var(--accent-secondary-soft)',
+                      borderColor: 'var(--accent-secondary)',
+                      color: 'var(--accent-secondary)',
+                    }
+                  : badgeTone === 'warn'
+                    ? {
+                        background: 'rgba(245, 158, 11, 0.14)',
+                        borderColor: '#d97706',
+                        color: '#d97706',
+                      }
+                    : badgeTone === 'danger'
+                      ? {
+                          background: 'var(--accent-danger-soft)',
+                          borderColor: 'var(--accent-danger)',
+                          color: 'var(--accent-danger)',
+                        }
+                      : {
+                          background: 'var(--accent-primary-soft)',
+                          borderColor: 'var(--border-strong)',
+                          color: 'var(--accent-primary)',
+                        };
+              const labelText = slot.extensionBadge?.text || slot.extensionTitle;
+              const detailParts: string[] = [];
+              if (slot.extensionContext) detailParts.push('附上下文');
+              if (evCount > 0) detailParts.push(`${evCount} 项状态`);
+              return (
+                <span
+                  key={slot.extensionId}
+                  className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium"
+                  style={toneStyle}
+                  title={slot.extensionContext?.content || `${slot.extensionTitle} 已暂存本回合载荷`}
+                >
+                  <Puzzle className="h-3 w-3 shrink-0" />
+                  <span className="max-w-[200px] truncate leading-none">{labelText}</span>
+                  {detailParts.length > 0 && (
+                    <span className="shrink-0 text-[10px] opacity-80 leading-none">
+                      · {detailParts.join(' / ')}
+                    </span>
+                  )}
+                  {onRemoveStagedPayload && (
+                    <button
+                      type="button"
+                      disabled={streaming || resyncing}
+                      onClick={() => onRemoveStagedPayload(slot.extensionId)}
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-75 transition-opacity hover:opacity-100 disabled:opacity-35"
+                      title={`移除「${slot.extensionTitle}」本回合暂存`}
+                      aria-label={`移除 ${slot.extensionTitle} 暂存`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </span>
+              );
+            })}
           </div>
         )}
 
@@ -749,6 +918,8 @@ export const ActionDock: React.FC<Props> = ({
                   onClick={() => {
                     setTelemetryOpen(false);
                     setDirectorMenuOpen(false);
+                    setActivePopoverExtId(null);
+                    setPopoverMenuOpen(false);
                     setSkillOpen((v) => !v);
                   }}
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-0 text-[11.5px] font-medium transition-colors sm:w-auto sm:px-2.5"
@@ -774,6 +945,71 @@ export const ActionDock: React.FC<Props> = ({
                         : '发动技能'}
                   </span>
                 </button>
+              )}
+
+              {/* Batch 8A-3: action_popover 浮层紧凑入口（未配置 0 按钮；桌面最多直出 2 钮，超出或移动端多于 1 个折入下拉） */}
+              {popoverExtensions.length > 0 && (
+                <div ref={widgetPopoverBtnsRef} className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+                  {(!isMobile ? popoverExtensions.slice(0, 2) : popoverExtensions.length === 1 ? popoverExtensions : []).map(
+                    (ext) => {
+                      const isOpen = activePopoverExtId === ext.id;
+                      const hasStaged = stagedPayloads.some((s) => s.extensionId === ext.id);
+                      return (
+                        <button
+                          key={ext.id}
+                          type="button"
+                          onClick={() => togglePopoverExtension(ext.id)}
+                          aria-expanded={isOpen}
+                          data-action-popover-trigger={ext.id}
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-0 text-[11.5px] font-medium transition-colors sm:w-auto sm:px-2.5"
+                          style={{
+                            background: isOpen
+                              ? 'var(--accent-primary-soft)'
+                              : hasStaged
+                                ? 'var(--accent-secondary-soft)'
+                                : 'transparent',
+                            color: isOpen
+                              ? 'var(--accent-primary)'
+                              : hasStaged
+                                ? 'var(--accent-secondary)'
+                                : 'var(--text-secondary)',
+                          }}
+                          title={ext.description || `打开扩展面板：${ext.title}`}
+                        >
+                          <Puzzle className="h-3.5 w-3.5 shrink-0" />
+                          <span className="hidden max-w-[96px] truncate leading-none sm:inline">
+                            {ext.title}
+                          </span>
+                        </button>
+                      );
+                    },
+                  )}
+                  {((!isMobile && popoverExtensions.length > 2) || (isMobile && popoverExtensions.length > 1)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSkillOpen(false);
+                        setTelemetryOpen(false);
+                        setDirectorMenuOpen(false);
+                        setActivePopoverExtId(null);
+                        setPopoverMenuOpen((v) => !v);
+                      }}
+                      aria-expanded={popoverMenuOpen}
+                      className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium transition-colors sm:px-2"
+                      style={{
+                        background: popoverMenuOpen ? 'var(--bg-elevated)' : 'transparent',
+                        color: popoverMenuOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                      }}
+                      title="更多扩展面板"
+                    >
+                      <Puzzle className="h-3.5 w-3.5 shrink-0" />
+                      <span className="hidden leading-none sm:inline">
+                        更多({popoverExtensions.length - 2})
+                      </span>
+                      <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+                    </button>
+                  )}
+                </div>
               )}
 
               <button
@@ -819,6 +1055,8 @@ export const ActionDock: React.FC<Props> = ({
                   onClick={() => {
                     setSkillOpen(false);
                     setDirectorMenuOpen(false);
+                    setActivePopoverExtId(null);
+                    setPopoverMenuOpen(false);
                     setTelemetryOpen((v) => !v);
                   }}
                   className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 font-mono text-[10.5px] transition-colors hover:bg-[var(--bg-elevated)] sm:px-2"
@@ -847,6 +1085,8 @@ export const ActionDock: React.FC<Props> = ({
                 onClick={() => {
                   setSkillOpen(false);
                   setTelemetryOpen(false);
+                  setActivePopoverExtId(null);
+                  setPopoverMenuOpen(false);
                   setDirectorMenuOpen((v) => !v);
                 }}
                 aria-haspopup="listbox"
@@ -884,6 +1124,93 @@ export const ActionDock: React.FC<Props> = ({
               </button>
             </div>
           </div>
+
+          {/* Batch 8A-3: action_popover 更多面板下拉菜单（超出 2 钮或移动端多于 1 项时） */}
+          {popoverMenuOpen && popoverExtensions.length > 0 && (
+            <div
+              ref={widgetPopoverMenuRef}
+              className="df-popover df-popover-in absolute bottom-full left-0 z-30 mb-2 w-[min(260px,100%)] p-1.5 text-xs"
+            >
+              <div className="space-y-0.5">
+                {(isMobile ? popoverExtensions : popoverExtensions.slice(2)).map((ext) => {
+                  const hasStaged = stagedPayloads.some((s) => s.extensionId === ext.id);
+                  return (
+                    <button
+                      key={ext.id}
+                      type="button"
+                      onClick={() => togglePopoverExtension(ext.id)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: hasStaged ? 'var(--accent-secondary)' : 'var(--text-main)' }}
+                    >
+                      <span className="flex min-w-0 items-center gap-2 font-medium">
+                        <Puzzle className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{ext.title}</span>
+                      </span>
+                      {hasStaged && (
+                        <span className="shrink-0 text-[10px]" style={{ color: 'var(--accent-secondary)' }}>
+                          已暂存
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Batch 8A-3: action_popover 懒挂载 + CSS 保活浮层容器（切显发送 df:visibility_shown，max-h-[70vh]） */}
+          {widgetSnapshot && mountedPopoverIds.length > 0 && (
+            <div
+              ref={widgetPopoverHostRef}
+              className={
+                activePopoverExtId
+                  ? 'df-popover df-popover-in absolute bottom-full left-0 z-30 mb-2 w-[min(480px,100%)] overflow-hidden'
+                  : 'hidden'
+              }
+            >
+              {mountedPopoverIds.map((extId) => {
+                const ext = popoverExtensions.find((e) => e.id === extId);
+                if (!ext) return null;
+                const isOpen = activePopoverExtId === ext.id;
+                return (
+                  <div
+                    key={ext.id}
+                    className={isOpen ? 'flex max-h-[70vh] flex-col' : 'hidden'}
+                    data-action-popover-panel={ext.id}
+                  >
+                    <div
+                      className="flex h-9 shrink-0 items-center justify-between gap-2 border-b px-3 text-xs"
+                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-panel)' }}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
+                        <Puzzle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                        <span className="truncate">{ext.title}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActivePopoverExtId(null)}
+                        className="df-btn-ghost h-6 w-6 p-0"
+                        title="关闭面板（ESC）"
+                        aria-label="关闭扩展浮层"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                      <SandboxWidgetFrame
+                        extension={ext}
+                        snapshot={widgetSnapshot}
+                        showHeader={false}
+                        visible={isOpen}
+                        {...widgetHostActions}
+                        onClosePopover={() => setActivePopoverExtId(null)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {/* 发动技能毛玻璃浮层（不顶高页面、双栏结构清晰） */}
           {skillOpen && skills.length > 0 && (

@@ -31,7 +31,7 @@
 * **断舍离**：ST 的 `mes_example`、`post_history_instructions`、`system_prompt` 中的破限/防截断壳全部丢弃。
 
 ### 2. 世界书 → 实体图谱与三层激活（`entities` + `entity_relations`）
-按四步重构即可（参考现有转换样本 [import-jiangdaren.ts](../../src/server/importers/import-jiangdaren.ts) 与 [jiangdaren-decomposed.ts](../../src/server/importers/jiangdaren-decomposed.ts)）：
+按四步重构即可（历史作品专用导入器已于 v0.8 移除，请直接用 `POST /api/worldpacks`、五套 `worldpack-templates.ts` 开局模板与百科工坊手动/半自动录入）：
 
 1. **先做减法（直接丢弃以下 ST 世界书条目）**：
    * `[initvar]`、`[mvu_update]`、`变量当前状态`、`变量输出格式`（已由事件溯源与 Pass 3 接管）；

@@ -10,7 +10,6 @@
     "dev:web": "vite",
     "build": "vite build && tsc --noEmit",
     "start": "tsx src/server/index.ts",
-    "import:jiangdaren": "tsx src/server/importers/import-jiangdaren.ts",
     "build:canon": "tsx src/server/importers/build-canon-rag.ts",
     "playtest": "tsx scripts/suites/smoke-playtest.ts",
     "test:lifecycle": "tsx scripts/suites/verify-lifecycle-hardening.ts",

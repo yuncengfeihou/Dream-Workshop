@@ -490,6 +490,35 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
         </div>
       </div>
 
+      {/* 扩展面板只读轻徽章条（不混入 proseText、FTS、L1 与导出） */}
+      {turn.actionIntent?.extensionBadges && turn.actionIntent.extensionBadges.length > 0 && (
+        <div
+          className="mb-5 flex flex-wrap items-center gap-1.5"
+          data-turn-extension-badges={turn.id}
+        >
+          {turn.actionIntent.extensionBadges.slice(0, 6).map((b, idx) => {
+            const toneStyle =
+              b.tone === 'success'
+                ? { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
+                : b.tone === 'warn'
+                  ? { background: 'rgba(245, 158, 11, 0.14)', color: '#d97706' }
+                  : b.tone === 'danger'
+                    ? { background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }
+                    : { background: 'var(--bg-elevated)', color: 'var(--text-secondary)' };
+            return (
+              <span
+                key={`${b.extensionId}_${idx}`}
+                className="df-pill h-6 max-w-full px-2.5 text-[11px] font-medium"
+                style={toneStyle}
+                title={`来自扩展面板：${b.extensionId}`}
+              >
+                <span className="truncate">{b.text}</span>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
       {/* 可展开的深谋导演分镜 */}
       {directorExpanded && turn.directorSheet && (
         <div

@@ -7,6 +7,7 @@ import type {
   WorldPackMeta,
 } from '../../shared/types.js';
 import { ConditionSpecEditor } from './ConditionSpecEditor.js';
+import { StateEffectEditor } from './StateEffectEditor.js';
 
 interface Props {
   meta: WorldPackMeta;
@@ -38,6 +39,9 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
     }
     if (next.lifecycle !== 'until_resolved') {
       delete next.resolvedCondition;
+    }
+    if (next.lifecycle === 'persistent') {
+      delete next.onFireEffects;
     }
     list[idx] = next;
     onChange({ ...meta, storyDirectives: list });
@@ -263,6 +267,15 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
                   onChange={(nextCond) => updateAt(idx, { resolvedCondition: nextCond })}
                   meta={meta}
                   excludeDirectiveId={dir.id}
+                />
+              )}
+
+              {/* 首次触发确定性结算 onFireEffects（仅 once / until_resolved 展示） */}
+              {dir.lifecycle !== 'persistent' && (
+                <StateEffectEditor
+                  value={dir.onFireEffects}
+                  onChange={(nextEffects) => updateAt(idx, { onFireEffects: nextEffects })}
+                  meta={meta}
                 />
               )}
             </div>

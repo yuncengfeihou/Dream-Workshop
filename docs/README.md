@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
-> **引擎版本**：`DreamForge v0.7.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`，服务端口 `127.0.0.1:3789`）  
-> **当前状态**：**v0.7 Batch A+B+C+D 全量落地验收收口**——7 项正交能力动态裁剪、统一动态世界实体、三作用域指标、扁平自定义模块、`ConditionSpec + StoryDirective`、`layer = 0/1` 指令消费与重同步分界、多区/无限流记忆闭环、18 项 WorldPack 静态检查，以及五套声明式开局模板、游玩台自适应状态抽屉与一键核销、动态实体/野生 NPC 固化升格与百科工坊可视化配置/保存前实时 Lint 均已生效；已通过 `typecheck`、`build`、`test:batch-d`、`lint:worldpack`、`test:lifecycle`、`test:rollback`、`test:invariants`（T1–T30）、`test:v2`、`test:phase1`–`phase5`、`playtest`、`test:lifecycle-live -- --with-http` 与实机 Browser E2E，且 `/api/health` 返回 `v0.7.0` HTTP 200。  
+> **引擎版本**：`DreamForge v0.8.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`，服务端口 `127.0.0.1:3789`）  
+> **当前状态**：**v0.8-lite（Batch 8A 自定义 UI 面板 SDK + 8C 规则试演台 + 8B-lite `onFireEffects`）已落地，叠加 v0.7 Batch A+B+C+D 全量收口**——7 项正交能力动态裁剪、统一动态世界实体、三作用域指标、扁平自定义模块、`ConditionSpec + StoryDirective`、`layer = 0/1` 指令消费与重同步分界、多区/无限流记忆闭环、21 项 WorldPack 静态检查，以及五套声明式开局模板、游玩台自适应状态抽屉与一键核销、动态实体/野生 NPC 固化升格与百科工坊可视化配置/保存前实时 Lint 均已生效；已通过 `typecheck`、`build`、`test:batch-d`、`lint:worldpack`、`test:lifecycle`、`test:rollback`、`test:invariants`（T1–T34）、`test:v2`、`test:phase3` / `phase4`；服务已重启，`/api/health` 返回 `v0.8.0` HTTP 200（详见第十一节）。  
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -15,7 +15,8 @@
 └── docs/
     ├── README.md                                # [本文件] 文档与测试脚本总索引
     ├── guides/
-    │   └── ST资产迁移与造梦工坊格式转换指南.md   # ST 世界书/预设/MVU 转 WorldPack/Preset 指南
+    │   ├── ST资产迁移与造梦工坊格式转换指南.md   # ST 世界书/预设/MVU 转 WorldPack/Preset 指南
+    │   └── 自定义UI面板SDK开发指南.md             # v0.8 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
     │   ├── 造梦工坊v0.4改造实施路线图.md       # 【定稿·历史主路线图】v0.4 Phase 1–5 改造蓝图与阶段验收清单
@@ -27,7 +28,8 @@
     │   ├── 造梦工坊v0.5线性时间线与回合聚合重构方案.md # 【定稿·v0.5.0】线性时间线 Schema v6、回合聚合级联、物理回滚/覆盖重续/独立分叉、SaveMutationCoordinator 与 UI State 入库方案
     │   ├── 造梦工坊v0.6上下文生命周期原子化工程加固方案.md # 【定稿·全部 [√]】v0.6.0 原子化工程加固蓝图（Schema v7 / SaveLifecycleService / 唯一实体准入渲染核 / 前端单调状态机 / H-1–H-12 对抗门禁）
     │   ├── 上下文状态记忆语义盲区讨论与最小改造方案.md # 【讨论稿·已被 v0.7 统一方案吸收修正】EpistemicFacts/OpenLoops 语义盲区、召回前 Agent 过度设计讨论与 Phase 0 0ms 相关性面方案
-    │   └── 造梦工坊v0.7统一世界引擎与状态记忆演进方案.md # 【三审定稿 v0.7-rev4 · Batch A+B+C 已完成，待 Batch D】7 项能力插拔 + 动态实体/野生 NPC 大区隔离 + memory_l1.region + 动态 rule 展开 + layer=0/1 核销分界 + 无限流边界 + Batch A–D 路线图
+    │   ├── 造梦工坊v0.7统一世界引擎与状态记忆演进方案.md # 【三审定稿 v0.7-rev4 · Batch A–D 与复审收口全部完成】7 项能力插拔 + 动态实体/野生 NPC 大区隔离 + memory_l1.region + 动态 rule 展开 + layer=0/1 核销分界 + 无限流边界 + Batch A–D 路线图
+    │   └── 造梦工坊v0.8创作扩展接口与确定性结算演进方案.md # 【v0.8-lite · 已落地验收 · 浏览器实机验收见第十一节】彻底砍掉内置骰子/onResolveEffects/伪 FTS，并移除旧微件模板 `widget-templates.ts` 与历史导入器 `import-jiangdaren.ts / jiangdaren-decomposed.ts`（保留通用开局样板 `worldpack-templates.ts`）；聚焦三块独立轻量体验升级：Batch 8A 自定义 UI 面板 SDK 底座 + 清理历史包袱 + SDK 开发文档、Batch 8C 纯确定性规则试演台（`/simulate` 取代 `/directory-preview` 并同步迁移 `verify-phase3`）、Batch 8B-lite（可选：仅单点 `layer=0` 的 `onFireEffects`）
     └── reports/
         ├── v0.6.0上下文生命周期原子化工程加固验收报告.md # 【v0.6.0 主报告】全量离线/千轮/真模型/实机浏览器 E2E 验收（含 H-1–H-12 对抗结果与已实测/未覆盖清单）
         ├── v0.5.0上下文生命周期二次复测与门禁盲区审查报告.md # 【v0.5.0 二次复测】turbo↔deep 模式切换、L2/回滚链路、P2-1 deep trigger 硬门控绕过、P2-2 头回合 user_edit 反序与门禁盲区审计（只读，未改源码）
@@ -54,9 +56,9 @@
 | `pnpm run test:v2` | [verify-memory-v2.ts](../scripts/suites/verify-memory-v2.ts) | ~5s / 无模型费 | 当前 Schema v8 守卫、`#1–#9`、隐患 `A–E`、Batch 6A/6B/6C + Batch 7 + v0.4.7 审查修复 + 互斥锁 **19/19** |
 | `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
 | `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
-| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~4s / 无主笔费 | **核心契约对抗测试 T1–T30**（含 v0.4.9 T1–T14、Batch A 状态记忆精度 T15–T20，以及 Batch A+B+C 与六大场景回归 T21–T30：能力裁剪、动态实体、三作用域指标、自定义模块、条件指令、layer=0/1、多区闭环等） |
+| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~4s / 无主笔费 | **核心契约对抗测试 T1–T34**（v0.8 新增 T32–T34）（含 v0.4.9 T1–T14、Batch A 状态记忆精度 T15–T20，以及 Batch A+B+C 与六大场景回归 T21–T30：能力裁剪、动态实体、三作用域指标、自定义模块、条件指令、layer=0/1、多区闭环等） |
 | `pnpm run test:batch-d` | [verify-batch-d.ts](../scripts/suites/verify-batch-d.ts) | ~4s / 无模型费 | **v0.7 Batch D 全栈体验闭环验收**：5 套开局模板创建与 0 error/warn 体检、确定性 `state-events` 微调与模块休眠/指令核销、实体/NPC 固化升格与 409 重名防线/显式 `merge`、`POST /api/worldpacks/:id/lint` 无副作用草稿预检 |
-| `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **18 项**静态契约体检门禁（原有 8 项 + Batch C 新增 10 项；含能力配置矛盾、悬空指标/模块/指令、`always` 易变条件 error、`DIRECTIVE_CYCLE` DFS 检环；`error=0` 方可通过） |
+| `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **21 项**静态契约体检门禁（原有 8 项 + Batch C 新增 10 项 + v0.8 新增 3 项 `EFFECT_*`；含能力配置矛盾、悬空指标/模块/指令、`always` 易变条件 error、`DIRECTIVE_CYCLE` DFS 检环；`error=0` 方可通过） |
 
 ### 2. 分阶段全量套件（含真实 LLM 主笔/场记调用）
 
@@ -171,3 +173,14 @@
 - **创作与游玩体验闭环（Batch D）**：五套声明式开局脚手架模板（`src/shared/worldpack-templates.ts` + 书架选择器）；游玩台按能力自适应状态抽屉与确定性 `POST /api/saves/:id/state-events` 微调/一键核销；动态实体与野生 NPC 一键固化升格（`POST /api/saves/:id/promote-entity`，含 `WorldEntityCanonicalizer`/`EntityCanonicalizer` 409 重名拦截与显式 `merge`）；百科工坊「能力与模块」「指令与结局」可视化配置器、通用 `ConditionSpecEditor` 及 `POST /api/worldpacks/:id/lint` 保存前无副作用体检防错。
 - **完整验收**：`typecheck`、`build`、`test:batch-d`、`lint:worldpack`、`test:lifecycle`（H-1–H-12）、`test:rollback`（R-T1–R-T9）、`test:invariants`（T1–T30）、`test:v2`（19/19）、`test:phase1`（21 回）、`test:phase2`、`test:phase3`（85 文件 0 硬编码）、`test:phase4`（85 文件 0 硬编码）、`test:phase5`、`playtest`、`test:lifecycle-live -- --with-http`（Live A–F + HTTP 段）与实机 Browser E2E 全绿；服务已重启并核验 `GET /api/health` 返回 `v0.7.0` HTTP 200。
 
+---
+
+## 十一、v0.8.0 创作扩展接口与确定性结算（Batch 8A + 8C + 8B-lite）
+
+- **正式契约**：[CONTEXT_AND_WORLDPACK_CONTRACT.md](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 已同步至 `v0.8.0`；**零 SQLite Schema 变更**（`SAVE=8 / WP=2 / CANON=1`）。
+- **8A 自定义 UI 面板 SDK**：`emitStateEvents`（回合间写 `layer=2`，409 `AFTERMATH_BUSY` 快返）、`stageTurnPayload`（本回原子绑定 `layer=0`）、`action_popover` 槽位、`TurnCard` 只读徽章、`countDelta` / `consumeOnZero`、`METER_CHANGED.skillId` 幂等；开发指南见 [自定义UI面板SDK开发指南.md](./guides/自定义UI面板SDK开发指南.md)。已移除旧微件模板库与历史作品专用导入器。
+- **8C 规则试演台**：`POST /api/worldpacks/:id/simulate`（0 模型调用，支持未保存草稿 + 同作品存档底板 + 覆写），取代 `GET /directory-preview`。
+- **8B-lite**：`StoryDirective.onFireEffects`（5 类原子 `StateEffect`，仅 `once` / `until_resolved`，仅在 `triggeredOnce` 单点 `layer=0` 结算）；Linter 18 → 21 项。
+- **已实测**：`typecheck`、`build`、`lint:worldpack`（0 error）、`test:invariants`（T1–T34）、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:phase3`（含 `/simulate`、0 硬编码）、`test:phase4`；服务重启后 `GET /api/health` 返回 `v0.8.0` HTTP 200。
+- **夹具/离线复现**：`/state-events` 与 `/turns/stream` 的 400/409、`/simulate` 全分支均为进程内 Hono `app.request` 夹具；Pass 1/2/3 提示词注入为离线组装断言（LLM 全程 stub）。
+- **未覆盖**：浏览器实机（扩展微件 / 规则试演台 / `StateEffectEditor` / `action_popover` / 暂存胶囊 / `TurnCard` 徽章）因 browser 子代理额度耗尽且用户拍板跳过，未做；真模型回合冒烟未做；`test:phase1` / `phase2` / `phase5` / `playtest` / `test:lifecycle-live` 本轮未重跑。

@@ -325,11 +325,20 @@ async function main() {
     });
     assert.equal(newOp.opening.title, '第二开场：浮空塔渗透');
 
-    const dirPreview = await reqJson<{ currentRegion: string; text: string; estTokens: number }>(
-      `${baseUrl}/api/worldpacks/${tempWpId}/directory-preview`,
-    );
-    assert.equal(dirPreview.currentRegion, '下城九区');
-    assert.ok(dirPreview.text.includes('零号') && dirPreview.text.includes('已更新的单行钩子'));
+    const simRes = await reqJson<{
+      currentRegion: string;
+      directoryText: string;
+      estTokens: number;
+      entities: { alwaysAndAuto: unknown[]; semantic: unknown[] };
+      customModules: unknown[];
+      storyDirectives: unknown[];
+    }>(`${baseUrl}/api/worldpacks/${tempWpId}/simulate`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(simRes.currentRegion, '下城九区');
+    assert.ok(simRes.directoryText.includes('零号') && simRes.directoryText.includes('已更新的单行钩子'));
+    assert.ok(Array.isArray(simRes.entities.alwaysAndAuto) && Array.isArray(simRes.entities.semantic));
 
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/openings/${newOp.opening.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/relations/${newRel.relation.id}`, { method: 'DELETE' });

@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
-> **架构状态**：当前已实现并验收 **`DreamForge v0.7.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`；单根单链线性时间线 + `VACUUM INTO` 物理分叉、`SaveLifecycleService` 4 类封闭写策略内核、唯一实体准入/渲染/同源上下文帧核 `src/server/engine/context/`、`domain_events.layer` 0/1/2 分层防覆盖、前端单调 `saveStateReducer` 与无损单飞 `uiState`，以及 v0.7 Batch A+B+C 的状态记忆精度、7 项能力裁剪、统一动态实体、自定义模块与声明式条件指令；Batch D 创作工坊体验闭环待实施）。  
+> **架构状态**：当前已实现并验收 **`DreamForge v0.8.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`；单根单链线性时间线 + `VACUUM INTO` 物理分叉、`SaveLifecycleService` 4 类封闭写策略内核、唯一实体准入/渲染/同源上下文帧核 `src/server/engine/context/`、`domain_events.layer` 0/1/2 分层防覆盖、前端单调 `saveStateReducer` 与无损单飞 `uiState`，以及 v0.7 Batch A+B+C 的状态记忆精度、7 项能力裁剪、统一动态实体、自定义模块与声明式条件指令；Batch D 创作工坊体验闭环；以及 v0.8-lite 创作扩展：自定义 UI 面板 SDK v0.8（`emitStateEvents` 回合间写 `layer = 2` / `stageTurnPayload` 本回原子绑定 `layer = 0` / `action_popover` 槽位 / `TurnCard` 只读徽章 / `countDelta`）、纯确定性规则试演台 `POST /api/worldpacks/:id/simulate`、单点 `StoryDirective.onFireEffects`（5 类原子 `StateEffect`）与 21 项 Linter；零 SQLite Schema 变更）。  
 > **体验第一性原理**：**`记忆力 > 生成速度（请求到正文落完，后台不算） >> 缓存率`**；千轮长会话总上下文控制在 **`≤ 300K tokens`** 均可接受（宁给高信号证据留足空间，绝不为省几千 Token 饿死记忆力）。
 
 ---
@@ -106,7 +106,8 @@ flowchart TB
 ## 四、延伸文档索引
 
 * **上下文生命周期与世界包核心契约（SSOT）**：[./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
-* **v0.7 统一世界引擎与状态记忆演进方案（`v0.7-rev4`，Batch A+B+C 已验收，待 Batch D）**：[./docs/design/造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./docs/design/造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)
+* **v0.8 创作扩展接口与确定性结算演进方案（`v0.8-lite`，Batch 8A / 8C / 8B-lite 已落地验收）**：[./docs/design/造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./docs/design/造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)；SDK 速查：[./docs/guides/自定义UI面板SDK开发指南.md](./docs/guides/自定义UI面板SDK开发指南.md)
+* **v0.7 统一世界引擎与状态记忆演进方案（`v0.7-rev4`，Batch A–D 已验收）**：[./docs/design/造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./docs/design/造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)
 * **造梦工坊文档与测试命令总索引**：[./docs/README.md](./docs/README.md)
 * **v0.6.0 上下文生命周期原子化验收报告**：[./docs/reports/v0.6.0上下文生命周期原子化工程加固验收报告.md](./docs/reports/v0.6.0上下文生命周期原子化工程加固验收报告.md)
 * **ST 资产迁移与格式转换速查**：[./docs/guides/ST资产迁移与造梦工坊格式转换指南.md](./docs/guides/ST资产迁移与造梦工坊格式转换指南.md)

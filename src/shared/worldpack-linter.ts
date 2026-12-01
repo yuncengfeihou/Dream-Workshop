@@ -33,7 +33,10 @@ export interface WorldPackLintIssue {
     | 'DUPLICATE_ID'
     | 'INVALID_MODULE_WRITE_POLICY'
     | 'CAPABILITY_CONFIG_MISMATCH'
-    | 'TOO_MANY_ALWAYS_ON_MODULES';
+    | 'TOO_MANY_ALWAYS_ON_MODULES'
+    | 'EFFECT_FORBIDDEN_ON_PERSISTENT'
+    | 'EFFECT_DANGLING_REF'
+    | 'EFFECT_CAPABILITY_DISABLED';
   severity: WorldPackLintSeverity;
   targetId: string;
   targetLabel: string;
@@ -425,7 +428,27 @@ export function lintWorldPack(input: {
     });
   }
 
-  // StoryDirectives 检查（引用校验 + exclusiveGroup + DFS 循环依赖检测）
+  // StoryDirectives 检查（引用校验 + exclusiveGroup + onFireEffects 三项副作用体检 + DFS 循环依赖检测）
+  const bucketKeySet = new Set((meta.buckets || []).map((b) => b.key));
+  const staticCharNames = new Set<string>([
+    meta.protagonistName,
+    ...(meta.companionName ? [meta.companionName] : []),
+    ...Object.keys(initialState.characters || {}),
+  ]);
+  const staticFactionNames = new Set<string>();
+  for (const e of entities) {
+    if (e.category === 'character') {
+      for (const mn of e.mvuNames || []) if (mn.trim()) staticCharNames.add(mn.trim());
+      for (const al of e.aliases || []) if (al.trim()) staticCharNames.add(al.trim());
+    } else if (e.category === 'institution') {
+      if (e.comment?.trim()) staticFactionNames.add(e.comment.trim());
+      for (const al of e.aliases || []) if (al.trim()) staticFactionNames.add(al.trim());
+    }
+  }
+  for (const we of Object.values(initialState.worldEntities || {})) {
+    if (we.kind === 'faction' && we.name?.trim()) staticFactionNames.add(we.name.trim());
+  }
+
   for (const d of meta.storyDirectives || []) {
     if (d.exclusiveGroup && d.lifecycle !== 'once') {
       pushIssue({
@@ -439,6 +462,252 @@ export function lintWorldPack(input: {
     validateConditionRefs(d.id, d.title, d.condition);
     if (d.resolvedCondition) {
       validateConditionRefs(d.id, `${d.title}.resolvedCondition`, d.resolvedCondition);
+    }
+
+    // Batch 8B-2: onFireEffects 三项副作用体检（18 → 21 项）
+    const effects = d.onFireEffects || [];
+    if (effects.length > 0 && d.lifecycle === 'persistent') {
+      pushIssue({
+        code: 'EFFECT_FORBIDDEN_ON_PERSISTENT',
+        severity: 'error',
+        targetId: d.id,
+        targetLabel: d.title,
+        message: `常驻指令（persistent）「${d.title}」严禁挂载 onFireEffects（仅 once / until_resolved 支持单点首次触发结算）`,
+      });
+    }
+
+    for (let ei = 0; ei < effects.length; ei += 1) {
+      const eff = effects[ei];
+      const effTarget = `${d.title} · onFireEffects[${ei}]`;
+      if (!eff || typeof eff !== 'object') continue;
+
+      if (eff.kind === 'meter') {
+        const scope = eff.scope || 'protagonist';
+        const meterSet =
+          scope === 'character'
+            ? charMeterSet
+            : scope === 'faction'
+              ? factionMeterSet
+              : protMeterSet;
+        if (!eff.meterKey?.trim() || !meterSet.has(eff.meterKey)) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'error',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」引用了未在 ${scope} 作用域声明的指标 key「${eff.meterKey || ''}」`,
+          });
+        }
+        if ((scope === 'character' || scope === 'faction') && !eff.target?.trim()) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'error',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」的 ${scope} 作用域指标必须填写目标 target`,
+          });
+        } else if (scope === 'character' && eff.target?.trim() && !staticCharNames.has(eff.target.trim())) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'warn',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」指定的角色目标「${eff.target.trim()}」未在静态角色词条或初始人物表中找到（若为动态 NPC 请确认名称拼写）`,
+          });
+        } else if (scope === 'faction' && eff.target?.trim() && !staticFactionNames.has(eff.target.trim())) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'warn',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」指定的势力目标「${eff.target.trim()}」未在静态机构词条或初始实体中找到`,
+          });
+        }
+        if (!Number.isFinite(Number(eff.value))) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'error',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」的指标变动值 value 必须为有限数字`,
+          });
+        }
+        if (
+          (scope === 'protagonist' && !caps.protagonistMetrics) ||
+          (scope === 'character' && !caps.characterMetrics) ||
+          (scope === 'faction' && !caps.factionMetrics)
+        ) {
+          pushIssue({
+            code: 'EFFECT_CAPABILITY_DISABLED',
+            severity: 'warn',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」修改 ${scope} 指标，但对应的 capabilities.entityMetrics.${scope} 未开启，运行时将被裁剪跳过`,
+          });
+        }
+      } else if (eff.kind === 'module') {
+        const mod = moduleById.get(eff.moduleId);
+        if (!mod) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'error',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」引用了不存在的自定义模块 moduleId「${eff.moduleId || ''}」`,
+          });
+        } else {
+          const validOp =
+            (mod.schema === 'kv_map' && (eff.op === 'set' || eff.op === 'remove')) ||
+            (mod.schema === 'metric_map' && (eff.op === 'set' || eff.op === 'delta' || eff.op === 'remove')) ||
+            (mod.schema === 'item_list' && (eff.op === 'upsert' || eff.op === 'remove'));
+          if (!validOp) {
+            pushIssue({
+              code: 'EFFECT_DANGLING_REF',
+              severity: 'error',
+              targetId: d.id,
+              targetLabel: effTarget,
+              message: `「${effTarget}」对 ${mod.schema} 模块「${mod.id}」使用了不兼容操作 op="${eff.op}"`,
+            });
+          }
+          if (!eff.key?.trim()) {
+            pushIssue({
+              code: 'EFFECT_DANGLING_REF',
+              severity: 'error',
+              targetId: d.id,
+              targetLabel: effTarget,
+              message: `「${effTarget}」缺少模块字段或条目标题 key`,
+            });
+          } else if (mod.schema !== 'item_list' && mod.fields?.length && !mod.fields.some((f) => f.key === eff.key)) {
+            pushIssue({
+              code: 'EFFECT_DANGLING_REF',
+              severity: 'error',
+              targetId: d.id,
+              targetLabel: effTarget,
+              message: `「${effTarget}」引用了模块「${mod.id}」白名单外的字段 key「${eff.key}」`,
+            });
+          }
+          if (mod.schema !== 'item_list' && eff.countDelta !== undefined) {
+            pushIssue({
+              code: 'EFFECT_DANGLING_REF',
+              severity: 'error',
+              targetId: d.id,
+              targetLabel: effTarget,
+              message: `「${effTarget}」仅 item_list 模块支持 countDelta，${mod.schema} 模块「${mod.id}」不可使用 countDelta`,
+            });
+          }
+          if (mod.schema === 'metric_map' && eff.op !== 'remove') {
+            const num = eff.op === 'set' ? Number(eff.value ?? eff.delta) : Number(eff.delta ?? eff.value);
+            const hasNum = eff.value !== undefined || eff.delta !== undefined;
+            if (!hasNum || !Number.isFinite(num)) {
+              pushIssue({
+                code: 'EFFECT_DANGLING_REF',
+                severity: 'error',
+                targetId: d.id,
+                targetLabel: effTarget,
+                message: `「${effTarget}」对 metric_map 模块「${mod.id}」执行 ${eff.op} 时缺少有限数值`,
+              });
+            }
+          }
+          if (eff.count !== undefined && eff.countDelta !== undefined) {
+            pushIssue({
+              code: 'EFFECT_DANGLING_REF',
+              severity: 'warn',
+              targetId: d.id,
+              targetLabel: effTarget,
+              message: `「${effTarget}」同时配置了绝对 count 与相对 countDelta（运行时将以绝对 count 优先）`,
+            });
+          }
+        }
+      } else if (eff.kind === 'phase') {
+        const phaseKeys = Object.keys(meta.phaseNames || {});
+        if (
+          !Number.isInteger(eff.phase) ||
+          eff.phase < 1 ||
+          eff.phase > 20 ||
+          (phaseKeys.length > 0 && !(eff.phase in meta.phaseNames))
+        ) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'error',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」的目标阶段 phase=${eff.phase} 未在 meta.phaseNames 中声明`,
+          });
+        }
+        if (!caps.storyPhases) {
+          pushIssue({
+            code: 'EFFECT_CAPABILITY_DISABLED',
+            severity: 'warn',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」执行阶段跃迁，但 capabilities.storyPhases 未开启，运行时将被裁剪跳过`,
+          });
+        } else if (eff.scriptState?.trim() && !caps.referenceTimeline) {
+          pushIssue({
+            code: 'EFFECT_CAPABILITY_DISABLED',
+            severity: 'warn',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」配置了 scriptState="${eff.scriptState}"，但 capabilities.referenceTimeline 未开启，运行时仅推进 phase 并剥离 scriptState`,
+          });
+        }
+      } else if (eff.kind === 'world_entity') {
+        if (!eff.name?.trim()) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'error',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」的 world_entity 缺少实体名称 name`,
+          });
+        }
+        if (eff.count !== undefined && eff.countDelta !== undefined) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'warn',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」同时配置了绝对 count 与相对 countDelta（运行时将以绝对 count 优先）`,
+          });
+        }
+        if (eff.owner?.trim() && !staticCharNames.has(eff.owner.trim())) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'warn',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」的归属人 owner「${eff.owner.trim()}」未在静态角色词条或初始人物表中找到`,
+          });
+        }
+        if (!caps.worldEntitiesEnabled || !caps.worldEntityKinds.has(eff.entityKind)) {
+          pushIssue({
+            code: 'EFFECT_CAPABILITY_DISABLED',
+            severity: 'warn',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」操作世界实体类型「${eff.entityKind}」，但 capabilities.worldEntities 未启用该类型，运行时将被裁剪跳过`,
+          });
+        }
+      } else if (eff.kind === 'bucket') {
+        if (!eff.bucketKey?.trim() || !bucketKeySet.has(eff.bucketKey)) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'error',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」引用了未声明的账本桶 bucketKey「${eff.bucketKey || ''}」`,
+          });
+        }
+        if (!eff.entryKey?.trim() || !eff.value?.trim()) {
+          pushIssue({
+            code: 'EFFECT_DANGLING_REF',
+            severity: 'error',
+            targetId: d.id,
+            targetLabel: effTarget,
+            message: `「${effTarget}」的账本条目缺少非空 entryKey 或 value`,
+          });
+        }
+      }
     }
   }
 

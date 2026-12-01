@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）上下文生命周期与世界包核心契约
 
 > **文档性质**：造梦工坊核心工程契约与产品边界最高真源（SSOT）。  
-> **当前生效基线**：`DreamForge v0.7.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`；版本常量见 [`schema-version.ts`](../../src/server/db/schema-version.ts#L11-L13)）。  
+> **当前生效基线**：`DreamForge v0.8.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`；版本常量见 [`schema-version.ts`](../../src/server/db/schema-version.ts#L11-L13)）。  
 > **适用范围**：所有涉及上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2 / FTS / 向量）、状态投影、导演调度与 WorldPack 设计/修改的开发、审查与跨会话交接。  
 > **契约维护纪律**：本文件仅承载当前已验收生效的运行契约（SSOT）；每次发生架构升级、状态/记忆/世界包数据结构演进或跨会话交接（更新 `HANDOFF.md`）时，均须核查本文件与现行源码 100% 对齐；未实施的演进规划统一保留在 `docs/design/` 各自方案文档中，待对应批次验收通过后再正式合入正文。
 
@@ -53,8 +53,14 @@
 
 1. **四类封闭写策略模板（`SaveLifecycleService`）**：全部存档变更统一收口为 `appendOrReplaceTimeline`、`truncateTimeline`、`snapshotClone`、`mutateContentInPlace`（外加整档清理 `deleteSaveCompletely`）；严禁路由层自行散写 `SaveMutationCoordinator` 锁、Copilot 中止或场记队列取消顺序；`forkSave` 与 `backupSave` 仅调用 `waitForSaveIdle`，绝不误杀原档在途 Pass 3；`deleteTurn` 仅中止 `>= N` 后缀场记并等待 `< N` 祖先场记收敛。
 2. **唯一实体准入/渲染与同源上下文帧核**：全部准入判断、详情渲染与同源帧构造收口于 `src/server/engine/context/`（`entity-gate.ts` / `entity-renderer.ts` / `context-frame.ts`），供 Pass 0、活体目录、Pass 1 Deep、Deep Cast Sync、Pass 2 与 Copilot 同源调用；`EntityCanonicalizer` 严格仅索引角色，`WorldEntityCanonicalizer` 严格按 `place/faction/item/rule` 分域并在重放中注册动态实体。
-3. **`domain_events.layer`（0/1/2）分层重放与受保护槽双层防线**：`system_rule → 0`、`chronicler → 1`、`user_edit → 2`，投影严格按 `(layer ASC, seq ASC)` 排序重放。回合诞生事件由 `appendTurn` / `replaceTurnSuffixAtomic` 原子写入 `layer = 0`；正常后场写 `layer = 1`，未落盘的正则触发技能仅允许 `layer = 0` 幂等补录，Pass 3 快照必须基于叠加本回 `layer = 0` 的 `stateAfterLayer0`；`resyncTurnAftermath` 只替换 `layer = 1`，永久保留 `layer = 0` 与用户禁用开关。`allowChroniclerDecrease === false` 在主角、角色、势力三作用域均由 Pass 3 与 `state-projector.ts` 双层拦截向下扣减。
+3. **`domain_events.layer`（0/1/2）分层重放与受保护槽双层防线**：`system_rule → 0`、`chronicler → 1`、`user_edit → 2` 为**默认映射**，`SaveStore` 的 `DomainEventWriteInput` 支持显式 `layer?: 0 | 1 | 2` 覆盖（`layer` = 生命周期，`source` = 投影权限，两者解耦）；投影严格按 `(layer ASC, seq ASC)` 排序重放。回合诞生事件由 `appendTurn` / `replaceTurnSuffixAtomic` 原子写入 `layer = 0`；正常后场写 `layer = 1`，未落盘的正则触发技能仅允许 `layer = 0` 幂等补录，Pass 3 快照必须基于叠加本回 `layer = 0` 的 `stateAfterLayer0`；`resyncTurnAftermath` 只替换 `layer = 1`，永久保留 `layer = 0` 与用户禁用开关。`allowChroniclerDecrease === false` 在主角、角色、势力三作用域均由 Pass 3 与 `state-projector.ts` 双层拦截向下扣减。
 4. **SQLite 强约束与前端单调合入网关**：`SAVE_SCHEMA_VERSION = 8`、`WORLDPACK_SCHEMA_VERSION = 2`、`CANON_SCHEMA_VERSION = 1` 由 `PRAGMA user_version` 守卫；`memory_l1.region` 为可空文本列，记录写入时的 `previewState.world.region`；`memory_l2_volumes` 在 SQLite 层强制 `length(trim(title)) > 0` 与 `length(trim(summary_text)) > 0` 非空 `CHECK` 约束，并在应用层 `normalizeAndValidateL2Output` 强制校验摘要 `>= 20` 字；前端 `saveStateReducer.ts` 强制校验 `saveId` 与 `timelineRevision` / `contentRevision` 单调递增；`uiState.ts` 单飞刷盘保留 `inFlightPatch` 并在失败时合并重试或 HTTP 409 拉新同步。
+5. **v0.8 创作扩展写入口与确定性结算（现行生效）**：
+   - **回合间即时写**：`POST /api/saves/:id/state-events`（含微件 `emitStateEvents`）落当前 HEAD 回合 `layer = 2`（`user_edit`），入口先经 `validateUserStateEventsAgainstMeta`（非法 `meterKey` / 缺 `target` / 未知 `moduleId` / 白名单外 `key` / 非法 `op` → HTTP 400）；微件调用携带 `rejectIfAftermathBusy` 时，后台场记未收敛立即返回 HTTP 409 `AFTERMATH_BUSY`，不挂起等待 drain。
+   - **本回合原子绑定**：`ActionIntent.stagedStateEvents` 在 `POST /turns/stream` 进入 `streamSSE` 前完成 Zod + 引用校验（禁含 `DIRECTIVE_STATE_CHANGED`，失败 HTTP 400），随新回合以 `(layer = 0, source = 'user_edit')` 原子落盘；回合诞生 `layer = 0` 严格按四段因果序写入：① `preTurnResolved` → ② `triggeredOnce`（含 8B-lite `onFireEffects`）→ ③ 显式技能扣费（含结构化 `METER_CHANGED.skillId`，Pass 3 正则补扣按 `skillId` 幂等）→ ④ `stagedStateEvents`。删回级联清除，`regenerate` 继承前强制清洗（跳过已删模块 / `DIRECTIVE_STATE_CHANGED`），`resync` 永久保留。
+   - **`countDelta` / `consumeOnZero`**：`WORLD_ENTITY_UPSERTED` 与 `MODULE_UPDATED`（`item_list` + `upsert`）支持相对增减；绝对 `count` 优先于 `countDelta`；不存在且 `countDelta <= 0`、`destroyed` 且未显式 `status` 均为 no-op；`consumed | lost | archived` 以 0 为基数并复活为 `active`；`item_list` 减至 `<= 0` 自动移除。
+   - **扩展上下文边界**：`<world_extension_context>`（仅 `stagedStateEvents` 摘要 + `extensionContexts`）只入 Pass 1 动态区与 Pass 2 L2 热区，`L0_cold` / `L1_window` 零污染，无载荷严格 0 字节；`<turn_layer0_settled>` 仅追加到 Pass 3 `user` 提示，永不进入 `system`；`extensionBadges` 仅供 `TurnCard` 只读展示，不入 `proseText` / FTS / L1 / 导出。
+   - **规则试演台**：`POST /api/worldpacks/:id/simulate`（纯确定性、0 模型调用）以 `mergeDraftWorldPackMeta` 合并未保存草稿，`baseSaveId` 必须同作品（否则 400），畸形覆写 400；旧 `GET /directory-preview` 已移除。
 
 ## 四、WorldPack 字段正交契约（资产 × 引擎边界 · 现行生效）
 
@@ -90,11 +96,13 @@
 
 `ConditionSpec`（[`types.ts`](../../src/shared/types.ts#L133-L150)）支持四作用域指标（`protagonist / character / faction / module`）、`moduleKvChecks`、`moduleListChecks`、`characterChecks`、`worldEntityChecks`、`requiredDirectivesFired`、`excludedDirectivesFired`、时间/阶段/大区/账本条件及深度 1 的 `anyOf`；`requiredDirectivesFired` / `excludedDirectivesFired` 仅允许引用 `once` 或 `until_resolved` 指令。
 
-`StoryDirective`（[`types.ts`](../../src/shared/types.ts#L297-L318)）支持 `once + exclusiveGroup`、`until_resolved + resolvedCondition`、`persistent`，仅提供规则与叙事指引，不含任意跨状态自动副作用。Pass 0/1/2 同源注入 `<story_directives>` 并落入 L2 热区；Copilot 在 `unlockHiddenLore === false` 时仅透出 `kind === 'condition_rule'`（[`condition-evaluator.ts`](../../src/server/engine/context/condition-evaluator.ts#L548-L560)）。
+`StoryDirective`（[`types.ts`](../../src/shared/types.ts#L297-L318)）支持 `once + exclusiveGroup`、`until_resolved + resolvedCondition`、`persistent`，提供规则与叙事指引；`once` / `until_resolved` 可选声明 `onFireEffects`（`StateEffect[]`，仅 5 类原子原语：`meter` / `module` / `phase` / `world_entity` / `bucket`），`persistent` 严禁声明（Linter `EFFECT_FORBIDDEN_ON_PERSISTENT`）；无 `onResolveEffects`、无内核骰子、无任意脚本。Pass 0/1/2 同源注入 `<story_directives>` 并落入 L2 热区；Copilot 在 `unlockHiddenLore === false` 时仅透出 `kind === 'condition_rule'`（[`condition-evaluator.ts`](../../src/server/engine/context/condition-evaluator.ts#L548-L560)）。
 
 - `appendTurn` / `replaceTurnSuffixAtomic` 原子写入回合诞生前已确定的 `layer = 0` 事件（`once`/首次 `until_resolved` 的 `fired`、回合前命中 `resolvedCondition` 的 `resolved`、显式按钮技能扣费）；
 - 正常 `commitTurnAftermathAtomic` 写 `layer = 1`，其中包含本回 Pass 3 产物才新满足 `resolvedCondition` 的自动核销；未落盘的正则触发技能仅作 `layer = 0` 幂等补录。Pass 3 构造快照前必须读取 `stateAfterLayer0`；
 - `resyncTurnAftermath` 仅替换 `layer = 1`，永久保留 `layer = 0` 与用户在 `layer = 0` 上的 `enabled = 0` 禁用状态，后场衍生核销随重同步同生共死。
+
+- **`onFireEffects` 单点确定性结算（v0.8-lite）**：仅在回合诞生第 ② 段（`triggeredOnceDirectiveIds` 首次触发）经纯函数 `compileStateEffectsToEvents`（[`state-effects.ts`](../../src/shared/state-effects.ts)）按世界包能力裁剪后以 `(layer = 0, source = 'system_rule')` 落盘；`preTurnResolvedDirectiveIds`（第 ① 段）绝不执行；`<story_directives>` 仅在首次触发回合追加 1 行只读摘要，Copilot 在 `unlockHiddenLore === false` 时不透出；微件快照 `directiveEvaluations` 仅含元状态，绝不透出未触发指令正文与 `onFireEffects` 内容。
 
 ### 4.5 多区与长程记忆闭环
 
@@ -104,7 +112,7 @@
 
 1. **`mvuNames` 主键归属契约**：`mvuNames` 是 `character` 实体的状态树主键与人名反哺唯一键；非角色实体不应把人物姓名作为实体主键，关联人物应通过 `relations` 或 `keywords` 表达；引擎在人名反哺、`autoPull` 目标匹配时严格以 `category === 'character'` 优先/限定。
 2. **`minPhase` + `ConditionSpec` vs `directoryVisibility` vs `constant / always` 正交契约**：`triggers` 是硬防剧透门控；`directoryVisibility: 'hidden'` 仅代表不主动挂在活态目录，严禁全局禁止 `hidden` 实体的语义激活；`constant / always` 仍须经过准入裁决，且禁止挂载易变条件。
-3. **静态健康体检契约**：所有 WorldPack 必须通过 `pnpm run lint:worldpack`。`WorldPackLinter` 共 18 项检查（[`worldpack-linter.ts`](../../src/shared/worldpack-linter.ts#L17-L41)）：`EMPTY_ENTITY_TEXT`、`DUPLICATE_CHAR_MVU_NAME`、`UNKNOWN_REGION`、`DANGLING_SCENE_ENTRY`、`NON_CHAR_MVU_NAMES`、`DANGLING_RELATION_NAME`、`OPENING_REGION_UNMATCHED`、`HIDDEN_SHORT_NAME_RISK`、`ALWAYS_VOLATILE_CONDITION`、`DANGLING_METRIC_KEY`、`DANGLING_MODULE_ID`、`DANGLING_DIRECTIVE_ID`、`INVALID_DIRECTIVE_LIFECYCLE_REF`、`DIRECTIVE_CYCLE`、`DUPLICATE_ID`、`INVALID_MODULE_WRITE_POLICY`、`CAPABILITY_CONFIG_MISMATCH`、`TOO_MANY_ALWAYS_ON_MODULES`；`ALWAYS_VOLATILE_CONDITION` 为 `error`，指令循环依赖由 DFS 检出并为 `error`，零 `error` 方可稳定运行。
+3. **静态健康体检契约**：所有 WorldPack 必须通过 `pnpm run lint:worldpack`。`WorldPackLinter` 共 21 项检查（[`worldpack-linter.ts`](../../src/shared/worldpack-linter.ts#L17-L41)）：`EMPTY_ENTITY_TEXT`、`DUPLICATE_CHAR_MVU_NAME`、`UNKNOWN_REGION`、`DANGLING_SCENE_ENTRY`、`NON_CHAR_MVU_NAMES`、`DANGLING_RELATION_NAME`、`OPENING_REGION_UNMATCHED`、`HIDDEN_SHORT_NAME_RISK`、`ALWAYS_VOLATILE_CONDITION`、`DANGLING_METRIC_KEY`、`DANGLING_MODULE_ID`、`DANGLING_DIRECTIVE_ID`、`INVALID_DIRECTIVE_LIFECYCLE_REF`、`DIRECTIVE_CYCLE`、`DUPLICATE_ID`、`INVALID_MODULE_WRITE_POLICY`、`CAPABILITY_CONFIG_MISMATCH`、`TOO_MANY_ALWAYS_ON_MODULES`、`EFFECT_FORBIDDEN_ON_PERSISTENT`、`EFFECT_DANGLING_REF`、`EFFECT_CAPABILITY_DISABLED`；`ALWAYS_VOLATILE_CONDITION` 为 `error`，指令循环依赖由 DFS 检出并为 `error`，零 `error` 方可稳定运行。
 4. **在线编辑 WorldPack、实体固化写回与保存前防错契约**：历史 `domain_events` 保持不可变留存；投影忽略未声明字段，渲染按新能力裁剪不崩溃；动态世界实体或野生 NPC 经 `POST /api/saves/:id/promote-entity` 沉淀写回 WorldPack 前，强制经 `WorldEntityCanonicalizer` / `EntityCanonicalizer` 重名与别名校验（冲突默认 HTTP 409 拦截，仅显式 `onConflict: 'merge'` 允许合并，非角色词条 `mvuNames` 严禁填人物主键）；百科工坊保存配置或词条前实时调用 `POST /api/worldpacks/:id/lint` 无副作用预检，存在 `error` 一律拦截。
 
 ---
@@ -123,8 +131,8 @@
 2. `Pass 2` 主推演与 `Copilot` 外置大脑这两条同源链路是否同步修改？
 3. 在「线性时间线 / 物理回滚 / 覆盖重续 / 物理分叉 / 切档 / 第 0 回切开场白 / 编辑与删改记忆 / `user_edit` 编修 / 护栏精修 / `save_ui_state` CAS / 前端单调合并」场景下是否依然自洽无孤儿？
 4. 若大模型输出空串、纯思考标签、残缺 JSON、超长字数、未登记地名，或客户端毫秒级中止，是否会写入脏数据或破坏现有时间线？
-5. 改动后是否依然保持当前 `SAVE_SCHEMA_VERSION = 8`（以及 `WORLDPACK_SCHEMA_VERSION = 2`、`CANON_SCHEMA_VERSION = 1`）守卫、`SaveLifecycleService` 唯一收口、全仓零硬编码，且全部 WorldPack 通过 `lint:worldpack`、`test:lifecycle`、`test:rollback` 与 `test:invariants`（T1–T30）？
+5. 改动后是否依然保持当前 `SAVE_SCHEMA_VERSION = 8`（以及 `WORLDPACK_SCHEMA_VERSION = 2`、`CANON_SCHEMA_VERSION = 1`）守卫、`SaveLifecycleService` 唯一收口、全仓零硬编码，且全部 WorldPack 通过 `lint:worldpack`、`test:lifecycle`、`test:rollback` 与 `test:invariants`（T1–T34）？
 
 > **契约同步门禁（架构升级 / 跨会话交接必查）**：每次架构升级、状态/记忆/世界包数据结构演进，或执行跨会话交接更新 `HANDOFF.md` 时，必须同步评估本文件与 [ARCHITECTURE.md](../../ARCHITECTURE.md)、[docs/README.md](../README.md) 是否需要更新，严禁文档滞后或内部自相矛盾。  
-> **演进规划指针**：[造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)（`v0.7-rev4`；Batch A–D 已全部落地验收并正式合入本契约正文）。
+> **演进规划指针**：[造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)（`v0.7-rev4`；Batch A–D 已合入）；[造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)（`v0.8-lite`；Batch 8A / 8C / 8B-lite 已落地并合入本契约正文）。
 

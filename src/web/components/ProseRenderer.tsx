@@ -136,6 +136,11 @@ function createFallbackInlineSnapshot(colorMode: UiColorMode): DreamForgeWidgetS
     headTurnId: 'preview',
     turnIndex: 0,
     streaming: false,
+    aftermathPending: false,
+    resyncing: false,
+    activeModuleIds: [],
+    stagedExtensionIds: [],
+    directiveEvaluations: [],
     worldPack: {
       id: 'preview',
       title: '预览世界包',

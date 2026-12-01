@@ -15,11 +15,15 @@ import {
 } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type {
+  ActionExtensionBadge,
+  ActionExtensionContextItem,
   ActionIntent,
   BookmarkListEntry,
   DirectorMode,
   DomainEventPayload,
+  DreamForgeStageTurnPayloadPatch,
   DreamForgeTriggerSkillOptions,
+  LiveWorldState,
   PipelineNotice,
   ProseSearchHit,
   StoredDomainEvent,
@@ -33,7 +37,11 @@ import type {
 import type { UiAmbienceSettings, UiFeatureSettings, UiScrollMode } from '../../shared/ui-state.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
 import { api, type PromoteEntityPayload, type SaveDetailPayload } from '../api.js';
-import { ActionDock, type ExternalActionDraft } from './ActionDock.js';
+import {
+  ActionDock,
+  type ExternalActionDraft,
+  type StagedWidgetTurnPayload,
+} from './ActionDock.js';
 import { AmbientBackdrop } from './AmbientBackdrop.js';
 import { CopilotDrawer } from './CopilotDrawer.js';
 import type { WorkspaceId } from './NavRail.js';
@@ -77,6 +85,8 @@ interface Props {
   sidePanel: PlaySidePanel;
   onSidePanelChange: (panel: PlaySidePanel) => void;
   streaming: boolean;
+  aftermathPending?: boolean;
+  clearStagedNonce?: number;
   stageMessage: string;
   traceSteps: TurnTraceStep[];
   streamingUserInput: string;
@@ -96,7 +106,7 @@ interface Props {
   mergedDisplayRules: TextTransformRule[];
   terminology: Required<UiTerminology>;
   colorMode: UiColorMode;
-  onSubmitTurn: (intent: ActionIntent) => void;
+  onSubmitTurn: (intent: ActionIntent) => Promise<{ ok: boolean; error?: string }>;
   onAbortTurn?: () => void;
   onRegenerateTurn: (turn: TurnRecord) => void;
   onDeleteTurn: (turn: TurnRecord) => Promise<void>;
@@ -105,6 +115,9 @@ interface Props {
   onToggleEvent: (eventId: string, enabled: boolean) => Promise<void>;
   onManualInstruction: (instruction: string) => Promise<void>;
   onApplyStateEvents?: (events: DomainEventPayload[]) => Promise<void>;
+  onWidgetEmitStateEvents?: (
+    events: DomainEventPayload[],
+  ) => Promise<{ ok: boolean; error?: string; state?: LiveWorldState }>;
   onPromoteEntity?: (payload: PromoteEntityPayload) => Promise<void>;
   onRepairTurn: (turnId: string) => Promise<void>;
   onForkTurn: (turnId: string, saveTitle: string) => Promise<void>;
@@ -172,6 +185,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   sidePanel,
   onSidePanelChange,
   streaming,
+  aftermathPending = false,
+  clearStagedNonce = 0,
   stageMessage,
   traceSteps,
   streamingUserInput,
@@ -200,6 +215,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   onToggleEvent,
   onManualInstruction,
   onApplyStateEvents,
+  onWidgetEmitStateEvents,
   onPromoteEntity,
   onRepairTurn,
   onForkTurn,
@@ -683,11 +699,12 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   }, [streaming, lastTurn?.id, lastTurn?.turnIndex, scrollMode, alignTurnCardTop]);
 
   const handleSubmitAndScroll = useCallback(
-    (intent: ActionIntent) => {
+    async (intent: ActionIntent): Promise<{ ok: boolean; error?: string }> => {
       userScrolledDuringStreamRef.current = false;
       setNewTurnReadyHint(null);
       lastTurnIdBeforeStreamRef.current = lastTurn?.id ?? null;
-      onSubmitTurn(intent);
+      const res = await onSubmitTurn(intent);
+      if (!res.ok) return res;
       if (pendingScrollTimerRef.current !== null) {
         window.clearTimeout(pendingScrollTimerRef.current);
       }
@@ -704,6 +721,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           readerBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
         }, 80);
       }
+      return res;
     },
     [lastTurn?.id, onSubmitTurn, scrollMode, alignStreamingCardTop],
   );
@@ -734,7 +752,25 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     [lastTurn?.id, onRegenerateTurn, scrollMode, alignStreamingCardTop],
   );
 
-  // P4.1 构建标准化只读微件快照
+  // Batch 8A-3: 按 extensionId 分槽暂存本回合载荷（切档/删回/切开场白/prose_done 统一清空）
+  const [stagedPayloads, setStagedPayloads] = useState<Record<string, StagedWidgetTurnPayload>>({});
+  useEffect(() => {
+    setStagedPayloads({});
+  }, [activeSave.meta.id, clearStagedNonce]);
+
+  const stagedExtensionIds = useMemo(() => Object.keys(stagedPayloads), [stagedPayloads]);
+  const stagedPayloadList = useMemo(() => Object.values(stagedPayloads), [stagedPayloads]);
+
+  const handleRemoveStagedPayload = useCallback((extensionId: string) => {
+    setStagedPayloads((prev) => {
+      if (!prev[extensionId]) return prev;
+      const next = { ...prev };
+      delete next[extensionId];
+      return next;
+    });
+  }, []);
+
+  // P4.1 / v0.8 构建标准化只读微件快照
   const widgetSnapshot = useMemo(
     () =>
       buildWidgetSnapshot({
@@ -742,6 +778,11 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         saveTitle: activeSave.meta.title,
         headTurnId: activeSave.meta.headTurnId,
         streaming,
+        aftermathPending,
+        resyncing: Boolean(resyncingTurnId),
+        activeModuleIds: activeSave.activeModuleIds || [],
+        stagedExtensionIds,
+        directiveEvaluations: activeSave.directiveEvaluations || [],
         worldPackMeta: activeSave.worldPackMeta,
         state: activeSave.state,
         latestTurn: lastTurn,
@@ -754,6 +795,11 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       activeSave.meta.title,
       activeSave.meta.headTurnId,
       streaming,
+      aftermathPending,
+      resyncingTurnId,
+      activeSave.activeModuleIds,
+      stagedExtensionIds,
+      activeSave.directiveEvaluations,
       activeSave.worldPackMeta,
       activeSave.state,
       lastTurn,
@@ -762,7 +808,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     ],
   );
 
-  // P4.1 受控沙盒微件反向驱动宿主行动与技能桥接
+  // P4.1 / v0.8 受控沙盒微件反向驱动宿主状态、暂存与行动桥接
   const widgetHostActions = useMemo<WidgetHostActions>(
     () => ({
       onFillInput: (text: string) => {
@@ -773,20 +819,139 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           toast: '沙盒微件已填入行动草稿，可直接微调或发送',
         });
       },
-      onSubmitAction: (intent: ActionIntent) => {
-        if (streaming) {
-          return { ok: false, error: '当前回合正在推演中，请等待完成' };
+      onEmitStateEvents: async (events: DomainEventPayload[]) => {
+        if (!onWidgetEmitStateEvents) {
+          return { ok: false, error: '当前环境不支持写入游戏状态' };
+        }
+        return onWidgetEmitStateEvents(events);
+      },
+      onStageTurnPayload: (
+        extensionId: string,
+        extensionTitle: string,
+        patch: DreamForgeStageTurnPayloadPatch,
+      ) => {
+        if (streaming || Boolean(resyncingTurnId)) {
+          return { ok: false, error: '当前回合推演或重同步期间无法暂存载荷' };
+        }
+        let errorMsg: string | undefined;
+        setStagedPayloads((prev) => {
+          const cur: StagedWidgetTurnPayload = prev[extensionId]
+            ? { ...prev[extensionId], extensionTitle }
+            : { extensionId, extensionTitle };
+
+          if ('extensionContext' in patch) {
+            const rawCtx = patch.extensionContext;
+            if (rawCtx === null) {
+              delete cur.extensionContext;
+            } else if (typeof rawCtx === 'string') {
+              const content = rawCtx.trim().slice(0, 2000);
+              if (content) {
+                cur.extensionContext = {
+                  extensionId,
+                  title: extensionTitle.slice(0, 80),
+                  content,
+                };
+              } else {
+                delete cur.extensionContext;
+              }
+            } else if (rawCtx && typeof rawCtx === 'object') {
+              const content =
+                typeof rawCtx.content === 'string' ? rawCtx.content.trim().slice(0, 2000) : '';
+              if (content) {
+                cur.extensionContext = {
+                  extensionId,
+                  title:
+                    typeof rawCtx.title === 'string' && rawCtx.title.trim()
+                      ? rawCtx.title.trim().slice(0, 80)
+                      : extensionTitle.slice(0, 80),
+                  content,
+                };
+              } else {
+                delete cur.extensionContext;
+              }
+            }
+          }
+
+          if ('extensionBadge' in patch) {
+            const rawBadge = patch.extensionBadge;
+            if (rawBadge === null) {
+              delete cur.extensionBadge;
+            } else if (typeof rawBadge === 'string') {
+              const bText = rawBadge.trim().slice(0, 120);
+              if (bText) cur.extensionBadge = { extensionId, text: bText };
+              else delete cur.extensionBadge;
+            } else if (rawBadge && typeof rawBadge === 'object') {
+              const bText =
+                typeof rawBadge.text === 'string' ? rawBadge.text.trim().slice(0, 120) : '';
+              const tone =
+                rawBadge.tone === 'success' ||
+                rawBadge.tone === 'warn' ||
+                rawBadge.tone === 'danger' ||
+                rawBadge.tone === 'neutral'
+                  ? rawBadge.tone
+                  : undefined;
+              if (bText) {
+                cur.extensionBadge = { extensionId, text: bText, ...(tone ? { tone } : {}) };
+              } else {
+                delete cur.extensionBadge;
+              }
+            }
+          }
+
+          if ('stagedStateEvents' in patch) {
+            const rawEvents = patch.stagedStateEvents;
+            if (rawEvents === null || (Array.isArray(rawEvents) && rawEvents.length === 0)) {
+              delete cur.stagedStateEvents;
+            } else if (Array.isArray(rawEvents)) {
+              const otherCount = Object.entries(prev).reduce(
+                (acc, [id, slot]) => (id === extensionId ? acc : acc + (slot.stagedStateEvents?.length ?? 0)),
+                0,
+              );
+              if (otherCount + rawEvents.length > 20) {
+                errorMsg = '全回合暂存状态事件累计最多 20 条';
+                return prev;
+              }
+              cur.stagedStateEvents = rawEvents.slice(0, 20);
+            }
+          }
+
+          const next = { ...prev };
+          if (!cur.extensionContext && !cur.extensionBadge && !cur.stagedStateEvents?.length) {
+            delete next[extensionId];
+          } else {
+            next[extensionId] = cur;
+          }
+          return next;
+        });
+
+        if (errorMsg) {
+          return { ok: false, error: errorMsg };
+        }
+        if (typeof patch.text === 'string' && patch.text.trim()) {
+          draftNonceRef.current += 1;
+          setExternalDraft({
+            nonce: draftNonceRef.current,
+            text: patch.text.slice(0, 4000),
+            onlyIfEmpty: patch.overwriteText !== true,
+            toast: `面板「${extensionTitle}」已暂存本回合载荷`,
+          });
+        }
+        return { ok: true };
+      },
+      onSubmitAction: async (intent: ActionIntent) => {
+        if (streaming || Boolean(resyncingTurnId)) {
+          return { ok: false, error: '当前回合正在推演或重同步场记中，请稍候' };
         }
         if (!intent.text?.trim()) {
           return { ok: false, error: '行动内容不能为空' };
         }
-        handleSubmitAndScroll({
+        // 微件一键直发仅发送自身载荷，绝不暗中合并其他微件暂存胶囊
+        return handleSubmitAndScroll({
           ...intent,
           directorMode: intent.directorMode || directorMode,
         });
-        return { ok: true };
       },
-      onTriggerSkill: (skillId: string, targetName?: string, options?: DreamForgeTriggerSkillOptions) => {
+      onTriggerSkill: async (skillId: string, targetName?: string, options?: DreamForgeTriggerSkillOptions) => {
         const skills = activeSave.worldPackMeta.explicitSkills || [];
         const sk = skills.find((s) => s.id === skillId);
         if (!sk) {
@@ -803,8 +968,10 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           `发动【${sk.label}】${targetName ? `，锁定目标「${targetName}」` : ''}。`;
 
         if (options?.submit) {
-          if (streaming) return { ok: false, error: '当前回合正在推演中' };
-          handleSubmitAndScroll({
+          if (streaming || Boolean(resyncingTurnId)) {
+            return { ok: false, error: '当前回合正在推演或重同步场记中' };
+          }
+          return handleSubmitAndScroll({
             text: defaultActionText,
             directorMode: options.directorMode || directorMode,
             directorNote: options.directorNote,
@@ -813,7 +980,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
               targetName: sk.requiresTarget ? targetName : undefined,
             },
           });
-          return { ok: true };
         }
 
         draftNonceRef.current += 1;
@@ -829,7 +995,15 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [streaming, directorMode, activeSave.worldPackMeta, activeSave.state.protagonist.meters, handleSubmitAndScroll],
+    [
+      streaming,
+      resyncingTurnId,
+      directorMode,
+      activeSave.worldPackMeta,
+      activeSave.state.protagonist.meters,
+      handleSubmitAndScroll,
+      onWidgetEmitStateEvents,
+    ],
   );
 
   const tocVolumes = useMemo(
@@ -1392,6 +1566,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         </div>
 
         <ActionDock
+          saveId={activeSave.meta.id}
           worldPackMeta={activeSave.worldPackMeta}
           state={activeSave.state}
           options={latestOptions}
@@ -1415,6 +1590,10 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           streamingChars={streamingProse.length}
           liveContext={liveContext}
           liveUsage={liveUsage}
+          stagedPayloads={stagedPayloadList}
+          onRemoveStagedPayload={handleRemoveStagedPayload}
+          widgetSnapshot={widgetSnapshot}
+          widgetHostActions={widgetHostActions}
           onOpenInspect={onQuickInspect}
           onDirectorModeChange={onDirectorModeChange}
           onSubmit={handleSubmitAndScroll}

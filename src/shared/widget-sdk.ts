@@ -2,9 +2,13 @@ import { computeAgeReport } from './calendar.js';
 import { buildThemeCssVars, type ResolvedUiTheme } from './themes.js';
 import type {
   ActionIntent,
+  DirectiveEvaluationDetail,
+  DomainEventPayload,
+  DreamForgeStageTurnPayloadPatch,
   DreamForgeTriggerSkillOptions,
   DreamForgeWidgetInlineContext,
   DreamForgeWidgetSnapshot,
+  DreamForgeWidgetSubmitIntent,
   LiveWorldState,
   StoredDomainEvent,
   TurnRecord,
@@ -12,7 +16,7 @@ import type {
   WorldPackMeta,
 } from './types.js';
 
-export const DREAMFORGE_WIDGET_SDK_VERSION = '0.4.0';
+export const DREAMFORGE_WIDGET_SDK_VERSION = '0.8.0';
 export const DREAMFORGE_WIDGET_PROTOCOL = 'dreamforge-widget-v1';
 
 // ==================== Host <-> Widget postMessage Protocol ====================
@@ -33,10 +37,16 @@ export type HostToWidgetMessage =
   | {
       protocol: typeof DREAMFORGE_WIDGET_PROTOCOL;
       channelId: string;
+      type: 'df:visibility_shown';
+    }
+  | {
+      protocol: typeof DREAMFORGE_WIDGET_PROTOCOL;
+      channelId: string;
       type: 'df:ack';
       requestId: string;
       ok: boolean;
       error?: string;
+      data?: Record<string, unknown>;
     };
 
 export type WidgetToHostMessage =
@@ -63,7 +73,27 @@ export type WidgetToHostMessage =
       channelId: string;
       type: 'df:submit_action';
       requestId: string;
-      intent: ActionIntent;
+      intent: DreamForgeWidgetSubmitIntent | ActionIntent;
+    }
+  | {
+      protocol: typeof DREAMFORGE_WIDGET_PROTOCOL;
+      channelId: string;
+      type: 'df:emit_state_events';
+      requestId: string;
+      events: DomainEventPayload[];
+    }
+  | {
+      protocol: typeof DREAMFORGE_WIDGET_PROTOCOL;
+      channelId: string;
+      type: 'df:stage_turn_payload';
+      requestId: string;
+      patch: DreamForgeStageTurnPayloadPatch;
+    }
+  | {
+      protocol: typeof DREAMFORGE_WIDGET_PROTOCOL;
+      channelId: string;
+      type: 'df:close_popover';
+      requestId?: string;
     }
   | {
       protocol: typeof DREAMFORGE_WIDGET_PROTOCOL;
@@ -91,6 +121,11 @@ export function buildWidgetSnapshot(params: {
   saveTitle: string;
   headTurnId: string;
   streaming: boolean;
+  aftermathPending?: boolean;
+  resyncing?: boolean;
+  activeModuleIds?: string[];
+  stagedExtensionIds?: string[];
+  directiveEvaluations?: DirectiveEvaluationDetail[];
   worldPackMeta: WorldPackMeta;
   state: LiveWorldState;
   latestTurn: TurnRecord | null;
@@ -104,6 +139,11 @@ export function buildWidgetSnapshot(params: {
     saveTitle,
     headTurnId,
     streaming,
+    aftermathPending = false,
+    resyncing = false,
+    activeModuleIds = [],
+    stagedExtensionIds = [],
+    directiveEvaluations = [],
     worldPackMeta,
     state,
     latestTurn,
@@ -122,6 +162,17 @@ export function buildWidgetSnapshot(params: {
     headTurnId,
     turnIndex: latestTurn?.turnIndex ?? 0,
     streaming,
+    aftermathPending,
+    resyncing,
+    activeModuleIds: [...activeModuleIds],
+    stagedExtensionIds: [...stagedExtensionIds],
+    directiveEvaluations: directiveEvaluations.map((d) => ({
+      id: d.id,
+      title: d.title,
+      kind: d.kind,
+      lifecycle: d.lifecycle,
+      status: d.status,
+    })),
     worldPack: {
       id: worldPackMeta.id,
       title: worldPackMeta.title,
@@ -325,11 +376,17 @@ html, body {
     } else if (data.type === 'df:theme_update' && data.theme) {
       if (currentSnapshot) currentSnapshot.theme = data.theme;
       applyTheme(data.theme);
+    } else if (data.type === 'df:visibility_shown') {
+      measureAndReportHeight(true);
+      setTimeout(function () {
+        measureAndReportHeight(true);
+      }, 60);
     } else if (data.type === 'df:ack' && data.requestId) {
       var resolver = pending.get(data.requestId);
       if (resolver) {
         pending.delete(data.requestId);
-        resolver({ ok: Boolean(data.ok), error: data.error });
+        var extra = data.data && typeof data.data === 'object' ? cloneSafe(data.data) : {};
+        resolver(Object.assign(extra, { ok: Boolean(data.ok), error: data.error }));
       }
     }
   });
@@ -432,6 +489,19 @@ html, body {
     submitAction: function (intent) {
       var normalized = typeof intent === 'string' ? { text: intent } : (intent || { text: '' });
       return sendCommand('df:submit_action', { intent: normalized });
+    },
+    emitStateEvents: function (events) {
+      return sendCommand('df:emit_state_events', {
+        events: Array.isArray(events) ? events : [],
+      });
+    },
+    stageTurnPayload: function (patch) {
+      return sendCommand('df:stage_turn_payload', {
+        patch: patch && typeof patch === 'object' ? patch : {},
+      });
+    },
+    closePopover: function () {
+      return sendCommand('df:close_popover', {});
     },
     triggerSkill: function (id, target, options) {
       return sendCommand('df:trigger_skill', {

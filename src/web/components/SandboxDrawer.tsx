@@ -169,10 +169,16 @@ export function formatEventLedgerItem(ev: StoredDomainEvent, meta?: WorldPackMet
         item: '道具',
         rule: '规则',
       };
+      const countPart =
+        p.count !== undefined
+          ? ` ×${p.count}`
+          : p.countDelta !== undefined
+            ? ` ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
+            : '';
       return {
         tag: kindLabels[p.kind] || '实体',
         group: '状态',
-        detail: `${p.name}${p.status && p.status !== 'active' ? ` [${p.status}]` : ''}${p.summary ? ` · ${p.summary.slice(0, 28)}` : ''}`,
+        detail: `${p.name}${countPart}${p.status && p.status !== 'active' ? ` [${p.status}]` : ''}${p.summary ? ` · ${p.summary.slice(0, 28)}` : ''}`,
       };
     }
     case 'MODULE_UPDATED': {
@@ -182,9 +188,13 @@ export function formatEventLedgerItem(ev: StoredDomainEvent, meta?: WorldPackMet
           ? `移除 ${p.key}`
           : p.delta !== undefined
             ? `${p.key} ${p.delta >= 0 ? '+' : ''}${p.delta}`
-            : p.value !== undefined
-              ? `${p.key} → ${String(p.value).slice(0, 24)}`
-              : p.key;
+            : p.count !== undefined
+              ? `${p.key} ×${p.count}`
+              : p.countDelta !== undefined
+                ? `${p.key} ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
+                : p.value !== undefined
+                  ? `${p.key} → ${String(p.value).slice(0, 24)}`
+                  : p.key;
       return {
         tag: '模块',
         group: '状态',
@@ -254,11 +264,26 @@ export function formatEventBadge(ev: StoredDomainEvent, meta?: WorldPackMeta): s
       const bLabel = meta?.buckets.find((b) => b.key === p.bucketKey)?.label || p.bucketKey;
       return `${bLabel}：${p.entryKey} → ${p.value.slice(0, 24)}`;
     }
-    case 'WORLD_ENTITY_UPSERTED':
-      return `世界实体[${p.kind}]：${p.name}${p.status && p.status !== 'active' ? `(${p.status})` : ''}`;
+    case 'WORLD_ENTITY_UPSERTED': {
+      const countPart =
+        p.count !== undefined
+          ? ` ×${p.count}`
+          : p.countDelta !== undefined
+            ? ` ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
+            : '';
+      return `世界实体[${p.kind}]：${p.name}${countPart}${p.status && p.status !== 'active' ? `(${p.status})` : ''}`;
+    }
     case 'MODULE_UPDATED': {
       const modLabel = meta?.customModules?.find((m) => m.id === p.moduleId)?.label || p.moduleId;
-      return `${modLabel}：${p.op} ${p.key}`;
+      const countPart =
+        p.count !== undefined
+          ? ` ×${p.count}`
+          : p.countDelta !== undefined
+            ? ` ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
+            : p.delta !== undefined
+              ? ` ${p.delta >= 0 ? '+' : ''}${p.delta}`
+              : '';
+      return `${modLabel}：${p.op} ${p.key}${countPart}`;
     }
     case 'DIRECTIVE_STATE_CHANGED': {
       const dTitle = meta?.storyDirectives?.find((d) => d.id === p.directiveId)?.title || p.directiveId;

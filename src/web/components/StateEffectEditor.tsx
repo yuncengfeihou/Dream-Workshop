@@ -1,0 +1,394 @@
+import React, { useState } from 'react';
+import { ChevronDown, ChevronRight, Plus, Trash2, Zap } from 'lucide-react';
+import type {
+  StateEffect,
+  WorldEntityKind,
+  WorldEntityStatus,
+  WorldPackMeta,
+} from '../../shared/types.js';
+
+interface Props {
+  value?: StateEffect[];
+  onChange: (next: StateEffect[] | undefined) => void;
+  meta: WorldPackMeta;
+}
+
+const EFFECT_KIND_OPTIONS: Array<{ value: StateEffect['kind']; label: string }> = [
+  { value: 'meter', label: '指标变更 (meter)' },
+  { value: 'module', label: '自定义模块 (module)' },
+  { value: 'phase', label: '阶段跃迁 (phase)' },
+  { value: 'world_entity', label: '世界实体 (world_entity)' },
+  { value: 'bucket', label: '账本条目 (bucket)' },
+];
+
+function createDefaultEffect(kind: StateEffect['kind'], meta: WorldPackMeta): StateEffect {
+  switch (kind) {
+    case 'meter':
+      return {
+        kind: 'meter',
+        scope: 'protagonist',
+        meterKey: meta.meters?.[0]?.key || '',
+        op: 'delta',
+        value: 10,
+      };
+    case 'module': {
+      const mod = meta.customModules?.[0];
+      return {
+        kind: 'module',
+        moduleId: mod?.id || '',
+        op: mod?.schema === 'item_list' ? 'upsert' : mod?.schema === 'metric_map' ? 'delta' : 'set',
+        key: mod?.fields?.[0]?.key || '',
+        ...(mod?.schema === 'metric_map' ? { delta: 1 } : { value: '' }),
+      };
+    }
+    case 'phase':
+      return { kind: 'phase', phase: Math.min(20, Math.max(1, Object.keys(meta.phaseNames || {}).length || 2)) };
+    case 'world_entity':
+      return { kind: 'world_entity', entityKind: 'item', name: '', countDelta: 1, owner: meta.protagonistName };
+    case 'bucket':
+      return { kind: 'bucket', bucketKey: meta.buckets?.[0]?.key || '', entryKey: '', value: '' };
+  }
+}
+
+export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta }) => {
+  const effects = value || [];
+  const [expandedExtra, setExpandedExtra] = useState<Record<number, boolean>>({});
+
+  const emit = (next: StateEffect[]) => {
+    onChange(next.length > 0 ? next : undefined);
+  };
+
+  const updateAt = (idx: number, nextEff: StateEffect) => {
+    emit(effects.map((e, i) => (i === idx ? nextEff : e)));
+  };
+
+  const removeAt = (idx: number) => {
+    emit(effects.filter((_, i) => i !== idx));
+  };
+
+  return (
+    <div
+      className="space-y-2 rounded-xl border p-3"
+      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-page)' }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--accent-secondary)' }}>
+          <Zap className="h-3.5 w-3.5" />
+          <span>首次触发确定性结算（onFireEffects · {effects.length}）</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => emit([...effects, createDefaultEffect('meter', meta)])}
+          className="df-btn h-6 px-2 text-[10.5px]"
+        >
+          <Plus className="h-3 w-3" />
+          <span>+ 添加结算项</span>
+        </button>
+      </div>
+      <p className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+        仅在该指令首次触发的回合诞生期（layer=0）确定性写入一次，不依赖 AI 场记，重同步场记永不重复或覆盖。
+      </p>
+
+      {effects.length > 0 && (
+        <div className="space-y-2">
+          {effects.map((eff, idx) => {
+            const extraOpen = Boolean(expandedExtra[idx]);
+            return (
+              <div
+                key={idx}
+                className="space-y-2 rounded-lg border p-2.5 text-[11px]"
+                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={eff.kind}
+                    onChange={(e) => updateAt(idx, createDefaultEffect(e.target.value as StateEffect['kind'], meta))}
+                    className="df-input h-7 px-2 text-[11px]"
+                  >
+                    {EFFECT_KIND_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+
+                  {eff.kind === 'meter' && (
+                    <>
+                      <select
+                        value={eff.scope}
+                        onChange={(e) => updateAt(idx, { ...eff, scope: e.target.value as 'protagonist' | 'character' | 'faction' })}
+                        className="df-input h-7 px-2 text-[11px]"
+                      >
+                        <option value="protagonist">主角</option>
+                        <option value="character">角色</option>
+                        <option value="faction">势力</option>
+                      </select>
+                      {eff.scope !== 'protagonist' && (
+                        <input
+                          value={eff.target || ''}
+                          onChange={(e) => updateAt(idx, { ...eff, target: e.target.value })}
+                          placeholder="目标规范名"
+                          className="df-input h-7 w-24 px-2 text-[11px]"
+                        />
+                      )}
+                      <input
+                        value={eff.meterKey}
+                        onChange={(e) => updateAt(idx, { ...eff, meterKey: e.target.value })}
+                        placeholder="meterKey"
+                        className="df-input h-7 w-28 px-2 font-mono text-[11px]"
+                      />
+                      <select
+                        value={eff.op}
+                        onChange={(e) => updateAt(idx, { ...eff, op: e.target.value as 'delta' | 'set' })}
+                        className="df-input h-7 px-1.5 text-[11px]"
+                      >
+                        <option value="delta">增减(delta)</option>
+                        <option value="set">设值(set)</option>
+                      </select>
+                      <input
+                        type="number"
+                        value={eff.value}
+                        onChange={(e) => updateAt(idx, { ...eff, value: Number(e.target.value) || 0 })}
+                        className="df-input h-7 w-20 px-2 font-mono text-[11px]"
+                      />
+                    </>
+                  )}
+
+                  {eff.kind === 'module' && (
+                    <>
+                      <select
+                        value={eff.moduleId}
+                        onChange={(e) => updateAt(idx, { ...eff, moduleId: e.target.value })}
+                        className="df-input h-7 px-2 text-[11px]"
+                      >
+                        <option value="">选择模块</option>
+                        {(meta.customModules || []).map((m) => (
+                          <option key={m.id} value={m.id}>{m.label} ({m.id})</option>
+                        ))}
+                      </select>
+                      <select
+                        value={eff.op}
+                        onChange={(e) => updateAt(idx, { ...eff, op: e.target.value as 'set' | 'delta' | 'upsert' | 'remove' })}
+                        className="df-input h-7 px-1.5 text-[11px]"
+                      >
+                        <option value="set">set</option>
+                        <option value="delta">delta</option>
+                        <option value="upsert">upsert</option>
+                        <option value="remove">remove</option>
+                      </select>
+                      <input
+                        value={eff.key}
+                        onChange={(e) => updateAt(idx, { ...eff, key: e.target.value })}
+                        placeholder="字段/条目 key"
+                        className="df-input h-7 w-28 px-2 font-mono text-[11px]"
+                      />
+                      {eff.op === 'delta' ? (
+                        <input
+                          type="number"
+                          value={eff.delta ?? 0}
+                          onChange={(e) => updateAt(idx, { ...eff, delta: Number(e.target.value) || 0 })}
+                          placeholder="delta"
+                          className="df-input h-7 w-20 px-2 font-mono text-[11px]"
+                        />
+                      ) : eff.op === 'upsert' ? (
+                        <input
+                          type="number"
+                          value={eff.countDelta ?? ''}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            updateAt(idx, { ...eff, countDelta: raw === '' ? undefined : Math.round(Number(raw) || 0) });
+                          }}
+                          placeholder="countDelta"
+                          className="df-input h-7 w-24 px-2 font-mono text-[11px]"
+                        />
+                      ) : eff.op === 'set' ? (
+                        <input
+                          value={eff.value ?? ''}
+                          onChange={(e) => updateAt(idx, { ...eff, value: e.target.value })}
+                          placeholder="value"
+                          className="df-input h-7 w-28 px-2 text-[11px]"
+                        />
+                      ) : null}
+                    </>
+                  )}
+
+                  {eff.kind === 'phase' && (
+                    <>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={eff.phase}
+                        onChange={(e) => updateAt(idx, { ...eff, phase: Math.max(1, Math.min(20, Math.round(Number(e.target.value) || 1))) })}
+                        className="df-input h-7 w-20 px-2 font-mono text-[11px]"
+                        placeholder="目标阶段"
+                      />
+                      <input
+                        value={eff.scriptState || ''}
+                        onChange={(e) => updateAt(idx, { ...eff, scriptState: e.target.value.trim() || undefined })}
+                        placeholder="可选 scriptState（仅原著参考轨）"
+                        className="df-input h-7 w-44 px-2 text-[11px]"
+                      />
+                    </>
+                  )}
+
+                  {eff.kind === 'world_entity' && (
+                    <>
+                      <select
+                        value={eff.entityKind}
+                        onChange={(e) => updateAt(idx, { ...eff, entityKind: e.target.value as WorldEntityKind })}
+                        className="df-input h-7 px-1.5 text-[11px]"
+                      >
+                        <option value="item">道具(item)</option>
+                        <option value="place">据点(place)</option>
+                        <option value="faction">势力(faction)</option>
+                        <option value="rule">规则(rule)</option>
+                      </select>
+                      <input
+                        value={eff.name}
+                        onChange={(e) => updateAt(idx, { ...eff, name: e.target.value })}
+                        placeholder="实体规范名"
+                        className="df-input h-7 w-28 px-2 text-[11px]"
+                      />
+                      <input
+                        type="number"
+                        value={eff.countDelta ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          updateAt(idx, { ...eff, countDelta: raw === '' ? undefined : Math.round(Number(raw) || 0) });
+                        }}
+                        placeholder="countDelta"
+                        className="df-input h-7 w-24 px-2 font-mono text-[11px]"
+                      />
+                    </>
+                  )}
+
+                  {eff.kind === 'bucket' && (
+                    <>
+                      <input
+                        value={eff.bucketKey}
+                        onChange={(e) => updateAt(idx, { ...eff, bucketKey: e.target.value })}
+                        placeholder="bucketKey"
+                        className="df-input h-7 w-24 px-2 font-mono text-[11px]"
+                      />
+                      <input
+                        value={eff.entryKey}
+                        onChange={(e) => updateAt(idx, { ...eff, entryKey: e.target.value })}
+                        placeholder="entryKey"
+                        className="df-input h-7 w-24 px-2 text-[11px]"
+                      />
+                      <input
+                        value={eff.value}
+                        onChange={(e) => updateAt(idx, { ...eff, value: e.target.value })}
+                        placeholder="写入值"
+                        className="df-input h-7 w-32 px-2 text-[11px]"
+                      />
+                    </>
+                  )}
+
+                  <div className="ml-auto flex items-center gap-1">
+                    {(eff.kind === 'meter' || eff.kind === 'module' || eff.kind === 'world_entity') && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedExtra((p) => ({ ...p, [idx]: !p[idx] }))}
+                        className="df-btn-ghost h-6 px-1.5 text-[10px]"
+                        title="展开/收起可选细节字段"
+                      >
+                        {extraOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                        <span>细节</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => removeAt(idx)}
+                      className="df-btn-ghost h-6 w-6 p-0"
+                      style={{ color: 'var(--accent-danger)' }}
+                      title="删除此结算项"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {extraOpen && eff.kind === 'meter' && (
+                  <input
+                    value={eff.reason || ''}
+                    onChange={(e) => updateAt(idx, { ...eff, reason: e.target.value || undefined })}
+                    placeholder="可选变动说明 reason"
+                    className="df-input h-7 w-full px-2 text-[11px]"
+                  />
+                )}
+
+                {extraOpen && eff.kind === 'module' && (
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                    <input
+                      value={eff.detail || ''}
+                      onChange={(e) => updateAt(idx, { ...eff, detail: e.target.value || undefined })}
+                      placeholder="detail 说明"
+                      className="df-input h-7 px-2 text-[11px]"
+                    />
+                    <input
+                      value={eff.tag || ''}
+                      onChange={(e) => updateAt(idx, { ...eff, tag: e.target.value || undefined })}
+                      placeholder="tag 标签"
+                      className="df-input h-7 px-2 text-[11px]"
+                    />
+                    <input
+                      type="number"
+                      value={eff.count ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        updateAt(idx, { ...eff, count: raw === '' ? undefined : Math.round(Number(raw) || 0) });
+                      }}
+                      placeholder="绝对 count（可选）"
+                      className="df-input h-7 px-2 font-mono text-[11px]"
+                    />
+                  </div>
+                )}
+
+                {extraOpen && eff.kind === 'world_entity' && (
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    <select
+                      value={eff.status || ''}
+                      onChange={(e) =>
+                        updateAt(idx, {
+                          ...eff,
+                          status: (e.target.value || undefined) as WorldEntityStatus | undefined,
+                        })
+                      }
+                      className="df-input h-7 px-1.5 text-[11px]"
+                    >
+                      <option value="">状态(默认)</option>
+                      <option value="active">active</option>
+                      <option value="consumed">consumed</option>
+                      <option value="lost">lost</option>
+                      <option value="sealed">sealed</option>
+                      <option value="destroyed">destroyed</option>
+                      <option value="archived">archived</option>
+                    </select>
+                    <input
+                      value={eff.owner || ''}
+                      onChange={(e) => updateAt(idx, { ...eff, owner: e.target.value.trim() || undefined })}
+                      placeholder="归属 owner"
+                      className="df-input h-7 px-2 text-[11px]"
+                    />
+                    <input
+                      value={eff.region || ''}
+                      onChange={(e) => updateAt(idx, { ...eff, region: e.target.value.trim() || undefined })}
+                      placeholder="所属大区 region"
+                      className="df-input h-7 px-2 text-[11px]"
+                    />
+                    <input
+                      value={eff.summary || ''}
+                      onChange={(e) => updateAt(idx, { ...eff, summary: e.target.value || undefined })}
+                      placeholder="简介 summary"
+                      className="df-input h-7 px-2 text-[11px]"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -38,6 +38,8 @@ import type {
   WorldPackMeta,
   WorldPackOpening,
   WorldPackRelation,
+  WorldPackSimulateRequest,
+  WorldPackSimulateResponse,
   WorldPackUiConfig,
 } from '../shared/types.js';
 import type { WorldPackLintReport } from '../shared/worldpack-linter.js';
@@ -490,25 +492,11 @@ export const api = {
       `/api/worldpacks/${encodeURIComponent(id)}/openings/${encodeURIComponent(openingId)}`,
       { method: 'DELETE' },
     ),
-  previewWorldPackDirectory: (
-    id: string,
-    params?: { saveId?: string; region?: string; phase?: number },
-  ) => {
-    const qs = new URLSearchParams();
-    if (params?.saveId) qs.set('saveId', params.saveId);
-    if (params?.region !== undefined) qs.set('region', params.region);
-    if (params?.phase !== undefined) qs.set('phase', String(params.phase));
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return req<{
-      source: 'save_live' | 'initial_state';
-      currentRegion: string;
-      phase: number;
-      location: string;
-      chars: number;
-      estTokens: number;
-      text: string;
-    }>(`/api/worldpacks/${encodeURIComponent(id)}/directory-preview${suffix}`);
-  },
+  simulateWorldPack: (id: string, body: WorldPackSimulateRequest = {}) =>
+    req<WorldPackSimulateResponse>(`/api/worldpacks/${encodeURIComponent(id)}/simulate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   createWorldPack: (body: {
     templateId?: WorldPackTemplateId;
     title?: string;
@@ -842,7 +830,11 @@ export const api = {
         body: JSON.stringify({ instruction }),
       },
     ),
-  applyStateEvents: (saveId: string, events: DomainEventPayload[]) =>
+  applyStateEvents: (
+    saveId: string,
+    events: DomainEventPayload[],
+    options?: { rejectIfAftermathBusy?: boolean },
+  ) =>
     req<{
       events: StoredDomainEvent[];
       state: LiveWorldState;
@@ -850,7 +842,10 @@ export const api = {
       activeModuleIds: string[];
     }>(`/api/saves/${encodeURIComponent(saveId)}/state-events`, {
       method: 'POST',
-      body: JSON.stringify({ events }),
+      body: JSON.stringify({
+        events,
+        ...(options?.rejectIfAftermathBusy ? { rejectIfAftermathBusy: true } : {}),
+      }),
     }),
   promoteEntity: (saveId: string, body: PromoteEntityPayload) =>
     req<{
@@ -1064,6 +1059,7 @@ export async function streamTurn(
   actionIntent: ActionIntent & { expectedRevision?: number },
   onEvent: (ev: TurnSSEEvent) => void,
   signal?: AbortSignal,
+  options?: { onOpen?: () => void },
 ): Promise<void> {
   const res = await openSseResponse(
     `/api/saves/${encodeURIComponent(saveId)}/turns/stream`,
@@ -1071,6 +1067,7 @@ export async function streamTurn(
     signal,
     '流式请求失败',
   );
+  options?.onOpen?.();
   await readSseStream(res, (event, data) => onEvent({ event, data } as TurnSSEEvent));
 }
 

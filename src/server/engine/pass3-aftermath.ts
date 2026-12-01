@@ -41,6 +41,7 @@ import {
   evaluateConditionSpec,
 } from './context/condition-evaluator.js';
 import { normalizeRegionName, resolveStickyCurrentRegion } from './context/entity-gate.js';
+import { formatLayer0SettledReceipt } from './context/user-state-validation.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import {
   matchesStrongRelevance,
@@ -96,7 +97,7 @@ export function sanitizeRawDomainEvent(
   hint?: SanitizeEventHint,
 ): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const numericFields = new Set(['daysDelta', 'phase', 'delta', 'setValue', 'triggerAfterDay', 'delayDays', 'count']);
+  const numericFields = new Set(['daysDelta', 'phase', 'delta', 'setValue', 'triggerAfterDay', 'delayDays', 'count', 'countDelta']);
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (v === null || v === undefined) continue;
@@ -496,6 +497,7 @@ export async function runChroniclerAndOptions(params: {
   textRules?: TextTransformRule[];
   currentMeters?: Record<string, number>;
   stateRelevanceTerms?: StateRelevanceTerms;
+  layer0SettledText?: string;
   deps?: { callAnthropicJson?: typeof callAnthropicJson };
   signal?: AbortSignal;
 }): Promise<{
@@ -537,6 +539,7 @@ export async function runChroniclerAndOptions(params: {
     textRules,
     currentMeters,
     stateRelevanceTerms,
+    layer0SettledText,
     signal,
   } = params;
   const caps = resolveWorldCapabilities(meta);
@@ -776,6 +779,10 @@ ${optionsPreset?.coldText ? `\n【行动选项风味参考】\n${optionsPreset.c
   const eventHintUpper = capCount >= 4 ? 14 : capCount >= 2 ? 10 : 7;
   const hardEventCap = capCount >= 4 ? 36 : capCount >= 2 ? 30 : 24;
 
+  const layer0SettledBlock = layer0SettledText?.trim()
+    ? `\n\n<turn_layer0_settled>\n本回合已在系统层确定性结算以下状态变更（严禁重复扣发、回退阶段或再次发相同事件）：\n${layer0SettledText.trim()}\n</turn_layer0_settled>`
+    : '';
+
   const user = `【本轮前的世界快照】
 时空：${headerTimeSeg}｜地点：${state.world.location}${headerRegionSeg}｜天气：${state.world.weather}${headerPhaseSeg}
 主角：${state.protagonist.name}${metersSnap ? `｜${metersSnap}` : ''}
@@ -792,7 +799,7 @@ ${presentCseSnap || '（无特定在场人物快照）'}${
 ${factsSnap || '（暂无）'}
 可用账本桶 bucketKey：${bucketSchemaDoc || '无'}
 当前账本：
-${bucketSnap || '无'}${customModulesUserBlock}${directivesUserBlock}
+${bucketSnap || '无'}${customModulesUserBlock}${directivesUserBlock}${layer0SettledBlock}
 
 【玩家本轮输入】
 ${actionIntent.text}
@@ -1363,6 +1370,8 @@ export async function runPass3Aftermath(params: {
     ),
   );
 
+  const layer0SettledText = formatLayer0SettledReceipt(existingLayer0Enabled, meta);
+
   onStage?.('场记抽取 + 护栏检查');
   // 仅并发 2 路（Jev 毫秒护栏 + step-5 单次合并场记/CSE/OpenLoops/开关可控选项），杜绝并发争抢！
   const [guardrailRes, chronicler] = await Promise.all([
@@ -1384,6 +1393,7 @@ export async function runPass3Aftermath(params: {
       textRules,
       currentMeters: stateAfterLayer0.protagonist.meters,
       stateRelevanceTerms: compiled?.stateRelevanceTerms,
+      layer0SettledText,
       deps: callJsonFn ? { callAnthropicJson: callJsonFn } : undefined,
       signal,
     }),
@@ -1437,12 +1447,19 @@ export async function runPass3Aftermath(params: {
   const toPersist: Array<{ payload: DomainEventPayload; source: StoredDomainEvent['source'] }> = [];
   const layer0IdempotentEvents: Array<{ source: 'system_rule'; payload: DomainEventPayload }> = [];
 
-  // 1. 正文正则匹配的技能资源扣减写入 layer=0（按钮触发已由回合诞生期写入；幂等防重与防复活用户禁用项）
+  // 1. 正文正则匹配的技能资源扣减写入 layer=0（按钮触发已由回合诞生期写入；结构化 skillId 幂等防重与防误吞）
   const sd = directorSheet.skillDecision;
-  if (sd.allowed && sd.cost > 0 && sd.costMeterKey) {
+  if (sd.allowed && sd.skillId && sd.cost > 0 && sd.costMeterKey) {
     const matchedProse = Boolean(sd.proseMatchKeyword && turn.proseText.includes(sd.proseMatchKeyword));
     const alreadyHadLayer0Meter = existingLayer0All.some(
-      (ev) => ev.payload.type === 'METER_CHANGED' && ev.payload.meterKey === sd.costMeterKey,
+      (ev) =>
+        ev.source === 'system_rule' &&
+        ev.payload.type === 'METER_CHANGED' &&
+        (ev.payload.scope ?? 'protagonist') === 'protagonist' &&
+        (ev.payload.skillId === sd.skillId ||
+          (!ev.payload.skillId &&
+            ev.payload.meterKey === sd.costMeterKey &&
+            (ev.payload.reason || '').includes(sd.skillLabel || sd.skillId!))),
     );
     if ((matchedProse || actionIntent.explicitSkill?.skillId === sd.skillId) && !alreadyHadLayer0Meter) {
       layer0IdempotentEvents.push({
@@ -1452,6 +1469,7 @@ export async function runPass3Aftermath(params: {
           scope: 'protagonist',
           meterKey: sd.costMeterKey,
           delta: -sd.cost,
+          skillId: sd.skillId,
           reason: `显式发动【${sd.skillLabel || sd.skillId}】${sd.targetName ? `（目标：${sd.targetName}）` : ''}`,
         },
       });

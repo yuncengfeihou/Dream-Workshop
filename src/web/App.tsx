@@ -35,6 +35,7 @@ import type {
   BookmarkListEntry,
   DirectorMode,
   DomainEventPayload,
+  LiveWorldState,
   PipelineNotice,
   PresetDocument,
   ProseSearchHit,
@@ -183,6 +184,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [externalDraftOverride, setExternalDraftOverride] = useState<ExternalActionDraft | null>(null);
   const [hasUnsentDraft, setHasUnsentDraft] = useState(false);
+  const [clearStagedNonce, setClearStagedNonce] = useState(0);
   const externalDraftNonceRef = useRef(0);
 
   const [worldpacks, setWorldpacks] = useState<WorldPackListItem[]>([]);
@@ -238,6 +240,8 @@ export const App: React.FC = () => {
   const saveReqSeqRef = useRef(0);
   const pendingSwitchSaveIdRef = useRef<string | null>(null);
   const streamingRef = useRef(streaming);
+  const aftermathSyncingRef = useRef(aftermathSyncing);
+  const widgetStateWriteInFlightRef = useRef(false);
   const directorModeRef = useRef(directorMode);
   const resyncingTurnIdRef = useRef(resyncingTurnId);
 
@@ -245,6 +249,7 @@ export const App: React.FC = () => {
   activeSaveRef.current = activeSave;
   bookmarksRef.current = bookmarks;
   streamingRef.current = streaming;
+  aftermathSyncingRef.current = aftermathSyncing;
   directorModeRef.current = directorMode;
   resyncingTurnIdRef.current = resyncingTurnId;
 
@@ -972,8 +977,9 @@ export const App: React.FC = () => {
       userInput: string;
       mode: 'append' | 'replace';
       run: (onEvent: (ev: TurnSSEEvent) => void, signal: AbortSignal) => Promise<void>;
+      onErrorBeforeOpen?: (message: string) => void;
     }) => {
-      const { saveId, userInput, mode, run } = params;
+      const { saveId, userInput, mode, run, onErrorBeforeOpen } = params;
       if (!saveId || streamingRef.current || resyncingTurnIdRef.current) return;
       cancelSaveUiStatePending(saveId);
       streamingRef.current = true;
@@ -1083,6 +1089,19 @@ export const App: React.FC = () => {
                       : cur,
                   );
                 }
+                // 统一在 prose_done 确认落盘成功后清空输入框草稿、技能锁定与当轮暂存胶囊
+                setHasUnsentDraft(false);
+                setClearStagedNonce((n) => n + 1);
+                externalDraftNonceRef.current += 1;
+                setExternalDraftOverride({
+                  nonce: externalDraftNonceRef.current,
+                  text: '',
+                  directorNote: '',
+                  skillId: '',
+                  skillTarget: '',
+                  forceReplace: true,
+                  openNote: false,
+                });
                 if (needsFullRefresh) {
                   void refreshActiveSave(saveId, { onlyIfCurrent: true }).catch((err) =>
                     pushErrorNotice('回合落盘', '刷新最新章节状态失败', err),
@@ -1107,9 +1126,6 @@ export const App: React.FC = () => {
                   if (nextUiState) {
                     setSaveUiStateCache(saveId, nextUiState);
                   }
-                  if (isReplace) {
-                    setHasUnsentDraft(false);
-                  }
                   dispatchActiveSave({
                     type: 'APPLY_PROSE_DONE',
                     saveId,
@@ -1117,20 +1133,14 @@ export const App: React.FC = () => {
                     isReplace,
                     removedTurnIds: ev.data.removedTurnIds,
                     state: ev.data.state,
+                    directiveEvaluations: ev.data.directiveEvaluations,
+                    activeModuleIds: ev.data.activeModuleIds,
                     uiState: nextUiState,
                     timelineRevision: ev.data.timelineRevision,
                     contentRevision: ev.data.contentRevision,
                   });
                 }
                 if (isReplace) {
-                  externalDraftNonceRef.current += 1;
-                  setExternalDraftOverride({
-                    nonce: externalDraftNonceRef.current,
-                    text: '',
-                    directorNote: '',
-                    forceReplace: true,
-                    openNote: false,
-                  });
                   void refreshBookmarks(saveId);
                 }
                 if (ev.data.aftermathQueued) {
@@ -1171,6 +1181,8 @@ export const App: React.FC = () => {
           abortCtrl.signal,
         );
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        onErrorBeforeOpen?.(errMsg);
         if (abortCtrl.signal.aborted) {
           if (activeSaveIdRef.current === saveId) {
             await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch(
@@ -1186,7 +1198,7 @@ export const App: React.FC = () => {
               mode === 'replace'
                 ? '重新生成中断（未完成替换时旧正文完整保留）'
                 : '回合流式连接异常中断',
-            detail: err instanceof Error ? err.message : String(err),
+            detail: errMsg,
             createdAt: Date.now(),
           });
           if (activeSaveIdRef.current === saveId) {
@@ -1239,16 +1251,33 @@ export const App: React.FC = () => {
   );
 
   const handleSubmitTurn = useCallback(
-    async (intent: ActionIntent) => {
+    (intent: ActionIntent): Promise<{ ok: boolean; error?: string }> => {
       const saveId = activeSaveIdRef.current;
       const expectedRevision = activeSaveRef.current?.meta.timelineRevision;
-      if (!saveId) return;
-      await executeTurnStream({
-        saveId,
-        userInput: intent.text,
-        mode: 'append',
-        run: (onEvent, signal) =>
-          streamTurn(saveId, { ...intent, expectedRevision }, onEvent, signal),
+      if (!saveId) return Promise.resolve({ ok: false, error: '当前未加载存档' });
+      if (streamingRef.current || resyncingTurnIdRef.current) {
+        return Promise.resolve({ ok: false, error: '当前回合正在推演或重同步场记中，请稍候' });
+      }
+      return new Promise((resolve) => {
+        let settled = false;
+        const settle = (res: { ok: boolean; error?: string }) => {
+          if (!settled) {
+            settled = true;
+            resolve(res);
+          }
+        };
+        void executeTurnStream({
+          saveId,
+          userInput: intent.text,
+          mode: 'append',
+          run: (onEvent, signal) =>
+            streamTurn(saveId, { ...intent, expectedRevision }, onEvent, signal, {
+              onOpen: () => settle({ ok: true }),
+            }),
+          onErrorBeforeOpen: (msg) => settle({ ok: false, error: msg }),
+        }).finally(() => {
+          settle({ ok: false, error: '请求未能建立流式推演连接' });
+        });
       });
     },
     [executeTurnStream],
@@ -1308,6 +1337,7 @@ export const App: React.FC = () => {
         );
         setSaveUiStateCache(saveId, res.detail.uiState);
         dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: res.detail });
+        setClearStagedNonce((n) => n + 1);
         setHasUnsentDraft(
           Boolean(res.restoredDraft.text.trim() || res.restoredDraft.directorNote.trim()),
         );
@@ -1448,6 +1478,38 @@ export const App: React.FC = () => {
     [refreshActiveSave, pushErrorNotice],
   );
 
+  const handleWidgetEmitStateEvents = useCallback(
+    async (
+      events: DomainEventPayload[],
+    ): Promise<{ ok: boolean; error?: string; state?: LiveWorldState }> => {
+      const saveId = activeSaveIdRef.current;
+      if (!saveId) return { ok: false, error: '当前未加载存档' };
+      if (streamingRef.current) {
+        return { ok: false, error: '当前回合正在推演中，请待正文落盘后再写入状态' };
+      }
+      if (resyncingTurnIdRef.current) {
+        return { ok: false, error: '当前正在重同步场记，请稍候再试' };
+      }
+      if (aftermathSyncingRef.current) {
+        return { ok: false, error: '后台场记正在结算上一回合，请稍候再试' };
+      }
+      if (widgetStateWriteInFlightRef.current) {
+        return { ok: false, error: '上一笔状态写入正在处理中，请勿并发提交' };
+      }
+      widgetStateWriteInFlightRef.current = true;
+      try {
+        const res = await api.applyStateEvents(saveId, events, { rejectIfAftermathBusy: true });
+        await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
+        return { ok: true, state: res.state };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      } finally {
+        widgetStateWriteInFlightRef.current = false;
+      }
+    },
+    [refreshActiveSave],
+  );
+
   const handlePromoteEntity = useCallback(
     async (payload: PromoteEntityPayload) => {
       const saveId = activeSaveIdRef.current;
@@ -1581,6 +1643,7 @@ export const App: React.FC = () => {
           cancelSaveUiStatePending(saveId);
           setSaveUiStateCache(saveId, updated.uiState);
           setHasUnsentDraft(false);
+          setClearStagedNonce((n) => n + 1);
           externalDraftNonceRef.current += 1;
           setExternalDraftOverride({
             nonce: externalDraftNonceRef.current,
@@ -1637,6 +1700,7 @@ export const App: React.FC = () => {
         setSaveUiStateCache(res.newSaveId, res.detail.uiState);
         dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: res.detail });
         setHasUnsentDraft(false);
+        setClearStagedNonce((n) => n + 1);
         setQuickInspectTarget(null);
         setScrollTarget({
           saveId: res.newSaveId,
@@ -1901,9 +1965,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleSubmitTurnAction = useCallback(
-    (intent: ActionIntent) => {
-      void handleSubmitTurn(intent);
-    },
+    (intent: ActionIntent) => handleSubmitTurn(intent),
     [handleSubmitTurn],
   );
 
@@ -2531,6 +2593,8 @@ export const App: React.FC = () => {
             sidePanel={playAuxPanel}
             onSidePanelChange={setPlayAuxPanel}
             streaming={isStreamingCurrentSave}
+            aftermathPending={aftermathSyncing}
+            clearStagedNonce={clearStagedNonce}
             stageMessage={isStreamingCurrentSave ? stageMessage : ''}
             traceSteps={isStreamingCurrentSave ? traceSteps : EMPTY_TRACE_STEPS}
             streamingUserInput={isStreamingCurrentSave ? streamingUserInput : ''}
@@ -2559,6 +2623,7 @@ export const App: React.FC = () => {
             onToggleEvent={handleToggleEvent}
             onManualInstruction={handleManualInstruction}
             onApplyStateEvents={handleApplyStateEvents}
+            onWidgetEmitStateEvents={handleWidgetEmitStateEvents}
             onPromoteEntity={handlePromoteEntity}
             onRepairTurn={handleRepairTurn}
             onForkTurn={handleForkTurn}
@@ -2648,6 +2713,7 @@ export const App: React.FC = () => {
             onSectionChange={setStudioSection}
             isMobile={isMobile}
             worldpacks={worldpacks}
+            saves={saves}
             preferredWorldPackId={studioWorldPackId}
             preferredNonce={studioWorldPackNonce}
             activeWorldPackId={activeSave?.worldPackMeta.id}
