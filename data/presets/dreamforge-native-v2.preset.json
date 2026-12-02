@@ -4,7 +4,7 @@
   "name": "造梦工坊原生四层预设 v2（通用畅读版）",
   "description": "100% 跨题材通用、零作品硬编码的原生 NarrativeProfile v2：结构化规格 spec + L0 极冷文风/戏剧公理 + L2 轻度随机熵源 + 后台偏好，运行时自动插值主角与同伴名。",
   "sourceFormat": "dreamforge",
-  "updatedAt": 1796036026470,
+  "updatedAt": 1796142281363,
   "spec": {
     "pov": "second",
     "focus": "floating",

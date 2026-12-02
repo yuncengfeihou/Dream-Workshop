@@ -331,6 +331,22 @@ export class AftermathQueueManager {
     }
   }
 
+  public hasPendingAncestors(saveId: string, beforeTurnIndex: number): boolean {
+    for (const set of this.activeByTurn.values()) {
+      for (const entry of set) {
+        if (
+          entry.status.saveId === saveId &&
+          entry.status.turnIndex < beforeTurnIndex &&
+          !entry.controller.signal.aborted &&
+          (entry.status.state === 'queued' || entry.status.state === 'running')
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   public getSaveStatus(saveId: string): {
     busy: boolean;
     pendingTurnIds: string[];

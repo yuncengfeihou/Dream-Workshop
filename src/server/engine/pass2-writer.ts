@@ -128,7 +128,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
   };
   const writerPreset = presetEngine.compileForAgent(preset, 'writer', presetVars);
   const isTurbo = directorSheet.generatedBy === 'turbo_deterministic';
-  // 无论 turbo 还是 deep，恒定编译 directorPreset 使 L0 coldText 永驻 systemBlocks[0]（杜绝切导演击穿 100K+ 前缀缓存）
+  // 无论 turbo 还是 deep，恒定编译 directorPreset 使 L0 beforeHistoryText 永驻 systemBlocks[0]（杜绝切导演击穿 100K+ 前缀缓存）
   const directorPreset = presetEngine.compileForAgent(preset, 'director', presetVars);
   const mergedRules = mergeTextRules(getGlobalTextRules(), preset.textRules, meta.textRules);
 
@@ -145,18 +145,18 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     .map((e) => `### ${e.comment}\n${e.content}`)
     .join('\n\n');
 
-  // L0 篇幅规则只读静态基准，绝不随单回合 directorSheet.targetMinChars 抖动；动态字数标尺仅放 L2 热尾校标
+  // L0 篇幅规则由 <narrative_spec> 单源表达；L2 临笔动态字数标尺仅在 <pre_write_checklist> 校标一次
   const baseMinChars = charBounds.minChars;
   const maxChars = charBounds.maxChars;
   const formatLengthRule = (minC: number) =>
     maxChars
       ? `本轮正文控制在约 **${minC}–${maxChars} 汉字**，以实景细节与人物互动自然成篇，绝不注水。`
       : `本轮正文不少于 **${minC} 汉字**（上不封顶），通过扎实推进连续小幕与实景细节自然写厚，绝不靠空洞写景或长篇汇报独白凑字。`;
-  const coldLengthInstruction = formatLengthRule(baseMinChars);
   const hotLengthInstruction = formatLengthRule(directorSheet.targetMinChars || baseMinChars);
 
-  const dialogueMedian = writerPreset.spec?.dialogueMedianChars ?? meta.styleFingerprint.dialogueMedianChars;
-  const noColonRatio = writerPreset.spec?.noColonRatioTarget ?? meta.styleFingerprint.noColonRatioTarget;
+  // 仅当 WorldPack 自身显式声明对白指纹时补充一次，不再跨预设重复拼接
+  const dialogueMedian = meta.styleFingerprint.dialogueMedianChars;
+  const noColonRatio = meta.styleFingerprint.noColonRatioTarget;
   const dialogueSpecParts: string[] = [];
   if (dialogueMedian) dialogueSpecParts.push(`人物台词简练有张力（单句中位约 ${dialogueMedian} 字）`);
   if (noColonRatio) {
@@ -164,23 +164,23 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
       `${Math.round(noColonRatio * 100)}% 以上台词优先直接引号起句或极短动作加逗号衔接，避免连续冒号播音腔`,
     );
   }
-  const dialogueSpecLine = dialogueSpecParts.length > 0 ? `\n3. **对白节奏**：${dialogueSpecParts.join('；')}。` : '';
 
-  const headerRuleLine = meta.headerFormatHint
-    ? `\n${dialogueSpecLine ? '4' : '3'}. **开篇定场条**：第一行固定落极简定场条 \`${meta.headerFormatHint}\`（随最新实况落笔），随后直接切入故事。`
-    : '';
-
-  const coldSections: string[] = [
-    wrapXmlSection(
-      'writer_rules',
-      `你是「造梦工坊」的【长篇交互小说主笔（Pass 2 Writer）】。
-你的唯一职责是：**写出令人沉浸、人物鲜活、细节扎实、逻辑自洽的高质量纯文学小说正文**。
-
-纯净输出铁律：
-1. **只输出纯小说正文**！绝对不要输出任何 \`<Thoughtchain>\`、\`<UpdateVariable>\`、\`<JSONPatch>\`、\`<mirror_options>\`、\`<content>\` XML 控制标签或底部纯文本属性面板（一切状态落库、记忆抽取、选项与护栏已由后台独立引擎自动接管）。
-2. **篇幅要求**：${coldLengthInstruction}${dialogueSpecLine}${headerRuleLine}`,
-    ),
+  const writerRuleLines: string[] = [
+    '1. 严格遵循下方世界观设定、写作预设与导演节拍完成本轮创作。',
+    '2. 只输出纯净正文（除非下方临笔区显式要求特定思考协议标签），严禁输出 `<UpdateVariable>`、`<JSONPatch>`、`<mirror_options>`、`<mirror_status>`、`<content>` 或任何状态栏数据块（全部状态结算、记忆归档与行动选项均由后台独立引擎自动完成）。',
   ];
+  if (meta.headerFormatHint) {
+    writerRuleLines.push(
+      `${writerRuleLines.length + 1}. 开篇定场条：第一行固定落极简定场条 \`${meta.headerFormatHint}\`（随最新实况落笔），随后直接切入正文。`,
+    );
+  }
+  if (dialogueSpecParts.length > 0) {
+    writerRuleLines.push(
+      `${writerRuleLines.length + 1}. 世界包对白指纹：${dialogueSpecParts.join('；')}。`,
+    );
+  }
+
+  const coldSections: string[] = [wrapXmlSection('writer_rules', writerRuleLines.join('\n'))];
 
   if (meta.systemRules) {
     coldSections.push(wrapXmlSection('system_rules', meta.systemRules));
@@ -208,17 +208,12 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     coldSections.push(wrapXmlSection('world_axioms', worldAxiomParts.join('\n\n')));
   }
 
-  if (writerPreset.coldText) {
-    coldSections.push(wrapXmlSection('narrative_spec_and_style', writerPreset.coldText));
+  if (writerPreset.beforeHistoryText) {
+    coldSections.push(wrapXmlSection('narrative_spec_and_style', writerPreset.beforeHistoryText));
   }
   // 全部静态导演与人物心理公理恒定合入 L0 极冷前缀，turbo/deep 切换 100% 稳吃前缀缓存
-  if (directorPreset.coldText) {
-    coldSections.push(
-      wrapXmlSection(
-        'drama_principles',
-        `（内化为人物张力与博弈逻辑，切勿输出思考标签）\n${directorPreset.coldText}`,
-      ),
-    );
+  if (directorPreset.beforeHistoryText) {
+    coldSections.push(wrapXmlSection('drama_principles', directorPreset.beforeHistoryText));
   }
 
   const systemBlocks: SystemTextBlock[] = [{ text: coldSections.join('\n'), cache: true }];
@@ -239,15 +234,33 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
 
   // ==================== Layer 2：L1 温区近期高清窗（for_prompt 规则过滤纯装饰块，不改存储原稿） ====================
   const messages: ChatMessageParam[] = [];
+  const l1WindowEntries: Array<{
+    turnIndex: number;
+    userLabel: string;
+    userContent: string;
+    assistantLabel: string;
+    assistantContent: string;
+    assistantCacheControl: boolean;
+  }> = [];
   for (let i = 0; i < windowTurns.length; i += 1) {
     const t = windowTurns[i];
     const sanitizedProse = applyTextRules(t.proseText, mergedRules, 'for_prompt');
     const promptProse = !sanitizedProse.trim() ? '（本回正文为空）' : sanitizedProse;
     if (t.turnIndex === 0) {
-      messages.push({ role: 'user', content: '【序幕：开启故事第一章】' });
+      const startAnchor = '<session_start />';
+      messages.push({ role: 'user', content: startAnchor });
       messages.push({ role: 'assistant', content: promptProse });
+      l1WindowEntries.push({
+        turnIndex: 0,
+        userLabel: 'L1 滑窗 · 第 0 回 · 会话起始锚点',
+        userContent: startAnchor,
+        assistantLabel: 'L1 滑窗 · 第 0 回 · 开场正文',
+        assistantContent: promptProse,
+        assistantCacheControl: false,
+      });
     } else {
-      messages.push({ role: 'user', content: t.userInput });
+      const wrappedUserInput = wrapXmlSection('player_action', t.userInput, { turn: t.turnIndex });
+      messages.push({ role: 'user', content: wrappedUserInput });
       const isCacheAnchor = i === windowTurns.length - 1;
       if (isCacheAnchor) {
         messages.push({
@@ -257,6 +270,14 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
       } else {
         messages.push({ role: 'assistant', content: promptProse });
       }
+      l1WindowEntries.push({
+        turnIndex: t.turnIndex,
+        userLabel: `L1 滑窗 · 第 ${t.turnIndex} 回 · 玩家输入`,
+        userContent: wrappedUserInput,
+        assistantLabel: `L1 滑窗 · 第 ${t.turnIndex} 回 · 正文`,
+        assistantContent: promptProse,
+        assistantCacheControl: isCacheAnchor,
+      });
     }
   }
 
@@ -312,8 +333,8 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     : forbidLines.join('；') || '本轮无付费技能授权，严禁擅自扣减受保护资源';
 
   const hotPerturbationParts: string[] = [];
-  if (writerPreset.hotText) hotPerturbationParts.push(writerPreset.hotText);
-  if (isTurbo && directorPreset.hotText) hotPerturbationParts.push(directorPreset.hotText);
+  if (writerPreset.afterHistoryText) hotPerturbationParts.push(writerPreset.afterHistoryText);
+  if (isTurbo && directorPreset.afterHistoryText) hotPerturbationParts.push(directorPreset.afterHistoryText);
   const hotPerturbationsBlock =
     hotPerturbationParts.length > 0
       ? wrapXmlSection('hot_perturbations', hotPerturbationParts.join('\n\n'))
@@ -345,14 +366,13 @@ ${directorSheet.beats
         }）`
       : '';
 
-  // 落笔前校标 100% 由当前预设 spec 与 WorldPack 配置动态生成，零网文硬编码
-  const checklistLines: string[] = [
-    `1. ${hotLengthInstruction}`,
-    ...(dialogueSpecParts.length > 0 ? [`2. ${dialogueSpecParts.join('；')}。`] : []),
-    `${dialogueSpecParts.length > 0 ? '3' : '2'}. ${
-      meta.headerFormatHint ? `首行落极简定场条 \`${meta.headerFormatHint}\`，` : ''
-    }绝对纯净输出小说正文，严禁任何 XML 控制标签，并避开本轮重复动作黑名单。`,
+  // 临笔区（L2 极热尾部）：1 行本轮动态篇幅标尺 + 预设 post_action 临笔锚定模块（含 {{thinking_checklist}} 聚合自检）
+  const postActionParts: string[] = [
+    `${hotLengthInstruction}${meta.headerFormatHint ? ` 首行落定场条 \`${meta.headerFormatHint}\`。` : ''}`,
   ];
+  if (writerPreset.postActionText) postActionParts.push(writerPreset.postActionText);
+  if (isTurbo && directorPreset.postActionText) postActionParts.push(directorPreset.postActionText);
+  const checklistContent = postActionParts.join('\n\n');
 
   const bridgeSummary = formatWindowBridgeSummary(gapBridgeTurns || [], mergedRules);
   const windowBridgeBlock = bridgeSummary
@@ -434,7 +454,7 @@ ${directorSheet.beats
 
 ${wrapXmlSection('player_action', `${actionIntent.text}${skillClickHint}`, { actor: meta.protagonistName })}
 
-${wrapXmlSection('pre_write_checklist', checklistLines.join('\n'))}`;
+${wrapXmlSection('pre_write_checklist', checklistContent)}`;
 
   messages.push({ role: 'user', content: hotTurnMessage });
 
@@ -470,26 +490,32 @@ ${wrapXmlSection('pre_write_checklist', checklistLines.join('\n'))}`;
 
   let l1WindowChars = 0;
   let l1WindowEstTokens = 0;
-  for (let i = 0; i < windowTurns.length; i += 1) {
-    const t = windowTurns[i];
-    const isCacheAnchor = i === windowTurns.length - 1 && t.turnIndex > 0;
-    const uText = t.turnIndex === 0 ? '【序幕：开启故事第一章】' : t.userInput;
-    const sanitizedProse = applyTextRules(t.proseText, mergedRules, 'for_prompt');
-    const promptProse = !sanitizedProse.trim() ? '（本回正文为空）' : sanitizedProse;
-    const combined = `【玩家输入】\n${uText}\n\n【正文】\n${promptProse}`;
-    const est = estimateTokens(uText) + estimateTokens(promptProse);
-    const ch = uText.length + promptProse.length;
-    l1WindowChars += ch;
-    l1WindowEstTokens += est;
+  for (const entry of l1WindowEntries) {
+    const uChars = entry.userContent.length;
+    const uEst = estimateTokens(entry.userContent);
+    const aChars = entry.assistantContent.length;
+    const aEst = estimateTokens(entry.assistantContent);
+    l1WindowChars += uChars + aChars;
+    l1WindowEstTokens += uEst + aEst;
     promptSegments.push({
       layer: 'L1_window',
-      label: t.turnIndex === 0 ? 'L1 滑窗 · 第 0 回（序幕）' : `L1 滑窗 · 第 ${t.turnIndex} 回`,
-      chars: ch,
-      estimatedTokens: est,
-      cacheControl: isCacheAnchor,
+      label: entry.userLabel,
+      chars: uChars,
+      estimatedTokens: uEst,
+      cacheControl: false,
+      role: 'user',
+      turnIndex: entry.turnIndex,
+      content: entry.userContent,
+    });
+    promptSegments.push({
+      layer: 'L1_window',
+      label: entry.assistantLabel,
+      chars: aChars,
+      estimatedTokens: aEst,
+      cacheControl: entry.assistantCacheControl,
       role: 'assistant',
-      turnIndex: t.turnIndex,
-      content: combined,
+      turnIndex: entry.turnIndex,
+      content: entry.assistantContent,
     });
   }
 
@@ -566,7 +592,50 @@ export async function runPass2WriterStream(
     promptSegments,
   });
 
-  const streamFilter = createStreamingControlTagFilter();
+  const streamStartedAt = Date.now();
+  let thinkingStarted = false;
+  let thinkingStartedAt = 0;
+  let thinkingEndedAt = 0;
+  let nativeThinkingLength = 0;
+  let tagThinkingBuffer = '';
+  let firstProseMs = 0;
+
+  const emitThinkingStartOnce = () => {
+    if (!thinkingStarted) {
+      thinkingStarted = true;
+      thinkingStartedAt = Date.now();
+      params.onThinkingStart?.();
+    }
+  };
+
+  const emitThinkingChunk = (delta: string, source: 'native' | 'tag') => {
+    if (!delta) return;
+    emitThinkingStartOnce();
+    if (source === 'native') {
+      nativeThinkingLength += delta.length;
+      params.onThinkingDelta?.(delta);
+    } else {
+      const prefix = tagThinkingBuffer.length === 0 && nativeThinkingLength > 0 ? '\n\n---\n\n' : '';
+      const out = prefix + delta;
+      tagThinkingBuffer += out;
+      params.onThinkingDelta?.(out);
+    }
+  };
+
+  const emitProseDelta = (clean: string) => {
+    if (!clean) return;
+    if (!firstProseMs && clean.trim()) {
+      firstProseMs = Date.now() - streamStartedAt;
+      if (thinkingStartedAt > 0 && !thinkingEndedAt) {
+        thinkingEndedAt = Date.now();
+      }
+    }
+    params.onTextDelta(clean);
+  };
+
+  const streamFilter = createStreamingControlTagFilter({
+    onThinkingDelta: (delta) => emitThinkingChunk(delta, 'tag'),
+  });
   // 默认统一 max_tokens=128000 不截断输出与内置思考；默认超时 300s 适配 200K+ 丰满上下文
   const result = await streamAnthropicText({
     endpoint: cfg.writer,
@@ -574,18 +643,18 @@ export async function runPass2WriterStream(
     messages,
     timeoutMs: cfg.writer.timeoutMs || 300_000,
     signal: params.signal,
-    onThinkingStart: params.onThinkingStart,
-    onThinkingDelta: params.onThinkingDelta,
+    onThinkingStart: () => emitThinkingStartOnce(),
+    onThinkingDelta: (delta) => emitThinkingChunk(delta, 'native'),
     onTextDelta: (delta) => {
       const clean = streamFilter.push(delta);
-      if (clean) params.onTextDelta(clean);
+      if (clean) emitProseDelta(clean);
     },
     onUsage: params.onUsage,
   });
   const flushedDelta = streamFilter.flush();
-  if (flushedDelta) params.onTextDelta(flushedDelta);
+  if (flushedDelta) emitProseDelta(flushedDelta);
 
-  // P2.4 落盘前执行 on_store 三级规则净化（清除偶发 <think>/<content>/控制标签）
+  // P2.4 落盘前执行 on_store 三级规则净化（清除偶发 <think>/<Thoughtchain>/<content>/控制标签）
   const cleaned = applyTextRules(result.text, mergedRules, 'on_store');
   if (!cleaned.trim()) {
     const leakedControlTags = result.text.trim().length > 0;
@@ -596,13 +665,22 @@ export async function runPass2WriterStream(
     );
   }
 
+  const combinedThinking =
+    result.thinking && tagThinkingBuffer
+      ? `${result.thinking}${tagThinkingBuffer}`
+      : result.thinking || tagThinkingBuffer.trim();
+  const effectiveThinkingMs =
+    thinkingStartedAt > 0
+      ? Math.max(result.thinkingMs, Math.max(0, (thinkingEndedAt || Date.now()) - thinkingStartedAt))
+      : result.thinkingMs;
+
   return {
     proseText: cleaned,
-    thinkingText: result.thinking,
-    thinkingMs: result.thinkingMs,
+    thinkingText: combinedThinking,
+    thinkingMs: effectiveThinkingMs,
     usage: result.usage,
     latencyMs: result.latencyMs,
-    firstTextMs: result.firstTextMs,
+    firstTextMs: firstProseMs || result.firstTextMs,
     stopReason: result.stopReason ?? undefined,
     truncatedByMaxTokens: result.truncatedByMaxTokens,
     promptDiagnostics: {

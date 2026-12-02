@@ -658,6 +658,12 @@ export async function runChroniclerAndOptions(params: {
     '- FACT_LEARNED: { "type":"FACT_LEARNED", "factId":"fact_xxx", "summary":"事实概要", "visibility":"private|local|public", "knownBy":["规范名"], "quote"? }',
   ];
 
+  const optionsGuidance = optionsPreset
+    ? [optionsPreset.beforeHistoryText, optionsPreset.afterHistoryText, optionsPreset.postActionText]
+        .filter(Boolean)
+        .join('\n\n')
+    : '';
+
   const system = `你是「造梦工坊」的【精密场记、证据化记忆编修官${enableOptions ? '与下一步选项策划师' : ''}（Pass 3 Chronicler）】。
 请从刚刚生成的本轮小说正文中，一次输出合法严格的纯 JSON，包含以下部分：
 一、**完整证据化 FloorMemory 档案卡**（含可选 \`arcTag\` 跨轮事件弧短标签，供千轮后精准回溯原话、行动、承诺与事件因果链）；
@@ -674,8 +680,7 @@ export async function runChroniclerAndOptions(params: {
 8. **知情隔离（FACT_LEARNED）与精确时空推进**：对照下方已有 \`epistemicFacts\`，若某条秘密被新角色知晓请**复用原 \`factId\`** 追加知情者，绝不重复造 ID；私密认知 \`visibility:"private"\`（仅当只有主角一人知晓时可用，\`knownBy=["${meta.protagonistName}"]\`）；仅真实${caps.calendarAging ? '跨日/' : ''}换地/变天发 \`CLOCK_ADVANCED\`。
 
 【events 各类型精确字段规范（严格按字段名输出，未用可选字段直接省略勿写 null）】
-${eventSpecs.join('\n')}
-${optionsPreset?.coldText ? `\n【行动选项风味参考】\n${optionsPreset.coldText.slice(0, 800)}` : ''}`;
+${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGuidance.slice(0, 1200)}\n</options_guidance>` : ''}`;
 
   const metersSnap = caps.protagonistMetrics
     ? meta.meters
@@ -1867,6 +1872,14 @@ export async function repairProseWithCritic(params: {
   const alertText = params.alerts.map((a) => `- [${a.label}]（置信度 ${Math.round(a.score * 100)}%）`).join('\n');
   const nails = params.meta.narrativeGuidance.safetyNailsDefault.join('；');
 
+  const criticGuidance = [
+    criticPreset.beforeHistoryText,
+    criticPreset.afterHistoryText,
+    criticPreset.postActionText,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
   const res = await callAnthropicText({
     endpoint: cfg.logic,
     system: [
@@ -1875,9 +1888,7 @@ export async function repairProseWithCritic(params: {
 你的任务是针对质检护栏抓出的极少数红线瑕疵，对原文做**最小侵入式精准修改**：
 1. 完整保留原剧情走向、段落结构、文风与字数；
 2. 彻底清除被标记的违规瑕疵（本世界观红线参考：${nails || '严守设定与知情隔离'}）；
-3. 直接输出修正后的完整纯小说正文，不要加任何前言、说明或 XML 标签。
-${criticPreset.coldText}
-${criticPreset.hotText}`,
+3. 直接输出修正后的完整纯小说正文，不要加任何前言、说明或 XML 标签。${criticGuidance ? `\n\n${criticGuidance}` : ''}`,
       },
     ],
     messages: [

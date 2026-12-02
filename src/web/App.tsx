@@ -2,15 +2,16 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   AlertTriangle,
   Archive,
+  BookOpen,
   Brain,
   Check,
-  Download,
   FileText,
   List,
   Palette,
   PanelRight,
   Pencil,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   Upload,
@@ -73,7 +74,12 @@ import { MemoryDagWorkspace } from './components/MemoryDagWorkspace.js';
 import { NavRail, type WorkspaceId } from './components/NavRail.js';
 import { NoticeHistoryModal, NoticePopupStack } from './components/NoticePopupStack.js';
 import { PlayWorkspace, type PlaySidePanel } from './components/PlayWorkspace.js';
-import { StudioWorkspace, type StudioSection } from './components/StudioWorkspace.js';
+import {
+  StudioWorkspace,
+  type PresetStudioTab,
+  type StudioSection,
+  type WorldPackStudioTab,
+} from './components/StudioWorkspace.js';
 import { TurnInspectModal } from './components/TurnInspectModal.js';
 import type { LiveContextInfo, LiveUsageInfo } from './components/TurnTelemetryBar.js';
 import {
@@ -199,6 +205,10 @@ export const App: React.FC = () => {
 
   const [streaming, setStreaming] = useState(false);
   const [streamingSaveId, setStreamingSaveId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (streaming) setPlayAuxPanel(null);
+  }, [streaming]);
   const [aftermathSyncing, setAftermathSyncing] = useState(false);
   const [aftermathStage, setAftermathStage] = useState('');
   const [resyncingTurnId, setResyncingTurnId] = useState<string | null>(null);
@@ -221,6 +231,8 @@ export const App: React.FC = () => {
   const [activePopups, setActivePopups] = useState<PipelineNotice[]>([]);
   const [noticeHistory, setNoticeHistory] = useState<PipelineNotice[]>([]);
   const [noticeModalOpen, setNoticeModalOpen] = useState(false);
+  const [globalToast, setGlobalToast] = useState<string | null>(null);
+  const globalToastTimerRef = useRef<number | null>(null);
 
   const [loadingOlderTurns, setLoadingOlderTurns] = useState(false);
   const [loadingNewerTurns, setLoadingNewerTurns] = useState(false);
@@ -241,6 +253,7 @@ export const App: React.FC = () => {
   const pendingSwitchSaveIdRef = useRef<string | null>(null);
   const streamingRef = useRef(streaming);
   const aftermathSyncingRef = useRef(aftermathSyncing);
+  const watchBackgroundAftermathRef = useRef<(saveId: string, initialStage?: string) => void>(() => {});
   const widgetStateWriteInFlightRef = useRef(false);
   const directorModeRef = useRef(directorMode);
   const resyncingTurnIdRef = useRef(resyncingTurnId);
@@ -252,6 +265,17 @@ export const App: React.FC = () => {
   aftermathSyncingRef.current = aftermathSyncing;
   directorModeRef.current = directorMode;
   resyncingTurnIdRef.current = resyncingTurnId;
+
+  const pushToast = useCallback((message: string) => {
+    setGlobalToast(message);
+    if (globalToastTimerRef.current !== null) {
+      window.clearTimeout(globalToastTimerRef.current);
+    }
+    globalToastTimerRef.current = window.setTimeout(() => {
+      globalToastTimerRef.current = null;
+      setGlobalToast((cur) => (cur === message ? null : cur));
+    }, 2600);
+  }, []);
 
   const pushNotice = useCallback((notice: PipelineNotice) => {
     if (seenNoticeIdsRef.current.has(notice.id)) return;
@@ -351,6 +375,7 @@ export const App: React.FC = () => {
       if (aftermathPollRef.current) window.clearTimeout(aftermathPollRef.current);
       if (proseRafRef.current !== null) window.cancelAnimationFrame(proseRafRef.current);
       if (thinkingRafRef.current !== null) window.cancelAnimationFrame(thinkingRafRef.current);
+      if (globalToastTimerRef.current !== null) window.clearTimeout(globalToastTimerRef.current);
     };
   }, []);
 
@@ -569,6 +594,17 @@ export const App: React.FC = () => {
           preserveWindow: Boolean(options?.preserveWindow),
         });
         setSaves(svRes.saves);
+        if (nextDetail.aftermathStatus?.busy) {
+          activeSaveIdRef.current = saveId;
+          if (!aftermathPollRef.current) {
+            watchBackgroundAftermathRef.current(saveId, nextDetail.aftermathStatus.latest?.stage || '');
+          } else if (nextDetail.aftermathStatus.latest?.stage) {
+            setAftermathStage(nextDetail.aftermathStatus.latest.stage);
+          }
+        } else if (!aftermathPollRef.current) {
+          setAftermathSyncing(false);
+          setAftermathStage('');
+        }
       } finally {
         if (!onlyIfCurrent && seq === saveReqSeqRef.current) {
           pendingSwitchSaveIdRef.current = null;
@@ -810,13 +846,14 @@ export const App: React.FC = () => {
   }, [dispatchActiveSave, pushErrorNotice, refreshActiveSave]);
 
   const watchBackgroundAftermath = useCallback(
-    (saveId: string) => {
+    (saveId: string, initialStage = '') => {
       if (aftermathPollRef.current) {
         window.clearTimeout(aftermathPollRef.current);
         aftermathPollRef.current = null;
       }
+      aftermathSyncingRef.current = true;
       setAftermathSyncing(true);
-      setAftermathStage('');
+      setAftermathStage(initialStage);
       let ticks = 0;
       let consecutiveErrors = 0;
       let stopped = false;
@@ -893,6 +930,7 @@ export const App: React.FC = () => {
     },
     [pushNotice, pushErrorNotice, refreshActiveSave],
   );
+  watchBackgroundAftermathRef.current = watchBackgroundAftermath;
 
   const loadBootstrap = async () => {
     const [uiDoc, wpRes, prRes, svRes, setRes] = await Promise.all([
@@ -926,6 +964,14 @@ export const App: React.FC = () => {
       const detail = await api.getSave(saveId);
       const resolved = await resolveDetailAndReadingTarget(saveId, detail, true, () => true);
       dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: resolved.detail });
+      if (resolved.detail.aftermathStatus?.busy) {
+        activeSaveIdRef.current = saveId;
+        if (!aftermathPollRef.current) {
+          watchBackgroundAftermathRef.current(saveId, resolved.detail.aftermathStatus.latest?.stage || '');
+        } else if (resolved.detail.aftermathStatus.latest?.stage) {
+          setAftermathStage(resolved.detail.aftermathStatus.latest.stage);
+        }
+      }
       setHasUnsentDraft(
         Boolean(
           resolved.detail.uiState.draftText.trim() ||
@@ -1258,6 +1304,9 @@ export const App: React.FC = () => {
       if (streamingRef.current || resyncingTurnIdRef.current) {
         return Promise.resolve({ ok: false, error: '当前回合正在推演或重同步场记中，请稍候' });
       }
+      if (aftermathSyncingRef.current) {
+        return Promise.resolve({ ok: false, error: '上一轮场记正在结算中，请稍候完成后再提交' });
+      }
       return new Promise((resolve) => {
         let settled = false;
         const settle = (res: { ok: boolean; error?: string }) => {
@@ -1579,7 +1628,9 @@ export const App: React.FC = () => {
         notifyStreamingBlocked('新建会话', '推演期间暂不可新建会话');
         return;
       }
-      setNewSavePreferredWpId(preferredWpId ?? activeSaveRef.current?.worldPackMeta.id ?? null);
+      setNewSavePreferredWpId(
+        preferredWpId ?? activeSaveRef.current?.worldPackMeta.id ?? worldpacks[0]?.id ?? null,
+      );
       setNewSaveTitle('');
       setNewSavePresetId(activeSaveRef.current?.meta.presetId || presets[0]?.id || '');
       setNewSavePreviewKey(null);
@@ -1590,7 +1641,7 @@ export const App: React.FC = () => {
       setCustomOpeningContent('');
       setNewSaveModalOpen(true);
     },
-    [notifyStreamingBlocked, presets],
+    [notifyStreamingBlocked, presets, worldpacks],
   );
 
   const handleCreateNewSave = useCallback(
@@ -1729,6 +1780,13 @@ export const App: React.FC = () => {
 
   const [studioWorldPackId, setStudioWorldPackId] = useState<string | null>(null);
   const [studioWorldPackNonce, setStudioWorldPackNonce] = useState(0);
+  const [studioPresetId, setStudioPresetId] = useState<string | null>(null);
+  const [studioWorldTab, setStudioWorldTab] = useState<WorldPackStudioTab>('entities');
+  const [studioPresetTab, setStudioPresetTab] = useState<PresetStudioTab>('preset');
+  const studioDirtyGuardRef = useRef<(() => boolean) | null>(null);
+  const registerStudioDirtyGuard = useCallback((fn: (() => boolean) | null) => {
+    studioDirtyGuardRef.current = fn;
+  }, []);
 
   const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
 
@@ -1957,12 +2015,17 @@ export const App: React.FC = () => {
 
   const handleOpenFullAppearance = useCallback(() => {
     setMobileAppearanceOpen(false);
+    if (workspace === 'studio' && studioDirtyGuardRef.current?.()) {
+      if (!window.confirm('创作工坊存在未保存的编辑草稿，确认放弃并切换到系统设置？')) {
+        return;
+      }
+    }
     setSettingsJump({
       tab: 'appearance',
       nonce: Date.now(),
     });
     setWorkspace('settings');
-  }, []);
+  }, [workspace]);
 
   const handleSubmitTurnAction = useCallback(
     (intent: ActionIntent) => handleSubmitTurn(intent),
@@ -2003,25 +2066,67 @@ export const App: React.FC = () => {
     activeSave?.state.openLoops.filter((l) => l.status === 'open' || l.status === 'progressed').length ?? 0;
   const { terminology } = resolvedTheme;
 
-  const handleSelectWorkspace = useCallback((ws: WorkspaceId) => {
-    setWorkspace(ws);
-    setMobileNavOpen(false);
-  }, []);
+  const handleSelectWorkspace = useCallback(
+    (ws: WorkspaceId) => {
+      if (ws === workspace) {
+        setMobileNavOpen(false);
+        return;
+      }
+      if (workspace === 'studio' && studioDirtyGuardRef.current?.()) {
+        if (!window.confirm('创作工坊存在未保存的编辑草稿，确认放弃并切换工作区？')) {
+          return;
+        }
+      }
+      setWorkspace(ws);
+      setMobileNavOpen(false);
+    },
+    [workspace],
+  );
 
   const handleToggleCopilot = useCallback((next?: boolean) => {
     setCopilotOpen((cur) => (typeof next === 'boolean' ? next : !cur));
   }, []);
 
-  const orderedWorldpacks = useMemo(() => {
-    const pref = newSavePreferredWpId;
-    if (!pref) return worldpacks;
-    return [...worldpacks].sort((a, b) => (a.id === pref ? -1 : b.id === pref ? 1 : 0));
+  const handleSwitchSaveInPlace = useCallback(
+    (saveId: string) => {
+      if (!saveId || streamingRef.current) return;
+      void refreshActiveSave(saveId, { restoreReading: true }).catch((err) =>
+        pushErrorNotice('切换存档', '加载存档失败', err),
+      );
+    },
+    [refreshActiveSave, pushErrorNotice],
+  );
+
+  const selectedNewSaveWp = useMemo(() => {
+    if (worldpacks.length === 0) return null;
+    if (newSavePreferredWpId) {
+      const matched = worldpacks.find((w) => w.id === newSavePreferredWpId);
+      if (matched) return matched;
+    }
+    return worldpacks[0];
   }, [worldpacks, newSavePreferredWpId]);
+
+  const newSaveWorldPackOptions = useMemo(
+    () =>
+      worldpacks.map((w) => ({
+        value: w.id,
+        label: w.title,
+        badge: w.workKind === 'original' ? '原创' : '改编',
+        description: `${w.genre} · ${w.openings.length} 个开场白 · ${w.entityCount} 词条`,
+      })),
+    [worldpacks],
+  );
 
   const presetSelectOptions = useMemo(
     () => presets.map((p) => ({ value: p.id, label: p.name })),
     [presets],
   );
+
+  const hasErrorNotice = useMemo(
+    () => noticeHistory.some((n) => n.level === 'error'),
+    [noticeHistory],
+  );
+  const showMobileBottomNav = isMobile && (workspace !== 'play' || mobileNavOpen);
 
   const currentWorkPackId = activeSave?.worldPackMeta.id ?? null;
 
@@ -2087,8 +2192,8 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* 左侧极简可收起导航栏（移动端默认隐藏，由顶栏左上角封面头像点击呼出） */}
-      {(!isMobile || mobileNavOpen) && (
+      {/* 左侧极简可收起导航栏（移动端聊天页默认隐藏由封面头像呼出，非聊天 4 页底栏常驻） */}
+      {(!isMobile || showMobileBottomNav) && (
         <div className={isMobile ? 'relative z-40 order-last' : 'contents'}>
           <NavRail
             mobile={isMobile}
@@ -2104,22 +2209,24 @@ export const App: React.FC = () => {
             onColorModeToggle={handleColorModeChange}
             onReadingFontChange={handleReadingFontChange}
             onProseScaleChange={handleProseScaleChange}
-            ambience={ambience}
-            onAmbienceChange={handleAmbienceChange}
-            inputSettings={inputSettings}
-            onInputSettingsChange={handleInputSettingsChange}
             onOpenFullAppearance={handleOpenFullAppearance}
             badges={{
               turns: activeSave ? activeSave.totalTurns : 0,
               entities: activeWpSummary?.entityCount,
               openLoops: activeOpenLoopsCount,
             }}
+            aftermathSyncing={aftermathSyncing}
+            aftermathStage={aftermathStage}
+            noticeCount={noticeHistory.length}
+            hasErrorNotice={hasErrorNotice}
+            onOpenNoticeHistory={() => setNoticeModalOpen(true)}
           />
         </div>
       )}
 
-      {/* 右侧主容器：极简顶栏 + 当前激活工作区 */}
+      {/* 右侧主容器：聊天专属极简顶栏 + 当前激活工作区 */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
+        {workspace === 'play' && (
         <header
           className="df-app-header df-glass flex h-13 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-xs sm:gap-3 sm:px-4"
           style={{ borderColor: 'var(--border-subtle)' }}
@@ -2159,13 +2266,7 @@ export const App: React.FC = () => {
             <DfSelect
               value={activeSave?.meta.id || ''}
               disabled={streaming}
-              onChange={(val) =>
-                val &&
-                !streaming &&
-                void refreshActiveSave(val, { restoreReading: true }).catch((err) =>
-                  pushErrorNotice('切换存档', '加载存档失败', err),
-                )
-              }
+              onChange={(val) => val && handleSwitchSaveInPlace(val)}
               onOpenChange={(open) => {
                 if (!open) {
                   setConfirmDeleteSaveId(null);
@@ -2425,16 +2526,17 @@ export const App: React.FC = () => {
                 type="button"
                 disabled={streaming}
                 onClick={() => openNewSaveModal(activeSave?.worldPackMeta.id)}
-                className="df-btn-ghost h-8 shrink-0 px-2.5 text-xs disabled:opacity-40"
+                className="df-btn-ghost h-8 w-8 shrink-0 p-0 disabled:opacity-40"
+                title={terminology.newSaveAction}
+                aria-label={terminology.newSaveAction}
               >
-                <Plus className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-                <span>{terminology.newSaveAction}</span>
+                <Plus className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
               </button>
             )}
 
             {activeSave && (
               <span
-                className="hidden items-center gap-1.5 truncate pl-2 text-[11.5px] xl:inline-flex"
+                className="hidden items-center gap-1.5 truncate pl-1.5 text-[11.5px] xl:inline-flex"
                 style={{ color: 'var(--text-muted)' }}
               >
                 <span className="h-3 w-px" style={{ background: 'var(--border-subtle)' }} />
@@ -2446,28 +2548,6 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {noticeHistory.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setNoticeModalOpen(true)}
-                className={`df-pill mr-0.5 h-7 gap-1 text-[11px] font-medium ${isMobile ? 'px-2' : 'mr-1 px-2.5'}`}
-                style={{
-                  background: noticeHistory.some((n) => n.level === 'error')
-                    ? 'rgba(239, 68, 68, 0.14)'
-                    : 'rgba(245, 158, 11, 0.15)',
-                  color: noticeHistory.some((n) => n.level === 'error') ? '#ef4444' : '#f59e0b',
-                }}
-                title="点击回看本会话全部步骤报错与降级详情"
-              >
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                {isMobile ? (
-                  <span className="df-tabular font-mono">{noticeHistory.length}</span>
-                ) : (
-                  <span>降级/报错 ({noticeHistory.length})</span>
-                )}
-              </button>
-            )}
-
             {aftermathSyncing && (
               <span
                 className={`df-pill mr-0.5 h-7 text-[11px] font-medium ${isMobile ? 'px-2' : 'mr-1 px-2.5'}`}
@@ -2485,21 +2565,120 @@ export const App: React.FC = () => {
               </span>
             )}
 
-            {!isMobile && activeSave && (
-              <a
-                href={api.exportSaveUrl(activeSave.meta.id)}
-                download
-                className="df-btn-ghost h-8 px-2.5 text-xs"
-                title="导出当前时间线为纯净 Markdown 电子书"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>{terminology.exportAction}</span>
-              </a>
-            )}
-
-            {isMobile && workspace === 'play' && activeSave && features.copilot && (
+            {noticeHistory.length > 0 && (
               <button
                 type="button"
+                onClick={() => setNoticeModalOpen(true)}
+                className={`df-pill mr-0.5 h-7 gap-1 text-[11px] font-medium ${isMobile ? 'px-2' : 'mr-1 px-2.5'}`}
+                style={{
+                  background: hasErrorNotice
+                    ? 'rgba(239, 68, 68, 0.14)'
+                    : 'rgba(245, 158, 11, 0.15)',
+                  color: hasErrorNotice ? '#ef4444' : '#f59e0b',
+                }}
+                title="点击回看本会话全部步骤报错与降级详情"
+                aria-label={`查看报错与降级记录（${noticeHistory.length} 条）`}
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                {isMobile ? (
+                  <span className="df-tabular font-mono">{noticeHistory.length}</span>
+                ) : (
+                  <span>降级/报错 ({noticeHistory.length})</span>
+                )}
+              </button>
+            )}
+
+            {!isMobile && activeSave && (
+              <>
+                <button
+                  type="button"
+                  disabled={streaming}
+                  onClick={() =>
+                    setPlayAuxPanel((prev) =>
+                      prev === 'toc' || prev === 'bookmarks' ? null : 'toc',
+                    )
+                  }
+                  className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
+                  style={
+                    playAuxPanel === 'toc' || playAuxPanel === 'bookmarks'
+                      ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
+                      : undefined
+                  }
+                  title={streaming ? '回合推演中暂不可切换目录' : '章节目录（含整回收藏）'}
+                  aria-label="章节目录与收藏"
+                  aria-pressed={playAuxPanel === 'toc' || playAuxPanel === 'bookmarks'}
+                >
+                  <List className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden lg:inline">目录</span>
+                  {features.bookmarks && bookmarks.length > 0 && (
+                    <span
+                      className="df-tabular rounded-full px-1 text-[10px]"
+                      style={{
+                        background: 'var(--accent-primary-soft)',
+                        color: 'var(--accent-primary)',
+                      }}
+                    >
+                      {bookmarks.length > 99 ? '99+' : bookmarks.length}
+                    </span>
+                  )}
+                </button>
+
+                {features.search && (
+                  <button
+                    type="button"
+                    disabled={streaming}
+                    onClick={() =>
+                      setPlayAuxPanel((prev) => (prev === 'search' ? null : 'search'))
+                    }
+                    className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
+                    style={
+                      playAuxPanel === 'search'
+                        ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
+                        : undefined
+                    }
+                    title={
+                      streaming
+                        ? '回合推演中暂不可打开检索'
+                        : '聊天全文检索与跳转（Ctrl+Shift+F，不占用浏览器原生 Ctrl+F）'
+                    }
+                    aria-label="聊天全文检索"
+                    aria-pressed={playAuxPanel === 'search'}
+                  >
+                    <Search className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden lg:inline">检索</span>
+                  </button>
+                )}
+
+                {features.copilot && (
+                  <button
+                    type="button"
+                    disabled={streaming}
+                    onClick={() => handleToggleCopilot()}
+                    className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
+                    style={
+                      copilotOpen
+                        ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
+                        : undefined
+                    }
+                    title={
+                      streaming
+                        ? '回合推演中暂不可切换外置大脑'
+                        : '外置大脑：戏外陪聊搭子与剧情参谋（Ctrl+Shift+B，只读主线）'
+                    }
+                    aria-label="外置大脑"
+                    aria-pressed={copilotOpen}
+                  >
+                    <Brain className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden lg:inline">外置大脑</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            {isMobile && activeSave && features.copilot && (
+              <button
+                type="button"
+                disabled={streaming}
                 onClick={() => handleToggleCopilot()}
                 className="df-btn-ghost h-8 w-8 p-0"
                 style={{
@@ -2507,14 +2686,16 @@ export const App: React.FC = () => {
                   background: copilotOpen ? 'var(--accent-primary-soft)' : undefined,
                 }}
                 title="外置大脑（戏外参谋）"
+                aria-label="外置大脑"
               >
                 <Brain className="h-4 w-4" />
               </button>
             )}
 
-            {isMobile && workspace === 'play' && activeSave && (
+            {isMobile && activeSave && (
               <button
                 type="button"
+                disabled={streaming}
                 onClick={() => setPlayAuxPanel((prev) => (prev ? null : 'toc'))}
                 className="df-btn-ghost relative h-8 w-8 p-0"
                 style={{
@@ -2522,6 +2703,7 @@ export const App: React.FC = () => {
                   background: playAuxPanel ? 'var(--accent-primary-soft)' : undefined,
                 }}
                 title="目录、收藏与全文检索"
+                aria-label="目录、收藏与全文检索"
               >
                 <List className="h-4 w-4" />
                 {features.bookmarks && bookmarks.length > 0 && !playAuxPanel && (
@@ -2552,22 +2734,23 @@ export const App: React.FC = () => {
               </button>
             )}
 
-            {workspace === 'play' && (
-              <button
-                type="button"
-                onClick={() => setDrawerOpen((v) => !v)}
-                className="df-btn-ghost h-8 w-8 p-0"
-                style={{
-                  color: drawerOpen ? 'var(--accent-primary)' : 'var(--text-muted)',
-                  background: drawerOpen ? 'var(--accent-primary-soft)' : undefined,
-                }}
-                title="展开/收起右侧实时沙盘"
-              >
-                <PanelRight className="h-4 w-4" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setDrawerOpen((v) => !v)}
+              className="df-btn-ghost h-8 w-8 p-0"
+              style={{
+                color: drawerOpen ? 'var(--accent-primary)' : 'var(--text-muted)',
+                background: drawerOpen ? 'var(--accent-primary-soft)' : undefined,
+              }}
+              title="展开/收起右侧实时沙盘"
+              aria-label="展开或收起右侧实时沙盘"
+              aria-pressed={drawerOpen}
+            >
+              <PanelRight className="h-4 w-4" />
+            </button>
           </div>
         </header>
+        )}
 
         {/* 工作区主体路由：游玩台挂载一次并保活，切走仅隐藏 */}
         {activeSave && (
@@ -2594,6 +2777,7 @@ export const App: React.FC = () => {
             onSidePanelChange={setPlayAuxPanel}
             streaming={isStreamingCurrentSave}
             aftermathPending={aftermathSyncing}
+            aftermathStage={aftermathStage}
             clearStagedNonce={clearStagedNonce}
             stageMessage={isStreamingCurrentSave ? stageMessage : ''}
             traceSteps={isStreamingCurrentSave ? traceSteps : EMPTY_TRACE_STEPS}
@@ -2704,6 +2888,7 @@ export const App: React.FC = () => {
             onOpenNewSaveModal={openNewSaveModal}
             onEnterStudio={handleEnterStudio}
             onError={pushErrorNotice}
+            onToast={pushToast}
           />
         )}
 
@@ -2711,24 +2896,33 @@ export const App: React.FC = () => {
           <StudioWorkspace
             section={studioSection}
             onSectionChange={setStudioSection}
+            worldTab={studioWorldTab}
+            onWorldTabChange={setStudioWorldTab}
+            presetTab={studioPresetTab}
+            onPresetTabChange={setStudioPresetTab}
+            registerDirtyGuard={registerStudioDirtyGuard}
             isMobile={isMobile}
             worldpacks={worldpacks}
             saves={saves}
             preferredWorldPackId={studioWorldPackId}
             preferredNonce={studioWorldPackNonce}
+            onSelectedWorldPackChange={setStudioWorldPackId}
             activeWorldPackId={activeSave?.worldPackMeta.id}
             activeSaveId={activeSave?.meta.id}
+            activeSaveTitle={activeSave?.meta.title}
             liveState={activeSave?.state}
             resolvedTheme={resolvedTheme}
             colorMode={resolvedTheme.colorMode}
             onWorldPackChanged={refreshWorldPacksAndActive}
             presets={presets}
-            activePresetId={activeSave?.meta.presetId || presets[0]?.id || ''}
-            worldPackMeta={activeSave?.worldPackMeta}
+            preferredPresetId={studioPresetId}
+            onSelectedPresetChange={setStudioPresetId}
+            activePresetId={activeSave ? activeSave.meta.presetId || '' : ''}
+            hasActiveSave={Boolean(activeSave)}
             globalTextRules={globalTextRules}
             onPresetsRefresh={refreshPresets}
             onSelectSavePreset={async (presetId) => {
-              if (!activeSave) return;
+              if (!activeSave) return false;
               try {
                 await api.setSavePreset(activeSave.meta.id, presetId);
                 dispatchActiveSave({
@@ -2736,8 +2930,10 @@ export const App: React.FC = () => {
                   saveId: activeSave.meta.id,
                   patch: { presetId },
                 });
+                return true;
               } catch (err) {
                 pushErrorNotice('切换预设', '保存预设切换失败', err);
+                return false;
               }
             }}
             onGlobalTextRulesSaved={(rules) => {
@@ -2745,6 +2941,7 @@ export const App: React.FC = () => {
               setSettings((prev) => (prev ? { ...prev, globalTextRules: rules } : prev));
             }}
             onNotice={pushNotice}
+            onToast={pushToast}
           />
         )}
 
@@ -2752,11 +2949,17 @@ export const App: React.FC = () => {
           <MemoryDagWorkspace
             isMobile={isMobile}
             activeSave={activeSave}
+            saves={saves}
+            worldpacks={worldpacks}
+            streaming={streaming}
+            onSwitchSave={handleSwitchSaveInPlace}
+            onJumpToPlay={() => setWorkspace('play')}
             terminology={terminology}
             resyncingTurnId={resyncingTurnId}
             onSaveMutated={() => refreshActiveSave(activeSave.meta.id, { onlyIfCurrent: true })}
             onResyncTurn={(turnId) => handleResyncAftermath(turnId)}
             onNotice={pushNotice}
+            onToast={pushToast}
             onFork={async (turnId, saveTitle) => {
               await handleForkTurn(turnId, saveTitle);
             }}
@@ -2777,8 +2980,35 @@ export const App: React.FC = () => {
         )}
 
         {workspace === 'memory' && !activeSave && (
-          <div className="df-canvas flex flex-1 items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
-            请先新建或加载一个{terminology.saveUnit}。
+          <div className="df-canvas flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+            <div
+              className="flex h-11 w-11 items-center justify-center rounded-2xl"
+              style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+            >
+              <Brain className="h-5 w-5" />
+            </div>
+            <div className="text-sm font-semibold">暂无已加载的{terminology.saveUnit}</div>
+            <p className="max-w-xs text-xs" style={{ color: 'var(--text-muted)' }}>
+              返回聊天会话选择或新建一条会话后，即可在此查阅剧情记忆、伏笔、角色变化与时间线。
+            </p>
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setWorkspace('play')}
+                className="df-btn h-8 px-3.5 text-xs"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>返回聊天会话</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openNewSaveModal()}
+                className="df-btn-primary h-8 px-3.5 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{terminology.newSaveAction}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -2786,6 +3016,13 @@ export const App: React.FC = () => {
           <InspectorSettingsWorkspace
             isMobile={isMobile}
             activeSave={activeSave}
+            saves={saves}
+            worldpacks={worldpacks}
+            streaming={streaming}
+            onSwitchSave={handleSwitchSaveInPlace}
+            noticeCount={noticeHistory.length}
+            hasErrorNotice={hasErrorNotice}
+            onOpenNoticeHistory={() => setNoticeModalOpen(true)}
             jumpRequest={settingsJump}
             settings={settings}
             terminology={terminology}
@@ -2809,6 +3046,7 @@ export const App: React.FC = () => {
               setGlobalTextRules(next.globalTextRules);
             }}
             onNotice={pushNotice}
+            onToast={pushToast}
           />
         )}
       </div>
@@ -2827,12 +3065,22 @@ export const App: React.FC = () => {
         onColorModeToggle={handleColorModeChange}
         onReadingFontChange={handleReadingFontChange}
         onProseScaleChange={handleProseScaleChange}
-        ambience={ambience}
-        onAmbienceChange={handleAmbienceChange}
-        inputSettings={inputSettings}
-        onInputSettingsChange={handleInputSettingsChange}
         onOpenFullAppearance={handleOpenFullAppearance}
       />
+
+      {/* 全局统一轻量底部 Toast（收口 6 个子工作区局部提示） */}
+      {globalToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="global-toast"
+          className="df-popover df-fade-in pointer-events-none fixed bottom-20 left-1/2 z-[85] flex max-w-[90vw] -translate-x-1/2 items-center gap-1.5 px-3.5 py-2 text-xs font-medium shadow-lg sm:bottom-5"
+          style={{ color: 'var(--accent-secondary)' }}
+        >
+          <Check className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{globalToast}</span>
+        </div>
+      )}
 
       {/* 持久化步骤报错与降级信息弹窗栈 */}
       <NoticePopupStack
@@ -2880,7 +3128,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* 新建存档弹窗（支持会话名/预设/正文预览/自定义开场白） */}
+      {/* 新建存档弹窗（顶部选择作品 + 会话名 + 预设，主体清爽展示当前作品开场白） */}
       {newSaveModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
@@ -2905,6 +3153,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setNewSaveModalOpen(false)}
+                aria-label="关闭新建会话弹窗"
                 className="df-btn-ghost h-8 w-8 p-0"
               >
                 <X className="h-4 w-4" />
@@ -2912,194 +3161,230 @@ export const App: React.FC = () => {
             </div>
 
             <div
-              className="grid shrink-0 grid-cols-1 gap-2 border-b px-5 py-3 sm:grid-cols-2 sm:px-6"
+              className="grid shrink-0 grid-cols-1 gap-2.5 border-b px-5 py-3 sm:grid-cols-3 sm:px-6"
               style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}
             >
-              <input
-                value={newSaveTitle}
-                onChange={(e) => setNewSaveTitle(e.target.value)}
-                placeholder="会话名称（留空则自动按作品与开场白命名）"
-                maxLength={60}
-                className="df-input h-8 px-2.5 text-xs"
-              />
-              <DfSelect
-                value={newSavePresetId}
-                onChange={setNewSavePresetId}
-                options={presetSelectOptions}
-                placeholder="选择叙事预设"
-                size="sm"
-                className="w-full"
-              />
+              <label className="space-y-1">
+                <span className="block text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  选择作品
+                </span>
+                <DfSelect
+                  value={selectedNewSaveWp?.id || ''}
+                  onChange={(val) => {
+                    setNewSavePreferredWpId(val);
+                    setNewSavePreviewKey(null);
+                    setCustomOpeningWpId(null);
+                  }}
+                  options={newSaveWorldPackOptions}
+                  placeholder="选择世界包作品"
+                  size="sm"
+                  className="w-full"
+                  minMenuWidth={300}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  会话名称（可选）
+                </span>
+                <input
+                  value={newSaveTitle}
+                  onChange={(e) => setNewSaveTitle(e.target.value)}
+                  placeholder="留空则自动命名"
+                  maxLength={60}
+                  className="df-input h-8 w-full px-2.5 text-xs"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  叙事预设
+                </span>
+                <DfSelect
+                  value={newSavePresetId}
+                  onChange={setNewSavePresetId}
+                  options={presetSelectOptions}
+                  placeholder="选择叙事预设"
+                  size="sm"
+                  className="w-full"
+                />
+              </label>
             </div>
 
-            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 sm:p-6">
-              {orderedWorldpacks.map((wp) => {
-                const tp = THEME_PRESETS[wp.uiConfig?.themePreset || 'modern_neutral'];
-                const isCustomOpen = customOpeningWpId === wp.id;
-                return (
-                  <div key={wp.id} className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold">{wp.title}</span>
-                        <span
-                          className="df-pill h-5 px-2 text-[10.5px] font-medium"
-                          style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                        >
-                          {wp.workKind === 'original' ? '原创设定集' : '小说改编'} · {wp.genre}
+            <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
+              {!selectedNewSaveWp ? (
+                <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                  暂无可用作品，请先前往「作品书架」创建或导入世界包。
+                </div>
+              ) : (
+                (() => {
+                  const wp = selectedNewSaveWp;
+                  const tp = THEME_PRESETS[wp.uiConfig?.themePreset || 'modern_neutral'];
+                  const isCustomOpen = customOpeningWpId === wp.id;
+                  return (
+                    <div className="space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold">{wp.title}</span>
+                          <span
+                            className="df-pill h-5 px-2 text-[10.5px] font-medium"
+                            style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                          >
+                            {wp.workKind === 'original' ? '原创设定集' : '小说改编'} · {wp.genre}
+                          </span>
+                        </div>
+                        <span className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          <span>{tp.name}</span>
+                          {tp.swatches.map((hex, idx) => (
+                            <span key={idx} className="h-2.5 w-2.5 rounded-full" style={{ background: hex }} />
+                          ))}
                         </span>
                       </div>
-                      <span className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        <span>{tp.name}</span>
-                        {tp.swatches.map((hex, idx) => (
-                          <span key={idx} className="h-2.5 w-2.5 rounded-full" style={{ background: hex }} />
-                        ))}
-                      </span>
-                    </div>
-                    <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      {wp.subtitle} · {wp.entityCount} 词条 / {wp.relationCount} 关系
-                    </div>
-                    <div className="grid grid-cols-1 gap-2.5 pt-0.5">
-                      {wp.openings.map((op) => {
-                        const previewKey = `${wp.id}:${op.id}`;
-                        const previewExpanded = newSavePreviewKey === previewKey;
-                        return (
-                          <div key={op.id} className="df-surface p-3.5">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0 flex-1">
-                                <div className="text-xs font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                                  {op.title}
-                                </div>
-                                {(op.initialLocation || op.initialWeather) && (
-                                  <div className="mt-1 flex flex-wrap gap-1">
-                                    {op.initialLocation && (
-                                      <span
-                                        className="df-pill h-4.5 px-1.5 text-[10px]"
-                                        style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}
-                                      >
-                                        {op.initialLocation}
-                                      </span>
-                                    )}
-                                    {op.initialWeather && (
-                                      <span
-                                        className="df-pill h-4.5 px-1.5 text-[10px]"
-                                        style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}
-                                      >
-                                        {op.initialWeather}
-                                      </span>
-                                    )}
+                      <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        {wp.subtitle ? `${wp.subtitle} · ` : ''}
+                        {wp.entityCount} 词条 / {wp.relationCount} 关系
+                      </div>
+                      <div className="grid grid-cols-1 gap-2.5 pt-0.5">
+                        {wp.openings.map((op) => {
+                          const previewKey = `${wp.id}:${op.id}`;
+                          const previewExpanded = newSavePreviewKey === previewKey;
+                          return (
+                            <div key={op.id} className="df-surface p-3.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                                    {op.title}
                                   </div>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleCreateNewSave(wp.id, op.id, {
-                                    title: newSaveTitle,
-                                    presetId: newSavePresetId,
-                                  })
-                                }
-                                className="df-btn-primary h-7 shrink-0 px-3 text-[11px]"
-                              >
-                                以此开局
-                              </button>
-                            </div>
-                            <div className="mt-1.5 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                              {op.description || '点击以该开场白启幕'}
-                            </div>
-                            {op.content && (
-                              <div className="mt-2">
+                                  {(op.initialLocation || op.initialWeather) && (
+                                    <div className="mt-1 flex flex-wrap gap-1">
+                                      {op.initialLocation && (
+                                        <span
+                                          className="df-pill h-4.5 px-1.5 text-[10px]"
+                                          style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}
+                                        >
+                                          {op.initialLocation}
+                                        </span>
+                                      )}
+                                      {op.initialWeather && (
+                                        <span
+                                          className="df-pill h-4.5 px-1.5 text-[10px]"
+                                          style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}
+                                        >
+                                          {op.initialWeather}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setNewSavePreviewKey(previewExpanded ? null : previewKey)
+                                    void handleCreateNewSave(wp.id, op.id, {
+                                      title: newSaveTitle,
+                                      presetId: newSavePresetId,
+                                    })
                                   }
-                                  className="text-[10.5px] underline-offset-2 hover:underline"
-                                  style={{ color: 'var(--accent-primary)' }}
+                                  className="df-btn-primary h-7 shrink-0 px-3 text-[11px]"
                                 >
-                                  {previewExpanded ? '收起正文预览' : '预览开场白正文'}
+                                  以此开局
                                 </button>
-                                {previewExpanded && (
-                                  <div
-                                    className="df-fade-in mt-1.5 max-h-52 overflow-y-auto rounded-lg p-3 text-[11.5px] leading-relaxed whitespace-pre-wrap"
-                                    style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)' }}
-                                  >
-                                    {op.content}
-                                  </div>
-                                )}
                               </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                              <div className="mt-1.5 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                {op.description || '点击以该开场白启幕'}
+                              </div>
+                              {op.content && (
+                                <div className="mt-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setNewSavePreviewKey(previewExpanded ? null : previewKey)
+                                    }
+                                    className="text-[10.5px] underline-offset-2 hover:underline"
+                                    style={{ color: 'var(--accent-primary)' }}
+                                  >
+                                    {previewExpanded ? '收起正文预览' : '预览开场白正文'}
+                                  </button>
+                                  {previewExpanded && (
+                                    <div
+                                      className="df-fade-in mt-1.5 max-h-52 overflow-y-auto rounded-lg p-3 text-[11.5px] leading-relaxed whitespace-pre-wrap"
+                                      style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)' }}
+                                    >
+                                      {op.content}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
 
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setCustomOpeningWpId(isCustomOpen ? null : wp.id)}
-                        className="df-btn-ghost h-7 gap-1 px-2 text-[11px]"
-                        style={{ color: 'var(--accent-primary)' }}
-                      >
-                        <Plus className="h-3 w-3" />
-                        <span>{isCustomOpen ? '收起自定义开场白' : '自定义开场白开局'}</span>
-                      </button>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setCustomOpeningWpId(isCustomOpen ? null : wp.id)}
+                          className="df-btn-ghost h-7 gap-1 px-2 text-[11px]"
+                          style={{ color: 'var(--accent-primary)' }}
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>{isCustomOpen ? '收起自定义开场白' : '自定义开场白开局'}</span>
+                        </button>
 
-                      {isCustomOpen && (
-                        <div className="df-surface df-fade-in mt-2 space-y-2 p-3 text-xs">
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                            <input
-                              value={customOpeningTitle}
-                              onChange={(e) => setCustomOpeningTitle(e.target.value)}
-                              placeholder="开局标题（如：雨夜初遇）"
-                              className="df-input h-8 px-2.5 text-xs"
+                        {isCustomOpen && (
+                          <div className="df-surface df-fade-in mt-2 space-y-2 p-3 text-xs">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                              <input
+                                value={customOpeningTitle}
+                                onChange={(e) => setCustomOpeningTitle(e.target.value)}
+                                placeholder="开局标题（如：雨夜初遇）"
+                                className="df-input h-8 px-2.5 text-xs"
+                              />
+                              <input
+                                value={customOpeningLocation}
+                                onChange={(e) => setCustomOpeningLocation(e.target.value)}
+                                placeholder="初始地点（可选）"
+                                className="df-input h-8 px-2.5 text-xs"
+                              />
+                              <input
+                                value={customOpeningWeather}
+                                onChange={(e) => setCustomOpeningWeather(e.target.value)}
+                                placeholder="初始天气（可选）"
+                                className="df-input h-8 px-2.5 text-xs"
+                              />
+                            </div>
+                            <textarea
+                              value={customOpeningContent}
+                              onChange={(e) => setCustomOpeningContent(e.target.value)}
+                              rows={4}
+                              placeholder="写下第 0 回序幕正文……"
+                              className="df-input w-full resize-y p-2.5 text-xs leading-relaxed"
                             />
-                            <input
-                              value={customOpeningLocation}
-                              onChange={(e) => setCustomOpeningLocation(e.target.value)}
-                              placeholder="初始地点（可选）"
-                              className="df-input h-8 px-2.5 text-xs"
-                            />
-                            <input
-                              value={customOpeningWeather}
-                              onChange={(e) => setCustomOpeningWeather(e.target.value)}
-                              placeholder="初始天气（可选）"
-                              className="df-input h-8 px-2.5 text-xs"
-                            />
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                disabled={!customOpeningContent.trim()}
+                                onClick={() =>
+                                  void handleCreateNewSave(wp.id, 'custom', {
+                                    title: newSaveTitle,
+                                    presetId: newSavePresetId,
+                                    customOpening: {
+                                      title: customOpeningTitle.trim() || '自定义开局',
+                                      content: customOpeningContent.trim(),
+                                      initialLocation: customOpeningLocation.trim() || undefined,
+                                      initialWeather: customOpeningWeather.trim() || undefined,
+                                    },
+                                  })
+                                }
+                                className="df-btn-primary h-7 px-3 text-[11px] disabled:opacity-40"
+                              >
+                                创建自定义开局
+                              </button>
+                            </div>
                           </div>
-                          <textarea
-                            value={customOpeningContent}
-                            onChange={(e) => setCustomOpeningContent(e.target.value)}
-                            rows={4}
-                            placeholder="写下第 0 回序幕正文……"
-                            className="df-input w-full resize-y p-2.5 text-xs leading-relaxed"
-                          />
-                          <div className="flex justify-end">
-                            <button
-                              type="button"
-                              disabled={!customOpeningContent.trim()}
-                              onClick={() =>
-                                void handleCreateNewSave(wp.id, 'custom', {
-                                  title: newSaveTitle,
-                                  presetId: newSavePresetId,
-                                  customOpening: {
-                                    title: customOpeningTitle.trim() || '自定义开局',
-                                    content: customOpeningContent.trim(),
-                                    initialLocation: customOpeningLocation.trim() || undefined,
-                                    initialWeather: customOpeningWeather.trim() || undefined,
-                                  },
-                                })
-                              }
-                              className="df-btn-primary h-7 px-3 text-[11px] disabled:opacity-40"
-                            >
-                              创建自定义开局
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })()
+              )}
             </div>
           </div>
         </div>

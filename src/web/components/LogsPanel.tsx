@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
-  Check,
   ClipboardCopy,
   Download,
   FileText,
@@ -221,7 +220,11 @@ function entryToText(e: LogEntry, full = false): string {
   return `${head}\n    ↳ ${full ? JSON.stringify(e.data, null, 2) : JSON.stringify(e.data)}`;
 }
 
-export const LogsPanel: React.FC = () => {
+interface LogsPanelProps {
+  onToast?: (msg: string) => void;
+}
+
+export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
   const [levels, setLevels] = useState<Set<Level>>(new Set(['info', 'warn', 'error']));
   const [srcFilter, setSrcFilter] = useState<'all' | 'server' | 'client'>('all');
   const [category, setCategory] = useState('');
@@ -238,7 +241,6 @@ export const LogsPanel: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [toast, setToast] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<LogSettings | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<LogSettings | null>(null);
@@ -248,10 +250,12 @@ export const LogsPanel: React.FC = () => {
   const listRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2200);
-  };
+  const showToast = useCallback(
+    (msg: string) => {
+      onToast?.(msg);
+    },
+    [onToast],
+  );
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(query.trim()), 300);
@@ -671,15 +675,6 @@ export const LogsPanel: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {toast && (
-              <span
-                className="df-fade-in inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
-                style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-              >
-                <Check className="h-3 w-3" />
-                {toast}
-              </span>
-            )}
             <button type="button" onClick={() => void handleCopyDiagnostic()} className="df-btn h-8 px-2.5 text-xs" title="环境 + 配置摘要 + 近期异常 + 浏览器弹窗，一键复制给 AI">
               <Stethoscope className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
               <span>复制诊断包</span>

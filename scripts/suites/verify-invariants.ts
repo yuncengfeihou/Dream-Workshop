@@ -14,7 +14,12 @@ import {
   filterL2VolumesBeforeWindow,
   findUnarchivedGapTurns,
 } from '../../src/shared/memory-partition.js';
-import { applyTextRules, DEFAULT_GLOBAL_TEXT_RULES, mergeTextRules } from '../../src/shared/text-rules.js';
+import {
+  applyTextRules,
+  createStreamingControlTagFilter,
+  DEFAULT_GLOBAL_TEXT_RULES,
+  mergeTextRules,
+} from '../../src/shared/text-rules.js';
 import { selectActiveOpenLoops } from '../../src/shared/open-loops.js';
 import type {
   ActionIntent,
@@ -96,7 +101,14 @@ import {
   formatWindowBridgeSummary,
 } from '../../src/server/llm/retrieval.js';
 import { LocalGraphFtsRouterProvider } from '../../src/server/llm/router-provider.js';
-import { buildDefaultNativePreset, PresetEngine } from '../../src/server/preset/preset-engine.js';
+import {
+  buildDefaultNativePreset,
+  DEFAULT_NATIVE_PRESET_ID,
+  normalizePresetDocument,
+  parseImportedNativePreset,
+  PresetEngine,
+  PresetImportValidationError,
+} from '../../src/server/preset/preset-engine.js';
 import { resolveUiTheme } from '../../src/shared/themes.js';
 
 function createTempDir(): string {
@@ -559,15 +571,24 @@ async function runTests() {
         const openingAssistant = prompt0.messages.find((m) => m.role === 'assistant');
         assert(openingAssistant && typeof openingAssistant.content === 'string');
         assert.equal(openingAssistant.content, '（本回正文为空）', 'T1: 第 0 回序幕空正文必须补安全占位防严格网关 400');
-        const l1Seg0 = prompt0.promptSegments.find((seg) => seg.layer === 'L1_window' && seg.turnIndex === 0);
-        assert(l1Seg0 && l1Seg0.content.includes('【正文】\n（本回正文为空）'), 'T1: 透视镜第 0 回分段必须与送模占位一致');
+        const l1Seg0User = prompt0.promptSegments.find(
+          (seg) => seg.layer === 'L1_window' && seg.turnIndex === 0 && seg.role === 'user',
+        );
+        const l1Seg0Assistant = prompt0.promptSegments.find(
+          (seg) => seg.layer === 'L1_window' && seg.turnIndex === 0 && seg.role === 'assistant',
+        );
+        assert.equal(l1Seg0User?.content, '<session_start />', 'T1: 透视镜第 0 回 user 段必须为 <session_start />');
+        assert.equal(l1Seg0Assistant?.content, '（本回正文为空）', 'T1: 透视镜第 0 回 assistant 段必须与送模占位一致');
 
         const copilotPrompt = assembleCopilotPrompt({
           meta, constantEntities: [], preset, state: initState, l2Volumes: [],
           windowTurns: [emptyRoot], compiled: makeMinimalCompiled(), history: [], question: '回看序幕',
         });
         const copilotSystem = copilotPrompt.systemBlocks.map((b) => b.text).join('\n');
-        assert(copilotSystem.includes('【第 0 回 · 序幕】\n（本回正文为空）'), 'T1: Copilot 第 0 回空序幕必须同源补安全占位');
+        assert(
+          copilotSystem.includes('<turn index="0" type="opening">\n<prose>\n（本回正文为空）\n</prose>\n</turn>'),
+          'T1: Copilot 第 0 回空序幕必须同源补 XML 安全占位',
+        );
         console.log('✅ T1 (A1) 清洗空正文规则 + 11字放行 + 历史空串安全占位 + 第0回序幕同源占位 PASSED');
       } finally {
         s.close();
@@ -4720,7 +4741,387 @@ async function runTests() {
       console.log('✅ T34 (v0.8 Batch 8B-lite) 五原语裁剪 / 单点 layer=0 / preTurnResolved 防误跑 / 21 项 Linter PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.4.9–v0.8 上下文生命周期与世界包契约不变量对抗套件（T1–T34）全部通过！');
+    // ==================== T35 (v0.9 Batch 9A): 全 XML 上下文协议净化与透视镜所见即所发 ====================
+    {
+      const turn0: TurnRecord = {
+        id: 't35_0',
+        parentId: null,
+        turnIndex: 0,
+        userInput: '',
+        actionIntent: null,
+        proseText: '风雪拍打驿站门扉，炉火微微摇晃。',
+        proseVersion: 1,
+        directorSheet: null,
+        activatedLoreIds: [],
+        metrics: {},
+        options: [],
+        guardrailAlerts: [],
+        aftermathStatus: 'complete',
+        createdAt: 1,
+      };
+      const turn1: TurnRecord = {
+        id: 't35_1',
+        parentId: 't35_0',
+        turnIndex: 1,
+        userInput: '推门察看外头脚印。',
+        actionIntent: { text: '推门察看外头脚印。', directorMode: 'turbo' },
+        proseText: '门闩拉开半寸，寒风裹着碎雪灌进厅堂，台阶上留着两串尚新的马靴印。',
+        proseVersion: 1,
+        directorSheet: null,
+        activatedLoreIds: [],
+        metrics: {},
+        options: [],
+        guardrailAlerts: [],
+        aftermathStatus: 'complete',
+        createdAt: 2,
+      };
+      const p35 = assemblePass2WriterPrompt({
+        meta,
+        constantEntities: [],
+        preset,
+        presetEngine,
+        state: initState,
+        l2Volumes: [],
+        windowTurns: [turn0, turn1],
+        compiled: makeMinimalCompiled(),
+        directorSheet: {
+          generatedBy: 'turbo_deterministic',
+          sceneSummary: '察看脚印',
+          presentCharacters: ['沈砚'],
+          beats: [{ act: 1, goal: '察看雪地痕迹', tensionOrTwist: '脚印尚未被雪填平', characterAgendas: [] }],
+          skillDecision: { allowed: false, skillId: null, cost: 0 },
+          antiComplianceNotes: [],
+          safetyNails: [],
+          handoffHook: '雪坡后传来一声轻响',
+          targetMinChars: 1600,
+        },
+        actionIntent: { text: '顺着马靴印走到马厩外。', directorMode: 'turbo' },
+      });
+      // 1. 第 0 回 user 为静态 <session_start />，绝不含旧偏置占位
+      assert.equal(p35.messages[0].role, 'user');
+      assert.equal(p35.messages[0].content, '<session_start />', 'T35: 第 0 回虚拟占位必须为 <session_start />');
+      assert.equal(p35.messages[1].role, 'assistant');
+      assert.equal(p35.messages[1].content, turn0.proseText, 'T35: 历史 assistant 正文不得外包 XML 壳');
+      assert.equal(p35.messages[2].role, 'user');
+      assert.equal(
+        p35.messages[2].content,
+        '<player_action turn="1">\n推门察看外头脚印。\n</player_action>',
+        'T35: 历史回合 user 必须为 <player_action turn="N"> 包装',
+      );
+      const allPass2Text = [
+        ...p35.systemBlocks.map((b) => b.text),
+        ...p35.messages.map((m) => (typeof m.content === 'string' ? m.content : m.content.map((x) => x.text).join(''))),
+      ].join('\n');
+      assert.ok(!allPass2Text.includes('【序幕：开启故事第一章】'), 'T35: 严禁残留旧序幕占位');
+      assert.ok(!allPass2Text.includes('切勿输出思考标签'), 'T35: <drama_principles> 不得残留硬编码思考禁止冲突文案');
+      assert.ok(allPass2Text.includes('<narrative_spec>') && allPass2Text.includes('<module name="'), 'T35: 预设编译必须使用 XML <narrative_spec> 与 <module>');
+
+      // 2. 透视镜 L1_window 按真实 user/assistant 拆分，l1WindowTurns 仍精确等于 windowTurns.length
+      const l1Segs = p35.promptSegments.filter((seg) => seg.layer === 'L1_window');
+      assert.equal(l1Segs.length, 4, 'T35: 2 回合滑窗在透视镜中必须拆分为 4 条真实 user/assistant 分段');
+      assert.deepEqual(
+        l1Segs.map((s) => s.role),
+        ['user', 'assistant', 'user', 'assistant'],
+        'T35: 透视镜 L1_window 必须交替标记真实 role',
+      );
+      assert.equal(l1Segs[0].content, '<session_start />');
+      assert.equal(l1Segs[2].content, '<player_action turn="1">\n推门察看外头脚印。\n</player_action>');
+      assert.ok(
+        l1Segs.every((s) => !s.content.includes('【玩家输入】') && !s.content.includes('【正文】')),
+        'T35: 透视镜不得将 user/assistant 拼合为伪格式',
+      );
+      assert.equal(p35.layerSummary.l1WindowTurns, 2, 'T35: l1WindowTurns 不得因拆分双段翻倍');
+
+      // 3. Copilot <recent_story_window> 全 XML 无【第 N 回】
+      const cop35 = assembleCopilotPrompt({
+        meta,
+        constantEntities: [],
+        preset,
+        state: initState,
+        l2Volumes: [],
+        windowTurns: [turn0, turn1],
+        compiled: makeMinimalCompiled(),
+        history: [],
+        question: '刚才马靴印说明什么？',
+      });
+      const copText = cop35.systemBlocks.map((b) => b.text).join('\n');
+      assert.ok(copText.includes('<turn index="0" type="opening">'), 'T35: Copilot 序幕应使用 <turn index="0" type="opening">');
+      assert.ok(
+        copText.includes('<turn index="1">\n<player_input>\n推门察看外头脚印。\n</player_input>\n<prose>'),
+        'T35: Copilot 历史回合应使用 <turn>/<player_input>/<prose> XML 结构',
+      );
+      assert.ok(!copText.includes('【第 0 回') && !copText.includes('【第 1 回'), 'T35: Copilot 滑窗严禁残留【第 N 回】');
+      console.log('✅ T35 (v0.9 Batch 9A) 全 XML 协议净化 / 透视镜真实 user-assistant 拆分 / Copilot 滑窗 XML PASSED');
+    }
+
+    // ==================== T36 (v0.9 Batch 9C): PresetEngine v3 三段编译、自检聚合、单选全关与旧 JSON 归一化 ====================
+    {
+      const pe36 = new PresetEngine(path.join(tmpDir, 'presets_t36'));
+      const base36 = pe36.ensureDefaultPreset();
+      assert.equal(base36.id, DEFAULT_NATIVE_PRESET_ID);
+      assert.equal(base36.schemaVersion, 3);
+
+      // 1. before_history 绝不展开随机宏；after_history 与 post_action 正常展开
+      pe36.addModule(base36.id, {
+        id: 't36_cold_macro',
+        name: '冷区随机宏保留测试',
+        group: '测试组',
+        kind: 'toggle',
+        enabled: true,
+        targetAgent: 'writer',
+        placement: 'before_history',
+        thinkingCheck: '核查测试检查点A（主角={{protagonist}}）',
+        order: 901,
+        content: '冷区不应展开：{{random::甲::乙}} 与 {{roll:1d6}}',
+      });
+      pe36.addModule(base36.id, {
+        id: 't36_after_macro',
+        name: '后置背景宏测试',
+        group: '测试组',
+        kind: 'toggle',
+        enabled: true,
+        targetAgent: 'writer',
+        placement: 'after_history',
+        order: 902,
+        content: '背景热区展开：{{random::子::丑}}',
+      });
+      pe36.addModule(base36.id, {
+        id: 't36_post_macro',
+        name: '后置临笔宏测试',
+        group: '测试组',
+        kind: 'toggle',
+        enabled: true,
+        targetAgent: 'writer',
+        placement: 'post_action',
+        order: 903,
+        content: '临笔热区展开：{{random::寅::卯}}',
+      });
+      const latest36 = pe36.get(base36.id)!;
+      const compiledW = pe36.compileForAgent(latest36, 'writer', { protagonist: '沈砚', companion: '陆青' });
+      assert.ok(
+        compiledW.beforeHistoryText.includes('{{random::甲::乙}}') && compiledW.beforeHistoryText.includes('{{roll:1d6}}'),
+        'T36: before_history 严禁展开随机宏以稳吃 L0 KV Cache',
+      );
+      assert.ok(
+        compiledW.afterHistoryText.includes('背景热区展开：') && !compiledW.afterHistoryText.includes('{{random::'),
+        'T36: after_history 必须正常展开随机宏',
+      );
+      assert.ok(
+        compiledW.postActionText.includes('临笔热区展开：') && !compiledW.postActionText.includes('{{random::'),
+        'T36: post_action 必须正常展开随机宏',
+      );
+      // 2. {{thinking_checklist}} 跨 writer + director 聚合且无残留占位符
+      assert.ok(!compiledW.postActionText.includes('{{thinking_checklist}}'), 'T36: {{thinking_checklist}} 必须被替换');
+      assert.ok(
+        compiledW.thinkingChecks.includes('核查测试检查点A（主角=沈砚）'),
+        'T36: writer 模块 thinkingCheck 应插值并聚合',
+      );
+      assert.ok(
+        compiledW.thinkingChecks.some((c) => c.includes('不跨视角读心')),
+        'T36: director 已启用模块的 thinkingCheck 必须跨 Agent 聚合进 writer 清单',
+      );
+      // 篇幅规格 <narrative_spec> 仅在 writer 前置出现 1 次
+      assert.equal(
+        (compiledW.beforeHistoryText.match(/<narrative_spec>/g) || []).length,
+        1,
+        'T36: <narrative_spec> 在 L0 仅编译 1 次，不得重复注入',
+      );
+
+      // 3. 单选组支持全关（点击已选中的 radio 置 enabled=false 后整组无激活项）
+      pe36.patchModule(base36.id, 'native_style_crisp', { enabled: false });
+      const afterOff = pe36.get(base36.id)!;
+      assert.equal(
+        afterOff.modules.filter((m) => m.radioGroup === '主文风' && m.enabled).length,
+        0,
+        'T36: 单选组必须支持全关（交由世界包决定）',
+      );
+      pe36.patchModule(base36.id, 'native_style_noir', { enabled: true });
+      const afterPick = pe36.get(base36.id)!;
+      assert.deepEqual(
+        afterPick.modules.filter((m) => m.radioGroup === '主文风' && m.enabled).map((m) => m.id),
+        ['native_style_noir'],
+        'T36: 单选组点亮某项必须自动互斥',
+      );
+
+      // 4. 旧 v2 JSON（含废弃 cacheTier / layer / spec.pov）内存归一化不崩溃
+      const legacyNormalized = normalizePresetDocument({
+        schemaVersion: 2,
+        id: 'legacy_v2_sample',
+        name: '遗留 v2 预设',
+        description: 'old',
+        sourceFormat: 'sillytavern_import',
+        updatedAt: 100,
+        spec: { pov: 'first', focus: 'protagonist', agencyMode: 'strict_no_godmoding', targetMinChars: 1400, sampling: { temperature: 0.7 } },
+        modules: [
+          { id: 'm1', name: '冷模块', group: '旧组', kind: 'toggle', enabled: true, targetAgent: 'writer', cacheTier: 'cold', layer: 'invalid_legacy_layer', order: 1, content: 'A' },
+          { id: 'm2', name: '热模块', group: '旧组', kind: 'toggle', enabled: true, targetAgent: 'director', cacheTier: 'hot', layer: 'hotEntropy', order: 2, content: 'B' },
+        ],
+      });
+      assert.ok(legacyNormalized, 'T36: 旧 v2 JSON 必须平滑归一化成功');
+      assert.equal(legacyNormalized!.schemaVersion, 3);
+      assert.equal(legacyNormalized!.sourceFormat, 'dreamforge');
+      assert.deepEqual(legacyNormalized!.spec, { targetMinChars: 1400 });
+      assert.equal(legacyNormalized!.modules[0].placement, 'before_history');
+      assert.equal(legacyNormalized!.modules[1].placement, 'after_history');
+      assert.equal('layer' in (legacyNormalized!.modules[0] as unknown as Record<string, unknown>), false, 'T36: 归一化后必须剥除废弃 layer');
+      assert.equal('cacheTier' in (legacyNormalized!.modules[0] as unknown as Record<string, unknown>), false, 'T36: 归一化后必须剥除废弃 cacheTier');
+      console.log('✅ T36 (v0.9 Batch 9C) 三段编译 / 跨 Agent 自检聚合 / 单选全关 / 旧 v2 JSON 归一化 PASSED');
+    }
+
+    // ==================== T37 (v0.9 Batch 9C): 流式思考标签跨 chunk 精准分流与未闭合防脏库 ====================
+    {
+      const thinkingChunks: string[] = [];
+      const filter = createStreamingControlTagFilter({
+        onThinkingDelta: (d) => thinkingChunks.push(d),
+      });
+      const sampleStream =
+        '<Thoughtchain>\n1. 核对人物知情差\n2. 避免油腻套话\n</Thoughtchain>\n\n窗外雪停了。<UpdateVariable>{"bad":true}</UpdateVariable>沈砚推开半扇木窗。<think>再补一句动作细节</think>\n院中青石泛着湿光。';
+      let proseOut = '';
+      // 按极小跨边界 3 字符切片推送，强制撕裂标签名与闭合标签
+      for (let i = 0; i < sampleStream.length; i += 3) {
+        proseOut += filter.push(sampleStream.slice(i, i + 3));
+      }
+      proseOut += filter.flush();
+
+      const fullThinking = thinkingChunks.join('');
+      assert.equal(
+        proseOut,
+        '窗外雪停了。沈砚推开半扇木窗。院中青石泛着湿光。',
+        `T37: 正文流必须剥除思考/控制标签并洗净闭合后前导空行，实得：${JSON.stringify(proseOut)}`,
+      );
+      assert.ok(
+        fullThinking.includes('1. 核对人物知情差') && fullThinking.includes('再补一句动作细节'),
+        `T37: 思考流必须实时收到 <Thoughtchain> 与 <think> 全部内容，实得：${JSON.stringify(fullThinking)}`,
+      );
+      assert.ok(
+        !fullThinking.includes('<Thoughtchain') && !fullThinking.includes('</Thoughtchain') && !fullThinking.includes('bad'),
+        'T37: 思考流不得混入标签壳或静默控制标签 <UpdateVariable>',
+      );
+      assert.ok(!fullThinking.startsWith('\n'), 'T37: 思考流开头应剥除标签后紧跟的前导换行');
+
+      // 未闭合思考标签绝不吐入正文，且落盘清洗后为空（触发不变量 4 拦截）
+      const unclosedThinking: string[] = [];
+      const unclosedFilter = createStreamingControlTagFilter({
+        onThinkingDelta: (d) => unclosedThinking.push(d),
+      });
+      const unclosedRaw = '<Thoughtchain>\n只写了思考却被截断了';
+      let unclosedProse = '';
+      for (let i = 0; i < unclosedRaw.length; i += 2) {
+        unclosedProse += unclosedFilter.push(unclosedRaw.slice(i, i + 2));
+      }
+      unclosedProse += unclosedFilter.flush();
+      assert.equal(unclosedProse, '', 'T37: 未闭合思考标签严禁向正文吐出任何字符');
+      assert.ok(unclosedThinking.join('').includes('只写了思考却被截断了'), 'T37: 未闭合思考仍可留在思考通道便于排错');
+      assert.equal(
+        applyTextRules(unclosedRaw, mergeTextRules(DEFAULT_GLOBAL_TEXT_RULES), 'on_store').trim(),
+        '',
+        'T37: 未闭合思考标签经 on_store 清洗后必须为空，触发不变量 4 拦截不落脏库',
+      );
+      // 无参兼容
+      const plainFilter = createStreamingControlTagFilter();
+      assert.equal(
+        plainFilter.push('<think>忽略</think>\n正文') + plainFilter.flush(),
+        '正文',
+        'T37: createStreamingControlTagFilter 无参调用保持兼容',
+      );
+      console.log('✅ T37 (v0.9 Batch 9C) 跨 chunk 思考标签实时分流 / 静默吞控标 / 闭合洗换行 / 未闭合防脏库 PASSED');
+    }
+
+    // ==================== T38 (v0.9 Batch 9B+9C): 原生 JSON 导入校验 + 跨预设缝合 + hasPendingAncestors 精准不误报 ====================
+    {
+      const pe38 = new PresetEngine(path.join(tmpDir, 'presets_t38'));
+      const nativeDoc = pe38.ensureDefaultPreset();
+
+      // 1. 原生 JSON 严格 Zod 校验
+      const imported = pe38.importNativePreset(nativeDoc, { id: 'imported_v3', name: '导入测试预设' });
+      assert.equal(imported.id, 'imported_v3');
+      assert.equal(imported.schemaVersion, 3);
+      assert.equal(imported.modules.length, nativeDoc.modules.length);
+
+      assert.throws(
+        () => parseImportedNativePreset({ prompts: [{ identifier: 'a', content: 'x' }], prompt_order: [] }),
+        PresetImportValidationError,
+        'T38: 必须拒绝直接导入 ST 原生预设',
+      );
+      assert.throws(
+        () => parseImportedNativePreset({ ...nativeDoc, schemaVersion: 2 }),
+        PresetImportValidationError,
+        'T38: 必须拒绝导入 schemaVersion < 3 的旧格式',
+      );
+      assert.throws(
+        () =>
+          parseImportedNativePreset({
+            ...nativeDoc,
+            spec: { targetMinChars: 2000, targetMaxChars: 1000 },
+          }),
+        PresetImportValidationError,
+        'T38: targetMaxChars < targetMinChars 必须校验拒绝',
+      );
+      assert.throws(
+        () =>
+          parseImportedNativePreset({
+            ...nativeDoc,
+            modules: [nativeDoc.modules[0], nativeDoc.modules[0]],
+          }),
+        PresetImportValidationError,
+        'T38: 重复模块 id 必须校验拒绝',
+      );
+
+      // 2. 跨预设单/多模块缝合（新唯一 id、递增 order、目标分组/位置覆写、单选冲突防双亮）
+      const stitchRes = pe38.copyModulesFrom(
+        imported.id,
+        nativeDoc.id,
+        ['native_style_crisp', 'native_post_anti_ai_calibration'],
+        { targetGroup: '缝合专区', targetPlacement: 'post_action' },
+      );
+      assert.equal(stitchRes.copiedIds.length, 2, 'T38: 应复制 2 条模块');
+      assert.ok(
+        stitchRes.copiedIds.every((cid) => cid !== 'native_style_crisp' && cid !== 'native_post_anti_ai_calibration'),
+        'T38: 缝合模块必须生成全新唯一 id',
+      );
+      const copiedRadio = stitchRes.preset.modules.find((m) => m.id === stitchRes.copiedIds[0])!;
+      assert.equal(copiedRadio.group, '缝合专区');
+      assert.equal(copiedRadio.placement, 'post_action');
+      assert.equal(
+        copiedRadio.enabled,
+        false,
+        'T38: 目标预设同 radioGroup 已有激活项时，复制来的单选项应自动置 false 防双亮冲突',
+      );
+
+      // 3. AftermathQueueManager.hasPendingAncestors 重续精准不误报
+      const q38 = new AftermathQueueManager();
+      let releaseTurn3!: () => void;
+      const turn3Gate = new Promise<void>((resolve) => {
+        releaseTurn3 = resolve;
+      });
+      q38.enqueue({
+        saveId: 'sv_38',
+        turnId: 't_3',
+        turnIndex: 3,
+        proseVersion: 1,
+        task: async () => {
+          await turn3Gate;
+        },
+      });
+      assert.equal(q38.getSaveStatus('sv_38').busy, true, 'T38: 第 3 回场记在跑时 getSaveStatus.busy 应为 true');
+      assert.equal(
+        q38.hasPendingAncestors('sv_38', 3),
+        false,
+        'T38: 仅第 3 回自身场记在跑时，重续第 3 回 hasPendingAncestors(sv_38, 3) 必须为 false（不误报等待步骤）',
+      );
+      assert.equal(
+        q38.hasPendingAncestors('sv_38', 4),
+        true,
+        'T38: 第 3 回在跑时，对第 4 回而言 hasPendingAncestors(sv_38, 4) 必须为 true',
+      );
+      releaseTurn3();
+      await q38.waitForSaveIdle('sv_38');
+      assert.equal(q38.getSaveStatus('sv_38').busy, false);
+      assert.equal(q38.hasPendingAncestors('sv_38', 4), false);
+      console.log('✅ T38 (v0.9 Batch 9B+9C) 原生 JSON Zod 校验 / 跨预设缝合防冲突 / hasPendingAncestors 不误报 PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.4.9–v0.9 上下文生命周期、三段预设与协议不变量对抗套件（T1–T38）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

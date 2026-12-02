@@ -42,6 +42,12 @@ const LAYER_META: Record<
   L2_hot: { title: 'L2 热区', color: '#e06c75' },
 };
 
+const ROLE_META: Record<'system' | 'user' | 'assistant', { bg: string; color: string }> = {
+  system: { bg: 'rgba(96, 165, 250, 0.14)', color: '#60a5fa' },
+  user: { bg: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' },
+  assistant: { bg: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' },
+};
+
 export const TurnInspectModal: React.FC<Props> = ({
   saveId,
   turnId,
@@ -587,6 +593,15 @@ export const TurnInspectModal: React.FC<Props> = ({
                                 style={{ background: `${meta.color}20`, color: meta.color }}
                               >
                                 {meta.title}
+                              </span>
+                              <span
+                                className="df-badge h-5 shrink-0 px-1.5 font-mono text-[10px]"
+                                style={{
+                                  background: ROLE_META[seg.role].bg,
+                                  color: ROLE_META[seg.role].color,
+                                }}
+                              >
+                                {seg.role}
                               </span>
                               <span className="truncate font-medium">{seg.label}</span>
                               {seg.cacheControl && (

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -10,6 +10,7 @@ import {
   Edit3,
   GitBranch,
   Loader2,
+  MoreHorizontal,
   RefreshCw,
   Star,
   Undo2,
@@ -190,6 +191,16 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   const [eventsExpanded, setEventsExpanded] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [openingMenuOpen, setOpeningMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [moreMenuOpen]);
 
   const canSwitchOpening =
     turn.turnIndex === 0 &&
@@ -361,38 +372,48 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           )}
 
           {turn.aftermathStatus === 'failed' && (
-            <span
-              className="df-pill h-6 gap-1 px-2 text-[10.5px]"
-              style={{
-                background: 'var(--accent-danger-soft, rgba(220,38,38,0.12))',
-                color: 'var(--accent-danger)',
-              }}
-              title="本回后台场记上次写入失败，可点击右侧「重场记」补同步"
-            >
-              <AlertTriangle className="h-3 w-3" />
-              场记待补抽
-            </span>
+            <div className="inline-flex items-center gap-1.5">
+              <span
+                className="df-pill h-6 gap-1 px-2 text-[10.5px]"
+                style={{
+                  background: 'var(--accent-danger-soft, rgba(220,38,38,0.12))',
+                  color: 'var(--accent-danger)',
+                }}
+                title="本回后台场记上次写入失败，可立即重抽补同步"
+              >
+                <AlertTriangle className="h-3 w-3" />
+                场记待补抽
+              </span>
+              {turn.turnIndex > 0 && (
+                <button
+                  type="button"
+                  disabled={isResyncing || streaming}
+                  onClick={() => void onResyncAftermath(turn.id)}
+                  className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition-opacity disabled:opacity-45"
+                  style={{
+                    background: 'var(--accent-danger)',
+                    color: '#fff',
+                  }}
+                >
+                  {isResyncing ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Clapperboard className="h-3 w-3" />
+                  )}
+                  <span>{isResyncing ? '重抽中…' : '立即重抽场记'}</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-0.5 opacity-60 transition-opacity duration-150 group-hover:opacity-100">
-          {turn.directorSheet && turn.directorSheet.generatedBy === 'deep_director' && (
-            <button
-              type="button"
-              onClick={() => setDirectorExpanded((v) => !v)}
-              className="df-btn-ghost h-7 w-7"
-              style={
-                directorExpanded
-                  ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
-                  : undefined
-              }
-              title={directorExpanded ? '收起深谋分镜' : '查看深谋分镜'}
-              aria-label={directorExpanded ? '收起深谋分镜' : '查看深谋分镜'}
-              aria-expanded={directorExpanded}
-            >
-              <Compass className="h-3.5 w-3.5" />
-            </button>
-          )}
+        <div
+          className={`flex flex-wrap items-center gap-0.5 transition-opacity duration-150 ${
+            moreMenuOpen || isEditing || directorExpanded
+              ? 'opacity-100'
+              : 'opacity-60 group-hover:opacity-100'
+          }`}
+        >
           {onToggleBookmark && (
             <button
               type="button"
@@ -423,26 +444,6 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           >
             {isEditing ? <X className="h-3.5 w-3.5" /> : <Edit3 className="h-3.5 w-3.5" />}
           </button>
-          {turn.turnIndex > 0 && (
-            <button
-              type="button"
-              disabled={isResyncing || streaming}
-              onClick={() => void onResyncAftermath(turn.id)}
-              className="df-btn-ghost h-7 w-7"
-              title={
-                isResyncing
-                  ? '场记同步中…'
-                  : '重场记（按当前正文重新提取状态、未决伏笔与剧情记忆）'
-              }
-              aria-label={isResyncing ? '场记同步中' : '重场记'}
-            >
-              {isResyncing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Clapperboard className="h-3.5 w-3.5" />
-              )}
-            </button>
-          )}
           {isLatestTurn && (
             <button
               type="button"
@@ -455,38 +456,110 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
           )}
-          <button
-            type="button"
-            disabled={streaming || isResyncing}
-            onClick={() => {
-              const name = window.prompt(
-                `从第 ${turn.turnIndex} ${terminology.turnUnit}克隆为独立平行存档（原存档与后续完全隔离）：`,
-                `${widgetSnapshot.saveTitle || '存档'} · 平行线@第${turn.turnIndex}回`,
-              );
-              if (name?.trim()) void onForkTurn(turn.id, name.trim());
-            }}
-            className="df-btn-ghost h-7 w-7"
-            title="分叉（克隆至当前回合为全新独立存档）"
-            aria-label="分叉"
-          >
-            <GitBranch className="h-3.5 w-3.5" />
-          </button>
-          {turn.turnIndex > 0 && (
+          <div className="relative">
             <button
               type="button"
-              disabled={streaming || isResyncing}
-              onClick={() => onDeleteTurn(turn)}
-              className="df-btn-ghost df-btn-ghost-danger h-7 w-7"
-              title={
-                isLatestTurn
-                  ? '回滚（撤回本回，并将该回输入恢复至底部输入框）'
-                  : '回滚（撤回本回及全部后续回合，并将该回输入恢复至底部输入框）'
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              className="df-btn-ghost h-7 w-7"
+              style={
+                moreMenuOpen
+                  ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
+                  : undefined
               }
-              aria-label="回滚"
+              title="更多操作（分镜、重抽场记、分叉、回滚）"
+              aria-label="更多操作"
+              aria-expanded={moreMenuOpen}
+              aria-haspopup="menu"
             >
-              <Undo2 className="h-3.5 w-3.5" />
+              {isResyncing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              )}
             </button>
-          )}
+            {moreMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setMoreMenuOpen(false)} />
+                <div
+                  role="menu"
+                  className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-52 space-y-0.5 p-1.5 text-xs"
+                >
+                  {turn.directorSheet && turn.directorSheet.generatedBy === 'deep_director' && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDirectorExpanded((v) => !v);
+                        setMoreMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: directorExpanded ? 'var(--accent-primary)' : 'var(--text-main)' }}
+                    >
+                      <Compass className="h-3.5 w-3.5 shrink-0" />
+                      <span>{directorExpanded ? '收起深谋分镜' : '查看深谋分镜'}</span>
+                    </button>
+                  )}
+                  {turn.turnIndex > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isResyncing || streaming}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void onResyncAftermath(turn.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      style={{ color: 'var(--text-main)' }}
+                    >
+                      {isResyncing ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                      ) : (
+                        <Clapperboard className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>{isResyncing ? '场记同步中…' : '重抽本回场记'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={streaming || isResyncing}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      const name = window.prompt(
+                        `从第 ${turn.turnIndex} ${terminology.turnUnit}克隆为独立平行存档（原存档与后续完全隔离）：`,
+                        `${widgetSnapshot.saveTitle || '存档'} · 平行线@第${turn.turnIndex}回`,
+                      );
+                      if (name?.trim()) void onForkTurn(turn.id, name.trim());
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    style={{ color: 'var(--text-main)' }}
+                  >
+                    <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                    <span>从此处分叉平行存档</span>
+                  </button>
+                  {turn.turnIndex > 0 && (
+                    <>
+                      <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={streaming || isResyncing}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onDeleteTurn(turn);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--accent-danger-soft)] disabled:opacity-40"
+                        style={{ color: 'var(--accent-danger)' }}
+                      >
+                        <Undo2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>{isLatestTurn ? '回滚本回' : '回滚此回及后续'}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 

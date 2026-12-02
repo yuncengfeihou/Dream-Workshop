@@ -1,8 +1,8 @@
 # 造梦工坊（DreamForge）上下文生命周期与世界包核心契约
 
 > **文档性质**：造梦工坊核心工程契约与产品边界最高真源（SSOT）。  
-> **当前生效基线**：`DreamForge v0.8.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`；版本常量见 [`schema-version.ts`](../../src/server/db/schema-version.ts#L11-L13)）。  
-> **适用范围**：所有涉及上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2 / FTS / 向量）、状态投影、导演调度与 WorldPack 设计/修改的开发、审查与跨会话交接。  
+> **当前生效基线**：`DreamForge v0.9.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`；写作预设 `PRESET_SCHEMA_VERSION = 3`；数据库版本常量见 [`schema-version.ts`](../../src/server/db/schema-version.ts#L11-L13)）。  
+> **适用范围**：所有涉及上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2 / FTS / 向量）、状态投影、导演调度、写作预设与 WorldPack 设计/修改的开发、审查与跨会话交接。  
 > **契约维护纪律**：本文件仅承载当前已验收生效的运行契约（SSOT）；每次发生架构升级、状态/记忆/世界包数据结构演进或跨会话交接（更新 `HANDOFF.md`）时，均须核查本文件与现行源码 100% 对齐；未实施的演进规划统一保留在 `docs/design/` 各自方案文档中，待对应批次验收通过后再正式合入正文。
 
 ---
@@ -12,10 +12,10 @@
 1. **历史覆盖完备性**：对于任意待生成回合（或外置大脑会话）的父血统 `[0..parent]`，送入模型的历史载体必须满足 `effectiveL2 ∪ gapBridgeTurns ∪ windowTurns === [0..parent]`（除非对应回合的记忆被玩家显式以 `suppress` 模式抹除）。任何滑窗档位切换、任意回合数均**严禁出现 1 回合及以上的内容真空**。
 2. **层间严格互斥性**：同一回合在同一时刻不得既作为已归档 L2 卷宗又作为 L1 滑窗原稿重复注入；由 `computeMemoryPartition()` 与 `filterL2VolumesBeforeWindow()` 共同保障。
 3. **血统与线性时间线隔离性**：单存档仅维护一条单根单链线性时间线（`turns.parent_id UNIQUE` + `uq_turns_single_root`），全部派生表（`domain_events` / `memory_l1` / `memory_l2_volumes.to_turn_id UNIQUE` / `turn_routing_cache` / `turn_inspect_snapshots` / `bookmarks` / `copilot_topics` / `copilot_messages`）均通过外键 `ON DELETE CASCADE` 与删除触发器（`trg_turns_after_delete` 同时清理 `turns_prose_fts` 与 `memory_l1_fts`）聚合到 `turns`；所有历史检索、L2 卷宗过滤、状态投影与位置追溯必须在 SQL CTE 前缀锁死当前血统（重续期间严格只读 `parent(N)` 前缀 `[0..N-1]`），严禁泄露未来或已删回合；平行分支仅通过 `VACUUM INTO` 物理克隆为独立存档文件实现 100% 物理隔离。
-4. **非空落库与消息交替协议性**：
-   - 主笔正文在经过 `on_store` 规则清洗后，只要 `!cleaned.trim()` 即必须拦截报错、**严禁落库、严禁入队 Pass 3**；同时**严禁设置全局固定字数下限（如 200 字）**，短句型原创 WorldPack 必须正常放行；
-   - 组装历史对话时若遇历史遗留空正文须补安全占位（保障严格 Anthropic 网关不报 HTTP 400）；
-   - 外置大脑 Copilot 组装模型消息时，**只保留已成对获答的问答历史**，历史上连续未答的 `user` 不得叠加，末尾因中止或报错残留的悬空 `user` 必须剔除（同时保留数据库展示记录供重试/编辑重发）。
+4. **非空落库、全 XML 边界与消息交替协议性**：
+   - 主笔正文在经过流式分流与 `on_store` 规则清洗后，只要 `!cleaned.trim()`（含仅输出思考标签、未闭合思考标签或控制标签的情况）即必须拦截报错、**严禁落库、严禁入队 Pass 3**；同时**严禁设置全局固定字数下限（如 200 字）**，短句型原创 WorldPack 必须正常放行；上轮 `thinkingText` 物理永不回灌下轮上下文；
+   - Pass 2 组装 L1 历史对话遵循全 XML 协议与严格交替：第 0 回虚拟 `user` 占位固定为静态 `<session_start />`（零题材偏置），历史 `user` 统一包裹 `<player_action turn="N">...</player_action>`，历史 `assistant` 保持纯净正文（遇遗留空正文补安全占位）；透视镜 `promptSegments` 的 `L1_window` 严格按真实 `user` / `assistant` 逐条拆分并展示角色徽章；
+   - 外置大脑 Copilot 组装模型消息时，**只保留已成对获答的问答历史**，历史上连续未答的 `user` 不得叠加，末尾因中止或报错残留的悬空 `user` 必须剔除（同时保留数据库展示记录供重试/编辑重发）；`<recent_story_window>` 统一采用 `<turn index="0" type="opening"><prose>...</prose></turn>` 与 `<turn index="N"><player_input>...</player_input><prose>...</prose></turn>` XML 结构，消除 `【...】` 混叠。
 5. **状态单调、身份单一真源与重放确定性**：
    - 非 `user_edit` 事件禁止复活已故人物或 `destroyed` 世界实体；`FACT_LEARNED` 含非主角知情者自动升为 `local`，非人工编辑更新可见性单调不降级；同 `factId` 或精确同义摘要更新执行 LRU 尾移保活并记录派生 `updatedTurnId`，`local`（250）/ `public`（120）分类上限在新增、更新、升级与人工降级全分支统一执行（`private` 永不淘汰），`buildEpistemicMatrix` 从 `!topRelevantIdSet` 剩余集合保护最新 24 条 `local` 秘密；
    - 全部人物归一化唯一依据 `EntityCanonicalizer`（仅索引 `category === 'character'`）；世界实体归一化唯一依据按 `kind` 分域的 `WorldEntityCanonicalizer`，复合主键恒为 `${kind}:${canonicalName}`；
@@ -61,6 +61,9 @@
    - **`countDelta` / `consumeOnZero`**：`WORLD_ENTITY_UPSERTED` 与 `MODULE_UPDATED`（`item_list` + `upsert`）支持相对增减；绝对 `count` 优先于 `countDelta`；不存在且 `countDelta <= 0`、`destroyed` 且未显式 `status` 均为 no-op；`consumed | lost | archived` 以 0 为基数并复活为 `active`；`item_list` 减至 `<= 0` 自动移除。
    - **扩展上下文边界**：`<world_extension_context>`（仅 `stagedStateEvents` 摘要 + `extensionContexts`）只入 Pass 1 动态区与 Pass 2 L2 热区，`L0_cold` / `L1_window` 零污染，无载荷严格 0 字节；`<turn_layer0_settled>` 仅追加到 Pass 3 `user` 提示，永不进入 `system`；`extensionBadges` 仅供 `TurnCard` 只读展示，不入 `proseText` / FTS / L1 / 导出。
    - **规则试演台**：`POST /api/worldpacks/:id/simulate`（纯确定性、0 模型调用）以 `mergeDraftWorldPackMeta` 合并未保存草稿，`baseSaveId` 必须同作品（否则 400），畸形覆写 400；旧 `GET /directory-preview` 已移除。
+6. **v0.9 场记流控与三段式写作预设契约（现行生效）**：
+   - **场记结算期前端禁发不禁写与精准追踪**：`prose_done` 后只要 `aftermathStatus.busy === true`，前端即进入 `aftermathPending`：保持输入框、导演纸条（含 5 颗一次性风味速填芯片）、技能选择与微件暂存可编辑，但锁定发送按钮与回车提交、隐藏上一轮旧建议选项芯片并展示占位提示；微件直发（`submitAction` / `triggerSkill({ submit: true })`）同口径快返提示（暂存 `stageTurnPayload` 仍放行）；F5 冷启动（`loadBootstrap`）与切档刷新（`refreshActiveSave`）按 `aftermathStatus.busy` 自动接续轮询；后端 `runAppendTurnPipeline` 查 `getSaveStatus().busy`、`runRegenerateTurnPipeline` 查 `hasPendingAncestors(saveId, targetTurn.turnIndex)` 精准打点可选 `p0.wait_aftermath` 步骤，避免重续第 `N` 回时因自身场记在跑误报等待。
+   - **`PresetDocument v3` 三段注入位与彻底去固化**：`PRESET_SCHEMA_VERSION = 3`，原生默认 ID 为 `dreamforge-native`；`NarrativeSpec` 仅保留引擎硬消费的 `targetMinChars / targetMaxChars`；移除持久化 `layer` / `cotMode` / `cacheTier` / `st-importer.ts` 及 `/api/presets/import-st`；`PresetModule.placement` 三分落位（`before_history` → L0 极冷前缀，**绝不展开随机宏**以守 KV Cache；`after_history` → `<hot_perturbations>`；`post_action` → `<pre_write_checklist>`，支持随机宏与 `{{thinking_checklist}}` 跨 `writer + director` 聚合）；单选组（`radioGroup`）支持全关；旧版磁盘 v2 JSON 经 `normalizePresetDocument` 无崩溃内存归一化；支持原生 v3 JSON 严格 Zod 导入（`POST /api/presets/import`，显式拒绝 ST 原始格式）、导出（`GET /api/presets/:id/export`）、模块重排（`POST /api/presets/:id/modules/reorder`）与跨预设模块缝合（`POST /api/presets/:id/modules/copy-from`，自动生成唯一 ID 并在目标 `radioGroup` 已有激活项时置 `enabled: false`）。
 
 ## 四、WorldPack 字段正交契约（资产 × 引擎边界 · 现行生效）
 
@@ -120,19 +123,20 @@
 ## 五、LLM 输出边界与端点参数契约（现行生效）
 
 1. **结构化输出防脆闸门**：所有调用大模型返回的 JSON（深谋导演、场记、卷宗压缩、上帝指令）在进入下游消费前必须经过字段归一化、边界校验与数值范围钳制（`droppedEvents` 须经 `onNotice` 上报，L2 摘要拒绝空/短内容；禁止裸 `as Type` 断言或静默丢弃导致下游写脏库）。
-2. **逻辑模型强度统一**：`cfg.logic` 下所有调用（导演、场记、卷宗压缩、Copilot、护栏精修、上帝指令）统一通过 `effort` / `fastEffort` 控制思考预算，清理并禁止引入未消费的死配置字段。
+2. **流式思考标签分流与首字校准**：`createStreamingControlTagFilter({ onThinkingDelta })` 区分 `THINKING_BLOCK_TAGS`（`<think>` / `<thinking>` / `<Thoughtchain>` / `<thought>`）与 `SILENT_CONTROL_TAGS`（`<UpdateVariable>` / `<status_update>` 等），保留安全尾缓冲（`tagLen + 4`）跨 chunk 边界实时将思考块分流进 `ThinkingBlock`，静默丢弃控制标签并清洗闭合标签后的前导空行，未闭合思考块不泄漏至正文；`runPass2WriterStream` 以 `thinkingStarted` 单次守卫避免原生推理与标签思考混合触发重复状态，两者并存时以 `\n\n---\n\n` 分隔汇入 `thinkingText`，并以过滤后的首个非空白正文 chunk 校准 `firstTextMs` 与 `thinkingMs`。
+3. **逻辑模型强度统一**：`cfg.logic` 下所有调用（导演、场记、卷宗压缩、Copilot、护栏精修、上帝指令）统一通过 `effort` / `fastEffort` 控制思考预算，清理并禁止引入未消费的死配置字段。
 
 ---
 
 ## 六、代码迭代与交接前「契约影响五问」与文档同步门禁
 
-每次修改涉及上下文、记忆、路由、状态投影、导演或 WorldPack 的源码前，必须自查：
+每次修改涉及上下文、记忆、路由、状态投影、导演、写作预设或 WorldPack 的源码前，必须自查：
 1. 是否破坏第一节 6 条数学不变量中的任意一条？
 2. `Pass 2` 主推演与 `Copilot` 外置大脑这两条同源链路是否同步修改？
-3. 在「线性时间线 / 物理回滚 / 覆盖重续 / 物理分叉 / 切档 / 第 0 回切开场白 / 编辑与删改记忆 / `user_edit` 编修 / 护栏精修 / `save_ui_state` CAS / 前端单调合并」场景下是否依然自洽无孤儿？
-4. 若大模型输出空串、纯思考标签、残缺 JSON、超长字数、未登记地名，或客户端毫秒级中止，是否会写入脏数据或破坏现有时间线？
-5. 改动后是否依然保持当前 `SAVE_SCHEMA_VERSION = 8`（以及 `WORLDPACK_SCHEMA_VERSION = 2`、`CANON_SCHEMA_VERSION = 1`）守卫、`SaveLifecycleService` 唯一收口、全仓零硬编码，且全部 WorldPack 通过 `lint:worldpack`、`test:lifecycle`、`test:rollback` 与 `test:invariants`（T1–T34）？
+3. 在「线性时间线 / 物理回滚 / 覆盖重续 / 物理分叉 / 切档 / 第 0 回切开场白 / 编辑与删改记忆 / `user_edit` 编修 / 护栏精修 / `save_ui_state` CAS / 前端单调合并 / 场记期流控」场景下是否依然自洽无孤儿？
+4. 若大模型输出空串、纯思考标签、未闭合思考标签、残缺 JSON、超长字数、未登记地名，或客户端毫秒级中止，是否会写入脏数据或破坏现有时间线？
+5. 改动后是否依然保持当前 `SAVE_SCHEMA_VERSION = 8`（以及 `WORLDPACK_SCHEMA_VERSION = 2`、`CANON_SCHEMA_VERSION = 1`、`PRESET_SCHEMA_VERSION = 3`）守卫、`SaveLifecycleService` 唯一收口、全仓零硬编码，且全部 WorldPack 通过 `lint:worldpack`、`test:lifecycle`、`test:rollback` 与 `test:invariants`（T1–T38）？
 
 > **契约同步门禁（架构升级 / 跨会话交接必查）**：每次架构升级、状态/记忆/世界包数据结构演进，或执行跨会话交接更新 `HANDOFF.md` 时，必须同步评估本文件与 [ARCHITECTURE.md](../../ARCHITECTURE.md)、[docs/README.md](../README.md) 是否需要更新，严禁文档滞后或内部自相矛盾。  
-> **演进规划指针**：[造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)（`v0.7-rev4`；Batch A–D 已合入）；[造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)（`v0.8-lite`；Batch 8A / 8C / 8B-lite 已落地并合入本契约正文）。
+> **演进规划指针**：[造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)（`v0.7-rev4`；Batch A–D 已合入）；[造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)（`v0.8-lite`；Batch 8A / 8C / 8B-lite 已落地并合入）；[造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)（`v0.9 rev3`；Batch 9A–9D 与 9V 已全量落地验收并合入本契约正文）。
 

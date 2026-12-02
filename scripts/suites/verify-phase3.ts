@@ -352,7 +352,7 @@ async function main() {
     createdPresetId = newPreset.preset.id;
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}/spec`, {
       method: 'PATCH',
-      body: JSON.stringify({ pov: 'first', targetMinChars: 1100 }),
+      body: JSON.stringify({ targetMinChars: 1100 }),
     });
     const addModRes = await reqJson<{ preset: { modules: Array<{ id: string; name: string }> } }>(
       `${baseUrl}/api/presets/${createdPresetId}/modules`,
@@ -360,19 +360,22 @@ async function main() {
         method: 'POST',
         body: JSON.stringify({
           name: '赛博冷硬旁白',
+          group: '主文风与体裁',
           targetAgent: 'writer',
-          cacheTier: 'cold',
-          layer: 'writerCraft',
+          placement: 'before_history',
           content: '保持 {{protagonist}} 与 {{companion}} 的干脆冷幽默。',
         }),
       },
     );
     const addedMod = addModRes.preset.modules.find((m) => m.name === '赛博冷硬旁白')!;
     assert.ok(addedMod);
-    const previewRes = await reqJson<{ agents: { writer: { coldText: string } } }>(
+    const previewRes = await reqJson<{ agents: { writer: { beforeHistoryText: string } } }>(
       `${baseUrl}/api/presets/${createdPresetId}/preview?protagonist=${encodeURIComponent('林栖')}&companion=${encodeURIComponent('K-09')}`,
     );
-    assert.ok(previewRes.agents.writer.coldText.includes('林栖') && previewRes.agents.writer.coldText.includes('K-09'));
+    assert.ok(
+      previewRes.agents.writer.beforeHistoryText.includes('林栖') &&
+        previewRes.agents.writer.beforeHistoryText.includes('K-09'),
+    );
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}/modules/${addedMod.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}`, { method: 'DELETE' });
     createdPresetId = '';

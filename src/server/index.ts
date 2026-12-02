@@ -150,10 +150,14 @@ import {
   type QueryOptions,
   type TextDetail,
 } from './logger.js';
-import { buildDefaultNativePreset, PresetEngine } from './preset/preset-engine.js';
-import { importSillyTavernPreset, StPresetValidationError, validateStPresetRaw } from './preset/st-importer.js';
+import {
+  buildDefaultNativePreset,
+  PRESET_SCHEMA_VERSION,
+  PresetEngine,
+  PresetImportValidationError,
+} from './preset/preset-engine.js';
 
-export const ENGINE_VERSION = 'v0.8.0';
+export const ENGINE_VERSION = 'v0.9.0';
 
 export interface CreateAppOptions {
   savesDir?: string;
@@ -2001,7 +2005,7 @@ app.post('/api/worldpacks/:id/simulate', async (c) => {
   return c.json(response);
 });
 
-// ==================== Multi-Agent Presets (原生四层预设与规则台) ====================
+// ==================== Multi-Agent Presets (PresetDocument v3 三段去固化写作预设与规则台) ====================
 
 app.get('/api/presets', (c) => {
   return c.json({ presets: presetEngine.list() });
@@ -2020,15 +2024,42 @@ app.post('/api/presets', async (c) => {
   cloned.name = body.name?.trim() || `${base.name}（副本）`;
   cloned.description = body.description !== undefined ? body.description : base.description;
   cloned.sourceFormat = 'dreamforge';
-  cloned.schemaVersion = 2;
+  cloned.schemaVersion = PRESET_SCHEMA_VERSION;
   const saved = presetEngine.save(cloned);
   return c.json({ preset: saved }, 201);
+});
+
+app.post('/api/presets/import', async (c) => {
+  let body: { name?: string; rawJson?: unknown };
+  try {
+    body = (await c.req.json()) as { name?: string; rawJson?: unknown };
+  } catch {
+    return c.json({ error: '请求体 JSON 格式不合法' }, 400);
+  }
+  try {
+    const raw = body && typeof body === 'object' && 'rawJson' in body ? body.rawJson : body;
+    const saved = presetEngine.importNativePreset(raw, { name: body?.name });
+    return c.json({ preset: saved }, 201);
+  } catch (err) {
+    if (err instanceof PresetImportValidationError) {
+      return c.json({ error: err.message }, 400);
+    }
+    throw err;
+  }
 });
 
 app.get('/api/presets/:id', (c) => {
   const doc = presetEngine.get(c.req.param('id'));
   if (!doc) return c.json({ error: 'Preset not found' }, 404);
   return c.json({ preset: doc });
+});
+
+app.get('/api/presets/:id/export', (c) => {
+  const doc = presetEngine.get(c.req.param('id'));
+  if (!doc) return c.json({ error: 'Preset not found' }, 404);
+  const safeFileName = doc.id.replace(/[^a-zA-Z0-9_\-]/g, '_') || 'preset';
+  c.header('Content-Disposition', `attachment; filename="${safeFileName}.preset.json"`);
+  return c.json(doc);
 });
 
 app.patch('/api/presets/:id', async (c) => {
@@ -2055,30 +2086,21 @@ app.get('/api/presets/:id/preview', (c) => {
   const protagonist = c.req.query('protagonist') || '主角';
   const companion = c.req.query('companion') || '';
   const compiled = presetEngine.compileAllAgentsPreview(doc, { protagonist, companion });
+  const enrich = (item: (typeof compiled)['writer']) => ({
+    ...item,
+    beforeHistoryEstTokens: estimateTokens(item.beforeHistoryText),
+    afterHistoryEstTokens: estimateTokens(item.afterHistoryText),
+    postActionEstTokens: estimateTokens(item.postActionText),
+  });
   return c.json({
     presetId: doc.id,
     vars: { protagonist, companion },
+    thinkingChecks: compiled.writer.thinkingChecks,
     agents: {
-      writer: {
-        ...compiled.writer,
-        coldEstTokens: estimateTokens(compiled.writer.coldText),
-        hotEstTokens: estimateTokens(compiled.writer.hotText),
-      },
-      director: {
-        ...compiled.director,
-        coldEstTokens: estimateTokens(compiled.director.coldText),
-        hotEstTokens: estimateTokens(compiled.director.hotText),
-      },
-      options: {
-        ...compiled.options,
-        coldEstTokens: estimateTokens(compiled.options.coldText),
-        hotEstTokens: estimateTokens(compiled.options.hotText),
-      },
-      critic: {
-        ...compiled.critic,
-        coldEstTokens: estimateTokens(compiled.critic.coldText),
-        hotEstTokens: estimateTokens(compiled.critic.hotText),
-      },
+      writer: enrich(compiled.writer),
+      director: enrich(compiled.director),
+      options: enrich(compiled.options),
+      critic: enrich(compiled.critic),
     },
   });
 });
@@ -2086,32 +2108,79 @@ app.get('/api/presets/:id/preview', (c) => {
 app.post('/api/presets/:id/modules', async (c) => {
   const body = (await c.req.json()) as Partial<PresetModule>;
   if (!body.name?.trim()) return c.json({ error: '模块名称不能为空' }, 400);
+  const placement =
+    body.placement === 'after_history' || body.placement === 'post_action'
+      ? body.placement
+      : 'before_history';
+  const kind = body.kind === 'radio' ? 'radio' : 'toggle';
   const mod: PresetModule = {
     id: body.id?.trim() || `mod_${crypto.randomBytes(4).toString('hex')}`,
     name: body.name.trim(),
     group: body.group?.trim() || '自定义模块',
-    kind: body.kind === 'radio' ? 'radio' : 'toggle',
-    radioGroup: body.radioGroup?.trim() || undefined,
+    kind,
+    ...(kind === 'radio' && body.radioGroup?.trim() ? { radioGroup: body.radioGroup.trim() } : {}),
     enabled: body.enabled ?? true,
     targetAgent: body.targetAgent || 'writer',
-    cacheTier: body.cacheTier === 'hot' ? 'hot' : 'cold',
-    layer: body.layer || 'writerCraft',
-    order: Number(body.order ?? 90),
+    placement,
+    ...(body.thinkingCheck?.trim() ? { thinkingCheck: body.thinkingCheck.trim() } : {}),
+    order: Number.isFinite(Number(body.order)) ? Number(body.order) : 900,
     content: body.content || '',
   };
   const updated = presetEngine.addModule(c.req.param('id'), mod);
   return c.json({ preset: updated }, 201);
 });
 
-app.patch('/api/presets/:id/modules/:moduleId', async (c) => {
+app.post('/api/presets/:id/modules/reorder', async (c) => {
+  const body = (await c.req.json()) as { orderedModuleIds?: string[] };
+  if (!Array.isArray(body?.orderedModuleIds)) {
+    return c.json({ error: 'orderedModuleIds 必须是数组' }, 400);
+  }
+  const updated = presetEngine.reorderModules(c.req.param('id'), body.orderedModuleIds);
+  return c.json({ preset: updated });
+});
+
+app.post('/api/presets/:id/modules/copy-from', async (c) => {
   const body = (await c.req.json()) as {
-    enabled?: boolean;
-    targetAgent?: 'director' | 'writer' | 'options' | 'critic';
-    content?: string;
-    name?: string;
-    cacheTier?: 'cold' | 'hot';
-    layer?: 'writerCraft' | 'dramaPrinciples' | 'hotEntropy' | 'backendGuidance';
+    sourcePresetId?: string;
+    moduleIds?: string[];
+    targetGroup?: string;
+    targetPlacement?: 'before_history' | 'after_history' | 'post_action';
   };
+  if (!body?.sourcePresetId?.trim() || !Array.isArray(body?.moduleIds) || body.moduleIds.length === 0) {
+    return c.json({ error: '请指定 sourcePresetId 与至少 1 条待复制的 moduleIds' }, 400);
+  }
+  try {
+    const result = presetEngine.copyModulesFrom(c.req.param('id'), body.sourcePresetId.trim(), body.moduleIds, {
+      targetGroup: body.targetGroup?.trim() || undefined,
+      targetPlacement:
+        body.targetPlacement === 'before_history' ||
+        body.targetPlacement === 'after_history' ||
+        body.targetPlacement === 'post_action'
+          ? body.targetPlacement
+          : undefined,
+    });
+    return c.json(result);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.patch('/api/presets/:id/modules/:moduleId', async (c) => {
+  const body = (await c.req.json()) as Partial<
+    Pick<
+      PresetModule,
+      | 'enabled'
+      | 'targetAgent'
+      | 'placement'
+      | 'group'
+      | 'kind'
+      | 'radioGroup'
+      | 'thinkingCheck'
+      | 'order'
+      | 'content'
+      | 'name'
+    >
+  >;
   const updated = presetEngine.patchModule(c.req.param('id'), c.req.param('moduleId'), body);
   return c.json({ preset: updated });
 });
@@ -2122,43 +2191,9 @@ app.delete('/api/presets/:id/modules/:moduleId', (c) => {
 });
 
 app.patch('/api/presets/:id/spec', async (c) => {
-  const body = (await c.req.json()) as Partial<NarrativeSpec>;
+  const body = (await c.req.json()) as { targetMinChars?: number; targetMaxChars?: number | null };
   const updated = presetEngine.patchSpec(c.req.param('id'), body);
   return c.json({ preset: updated });
-});
-
-app.post('/api/presets/import-st', async (c) => {
-  let body: {
-    name?: string;
-    protagonistName?: string;
-    rawJson: unknown;
-  };
-  try {
-    body = (await c.req.json()) as {
-      name?: string;
-      protagonistName?: string;
-      rawJson: unknown;
-    };
-  } catch {
-    return c.json({ error: '请求体 JSON 格式不合法' }, 400);
-  }
-  try {
-    validateStPresetRaw(body?.rawJson);
-    const id = `st_${crypto.randomBytes(4).toString('hex')}`;
-    const doc = importSillyTavernPreset({
-      rawJson: body.rawJson,
-      id,
-      name: body.name || `导入的 ST 预设 (${new Date().toLocaleDateString()})`,
-      protagonistName: body.protagonistName || '主角',
-    });
-    presetEngine.save(doc);
-    return c.json({ preset: doc });
-  } catch (err) {
-    if (err instanceof StPresetValidationError) {
-      return c.json({ error: err.message }, 400);
-    }
-    throw err;
-  }
 });
 
 // ==================== Saves & Git-like Branches ====================

@@ -199,11 +199,19 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
     `以下为最近 ${windowTurns.length} 回正文只读档案（不是对话轮次，不要续写、不要模仿其文风）：`,
   ];
   for (const t of windowTurns) {
-    const label = t.turnIndex === 0 ? '第 0 回 · 序幕' : `第 ${t.turnIndex} 回`;
-    const userLine = t.turnIndex > 0 && t.userInput.trim() ? `玩家行动：${sanitize(t.userInput)}\n` : '';
     const sanitizedProse = sanitize(t.proseText);
     const bodyText = !sanitizedProse.trim() ? '（本回正文为空）' : sanitizedProse;
-    windowParts.push(`【${label}】\n${userLine}${bodyText}`);
+    const innerParts: string[] = [];
+    if (t.turnIndex > 0 && t.userInput.trim()) {
+      innerParts.push(wrapXmlSection('player_input', sanitize(t.userInput)));
+    }
+    innerParts.push(wrapXmlSection('prose', bodyText));
+    windowParts.push(
+      wrapXmlSection('turn', innerParts.join('\n'), {
+        index: t.turnIndex,
+        type: t.turnIndex === 0 ? 'opening' : undefined,
+      }),
+    );
   }
   const windowText = wrapXmlSection('recent_story_window', windowParts.join('\n\n'));
   systemBlocks.push({ text: windowText, cache: true });

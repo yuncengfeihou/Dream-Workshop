@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
-> **引擎版本**：`DreamForge v0.8.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`，服务端口 `127.0.0.1:3789`）  
-> **当前状态**：**v0.8-lite（Batch 8A 自定义 UI 面板 SDK + 8C 规则试演台 + 8B-lite `onFireEffects`）已落地，叠加 v0.7 Batch A+B+C+D 全量收口**——7 项正交能力动态裁剪、统一动态世界实体、三作用域指标、扁平自定义模块、`ConditionSpec + StoryDirective`、`layer = 0/1` 指令消费与重同步分界、多区/无限流记忆闭环、21 项 WorldPack 静态检查，以及五套声明式开局模板、游玩台自适应状态抽屉与一键核销、动态实体/野生 NPC 固化升格与百科工坊可视化配置/保存前实时 Lint 均已生效；已通过 `typecheck`、`build`、`test:batch-d`、`lint:worldpack`、`test:lifecycle`、`test:rollback`、`test:invariants`（T1–T34）、`test:v2`、`test:phase3` / `phase4`，并完成 Playwright 浏览器实机与 `step-5` 真模型回合冒烟；服务已重启，`/api/health` 返回 `v0.8.0` HTTP 200（详见第十一节）。
+> **引擎版本**：`DreamForge v0.9.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 3`，服务端口 `127.0.0.1:3789`）  
+> **当前状态**：**v0.9.0 上下文协议净化、场记流控与三段式写作预设升级（Batch 9A / 9B / 9C / 9D / 9V）已全量落地验收**——全 XML 协议与透视镜真实 `user/assistant` 分段、场记结算期禁发不禁写/刷新自愈/`hasPendingAncestors` 与导演纸条 5 颗风味芯片、`PresetDocument v3` 彻底去固化三段调音台/跨 Agent 自检聚合/跨预设缝合/原生 JSON 严格导入导出与流式 `<Thoughtchain>` 混合思考分流全部生效；`T1–T38` 等 9 项离线门禁、隔离桌面/移动端 E2E 与隔离 `step-5` 双轨真模型冒烟全绿；正式服务已重启，`/api/health` 返回 `v0.9.0` HTTP 200（详见第十三节）。
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -29,8 +29,12 @@
     │   ├── 造梦工坊v0.6上下文生命周期原子化工程加固方案.md # 【定稿·全部 [√]】v0.6.0 原子化工程加固蓝图（Schema v7 / SaveLifecycleService / 唯一实体准入渲染核 / 前端单调状态机 / H-1–H-12 对抗门禁）
     │   ├── 上下文状态记忆语义盲区讨论与最小改造方案.md # 【讨论稿·已被 v0.7 统一方案吸收修正】EpistemicFacts/OpenLoops 语义盲区、召回前 Agent 过度设计讨论与 Phase 0 0ms 相关性面方案
     │   ├── 造梦工坊v0.7统一世界引擎与状态记忆演进方案.md # 【三审定稿 v0.7-rev4 · Batch A–D 与复审收口全部完成】7 项能力插拔 + 动态实体/野生 NPC 大区隔离 + memory_l1.region + 动态 rule 展开 + layer=0/1 核销分界 + 无限流边界 + Batch A–D 路线图
-    │   └── 造梦工坊v0.8创作扩展接口与确定性结算演进方案.md # 【v0.8-lite · 已落地验收 · 浏览器与真模型验收见第十一节】彻底砍掉内置骰子/onResolveEffects/伪 FTS，并移除旧微件模板 `widget-templates.ts` 与历史导入器 `import-jiangdaren.ts / jiangdaren-decomposed.ts`（保留通用开局样板 `worldpack-templates.ts`）；聚焦三块独立轻量体验升级：Batch 8A 自定义 UI 面板 SDK 底座 + 清理历史包袱 + SDK 开发文档、Batch 8C 纯确定性规则试演台（`/simulate` 取代 `/directory-preview` 并同步迁移 `verify-phase3`）、Batch 8B-lite（可选：仅单点 `layer=0` 的 `onFireEffects`）
+    │   ├── 造梦工坊v0.8创作扩展接口与确定性结算演进方案.md # 【v0.8-lite · 已落地验收 · 浏览器与真模型验收见第十一节】彻底砍掉内置骰子/onResolveEffects/伪 FTS，并移除旧微件模板 `widget-templates.ts` 与历史导入器 `import-jiangdaren.ts / jiangdaren-decomposed.ts`（保留通用开局样板 `worldpack-templates.ts`）；聚焦三块独立轻量体验升级：Batch 8A 自定义 UI 面板 SDK 底座 + 清理历史包袱 + SDK 开发文档、Batch 8C 纯确定性规则试演台（`/simulate` 取代 `/directory-preview` 并同步迁移 `verify-phase3`）、Batch 8B-lite（可选：仅单点 `layer=0` 的 `onFireEffects`）
+    │   ├── 造梦工坊UI布局与创作工坊信息架构改造方案.md # 【全部 [√] · 已验收】聊天顶栏专属化与悬浮胶囊收编、移动端混合导航、聊天主战场减负、创作工坊两行壳 5+2 无套娃重组、作品外观合流、系统设置主次折叠与 BUG-1~BUG-5 根治
+    │   └── 造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md # 【全部 [√] · 已验收 · 零 SQLite Schema 变更】Batch 9A（去【】全 XML 化与透视镜保真）、Batch 9B（场记结算期禁发不禁写、刷新自愈、重续精准等待与导演纸条速填芯片）、Batch 9C（PresetDocument v3 仅留字数硬规格、删 layer/cotMode 与 st-importer、三段注入位、{{thinking_checklist}} 聚合、底层流式思考分流、跨预设缝合与原生 JSON 导入导出）、Batch 9D（预设工坊二级分组折叠、单选全关、缝合弹窗与 5 格三明治拓扑预览）
     └── reports/
+        ├── v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md # 【v0.9.0 主报告】Batch 9A–9D/9V 验收（9 项离线门禁含 T35–T38 + 隔离桌面/移动端 E2E + 隔离 step-5 真模型双轨冒烟与分级清单）
+        ├── v0.8.0UI布局与创作工坊改造验收报告.md # 【v0.8.0 UI 改造主报告】Batch UI-1/2/3 与 BUG-1~BUG-5 验收（自动化门禁 + 隔离实机浏览器 46/46 E2E + 视觉截图目检）
         ├── v0.8.0创作扩展接口与确定性结算验收报告.md # 【v0.8.0 主报告】浏览器实机 + step-5 真模型回合冒烟，覆盖 8A / 8C / 8B-lite 剩余验收项
         ├── v0.6.0上下文生命周期原子化工程加固验收报告.md # 【v0.6.0 主报告】全量离线/千轮/真模型/实机浏览器 E2E 验收（含 H-1–H-12 对抗结果与已实测/未覆盖清单）
         ├── v0.5.0上下文生命周期二次复测与门禁盲区审查报告.md # 【v0.5.0 二次复测】turbo↔deep 模式切换、L2/回滚链路、P2-1 deep trigger 硬门控绕过、P2-2 头回合 user_edit 反序与门禁盲区审计（只读，未改源码）
@@ -57,7 +61,7 @@
 | `pnpm run test:v2` | [verify-memory-v2.ts](../scripts/suites/verify-memory-v2.ts) | ~5s / 无模型费 | 当前 Schema v8 守卫、`#1–#9`、隐患 `A–E`、Batch 6A/6B/6C + Batch 7 + v0.4.7 审查修复 + 互斥锁 **19/19** |
 | `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
 | `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
-| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~4s / 无主笔费 | **核心契约对抗测试 T1–T34**（v0.8 新增 T32–T34）（含 v0.4.9 T1–T14、Batch A 状态记忆精度 T15–T20，以及 Batch A+B+C 与六大场景回归 T21–T30：能力裁剪、动态实体、三作用域指标、自定义模块、条件指令、layer=0/1、多区闭环等） |
+| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~4s / 无主笔费 | **核心契约对抗测试 T1–T38**（v0.8 新增 T32–T34；v0.9 新增 T35–T38：全 XML 协议与透视镜真实拆分、v3 三段预设编译与跨 Agent 自检聚合、流式思考标签分流防脏库、原生 JSON 校验/跨预设缝合/`hasPendingAncestors`） |
 | `pnpm run test:batch-d` | [verify-batch-d.ts](../scripts/suites/verify-batch-d.ts) | ~4s / 无模型费 | **v0.7 Batch D 全栈体验闭环验收**：5 套开局模板创建与 0 error/warn 体检、确定性 `state-events` 微调与模块休眠/指令核销、实体/NPC 固化升格与 409 重名防线/显式 `merge`、`POST /api/worldpacks/:id/lint` 无副作用草稿预检 |
 | `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **21 项**静态契约体检门禁（原有 8 项 + Batch C 新增 10 项 + v0.8 新增 3 项 `EFFECT_*`；含能力配置矛盾、悬空指标/模块/指令、`always` 易变条件 error、`DIRECTIVE_CYCLE` DFS 检环；`error=0` 方可通过） |
 
@@ -185,3 +189,25 @@
 - **已实测**：`typecheck`、`build`、`lint:worldpack`（0 error）、`test:invariants`（T1–T34）、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:phase3`（含 `/simulate`、0 硬编码）、`test:phase4`；Playwright 浏览器实机覆盖扩展微件 / 规则试演台 / `StateEffectEditor` / `action_popover` / 暂存胶囊 / `TurnCard` 徽章；`step-5` 真模型回合冒烟通过；服务重启后 `GET /api/health` 返回 `v0.8.0` HTTP 200。详见 [v0.8.0 验收报告](./reports/v0.8.0创作扩展接口与确定性结算验收报告.md)。
 - **夹具/离线复现**：`/state-events` 与 `/turns/stream` 的 400/409、`/simulate` 全分支均为进程内 Hono `app.request` 夹具；Pass 1/2/3 提示词注入另有离线组装断言（LLM stub）。
 - **未覆盖**：`test:phase1` / `phase2` / `phase5` / `playtest` / `test:lifecycle-live` 本轮未重跑；多标签页并发未做。上述项目不属于 v0.8-lite 收口门禁，相关生命周期边界由既有离线套件覆盖。
+
+---
+
+## 十二、UI 布局与创作工坊信息架构改造（Batch UI-1 / UI-2 / UI-3 · 已全量落地验收）
+
+- **方案与主报告**：[造梦工坊UI布局与创作工坊信息架构改造方案.md](./design/造梦工坊UI布局与创作工坊信息架构改造方案.md)（全部 `[√]`） ｜ [v0.8.0UI布局与创作工坊改造验收报告.md](./reports/v0.8.0UI布局与创作工坊改造验收报告.md)。
+- **改造范围**：纯前端布局、信息架构、高频交互减负与 **BUG-1 ~ BUG-5** 根治（`src/web/` 13 处改动 + 新增 `WorldPackVisualAssetsSection.tsx`）；零后端 API、Schema、Pass 0–3、状态投影或 WorldPack 契约改动，零浏览器业务存储。
+- **已验收落地**：聊天顶栏仅 `play` 显示并收编桌面端右上角悬浮胶囊；移动端混合导航（聊天沉浸隐藏、非聊天 4 页常驻且与吸底保存条零遮挡）；剧情档案与回合透视原地切档；`TurnCard` 悬停 3 键 + `⋯` 中文菜单、新建会话弹窗顶部选作品、`SandboxDrawer` 概览与 `AppearancePanel` 瘦身；创作工坊固定 2 行壳（世界包 5 页签 + 视觉资产合流 + 试演台/微件宽抽屉 + 统一吸底条与切片隔离；写作预设 2 页签 + 无存档禁用态 + 正文规则指定作品显式选择器 + 预览抽屉）；系统设置辅助 4 路模型折叠、统一吸底保存条与脏卡「保存并测连通」先落盘再探测；全局统一 `pushToast`；移除 `v0.4` 并修正体检文案 18→21 项。
+- **验证证据**：`typecheck`、`build`、`test:phase3`（91 文件 0 硬编码）、`test:phase4` 全绿；隔离临时环境（`127.0.0.1:3791`）Playwright 桌面 `1440×900` + 移动端 `390×844` 全链路 E2E **46/46 项通过**（含 BUG-1~BUG-5、真模型 `PATCH → test-models` 顺序实测与 9 张暗夜/浅色视觉截图目检），0 控制台/页面报错；正式服务 `127.0.0.1:3789` 已重启并核验 `GET /api/health` 返回 `DreamForge v0.8.0` HTTP 200。
+- **契约同步**：已复核五问，**无需更新 `CONTEXT_AND_WORLDPACK_CONTRACT.md`**。
+
+---
+
+## 十三、v0.9.0 上下文协议净化、场记流控与三段式写作预设升级（Batch 9A–9D / 9V · 已全量落地验收）
+
+- **方案与主报告**：[造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./design/造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)（全部 `[√]`） ｜ [v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md](./reports/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)。
+- **正式契约**：[CONTEXT_AND_WORLDPACK_CONTRACT.md](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 与 [ARCHITECTURE.md](../ARCHITECTURE.md) 均已同步至 `DreamForge v0.9.0`；**零 SQLite Schema 变更**（`SAVE=8 / WP=2 / CANON=1`，预设文档升级为 `PRESET_SCHEMA_VERSION = 3`）。
+- **核心落地**：
+  1. **Batch 9A（全 XML 协议与透视镜保真）**：第 0 回 `<session_start />`、历史 `<player_action turn="N">`、历史 `assistant` 纯净正文、Copilot `<turn>/<player_input>/<prose>`；透视镜 `L1_window` 按真实 `user/assistant` 拆分并展示角色徽章。
+  2. **Batch 9B（场记流控与风味速填）**：`aftermathPending` 期间保持起草/纸条/技能/微件暂存可用，锁定发送与回车并隐藏旧建议选项展示占位；`loadBootstrap` 与 `refreshActiveSave` 双路刷新自愈；后端 `hasPendingAncestors` 防重续误报；`ActionDock` 导演纸条新增 5 颗一次性风味速填芯片。
+  3. **Batch 9C/9D（`PresetDocument v3` 三段调音台与流式思考分流）**：`NarrativeSpec` 仅留字数硬规格；移除 `layer / cotMode / cacheTier / st-importer.ts`；三段注入位（`before_history` 绝不展开随机宏守 KV Cache、`after_history` → `<hot_perturbations>`、`post_action` → `<pre_write_checklist>`）+ `{{thinking_checklist}}` 跨 Agent 聚合 + 单选全关 + 旧 v2 预设无崩溃归一化；流式思考标签分流器与混合思考 `\n\n---\n\n` + `firstTextMs` 校准；原生 48 模块配方库（默认隐式 + 可选显式 `<Thoughtchain>`）；预设工坊 4 大区 + `group` 二级折叠、跨预设缝合弹窗、原生 JSON 严格导入导出与 5 格三明治拓扑预览。
+- **验证证据**：9 项离线门禁全绿（`typecheck`、`build`、`lint:worldpack`、`test:invariants` **T1–T38**、`test:v2` 19/19、`test:lifecycle` H-1–H-12、`test:rollback` R-T1–R-T9、`test:phase3` 90 文件 0 硬编码、`test:phase4`）；隔离桌面/移动端 Playwright E2E-1~E2E-5 全通（抓出并根治 F5 冷启动漏锁与新增/缝合折叠隐藏 2 项真实问题）；隔离 `VACUUM INTO` 热备副本 + 真实 `step-5` 双轨冒烟实证隐式与显式 `<Thoughtchain>` 均 0 标签泄漏、0 下轮回灌、`streamed === stored` 字节精确对齐；正式服 `127.0.0.1:3789` 已重启并核验 `/api/health` 返回 `DreamForge v0.9.0` HTTP 200。

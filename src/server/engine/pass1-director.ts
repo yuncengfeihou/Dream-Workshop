@@ -241,6 +241,9 @@ export async function runPass1Director(params: {
   };
 
   const directorPreset = presetEngine.compileForAgent(preset, 'director', presetVars);
+  const directorHotCombined = [directorPreset.afterHistoryText, directorPreset.postActionText]
+    .filter(Boolean)
+    .join('\n\n');
   const skillDecision = resolveExplicitSkillDecision(actionIntent, state, meta);
 
   const entropyPool =
@@ -248,7 +251,7 @@ export async function runPass1Director(params: {
       ? meta.dramaticEntropyPool
       : NEUTRAL_FALLBACK_ENTROPY;
   const fallbackSeed = entropyPool[Math.floor(Math.random() * entropyPool.length)];
-  const activeSeed = directorPreset.hotText ? '遵循预设热区动态扰动种子' : fallbackSeed;
+  const activeSeed = directorHotCombined ? '遵循预设热区动态扰动种子' : fallbackSeed;
 
   const targetMinChars = charBounds.minChars;
   const targetMaxChars = charBounds.maxChars;
@@ -334,8 +337,8 @@ ${directorRulesList.join('\n')}`,
   if (dirAxiomParts.length > 0) {
     staticSections.push(wrapXmlSection('world_axioms', dirAxiomParts.join('\n\n')));
   }
-  if (directorPreset.coldText) {
-    staticSections.push(wrapXmlSection('director_principles', directorPreset.coldText));
+  if (directorPreset.beforeHistoryText) {
+    staticSections.push(wrapXmlSection('director_principles', directorPreset.beforeHistoryText));
   }
   const systemStatic = staticSections.join('\n\n');
 
@@ -407,7 +410,7 @@ ${directorRulesList.join('\n')}`,
     wrapXmlSection('overused_motifs', compiled.overusedMotifs.join('；') || '（无）'),
   );
   dirContextSections.push(
-    wrapXmlSection('hot_perturbations', directorPreset.hotText || fallbackSeed),
+    wrapXmlSection('hot_perturbations', directorHotCombined || fallbackSeed),
   );
   if (actionIntent.directorNote?.trim()) {
     dirContextSections.push(

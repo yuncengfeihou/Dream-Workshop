@@ -8,6 +8,7 @@ import {
   Compass,
   Eye,
   Lightbulb,
+  Loader2,
   Puzzle,
   Send,
   Sparkles,
@@ -74,6 +75,9 @@ interface Props {
   streaming: boolean;
   /** 历史回合场记重抽中：仅轻禁输入发送，不接管流式渲染态 */
   resyncing?: boolean;
+  /** 后台场记结算中：允许继续打字起草与暂存微件载荷，禁用发送并隐藏旧建议选项 */
+  aftermathPending?: boolean;
+  aftermathStage?: string;
   stageMessage: string;
   directorMode: DirectorMode;
   terminology: Required<UiTerminology>;
@@ -130,6 +134,14 @@ const DIRECTOR_MODES: Array<{
   },
 ];
 
+const DIRECTOR_NOTE_QUICK_CHIPS: Array<{ id: string; label: string; snippet: string }> = [
+  { id: 'slow_detail', label: '慢写细节', snippet: '本轮放慢节奏，细写环境质感、微表情与潜台词。' },
+  { id: 'fast_forward', label: '快进过场', snippet: '本轮简略过渡，快速推进至下一关键节点或会面。' },
+  { id: 'raise_conflict', label: '拉满冲突', snippet: '本轮放大各方立场分歧与现实阻力，不轻易妥协圆场。' },
+  { id: 'daily_breath', label: '纯日常喘息', snippet: '本轮聚焦轻松日常与烟火互动，不额外插入突发危机。' },
+  { id: 'restrained_ending', label: '本轮克制留白', snippet: '本轮情绪克制收敛、点到为止，结尾留出余韵与交权空间。' },
+];
+
 export const ActionDock: React.FC<Props> = ({
   saveId,
   worldPackMeta,
@@ -137,6 +149,8 @@ export const ActionDock: React.FC<Props> = ({
   options,
   streaming,
   resyncing = false,
+  aftermathPending = false,
+  aftermathStage = '',
   stageMessage,
   directorMode,
   terminology,
@@ -345,7 +359,7 @@ export const ActionDock: React.FC<Props> = ({
 
   useEffect(() => {
     const el = optionsStripRef.current;
-    if (!el || streaming || options.length === 0 || !showActionOptions) {
+    if (!el || streaming || aftermathPending || options.length === 0 || !showActionOptions) {
       setCanScrollLeft(false);
       setCanScrollRight(false);
       return;
@@ -368,7 +382,7 @@ export const ActionDock: React.FC<Props> = ({
       el.removeEventListener('scroll', updateOptionsScrollState);
       window.removeEventListener('resize', updateOptionsScrollState);
     };
-  }, [options, streaming, showActionOptions, updateOptionsScrollState]);
+  }, [options, streaming, aftermathPending, showActionOptions, updateOptionsScrollState]);
 
   useEffect(() => {
     if (!externalDraft) return;
@@ -451,7 +465,7 @@ export const ActionDock: React.FC<Props> = ({
 
   const handleSend = (overrideText?: string) => {
     const finalText = (overrideText ?? text).trim();
-    if (!finalText || streaming || resyncing) return;
+    if (!finalText || streaming || resyncing || aftermathPending) return;
 
     const extensionContexts: ActionExtensionContextItem[] = [];
     const extensionBadges: ActionExtensionBadge[] = [];
@@ -582,8 +596,31 @@ export const ActionDock: React.FC<Props> = ({
           </div>
         )}
 
+        {/* 后台场记结算中：隐藏过时旧行动建议，展示轻盈占位条，同时允许继续在下方起草 */}
+        {!streaming && aftermathPending && (
+          <div
+            className="df-fade-in flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[11.5px]"
+            data-aftermath-banner="true"
+            style={{
+              background: 'var(--accent-secondary-soft)',
+              borderColor: 'color-mix(in srgb, var(--accent-secondary) 28%, transparent)',
+              color: 'var(--accent-secondary)',
+            }}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              <span className="truncate font-medium">
+                正在整理本轮状态与生成新行动建议{aftermathStage ? `（${aftermathStage}）` : '…'}
+              </span>
+            </span>
+            <span className="hidden shrink-0 text-[10.5px] opacity-80 sm:inline">
+              可先起草下轮行动，完成后自动解锁发送
+            </span>
+          </div>
+        )}
+
         {/* 建议行动选项：去壳单层轻芯片、固定单行横滑（滚轮可横滚）、可折叠 */}
-        {!streaming && options.length > 0 && showActionOptions && (
+        {!streaming && !aftermathPending && options.length > 0 && showActionOptions && (
           <div className="relative flex items-center">
             {canScrollLeft && (
               <button
@@ -869,6 +906,38 @@ export const ActionDock: React.FC<Props> = ({
                   className="w-full resize-none bg-transparent py-0.5 text-[12.5px] leading-relaxed outline-none"
                   style={{ color: 'var(--text-main)', minHeight: 30 }}
                 />
+                <div className="mt-1.5 flex flex-wrap items-center gap-1" data-director-note-chips="true">
+                  {DIRECTOR_NOTE_QUICK_CHIPS.map((chip) => {
+                    const active = directorNote.includes(chip.snippet);
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        data-director-note-chip={chip.id}
+                        onClick={() => {
+                          const cur = directorNote.trim();
+                          if (cur.includes(chip.snippet)) {
+                            noteTextareaRef.current?.focus();
+                            return;
+                          }
+                          const next = cur ? `${cur}\n${chip.snippet}` : chip.snippet;
+                          setDirectorNote(next);
+                          onDraftChange?.({ text, directorNote: next });
+                          setTimeout(() => noteTextareaRef.current?.focus(), 10);
+                        }}
+                        className="inline-flex h-5 items-center rounded-md border px-2 text-[10.5px] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                        style={{
+                          background: active ? 'var(--accent-primary-soft)' : 'var(--bg-page)',
+                          borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                          color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+                        }}
+                        title={`追加一次性纸条：${chip.snippet}`}
+                      >
+                        + {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
@@ -1032,7 +1101,7 @@ export const ActionDock: React.FC<Props> = ({
                 </span>
               </button>
 
-              {!streaming && options.length > 0 && onToggleActionOptions && (
+              {!streaming && !aftermathPending && options.length > 0 && onToggleActionOptions && (
                 <button
                   type="button"
                   onClick={() => onToggleActionOptions(!showActionOptions)}
@@ -1115,12 +1184,17 @@ export const ActionDock: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => handleSend()}
-                disabled={streaming || resyncing || !text.trim()}
-                aria-label={terminology.submitAction}
-                title={`${terminology.submitAction}（${enterToSend ? 'Enter' : 'Ctrl/Cmd+Enter'}）`}
+                disabled={streaming || resyncing || aftermathPending || !text.trim()}
+                aria-label={aftermathPending ? '上一轮场记结算中，完成后自动解锁发送' : terminology.submitAction}
+                title={
+                  aftermathPending
+                    ? `上一轮场记结算中（${aftermathStage || '整理状态与记忆'}），完成后自动解锁发送`
+                    : `${terminology.submitAction}（${enterToSend ? 'Enter' : 'Ctrl/Cmd+Enter'}）`
+                }
+                data-aftermath-locked={aftermathPending ? 'true' : undefined}
                 className="df-btn-primary df-send-btn shrink-0"
               >
-                <Send className="h-3.5 w-3.5" />
+                {aftermathPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
               </button>
             </div>
           </div>

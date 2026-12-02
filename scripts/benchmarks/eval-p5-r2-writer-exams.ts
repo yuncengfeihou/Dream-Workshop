@@ -35,7 +35,7 @@ async function main() {
 
   try {
     const meta = wp.getMeta();
-    const preset = presetEngine.get('dreamforge-native-v2')!;
+    const preset = presetEngine.get('dreamforge-native') || presetEngine.ensureDefaultPreset();
     const constantEntities = wp
       .listEntities({ phase: 4, includeConstant: true })
       .filter((e) => e.constant || e.activationPolicy === 'always');

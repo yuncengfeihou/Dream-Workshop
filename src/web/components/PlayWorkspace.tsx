@@ -2,14 +2,11 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import {
   ArrowDown,
-  Brain,
   ChevronUp,
   Download,
   GitBranch,
-  List,
   Plus,
   RefreshCw,
-  Search,
   Undo2,
   X,
 } from 'lucide-react';
@@ -86,6 +83,7 @@ interface Props {
   onSidePanelChange: (panel: PlaySidePanel) => void;
   streaming: boolean;
   aftermathPending?: boolean;
+  aftermathStage?: string;
   clearStagedNonce?: number;
   stageMessage: string;
   traceSteps: TurnTraceStep[];
@@ -186,6 +184,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   onSidePanelChange,
   streaming,
   aftermathPending = false,
+  aftermathStage = '',
   clearStagedNonce = 0,
   stageMessage,
   traceSteps,
@@ -942,6 +941,9 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         if (streaming || Boolean(resyncingTurnId)) {
           return { ok: false, error: '当前回合正在推演或重同步场记中，请稍候' };
         }
+        if (aftermathPending) {
+          return { ok: false, error: '上一轮场记正在结算中，请稍候完成后再提交' };
+        }
         if (!intent.text?.trim()) {
           return { ok: false, error: '行动内容不能为空' };
         }
@@ -971,6 +973,9 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           if (streaming || Boolean(resyncingTurnId)) {
             return { ok: false, error: '当前回合正在推演或重同步场记中' };
           }
+          if (aftermathPending) {
+            return { ok: false, error: '上一轮场记正在结算中，请稍候完成后再提交' };
+          }
           return handleSubmitAndScroll({
             text: defaultActionText,
             directorMode: options.directorMode || directorMode,
@@ -997,6 +1002,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       streaming,
+      aftermathPending,
       resyncingTurnId,
       directorMode,
       activeSave.worldPackMeta,
@@ -1220,59 +1226,9 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
 
       {/* 中央沉浸阅读流 + 行动台 */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
-        {/* 桌面端右上角悬浮胶囊（移动端彻底隐藏，改由顶栏图标 + 底部 Bottom Sheet 承载） */}
-        {!isMobile && !streaming && (
-          <div className="pointer-events-none absolute right-4 top-3 z-20 flex justify-end gap-1.5">
-            {features.copilot && (
-              <button
-                type="button"
-                data-active={copilotOpen ? 'true' : 'false'}
-                onClick={() => onToggleCopilot()}
-                className="df-pill df-play-float-pill pointer-events-auto h-7 gap-1.5 px-2.5 text-[11px] font-medium shadow-sm"
-                title="外置大脑：戏外陪聊搭子与剧情参谋（Ctrl+Shift+B，只读主线）"
-              >
-                <Brain className="h-3.5 w-3.5" />
-                <span>外置大脑</span>
-              </button>
-            )}
-            {features.search && (
-              <button
-                type="button"
-                data-active={sidePanel === 'search' ? 'true' : 'false'}
-                onClick={openSearchPanel}
-                className="df-pill df-play-float-pill pointer-events-auto h-7 gap-1.5 px-2.5 text-[11px] font-medium shadow-sm"
-                title="聊天全文检索与跳转（Ctrl+Shift+F，不占用浏览器原生 Ctrl+F）"
-              >
-                <Search className="h-3.5 w-3.5" />
-                <span>检索</span>
-              </button>
-            )}
-            <button
-              type="button"
-              data-active={sidePanel === 'toc' || sidePanel === 'bookmarks' ? 'true' : 'false'}
-              onClick={() =>
-                onSidePanelChange(sidePanel === 'toc' || sidePanel === 'bookmarks' ? null : 'toc')
-              }
-              className="df-pill df-play-float-pill pointer-events-auto h-7 gap-1.5 px-2.5 text-[11px] font-medium shadow-sm"
-              title="章节目录（含整回收藏）"
-            >
-              <List className="h-3.5 w-3.5" />
-              <span>目录</span>
-              {features.bookmarks && bookmarks.length > 0 && (
-                <span
-                  className="df-tabular rounded-full px-1 text-[9.5px]"
-                  style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                >
-                  {bookmarks.length > 99 ? '99+' : bookmarks.length}
-                </span>
-              )}
-            </button>
-          </div>
-        )}
-
-        {/* 桌面端右上角浮层 */}
+        {/* 桌面端右上角阅读辅助浮层（触发入口已收编进聊天专属顶栏，消除正文区遮挡） */}
         {!isMobile && sidePanel && !streaming && (
-          <div className="df-popover df-popover-in absolute right-4 top-12 z-30 max-h-[62vh] w-[340px] overflow-y-auto p-3 text-xs">
+          <div className="df-popover df-popover-in absolute right-4 top-2 z-30 max-h-[62vh] w-[340px] overflow-y-auto p-3 text-xs">
             {renderAuxPanelBody()}
           </div>
         )}
@@ -1572,6 +1528,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           options={latestOptions}
           streaming={streaming}
           resyncing={Boolean(resyncingTurnId)}
+          aftermathPending={aftermathPending}
+          aftermathStage={aftermathStage}
           stageMessage={stageMessage}
           directorMode={directorMode}
           terminology={terminology}

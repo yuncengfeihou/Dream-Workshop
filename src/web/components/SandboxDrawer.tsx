@@ -5,6 +5,8 @@ import {
   BookPlus,
   BookmarkCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Eye,
   Minus,
@@ -335,6 +337,9 @@ export const SandboxDrawer: React.FC<Props> = ({
   const [tab, setTab] = useState<TabKey>('overview');
   const [manualText, setManualText] = useState('');
   const [manualBusy, setManualBusy] = useState(false);
+  const [manualEditOpen, setManualEditOpen] = useState(false);
+  const [latestEventsOpen, setLatestEventsOpen] = useState(false);
+  const [volumesOpen, setVolumesOpen] = useState(false);
   const [resolvingLoopId, setResolvingLoopId] = useState<string | null>(null);
   const [meterBusyKey, setMeterBusyKey] = useState<string | null>(null);
   const [editingMeterKey, setEditingMeterKey] = useState<string | null>(null);
@@ -787,6 +792,8 @@ export const SandboxDrawer: React.FC<Props> = ({
 
       {/* 极简下划线标签栏（5 项舒朗排布，不贴边不拥挤） */}
       <div
+        role="tablist"
+        aria-label="实时沙盘页签"
         className="flex items-stretch overflow-x-auto border-b px-3 text-[11px]"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
@@ -796,6 +803,8 @@ export const SandboxDrawer: React.FC<Props> = ({
             <button
               key={k}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setTab(k)}
               className="flex h-9 flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-1.5 transition-colors"
               style={{
@@ -817,7 +826,7 @@ export const SandboxDrawer: React.FC<Props> = ({
       </div>
 
       {/* 内容滚动区 */}
-      <div className="flex-1 space-y-5 overflow-y-auto p-4 text-xs leading-relaxed">
+      <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs leading-relaxed">
         {activeSidebarExt && widgetSnapshot && (
           <SandboxWidgetFrame
             extension={activeSidebarExt}
@@ -855,34 +864,69 @@ export const SandboxDrawer: React.FC<Props> = ({
               </section>
             )}
 
+            {/* 直接修改状态：默认折叠为单行轻量入口，释放首屏空间 */}
             <section>
-              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                <Wand2 className="h-3.5 w-3.5" style={{ color: 'var(--accent-secondary)' }} />
-                <span>直接修改状态</span>
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={manualText}
-                  onChange={(e) => setManualText(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && void handleManualSubmit()}
-                  disabled={manualBusy}
-                  placeholder={
-                    worldPackMeta.narrativeGuidance.manualInstructionPlaceholder ||
-                    '如：跳过一年，新增人物状态或调整数值'
-                  }
-                  className="df-input h-8 flex-1 px-2.5 text-[11.5px]"
-                />
+              {!manualEditOpen ? (
                 <button
                   type="button"
-                  onClick={() => void handleManualSubmit()}
-                  disabled={manualBusy || !manualText.trim()}
-                  className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg px-3 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-40"
-                  style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
+                  onClick={() => setManualEditOpen(true)}
+                  aria-expanded={false}
+                  className="df-surface-interactive flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px]"
                 >
-                  {manualBusy ? '写入…' : '生效'}
+                  <span className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    <Wand2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
+                    <span>直接修改状态</span>
+                  </span>
+                  <span className="flex items-center gap-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                    <span>输入自然语言指令</span>
+                    <ChevronRight className="h-3 w-3" />
+                  </span>
                 </button>
-              </div>
+              ) : (
+                <div className="df-surface space-y-2 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      <Wand2 className="h-3.5 w-3.5" style={{ color: 'var(--accent-secondary)' }} />
+                      <span>直接修改状态</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setManualEditOpen(false)}
+                      className="df-btn-ghost h-5 px-1.5 text-[10.5px]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      收起
+                    </button>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={manualText}
+                      onChange={(e) => setManualText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleManualSubmit();
+                        else if (e.key === 'Escape') setManualEditOpen(false);
+                      }}
+                      disabled={manualBusy}
+                      placeholder={
+                        worldPackMeta.narrativeGuidance.manualInstructionPlaceholder ||
+                        '如：跳过一年，新增人物状态或调整数值'
+                      }
+                      className="df-input h-8 flex-1 px-2.5 text-[11.5px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleManualSubmit()}
+                      disabled={manualBusy || !manualText.trim()}
+                      className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg px-3 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-40"
+                      style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
+                    >
+                      {manualBusy ? '写入…' : '生效'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </section>
 
             {caps.calendarAging && layout?.showAgeClock !== false && !hiddenSet.has('age') && age.benchmarksText && (
@@ -943,43 +987,76 @@ export const SandboxDrawer: React.FC<Props> = ({
               );
             })}
 
+            {/* 本轮场记事件：默认折叠为单行带计数摘要（TurnCard 尾注已有明细） */}
             {latestEvents.length > 0 && (
               <section>
-                <div className="mb-2 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                  本轮场记事件（点按撤销/恢复）
-                </div>
-                <div className="space-y-1.5">
-                  {latestEvents.map((ev) => (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      onClick={() => onToggleEvent(ev.id, !ev.enabled)}
-                      className="df-surface-interactive flex w-full items-center justify-between gap-2 px-3 py-2 text-left"
-                      style={{
-                        opacity: ev.enabled ? 1 : 0.42,
-                        textDecoration: ev.enabled ? 'none' : 'line-through',
-                      }}
-                    >
-                      <span className="line-clamp-2 text-[11px]">{formatEventBadge(ev, worldPackMeta)}</span>
-                      <RotateCcw className="h-3 w-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                    </button>
-                  ))}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setLatestEventsOpen((v) => !v)}
+                  aria-expanded={latestEventsOpen}
+                  className="df-surface-interactive flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px]"
+                >
+                  <span className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    {latestEventsOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span>本轮场记事件</span>
+                  </span>
+                  <span
+                    className="df-pill df-tabular h-4.5 px-1.5 font-mono text-[10px]"
+                    style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}
+                  >
+                    {latestEvents.length} 项
+                  </span>
+                </button>
+                {latestEventsOpen && (
+                  <div className="mt-1.5 space-y-1.5">
+                    {latestEvents.map((ev) => (
+                      <button
+                        key={ev.id}
+                        type="button"
+                        onClick={() => onToggleEvent(ev.id, !ev.enabled)}
+                        className="df-surface-interactive flex w-full items-center justify-between gap-2 px-3 py-2 text-left"
+                        style={{
+                          opacity: ev.enabled ? 1 : 0.42,
+                          textDecoration: ev.enabled ? 'none' : 'line-through',
+                        }}
+                      >
+                        <span className="line-clamp-2 text-[11px]">{formatEventBadge(ev, worldPackMeta)}</span>
+                        <RotateCcw className="h-3 w-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
 
+            {/* 阶段卷宗：默认折叠为单行带计数摘要 */}
             {l2Volumes.length > 0 && (
               <section>
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                    <BookMarked className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
+                <div className="df-surface flex items-center justify-between gap-2 px-3 py-2">
+                  <button
+                    type="button"
+                    onClick={() => setVolumesOpen((v) => !v)}
+                    aria-expanded={volumesOpen}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-semibold"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {volumesOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <BookMarked className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
                     <span>阶段卷宗（{l2Volumes.length}）</span>
-                  </span>
+                  </button>
                   {onJumpWorkspace && (
                     <button
                       type="button"
                       onClick={() => onJumpWorkspace('memory')}
-                      className="inline-flex items-center gap-0.5 text-[11px] hover:underline"
+                      className="inline-flex shrink-0 items-center gap-0.5 text-[11px] hover:underline"
                       style={{ color: 'var(--accent-primary)' }}
                     >
                       <span>档案室</span>
@@ -987,18 +1064,20 @@ export const SandboxDrawer: React.FC<Props> = ({
                     </button>
                   )}
                 </div>
-                <div className="space-y-2">
-                  {l2Volumes.slice(-3).map((v) => (
-                    <div key={v.id} className="df-surface p-3">
-                      <div className="font-medium" style={{ color: 'var(--accent-primary)' }}>
-                        第{v.volumeIndex}卷 · {v.title}（{v.fromTurnIndex}–{v.toTurnIndex}{terminology.turnUnit}）
+                {volumesOpen && (
+                  <div className="mt-1.5 space-y-2">
+                    {l2Volumes.slice(-3).map((v) => (
+                      <div key={v.id} className="df-surface p-3">
+                        <div className="font-medium" style={{ color: 'var(--accent-primary)' }}>
+                          第{v.volumeIndex}卷 · {v.title}（{v.fromTurnIndex}–{v.toTurnIndex}{terminology.turnUnit}）
+                        </div>
+                        <div className="mt-1 line-clamp-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {v.summaryText}
+                        </div>
                       </div>
-                      <div className="mt-1 line-clamp-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {v.summaryText}
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
           </>

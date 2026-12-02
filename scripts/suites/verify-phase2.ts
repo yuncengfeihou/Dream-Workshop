@@ -29,8 +29,14 @@ import {
 } from '../../src/server/engine/pass0-compiler.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
 import { createRouterProvider } from '../../src/server/llm/router-provider.js';
-import { buildDefaultNativePreset, interpolatePresetText, PresetEngine } from '../../src/server/preset/preset-engine.js';
-import { cleanStMacros, importSillyTavernPreset } from '../../src/server/preset/st-importer.js';
+import {
+  buildDefaultNativePreset,
+  DEFAULT_NATIVE_PRESET_ID,
+  interpolatePresetText,
+  parseImportedNativePreset,
+  PresetEngine,
+  PresetImportValidationError,
+} from '../../src/server/preset/preset-engine.js';
 
 function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
   const out: string[] = [];
@@ -198,35 +204,28 @@ async function main() {
   assert.equal(violations.length, 0, `引擎核心源码不得出现具体作品或网文硬编码：\n${violations.join('\n')}`);
   console.log(`✅ [2/6] 扫描 ${serverAndSharedFiles.length} 个引擎核心源码文件：0 处作品专名/网文硬编码！\n`);
 
-  // ==================== 3. P2.3 栈平衡 ST 导入器 & NarrativeProfile v2 ====================
-  console.log('--- [3/6] 验证 P2.3 栈平衡大括号解析器与 NarrativeProfile v2 ---');
-  const nestedSample =
-    '{{//外层注释{{嵌套无害}}}}{{setvar::叙事重心::- 【叙事重心：{{char}}】贴近 {{user}} 与 {{char}} 互动。}}{{getvar::foo}}';
-  const cleanedSample = cleanStMacros(nestedSample);
-  assert.equal(
-    cleanedSample,
-    '- 【叙事重心：{{companion}}】贴近 {{protagonist}} 与 {{companion}} 互动。',
-    `栈平衡解析失败，实得：${cleanedSample}`,
-  );
-  assert.ok(!cleanedSample.includes('{{user'), '不应残余截断 {{user');
-  assert.ok(!cleanedSample.includes('}}') || cleanedSample.includes('{{protagonist}}'), '不应残余孤立 }}');
-
+  // ==================== 3. PresetDocument v3 三段式预设与原生 JSON 校验 ====================
+  console.log('--- [3/6] 验证 PresetDocument v3 三段编译、动态插值与原生 JSON 严格导入 ---');
   const presetEngine = new PresetEngine();
-  const nativePreset = presetEngine.get('dreamforge-native-v2') || buildDefaultNativePreset();
+  const nativePreset = presetEngine.get(DEFAULT_NATIVE_PRESET_ID) || buildDefaultNativePreset();
   const mirrorPreset = presetEngine.get('mirror-daan');
-  assert.equal(nativePreset.schemaVersion, 2);
-  assert.ok(nativePreset.spec, '原生预设 v2 必须包含结构化 spec');
+  assert.equal(nativePreset.schemaVersion, 3);
+  assert.ok(nativePreset.spec && nativePreset.spec.targetMinChars >= 50, '原生预设 v3 必须包含合法篇幅 spec');
 
   for (const pDoc of [nativePreset, ...(mirrorPreset ? [mirrorPreset] : [])]) {
     const dirtyMods = pDoc.modules.filter((m) => /\{\{(?:user|char)(?!\}\})/.test(m.content) || m.content.includes('{{setvar'));
     assert.equal(dirtyMods.length, 0, `${pDoc.id} 存在截断脏宏: ${dirtyMods.map((m) => m.name).join(', ')}`);
     const wronglyHotStaticDir = pDoc.modules.filter(
-      (m) => m.targetAgent === 'director' && m.cacheTier === 'hot' && !/\{\{(?:roll:|random::)/i.test(m.content) && !/随机熵源|随机种子/.test(m.name),
+      (m) =>
+        m.targetAgent === 'director' &&
+        m.placement !== 'before_history' &&
+        !/\{\{(?:roll:|random::)/i.test(m.content) &&
+        !/随机熵源|随机种子/.test(m.name),
     );
     assert.equal(
       wronglyHotStaticDir.length,
       0,
-      `${pDoc.id} 静态导演模块必须归位 cold: ${wronglyHotStaticDir.map((m) => m.name).join(', ')}`,
+      `${pDoc.id} 静态导演模块必须归位 before_history: ${wronglyHotStaticDir.map((m) => m.name).join(', ')}`,
     );
   }
   // 原生预设零作品专名，且支持任意角色动态插值
@@ -235,29 +234,31 @@ async function main() {
     protagonist: '林栖',
     companion: 'K-09',
   });
-  assert.ok(compiledCustom.coldText.includes('林栖'), '运行时插值应替换为当前世界包主角名');
-  assert.ok(compiledCustom.coldText.includes('即便是亲近之人'), 'G1 去偏置后导演冷区应为中性措辞（无 companion 空插值病句）');
-  assert.ok(interpolatePresetText('锚定 {{companion}} 的微表情', { companion: 'K-09' }).includes('K-09'), 'companion 运行时插值机制应保留');
-  assert.ok(!compiledCustom.coldText.includes('{{protagonist}}') && !compiledCustom.coldText.includes('{{companion}}'));
-  assert.ok(compiledCustom.hotText.length > 0 && !compiledCustom.hotText.includes('{{random::'), '热区随机宏应正确展开');
-
-  // 额外验证：用含嵌套 setvar 的 mock ST JSON 跑 importSillyTavernPreset
-  const mockSt = importSillyTavernPreset({
-    id: '_test_st',
-    name: 'Test ST',
-    rawJson: {
-      prompts: [
-        { identifier: 'p1', name: '本心洞察', content: '{{setvar::insight::洞察 {{user}} 的意图与 {{char}} 的棱角}}' },
-        { identifier: 'p2', name: '随机熵源', content: '随机种子：{{random::A::B}}' },
-      ],
-      prompt_order: [{ character_id: 100001, order: [{ identifier: 'p1', enabled: true }, { identifier: 'p2', enabled: true }] }],
-    },
+  assert.ok(compiledCustom.beforeHistoryText.includes('林栖'), '运行时插值应替换为当前世界包主角名');
+  assert.ok(compiledCustom.beforeHistoryText.includes('K-09'), '运行时插值应替换为当前世界包同伴名');
+  const compiledNoCompanion = presetEngine.compileForAgent(nativePreset, 'director', {
+    protagonist: '林栖',
+    companion: '',
   });
-  assert.equal(mockSt.modules[0].cacheTier, 'cold', '静态本心洞察应归位 cold');
-  assert.equal(mockSt.modules[0].layer, 'dramaPrinciples');
-  assert.equal(mockSt.modules[1].cacheTier, 'hot', '真随机熵源应归位 hot');
-  assert.equal(mockSt.modules[1].layer, 'hotEntropy');
-  console.log('✅ [3/6] 栈平衡解析器 + NarrativeProfile v2 + L0 冷归位 + 动态插值全部通过！\n');
+  assert.ok(compiledNoCompanion.beforeHistoryText.includes('即便是亲近之人'), '无 companion 时导演冷区应为中性措辞（无空插值病句）');
+  assert.ok(interpolatePresetText('锚定 {{companion}} 的微表情', { companion: 'K-09' }).includes('K-09'), 'companion 运行时插值机制应保留');
+  assert.ok(!compiledCustom.beforeHistoryText.includes('{{protagonist}}') && !compiledCustom.beforeHistoryText.includes('{{companion}}'));
+  assert.ok(compiledCustom.afterHistoryText.length > 0 && !compiledCustom.afterHistoryText.includes('{{random::'), '热区随机宏应正确展开');
+
+  // 严格校验原生 JSON 导入，明确拒绝 SillyTavern 原生方言结构
+  assert.throws(
+    () =>
+      parseImportedNativePreset({
+        prompts: [{ identifier: 'p1', name: 'ST', content: 'test' }],
+        prompt_order: [],
+      }),
+    PresetImportValidationError,
+    '必须拒绝直接导入 SillyTavern 原生预设格式',
+  );
+  const reimported = parseImportedNativePreset(nativePreset, { id: '_test_native_v3', name: 'Test Native v3' });
+  assert.equal(reimported.schemaVersion, 3);
+  assert.equal(reimported.modules.length, nativePreset.modules.length);
+  console.log('✅ [3/6] PresetDocument v3 + L0/L2 三段归位 + 动态插值 + 原生 JSON 严格校验全部通过！\n');
 
   // ==================== 4. P2.4 三作用域文本规则与美化管线 ====================
   console.log('--- [4/6] 验证 P2.4 三作用域文本转换与美化管线 ---');
@@ -559,12 +560,8 @@ async function main() {
   const cyberPreset = structuredClone(nativePreset);
   cyberPreset.id = '_test_cyber_preset';
   cyberPreset.spec = {
-    ...cyberPreset.spec!,
-    pov: 'third_limited',
     targetMinChars: 900,
     targetMaxChars: 1500,
-    dialogueMedianChars: undefined,
-    noColonRatioTarget: undefined,
   };
   presetEngine.save(cyberPreset);
 

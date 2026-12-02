@@ -926,10 +926,19 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
     );
   }
 
+  const needWaitAftermath = queue.getSaveStatus(metaBefore.id).busy;
+  const waitStep = needWaitAftermath
+    ? trace.begin('p0.wait_aftermath', 'pass0', '等待上回场记', '等待上一轮状态与记忆落盘…')
+    : null;
   try {
     await queue.waitForSaveIdle(metaBefore.id, signal);
+    waitStep?.done('已落盘');
   } catch (err) {
-    if (signal?.aborted) throw new TurnAbortedError();
+    if (signal?.aborted) {
+      waitStep?.skip('已中止');
+      throw new TurnAbortedError();
+    }
+    waitStep?.fail(err);
     throw err;
   }
 
@@ -1076,10 +1085,19 @@ async function runRegenerateTurnPipeline(
   });
 
   // 仅等待祖先回合 (< N) 的场记收敛；允许 N..M 既有场记继续跑以免破坏失败保留策略
+  const needWaitAncestors = queue.hasPendingAncestors(metaBefore.id, targetTurn.turnIndex);
+  const waitStep = needWaitAncestors
+    ? trace.begin('p0.wait_aftermath', 'pass0', '等待上回场记', '等待祖先回合状态与记忆落盘…')
+    : null;
   try {
     await queue.waitForAncestorsIdle(metaBefore.id, targetTurn.turnIndex, signal);
+    waitStep?.done('已落盘');
   } catch (err) {
-    if (signal?.aborted) throw new TurnAbortedError();
+    if (signal?.aborted) {
+      waitStep?.skip('已中止');
+      throw new TurnAbortedError();
+    }
+    waitStep?.fail(err);
     throw err;
   }
 

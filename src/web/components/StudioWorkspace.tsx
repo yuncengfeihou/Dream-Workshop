@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Compass, Sliders } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type {
@@ -7,119 +7,153 @@ import type {
   PresetDocument,
   TextTransformRule,
   UiColorMode,
-  WorldPackMeta,
 } from '../../shared/types.js';
 import type { SaveListItem, WorldPackListItem } from '../api.js';
-import { PresetsRulesWorkspace } from './PresetsRulesWorkspace.js';
-import { WorldPackStudio } from './WorldPackStudio.js';
+import { PresetsRulesWorkspace, type PresetStudioTab } from './PresetsRulesWorkspace.js';
+import { WorldPackStudio, type WorldPackStudioTab } from './WorldPackStudio.js';
 
 export type StudioSection = 'world' | 'presets';
+export type { WorldPackStudioTab, PresetStudioTab };
 
 interface Props {
   section: StudioSection;
   onSectionChange: (sec: StudioSection) => void;
+  worldTab: WorldPackStudioTab;
+  onWorldTabChange: (tab: WorldPackStudioTab) => void;
+  presetTab: PresetStudioTab;
+  onPresetTabChange: (tab: PresetStudioTab) => void;
+  registerDirtyGuard?: (fn: (() => boolean) | null) => void;
   isMobile?: boolean;
   // WorldPackStudio props
   worldpacks: WorldPackListItem[];
   saves?: SaveListItem[];
   preferredWorldPackId?: string | null;
   preferredNonce?: number;
+  onSelectedWorldPackChange?: (worldPackId: string) => void;
   activeWorldPackId?: string;
   activeSaveId?: string;
+  activeSaveTitle?: string;
   liveState?: LiveWorldState;
   resolvedTheme: ResolvedUiTheme;
   colorMode: UiColorMode;
   onWorldPackChanged: () => Promise<void>;
   // PresetsRulesWorkspace props
   presets: PresetDocument[];
+  preferredPresetId?: string | null;
+  onSelectedPresetChange?: (presetId: string) => void;
   activePresetId: string;
-  worldPackMeta?: WorldPackMeta;
+  hasActiveSave: boolean;
   globalTextRules: TextTransformRule[];
   onPresetsRefresh: () => Promise<void>;
-  onSelectSavePreset: (presetId: string) => Promise<void>;
+  onSelectSavePreset: (presetId: string) => Promise<boolean>;
   onGlobalTextRulesSaved: (rules: TextTransformRule[]) => void;
   onNotice?: (notice: PipelineNotice) => void;
+  onToast?: (msg: string) => void;
 }
 
 export const StudioWorkspace: React.FC<Props> = ({
   section,
   onSectionChange,
+  worldTab,
+  onWorldTabChange,
+  presetTab,
+  onPresetTabChange,
+  registerDirtyGuard,
   isMobile = false,
   worldpacks,
   saves = [],
   preferredWorldPackId,
   preferredNonce,
+  onSelectedWorldPackChange,
   activeWorldPackId,
   activeSaveId,
+  activeSaveTitle,
   liveState,
   resolvedTheme,
   colorMode,
   onWorldPackChanged,
   presets,
+  preferredPresetId,
+  onSelectedPresetChange,
   activePresetId,
-  worldPackMeta,
+  hasActiveSave,
   globalTextRules,
   onPresetsRefresh,
   onSelectSavePreset,
   onGlobalTextRulesSaved,
   onNotice,
+  onToast,
 }) => {
+  const childDirtyRef = useRef<(() => boolean) | null>(null);
+
+  const registerChildDirty = useCallback((fn: (() => boolean) | null) => {
+    childDirtyRef.current = fn;
+  }, []);
+
+  useEffect(() => {
+    registerDirtyGuard?.(() => Boolean(childDirtyRef.current?.()));
+    return () => registerDirtyGuard?.(null);
+  }, [registerDirtyGuard]);
+
+  const handleSwitchSection = (next: StudioSection) => {
+    if (next === section) return;
+    if (childDirtyRef.current?.()) {
+      if (!window.confirm('当前工坊分区存在未保存的编辑草稿，确认放弃并切换？')) return;
+    }
+    onSectionChange(next);
+  };
+
+  const headerLeading = (
+    <div
+      className="df-segmented shrink-0 text-xs"
+      role="tablist"
+      aria-label="创作工坊分区"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={section === 'world'}
+        data-active={section === 'world' ? 'true' : 'false'}
+        onClick={() => handleSwitchSection('world')}
+        className="df-segmented-item h-7 px-2.5 font-medium sm:px-3"
+        style={{
+          color: section === 'world' ? 'var(--accent-primary)' : 'var(--text-muted)',
+        }}
+      >
+        <Compass className="h-3.5 w-3.5 shrink-0" />
+        <span>世界包</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={section === 'presets'}
+        data-active={section === 'presets' ? 'true' : 'false'}
+        onClick={() => handleSwitchSection('presets')}
+        className="df-segmented-item h-7 px-2.5 font-medium sm:px-3"
+        style={{
+          color: section === 'presets' ? 'var(--accent-primary)' : 'var(--text-muted)',
+        }}
+      >
+        <Sliders className="h-3.5 w-3.5 shrink-0" />
+        <span>写作预设</span>
+      </button>
+    </div>
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* 极简统一切换栏 */}
-      <div
-        className="df-glass flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 sm:px-5 sm:py-2.5"
-        style={{ borderColor: 'var(--border-subtle)' }}
-      >
-        {!isMobile && (
-          <div className="flex items-center gap-2.5">
-            <span
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-              style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-            >
-              <Compass className="h-3.5 w-3.5" />
-            </span>
-            <h1 className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-              创作工坊
-            </h1>
-          </div>
-        )}
-
-        <div className={`df-segmented text-xs ${isMobile ? 'w-full' : ''}`}>
-          <button
-            type="button"
-            data-active={section === 'world' ? 'true' : 'false'}
-            onClick={() => onSectionChange('world')}
-            className={`df-segmented-item h-7 px-3 font-medium ${isMobile ? 'flex-1' : ''}`}
-            style={{
-              color: section === 'world' ? 'var(--accent-primary)' : 'var(--text-muted)',
-            }}
-          >
-            <Compass className="h-3.5 w-3.5 shrink-0" />
-            <span>世界设定</span>
-          </button>
-          <button
-            type="button"
-            data-active={section === 'presets' ? 'true' : 'false'}
-            onClick={() => onSectionChange('presets')}
-            className={`df-segmented-item h-7 px-3 font-medium ${isMobile ? 'flex-1' : ''}`}
-            style={{
-              color: section === 'presets' ? 'var(--accent-primary)' : 'var(--text-muted)',
-            }}
-          >
-            <Sliders className="h-3.5 w-3.5 shrink-0" />
-            <span>写作预设</span>
-          </button>
-        </div>
-      </div>
-
       {section === 'world' ? (
         <WorldPackStudio
+          headerLeading={headerLeading}
+          activeTab={worldTab}
+          onTabChange={onWorldTabChange}
+          registerDirtyCheck={registerChildDirty}
           isMobile={isMobile}
           worldpacks={worldpacks}
           saves={saves}
           preferredWorldPackId={preferredWorldPackId}
           preferredNonce={preferredNonce}
+          onSelectedWorldPackChange={onSelectedWorldPackChange}
           activeWorldPackId={activeWorldPackId}
           activeSaveId={activeSaveId}
           liveState={liveState}
@@ -127,13 +161,23 @@ export const StudioWorkspace: React.FC<Props> = ({
           colorMode={colorMode}
           onWorldPackChanged={onWorldPackChanged}
           onNotice={onNotice}
+          onToast={onToast}
         />
       ) : (
         <PresetsRulesWorkspace
+          headerLeading={headerLeading}
+          activeTab={presetTab}
+          onTabChange={onPresetTabChange}
+          registerDirtyCheck={registerChildDirty}
           isMobile={isMobile}
           presets={presets}
+          preferredPresetId={preferredPresetId}
+          onSelectedPresetChange={onSelectedPresetChange}
           activePresetId={activePresetId}
-          worldPackMeta={worldPackMeta}
+          hasActiveSave={hasActiveSave}
+          activeSaveTitle={activeSaveTitle}
+          worldpacks={worldpacks}
+          preferredWorldPackId={preferredWorldPackId || activeWorldPackId || null}
           globalTextRules={globalTextRules}
           colorMode={colorMode}
           onPresetsRefresh={onPresetsRefresh}
@@ -141,6 +185,7 @@ export const StudioWorkspace: React.FC<Props> = ({
           onGlobalTextRulesSaved={onGlobalTextRulesSaved}
           onWorldPackChanged={onWorldPackChanged}
           onNotice={onNotice}
+          onToast={onToast}
         />
       )}
     </div>

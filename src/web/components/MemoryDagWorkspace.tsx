@@ -3,8 +3,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookMarked,
+  BookOpen,
   Brain,
-  Check,
   CheckCircle2,
   Edit3,
   Eye,
@@ -34,7 +34,9 @@ import {
   api,
   type SaveAuditEventItem,
   type SaveDetailPayload,
+  type SaveListItem,
   type SaveTreeNode,
+  type WorldPackListItem,
 } from '../api.js';
 import { getCharacterStatusStyle } from '../characterStatus.js';
 import { DfSelect } from './DfSelect.js';
@@ -43,6 +45,11 @@ import { formatEventBadge } from './SandboxDrawer.js';
 interface Props {
   isMobile?: boolean;
   activeSave: SaveDetailPayload;
+  saves?: SaveListItem[];
+  worldpacks?: WorldPackListItem[];
+  streaming?: boolean;
+  onSwitchSave?: (saveId: string) => void;
+  onJumpToPlay?: () => void;
   terminology: Required<UiTerminology>;
   resyncingTurnId?: string | null;
   onSaveMutated: () => Promise<void>;
@@ -51,6 +58,7 @@ interface Props {
   onFork: (turnId: string, saveTitle: string) => Promise<void>;
   onDeleteTurn?: (turnId: string) => Promise<void>;
   onToggleEvent: (eventId: string, enabled: boolean) => Promise<void>;
+  onToast?: (msg: string) => void;
 }
 
 type ArchiveTab = 'memories' | 'loops' | 'cse' | 'volumes' | 'dag';
@@ -95,6 +103,11 @@ function splitTags(raw: string): string[] {
 export const MemoryDagWorkspace: React.FC<Props> = ({
   isMobile = false,
   activeSave,
+  saves = [],
+  worldpacks = [],
+  streaming = false,
+  onSwitchSave,
+  onJumpToPlay,
   terminology,
   resyncingTurnId,
   onSaveMutated,
@@ -103,10 +116,10 @@ export const MemoryDagWorkspace: React.FC<Props> = ({
   onFork,
   onDeleteTurn,
   onToggleEvent,
+  onToast,
 }) => {
   const [tab, setTab] = useState<ArchiveTab>('memories');
   const [mobileCharView, setMobileCharView] = useState<'list' | 'detail'>('list');
-  const [toast, setToast] = useState<string | null>(null);
   const [rebuildingVolumeId, setRebuildingVolumeId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -178,8 +191,7 @@ export const MemoryDagWorkspace: React.FC<Props> = ({
   );
 
   const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400);
+    onToast?.(msg);
   };
 
   useEffect(() => {
@@ -419,6 +431,28 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
     (l) => l.status === 'open' || l.status === 'progressed',
   ).length;
 
+  const workTitleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const w of worldpacks) {
+      map.set(w.id, w.title.split(/[（(]/)[0].trim() || w.title);
+    }
+    return map;
+  }, [worldpacks]);
+
+  const archiveSaveOptions = useMemo(
+    () =>
+      saves.map((s) => {
+        const workPrefix = worldpacks.length > 1 ? `${workTitleById.get(s.worldPackId) || ''} · ` : '';
+        return {
+          value: s.id,
+          label: s.title,
+          badge: `${s.turnCount}${terminology.turnUnit}`,
+          description: `${workPrefix}${s.eraDate} · ${s.location}`,
+        };
+      }),
+    [saves, worldpacks.length, workTitleById, terminology.turnUnit],
+  );
+
   const tabs: Array<{ id: ArchiveTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }> = [
     { id: 'memories', label: '剧情记忆', icon: Brain, count: totalMemories || activeSave.recentFloorMemories.length },
     { id: 'loops', label: '伏笔与秘密', icon: ListChecks, count: activeLoopsCount },
@@ -429,39 +463,48 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
 
   return (
     <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* 顶栏（移动端隐藏大标题，直接露出子标签） */}
+      {/* 单行紧凑页头 + 原地存档切换 */}
       <div
-        className="df-glass hidden shrink-0 items-center justify-between gap-3 border-b px-5 py-3 sm:flex"
+        className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5 sm:py-2.5"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
           <div
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl sm:flex"
             style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
           >
             <Brain className="h-4 w-4" />
           </div>
-          <div>
-            <h1 className="text-sm font-bold">剧情档案</h1>
-            <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-bold">剧情档案</h1>
+            <p className="mt-0.5 hidden truncate text-[11px] sm:block" style={{ color: 'var(--text-muted)' }}>
               剧情记忆纠错 · 伏笔与秘密 · 角色变化 · 阶段卷宗 · 时间线回溯
             </p>
           </div>
         </div>
 
-        {toast && (
-          <span
-            className="df-fade-in inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium"
-            style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-          >
-            <Check className="h-3.5 w-3.5" />
-            <span>{toast}</span>
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {onSwitchSave && archiveSaveOptions.length > 0 && (
+            <DfSelect
+              value={activeSave.meta.id}
+              disabled={streaming}
+              onChange={(val) => val && val !== activeSave.meta.id && onSwitchSave(val)}
+              options={archiveSaveOptions}
+              placeholder={`切换${terminology.saveUnit}`}
+              title={`切换查阅的${terminology.saveUnit}`}
+              variant="subtle"
+              size="sm"
+              className="w-44 font-medium sm:w-64"
+              minMenuWidth={300}
+            />
+          )}
+        </div>
       </div>
 
       {/* 子标签 */}
       <div
+        role="tablist"
+        aria-label="剧情档案视图"
         className="df-hscroll flex shrink-0 items-center gap-1 border-b px-3 sm:px-5"
         style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
       >
@@ -471,6 +514,9 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
           return (
             <button
               key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setTab(t.id)}
               className="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:px-3.5"
               style={{
@@ -555,8 +601,19 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
             </div>
 
             {memories.length === 0 ? (
-              <div className="df-card py-12 text-center" style={{ color: 'var(--text-muted)' }}>
-                暂无匹配的剧情记忆（推进至少 1 {terminology.turnUnit}后自动生成）。
+              <div className="df-card flex flex-col items-center gap-3 py-12 text-center" style={{ color: 'var(--text-muted)' }}>
+                <div>暂无匹配的剧情记忆（推进至少 1 {terminology.turnUnit}后自动生成）。</div>
+                {onJumpToPlay && !memQuery.trim() && !memArcTag && (
+                  <button
+                    type="button"
+                    onClick={onJumpToPlay}
+                    className="df-btn h-8 px-3.5 text-xs"
+                    style={{ color: 'var(--accent-primary)' }}
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    <span>返回聊天会话</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="space-y-3">
@@ -1665,15 +1722,6 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
               )}
             </div>
           </div>
-        </div>
-      )}
-
-      {toast && isMobile && (
-        <div
-          className="df-pill df-glass fixed bottom-20 left-1/2 z-50 -translate-x-1/2 px-3.5 py-2 text-xs shadow-lg"
-          style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-main)' }}
-        >
-          {toast}
         </div>
       )}
     </main>

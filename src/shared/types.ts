@@ -1475,53 +1475,44 @@ export interface CopilotMessageRecord {
   createdAt: number;
 }
 
-// ==================== Multi-Agent Preset Router & NarrativeProfile v2 ====================
+// ==================== Multi-Agent Preset Router & PresetDocument v3 ====================
 
 export type PresetTargetAgent = 'director' | 'writer' | 'options' | 'critic';
-export type PresetLayerKey = 'writerCraft' | 'dramaPrinciples' | 'hotEntropy' | 'backendGuidance';
-export type NarrativePov = 'first' | 'second' | 'third_limited' | 'third_omniscient';
-export type NarrativeFocus = 'protagonist' | 'companion' | 'ensemble' | 'floating';
-export type AgencyMode = 'strict_no_godmoding' | 'light_polish' | 'full_novel_flow';
+export type PresetPlacement = 'before_history' | 'after_history' | 'post_action';
+/** 仅用于前端展示分区，由 (targetAgent, placement) 100% 实时派生，严禁持久化在 PresetModule 中 */
+export type PresetUiSectionKey = 'beforeStatic' | 'afterContext' | 'postAction' | 'backendGuidance';
 
 export interface NarrativeSpec {
-  pov: NarrativePov;
-  focus: NarrativeFocus;
-  agencyMode: AgencyMode;
+  /** 引擎唯一硬逻辑消费字段：单轮正文目标下限与可选上限（resolveTargetCharBounds / Pass 1 篇幅钳制） */
   targetMinChars: number;
   targetMaxChars?: number;
-  dialogueMedianChars?: number;
-  noColonRatioTarget?: number;
-  dialogueRatioHint?: string;
-  proseFormatHint?: string;
-  pacingHint?: string;
-  atmosphereHint?: string;
-  sampling?: {
-    temperature?: number;
-    topP?: number;
-  };
 }
 
 export interface PresetModule {
   id: string;
   name: string;
+  /** 语义分组名（用于在注入位分区内二级折叠组织，如：基础叙事协议 / 主文风与体裁 / 叙事节奏与氛围） */
   group: string;
   kind: 'toggle' | 'radio';
   radioGroup?: string;
   enabled: boolean;
+  /** writer=主笔专属 | director=主笔与深谋导演共享（极速/深谋均生效） | options=选项生成 | critic=护栏质检 */
   targetAgent: PresetTargetAgent;
-  cacheTier: 'cold' | 'hot';
-  layer?: PresetLayerKey;
+  /** 注入位置：before_history(L0极冷吃缓存) | after_history(L2背景热区) | post_action(L2临笔锚定) */
+  placement: PresetPlacement;
+  /** 可选：该模块启用时自动聚合进落笔前自检清单的一句话检查点（按 order 排序） */
+  thinkingCheck?: string;
   order: number;
   content: string;
   sourceIdentifier?: string;
 }
 
 export interface PresetDocument {
-  schemaVersion?: number;
+  schemaVersion: number;
   id: string;
   name: string;
   description: string;
-  sourceFormat: 'dreamforge' | 'sillytavern_import';
+  sourceFormat: 'dreamforge';
   updatedAt: number;
   spec?: NarrativeSpec;
   textRules?: TextTransformRule[];

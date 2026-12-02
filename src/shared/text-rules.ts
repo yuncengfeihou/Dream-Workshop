@@ -310,17 +310,22 @@ export function sanitizeProseForPrompt(
   return applyTextRules(prose, rules, 'for_prompt');
 }
 
-const STREAM_CONTROL_TAGS = [
+export const THINKING_BLOCK_TAGS = [
   'think',
   'thinking',
   'thought',
   'Thoughtchain',
   'reasoning',
+] as const;
+
+export const SILENT_CONTROL_TAGS = [
   'UpdateVariable',
   'JSONPatch',
   'mirror_options',
   'mirror_status',
 ] as const;
+
+const STREAM_CONTROL_TAGS = [...THINKING_BLOCK_TAGS, ...SILENT_CONTROL_TAGS] as const;
 const STREAM_TAG_UNION = STREAM_CONTROL_TAGS.join('|');
 const STREAM_CLOSED_BLOCK_RE = new RegExp(
   `<(?:${STREAM_TAG_UNION})(?:\\s[^>]*)?>[\\s\\S]*?<\\/(?:${STREAM_TAG_UNION})>`,
@@ -355,21 +360,39 @@ export function sanitizeStreamingProse(prose: string): string {
   return out.replace(/^\n+/, '');
 }
 
+export interface StreamingControlTagFilterOptions {
+  /** 命中 THINKING_BLOCK_TAGS（<think>/<Thoughtchain> 等）时实时分流思考增量 */
+  onThinkingDelta?: (delta: string) => void;
+}
+
 /**
- * 服务端流式输出增量过滤器：实时拦截思考块与控制标签，仅在末尾可能出现潜在起始标签时短暂暂存（<=28字符）
+ * 服务端流式输出增量过滤器：
+ * - 命中 THINKING_BLOCK_TAGS 时按安全尾缓冲实时将思考增量分流给 onThinkingDelta，并在闭合后清洗紧随前导空行；
+ * - 命中 SILENT_CONTROL_TAGS 时静默吞掉；
+ * - 仅在末尾可能出现潜在起始标签时短暂暂存（<=28 字符）；未闭合思考标签绝不吐入正文。
  */
-export function createStreamingControlTagFilter(): {
+export function createStreamingControlTagFilter(
+  options?: StreamingControlTagFilterOptions,
+): {
   push: (delta: string) => string;
   flush: () => string;
 } {
   let pending = '';
   let insideBlockTag: string | null = null;
+  let insideThinking = false;
+  let thinkingStartedInBlock = false;
   let blockBuffer = '';
   let emittedAnyText = false;
+  let trimLeadingNewlinesAfterBlock = false;
 
   const isKnownBlockTag = (name: string): string | null => {
     const lower = name.toLowerCase();
     return STREAM_CONTROL_TAGS.find((t) => t.toLowerCase() === lower) ?? null;
+  };
+
+  const isThinkingBlockTag = (name: string): boolean => {
+    const lower = name.toLowerCase();
+    return THINKING_BLOCK_TAGS.some((t) => t.toLowerCase() === lower);
   };
 
   const isPrefixOfKnownTag = (raw: string): boolean => {
@@ -388,20 +411,57 @@ export function createStreamingControlTagFilter(): {
       if (insideBlockTag) {
         blockBuffer += pending;
         pending = '';
-        const closeRe = new RegExp(`<\\/${insideBlockTag}>`, 'i');
+        const closeRe = new RegExp(`<\\/${insideBlockTag}\\s*>`, 'i');
         const m = closeRe.exec(blockBuffer);
         if (m) {
+          if (insideThinking && options?.onThinkingDelta) {
+            let piece = blockBuffer.slice(0, m.index);
+            if (!thinkingStartedInBlock) {
+              piece = piece.replace(/^[\r\n]+/, '');
+            }
+            if (piece) {
+              thinkingStartedInBlock = true;
+              options.onThinkingDelta(piece);
+            }
+          }
           const rest = blockBuffer.slice(m.index + m[0].length);
           insideBlockTag = null;
+          insideThinking = false;
+          thinkingStartedInBlock = false;
           blockBuffer = '';
+          trimLeadingNewlinesAfterBlock = true;
           pending = rest;
           continue;
         }
-        // 防失控增长：保留末尾足以匹配闭合标签的窗口
-        if (blockBuffer.length > 512) {
+        if (insideThinking && options?.onThinkingDelta) {
+          // 保留足以容纳闭合标签（</tagName> 及可选空白）的安全尾缓冲，实时推送安全前缀
+          const closeTagLen = insideBlockTag.length + 4;
+          if (blockBuffer.length > closeTagLen) {
+            let emitPart = blockBuffer.slice(0, blockBuffer.length - closeTagLen);
+            blockBuffer = blockBuffer.slice(blockBuffer.length - closeTagLen);
+            if (!thinkingStartedInBlock) {
+              emitPart = emitPart.replace(/^[\r\n]+/, '');
+            }
+            if (emitPart) {
+              thinkingStartedInBlock = true;
+              options.onThinkingDelta(emitPart);
+            }
+          }
+        } else if (blockBuffer.length > 512) {
+          // 静默控制标签防失控增长：保留末尾足以匹配闭合标签的窗口
           blockBuffer = blockBuffer.slice(-64);
         }
         break;
+      }
+
+      if (trimLeadingNewlinesAfterBlock) {
+        const stripped = pending.replace(/^[\r\n]+/, '');
+        if (!stripped) {
+          pending = '';
+          break;
+        }
+        pending = stripped;
+        trimLeadingNewlinesAfterBlock = false;
       }
 
       const ltIdx = pending.indexOf('<');
@@ -438,6 +498,8 @@ export function createStreamingControlTagFilter(): {
         const known = isKnownBlockTag(openMatch[1]);
         if (known) {
           insideBlockTag = known;
+          insideThinking = isThinkingBlockTag(known);
+          thinkingStartedInBlock = false;
           blockBuffer = '';
           pending = pending.slice(gtIdx + 1);
           continue;
@@ -451,8 +513,14 @@ export function createStreamingControlTagFilter(): {
       if (closeMatch) {
         const knownClose = isKnownBlockTag(closeMatch[1]);
         if (knownClose) {
-          // 遇到开头缺失起始标签的孤立 </think>：若此前尚未输出正文则直接吞掉
-          if (!emittedAnyText) out = '';
+          // 遇到开头缺失起始标签的孤立 </think>：若此前尚未输出正文则直接吞掉并清洗后续前导空行
+          if (!emittedAnyText) {
+            if (isThinkingBlockTag(knownClose) && options?.onThinkingDelta && out.trim()) {
+              options.onThinkingDelta(out.replace(/^[\r\n]+/, ''));
+            }
+            out = '';
+          }
+          trimLeadingNewlinesAfterBlock = true;
           pending = pending.slice(gtIdx + 1);
           continue;
         }
@@ -477,7 +545,19 @@ export function createStreamingControlTagFilter(): {
 
   const flush = (): string => {
     if (insideBlockTag) {
+      // 未闭合思考标签：仅将已产出的思考文本分流给思考回调，绝不吐入正文（由上层 on_store 与非空拦截兜底）
+      if (insideThinking && options?.onThinkingDelta && blockBuffer) {
+        let remThinking = blockBuffer.replace(/<\/?[a-zA-Z_-]{0,24}$/, '');
+        if (!thinkingStartedInBlock) {
+          remThinking = remThinking.replace(/^[\r\n]+/, '');
+        }
+        if (remThinking) {
+          options.onThinkingDelta(remThinking);
+        }
+      }
       insideBlockTag = null;
+      insideThinking = false;
+      thinkingStartedInBlock = false;
       blockBuffer = '';
       pending = '';
       return '';
@@ -485,7 +565,8 @@ export function createStreamingControlTagFilter(): {
     const rem = pending;
     pending = '';
     if (!rem) return '';
-    return sanitizeStreamingProse(rem);
+    const cleaned = sanitizeStreamingProse(rem);
+    return trimLeadingNewlinesAfterBlock ? cleaned.replace(/^[\r\n]+/, '') : cleaned;
   };
 
   return { push, flush };

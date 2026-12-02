@@ -18,10 +18,8 @@ import {
   Search,
   Tag,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
-import type { WorldPackUiConfig } from '../../shared/types.js';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type { UiShelfGroup, UiShelfSettings } from '../../shared/ui-state.js';
 import { WORLDPACK_TEMPLATES, type WorldPackTemplateId } from '../../shared/worldpack-templates.js';
@@ -32,6 +30,7 @@ import {
   type WorldPackDetailPayload,
   type WorldPackListItem,
 } from '../api.js';
+import { WorldPackVisualAssetsSection } from './WorldPackVisualAssetsSection.js';
 
 interface Props {
   worldpacks: WorldPackListItem[];
@@ -46,6 +45,7 @@ interface Props {
   onOpenNewSaveModal: (worldPackId?: string) => void;
   onEnterStudio: (worldPackId: string) => void;
   onError: (stage: string, title: string, err: unknown) => void;
+  onToast?: (msg: string) => void;
 }
 
 interface WorkStats {
@@ -61,8 +61,6 @@ interface EnrichedGroup {
   lastActiveAt: number;
   createdAt: number;
 }
-
-const ACCEPT_IMAGE = 'image/png,image/jpeg,image/webp,image/avif,image/gif';
 
 function deriveWorkTags(wp: WorldPackListItem): string[] {
   if (Array.isArray(wp.tags) && wp.tags.length > 0) {
@@ -95,10 +93,11 @@ export const LibraryWorkspace: React.FC<Props> = ({
   onOpenNewSaveModal,
   onEnterStudio,
   onError,
+  onToast,
 }) => {
   const { terminology } = theme;
-  const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState(false);
 
   // 搜索与标签筛选
   const [searchQuery, setSearchQuery] = useState('');
@@ -152,10 +151,12 @@ export const LibraryWorkspace: React.FC<Props> = ({
   const wpImportRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const pushSuccess = useCallback((title: string) => {
-    setToast(title);
-    window.setTimeout(() => setToast((cur) => (cur === title ? null : cur)), 2800);
-  }, []);
+  const pushSuccess = useCallback(
+    (title: string) => {
+      onToast?.(title);
+    },
+    [onToast],
+  );
 
   // 关闭菜单（点击外部或 Esc）
   useEffect(() => {
@@ -539,34 +540,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
 
   // ==================== 封面与背景图弹窗 ====================
 
-  const uploadImage = useCallback(
-    async (scope: string, file: File) => {
-      try {
-        const { asset } = await api.uploadAsset(scope, file);
-        return asset.id;
-      } catch (err) {
-        onError('作品资产', '上传图片失败', err);
-        return null;
-      }
-    },
-    [onError],
-  );
-
-  const patchUiConfig = useCallback(
-    async (worldPackId: string, patch: WorldPackUiConfig) => {
-      try {
-        const { meta } = await api.updateWorldPackMeta(worldPackId, { uiConfig: patch });
-        setAppearanceDetail((prev) => (prev && prev.meta.id === worldPackId ? { ...prev, meta } : prev));
-        await onRefresh();
-        return true;
-      } catch (err) {
-        onError('作品外观', '保存作品外观失败', err);
-        return false;
-      }
-    },
-    [onError, onRefresh],
-  );
-
   const openAppearance = async (wp: WorldPackListItem) => {
     setAppearanceFor(wp);
     setAppearanceDetail(null);
@@ -581,61 +554,18 @@ export const LibraryWorkspace: React.FC<Props> = ({
     }
   };
 
-  const patchAppearance = async (patch: WorldPackUiConfig) => {
-    if (!appearanceFor) return;
-    setBusy('appearance');
-    try {
-      await patchUiConfig(appearanceFor.id, patch);
-      pushSuccess('外观配置已保存');
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const uploadAppearanceAsset = async (file: File, kind: 'cover' | 'ambient' | string) => {
-    if (!appearanceFor || !appearanceDetail) return;
-    setBusy(`appearance-upload:${kind}`);
-    try {
-      const assetId = await uploadImage(appearanceFor.id, file);
-      if (!assetId) return;
-      const uiConfig = appearanceDetail.meta.uiConfig || {};
-      if (kind === 'cover') {
-        await patchAppearance({ coverAsset: assetId });
-      } else if (kind === 'ambient') {
-        await patchAppearance({ ambientAsset: assetId });
-      } else {
-        await patchAppearance({
-          regionAssets: { ...(uiConfig.regionAssets || {}), [kind]: assetId },
-        });
-      }
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const removeAppearanceAsset = async (kind: 'cover' | 'ambient' | string) => {
-    if (!appearanceDetail) return;
-    const uiConfig = appearanceDetail.meta.uiConfig || {};
-    if (kind === 'cover') {
-      await patchAppearance({ coverAsset: '' });
-    } else if (kind === 'ambient') {
-      await patchAppearance({ ambientAsset: '' });
-    } else {
-      const next = { ...(uiConfig.regionAssets || {}) };
-      delete next[kind];
-      await patchAppearance({ regionAssets: next });
-    }
-  };
-
   const regions = useMemo(() => {
     if (!appearanceDetail) return [] as string[];
-    return Array.from(
-      new Set(
-        appearanceDetail.entities
-          .map((e) => (e.region || '').trim())
-          .filter((r) => r && r !== '通用'),
-      ),
-    ).sort();
+    const set = new Set<string>();
+    for (const r of appearanceDetail.meta.regions || []) {
+      const name = (r.name || '').trim();
+      if (name && name !== '通用') set.add(name);
+    }
+    for (const e of appearanceDetail.entities) {
+      const name = (e.region || '').trim();
+      if (name && name !== '通用') set.add(name);
+    }
+    return Array.from(set).sort();
   }, [appearanceDetail]);
 
   // ==================== 共享渲染组件 ====================
@@ -1184,7 +1114,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
               {sortedGroups.length > 0 ? ` · ${sortedGroups.length} 个分组` : ''}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
@@ -1193,28 +1123,87 @@ export const LibraryWorkspace: React.FC<Props> = ({
               <Plus className="h-3.5 w-3.5" />
               <span>新建作品</span>
             </button>
-            <button
-              type="button"
-              disabled={busy === 'import-wp'}
-              onClick={() => wpImportRef.current?.click()}
-              className="df-btn h-8 gap-1.5 px-3 text-xs"
-            >
-              <FileUp className="h-3.5 w-3.5" />
-              <span>{busy === 'import-wp' ? '导入中…' : '导入作品'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCreateGroupName('');
-                setCreateGroupSelectedWps([]);
-                setCreateGroupOpen(true);
-              }}
-              className="df-btn-ghost h-8 gap-1.5 px-2.5 text-xs"
-              title="新建书架分组"
-            >
-              <FolderPlus className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-              <span>新建分组</span>
-            </button>
+            {isMobile ? (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMobileHeaderMenuOpen((v) => !v)}
+                  className="df-btn h-8 w-8 p-0 text-xs"
+                  title="导入作品或新建分组"
+                  aria-label="更多书架操作"
+                  aria-expanded={mobileHeaderMenuOpen}
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </button>
+                {mobileHeaderMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setMobileHeaderMenuOpen(false)}
+                    />
+                    <div
+                      role="menu"
+                      className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-40 space-y-0.5 p-1.5 text-xs"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={busy === 'import-wp'}
+                        onClick={() => {
+                          setMobileHeaderMenuOpen(false);
+                          wpImportRef.current?.click();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        style={{ color: 'var(--text-main)' }}
+                      >
+                        <FileUp className="h-3.5 w-3.5" />
+                        <span>{busy === 'import-wp' ? '导入中…' : '导入作品'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMobileHeaderMenuOpen(false);
+                          setCreateGroupName('');
+                          setCreateGroupSelectedWps([]);
+                          setCreateGroupOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{ color: 'var(--text-main)' }}
+                      >
+                        <FolderPlus className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
+                        <span>新建分组</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={busy === 'import-wp'}
+                  onClick={() => wpImportRef.current?.click()}
+                  className="df-btn h-8 gap-1.5 px-3 text-xs"
+                >
+                  <FileUp className="h-3.5 w-3.5" />
+                  <span>{busy === 'import-wp' ? '导入中…' : '导入作品'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateGroupName('');
+                    setCreateGroupSelectedWps([]);
+                    setCreateGroupOpen(true);
+                  }}
+                  className="df-btn-ghost h-8 gap-1.5 px-2.5 text-xs"
+                  title="新建书架分组"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
+                  <span>新建分组</span>
+                </button>
+              </>
+            )}
             <input
               ref={wpImportRef}
               type="file"
@@ -2155,146 +2144,25 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   <span>正在读取作品配置…</span>
                 </div>
               ) : (
-                <>
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      作品封面（书架竖版 3:4 展示）
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <div className="aspect-[3/4] h-28 overflow-hidden rounded-lg" style={{ background: 'var(--bg-elevated)' }}>
-                        {appearanceDetail.meta.uiConfig?.coverAsset ? (
-                          <img src={assetUrl(appearanceDetail.meta.uiConfig.coverAsset)} alt="" className="h-full w-full object-cover" />
-                        ) : null}
-                      </div>
-                      <div className="flex gap-2">
-                        <label className="df-btn h-7 cursor-pointer px-2.5 text-[11px]">
-                          <Upload className="mr-1 h-3 w-3" />
-                          <span>{busy?.startsWith('appearance-upload:cover') ? '上传中…' : '上传封面'}</span>
-                          <input
-                            type="file"
-                            accept={ACCEPT_IMAGE}
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) void uploadAppearanceAsset(f, 'cover');
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
-                        {appearanceDetail.meta.uiConfig?.coverAsset && (
-                          <button type="button" onClick={() => void removeAppearanceAsset('cover')} className="df-btn-ghost h-7 px-2 text-[11px]">
-                            移除
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      作品默认阅读背景
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <div className="h-20 w-32 overflow-hidden rounded-lg" style={{ background: 'var(--bg-elevated)' }}>
-                        {appearanceDetail.meta.uiConfig?.ambientAsset ? (
-                          <img src={assetUrl(appearanceDetail.meta.uiConfig.ambientAsset)} alt="" className="h-full w-full object-cover" />
-                        ) : null}
-                      </div>
-                      <div className="flex gap-2">
-                        <label className="df-btn h-7 cursor-pointer px-2.5 text-[11px]">
-                          <Upload className="mr-1 h-3 w-3" />
-                          <span>{busy?.startsWith('appearance-upload:ambient') ? '上传中…' : '上传背景'}</span>
-                          <input
-                            type="file"
-                            accept={ACCEPT_IMAGE}
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) void uploadAppearanceAsset(f, 'ambient');
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
-                        {appearanceDetail.meta.uiConfig?.ambientAsset && (
-                          <button type="button" onClick={() => void removeAppearanceAsset('ambient')} className="df-btn-ghost h-7 px-2 text-[11px]">
-                            移除
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      分大区场景背景（进入对应大区自动淡入）
-                    </div>
-                    {regions.length === 0 ? (
-                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        该作品还没有为大区填写名称，可在「创作工坊 → 世界设定」补齐后再绑定。
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {regions.map((region) => {
-                          const asset = appearanceDetail.meta.uiConfig?.regionAssets?.[region];
-                          return (
-                            <div
-                              key={region}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-2"
-                              style={{ background: 'var(--bg-page)' }}
-                            >
-                              <div className="flex min-w-0 items-center gap-2">
-                                <div className="h-10 w-16 overflow-hidden rounded" style={{ background: 'var(--bg-elevated)' }}>
-                                  {asset ? <img src={assetUrl(asset)} alt="" className="h-full w-full object-cover" /> : null}
-                                </div>
-                                <span className="truncate text-[11.5px]" style={{ color: 'var(--text-main)' }}>
-                                  {region}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                <label className="df-btn h-6 cursor-pointer px-2 text-[10.5px]">
-                                  <span>{busy === `appearance-upload:${region}` ? '上传中…' : asset ? '更换' : '上传'}</span>
-                                  <input
-                                    type="file"
-                                    accept={ACCEPT_IMAGE}
-                                    className="hidden"
-                                    onChange={(e) => {
-                                      const f = e.target.files?.[0];
-                                      if (f) void uploadAppearanceAsset(f, region);
-                                      e.target.value = '';
-                                    }}
-                                  />
-                                </label>
-                                {asset && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void removeAppearanceAsset(region)}
-                                    className="df-btn-ghost h-6 px-2 text-[10.5px]"
-                                  >
-                                    移除
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </>
+                <WorldPackVisualAssetsSection
+                  worldPackId={appearanceFor.id}
+                  uiConfig={appearanceDetail.meta.uiConfig}
+                  regions={regions}
+                  onSaved={async (updatedMeta) => {
+                    setAppearanceDetail((prev) =>
+                      prev && prev.meta.id === appearanceFor.id ? { ...prev, meta: updatedMeta } : prev,
+                    );
+                    await onRefresh();
+                  }}
+                  onError={onError}
+                  onToast={pushSuccess}
+                  emptyRegionHint="该作品还没有为大区填写名称，可在「创作工坊 → 作品配置 / 机制与扩展」补齐后再绑定。"
+                />
               )}
             </div>
           </div>
         </div>,
         document.body,
-      )}
-
-      {toast && (
-        <div
-          className="df-pill df-glass fixed bottom-20 left-1/2 z-50 -translate-x-1/2 px-3.5 py-2 text-xs shadow-lg sm:bottom-5"
-          style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-main)' }}
-        >
-          {toast}
-        </div>
       )}
     </div>
   );

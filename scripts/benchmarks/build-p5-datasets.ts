@@ -29,7 +29,7 @@ async function main() {
       dbPath: STRESS_DB_PATH,
       turns: stressTurns,
       worldPack,
-      presetId: 'dreamforge-native-v2',
+      presetId: 'dreamforge-native',
       forceRebuild,
     });
 
@@ -39,7 +39,7 @@ async function main() {
       dbPath: CANON_DB_PATH,
       turns: canonTurns,
       worldPack,
-      presetId: 'dreamforge-native-v2',
+      presetId: 'dreamforge-native',
       forceRebuild,
     });
 

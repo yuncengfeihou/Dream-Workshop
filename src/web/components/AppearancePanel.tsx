@@ -10,7 +10,6 @@ import {
   type ResolvedUiTheme,
 } from '../../shared/themes.js';
 import type { ThemePresetId, UiColorMode } from '../../shared/types.js';
-import type { UiAmbienceSettings, UiInputSettings } from '../../shared/ui-state.js';
 import type { ThemeTransitionOrigin } from '../theme.js';
 
 interface Props {
@@ -26,10 +25,6 @@ interface Props {
   onColorModeToggle: (mode: UiColorMode, origin?: ThemeTransitionOrigin) => void;
   onReadingFontChange: (font: ReadingFontOverride) => void;
   onProseScaleChange: (scale: ProseScalePreset) => void;
-  ambience: UiAmbienceSettings;
-  onAmbienceChange: (patch: Partial<UiAmbienceSettings>) => void;
-  inputSettings: UiInputSettings;
-  onInputSettingsChange: (patch: Partial<UiInputSettings>) => void;
   onOpenFullAppearance: () => void;
   anchorRef?: React.RefObject<HTMLElement | null>;
 }
@@ -46,10 +41,6 @@ export const AppearancePanel: React.FC<Props> = ({
   onColorModeToggle,
   onReadingFontChange,
   onProseScaleChange,
-  ambience,
-  onAmbienceChange,
-  inputSettings,
-  onInputSettingsChange,
   onOpenFullAppearance,
   anchorRef,
 }) => {
@@ -90,7 +81,7 @@ export const AppearancePanel: React.FC<Props> = ({
 
   const content = (
     <div className={mode === 'popover' ? 'space-y-2.5' : 'space-y-3.5'}>
-      {/* 明暗模式 */}
+      {/* 1. 明暗模式 */}
       <div className="flex items-center justify-between gap-2 px-0.5">
         <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
           明暗模式
@@ -122,7 +113,7 @@ export const AppearancePanel: React.FC<Props> = ({
 
       <div className="h-px w-full" style={{ background: 'var(--border-subtle)' }} />
 
-      {/* 主题风格 */}
+      {/* 2. 主题风格 */}
       <div>
         <div className="mb-2 flex items-center justify-between px-0.5">
           <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
@@ -181,7 +172,7 @@ export const AppearancePanel: React.FC<Props> = ({
 
       <div className="h-px w-full" style={{ background: 'var(--border-subtle)' }} />
 
-      {/* 正文字体 */}
+      {/* 3. 正文字体 */}
       <div>
         <div
           className="mb-2 flex items-center gap-1.5 px-0.5 text-[11px] font-semibold"
@@ -214,7 +205,7 @@ export const AppearancePanel: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 正文字号 */}
+      {/* 4. 正文字号 */}
       <div className="flex items-center justify-between gap-2 px-0.5">
         <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
           正文字号
@@ -236,56 +227,6 @@ export const AppearancePanel: React.FC<Props> = ({
             </button>
           ))}
         </div>
-      </div>
-
-      {/* 新回合滚动方式 */}
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-          新章滚动
-        </span>
-        <div className="df-segmented">
-          {(
-            [
-              ['lock_turn_start', '锁定开头', '发送后停在新章开头，边看边写不剧透结尾'],
-              ['snap_start_on_done', '完结回顶', '生成时跟随底部，完毕后回到本章开头'],
-              ['follow_bottom', '跟随底部', '生成与完毕后始终停在底部'],
-            ] as const
-          ).map(([scrollMode, label, tip]) => (
-            <button
-              key={scrollMode}
-              type="button"
-              data-active={inputSettings.scrollMode === scrollMode ? 'true' : 'false'}
-              onClick={() => onInputSettingsChange({ scrollMode })}
-              title={tip}
-              className="df-segmented-item h-6 px-1.5 text-[10px]"
-              style={{
-                color: inputSettings.scrollMode === scrollMode ? 'var(--text-main)' : 'var(--text-muted)',
-                fontWeight: inputSettings.scrollMode === scrollMode ? 600 : 400,
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="space-y-1.5 px-0.5">
-        <label className="flex cursor-pointer items-center justify-between gap-2 text-[11px]">
-          <span style={{ color: 'var(--text-secondary)' }}>引用文本双色区分</span>
-          <input
-            type="checkbox"
-            checked={ambience.quoteHighlight}
-            onChange={(e) => onAmbienceChange({ quoteHighlight: e.target.checked })}
-          />
-        </label>
-        <label className="flex cursor-pointer items-center justify-between gap-2 text-[11px]">
-          <span style={{ color: 'var(--text-secondary)' }}>聊天页全屏沉浸通透</span>
-          <input
-            type="checkbox"
-            checked={ambience.immersiveChrome}
-            onChange={(e) => onAmbienceChange({ immersiveChrome: e.target.checked })}
-          />
-        </label>
       </div>
 
       <div className="h-px w-full" style={{ background: 'var(--border-subtle)' }} />

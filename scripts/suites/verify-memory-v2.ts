@@ -49,8 +49,13 @@ import { TurnTrace } from '../../src/server/engine/turn-trace.js';
 import { streamAnthropicText } from '../../src/server/llm/anthropic.js';
 import { shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
 import { formatRecalledMemoriesWithBudget } from '../../src/server/llm/retrieval.js';
-import { buildDefaultNativePreset, interpolatePresetText, PresetEngine } from '../../src/server/preset/preset-engine.js';
-import { StPresetValidationError, validateStPresetRaw } from '../../src/server/preset/st-importer.js';
+import {
+  buildDefaultNativePreset,
+  interpolatePresetText,
+  parseImportedNativePreset,
+  PresetEngine,
+  PresetImportValidationError,
+} from '../../src/server/preset/preset-engine.js';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'df-v2-test-'));
@@ -546,8 +551,7 @@ async function main() {
           kind: 'toggle' as const,
           enabled: true,
           targetAgent: 'director' as const,
-          cacheTier: 'hot' as const,
-          layer: 'hotEntropy' as const,
+          placement: 'after_history' as const,
           order: 99,
           content: '__UNIQUE_HOT_DIRECTOR_SEED__',
         },
@@ -1232,7 +1236,11 @@ async function main() {
       '主角=$&{{companion}}_1',
       'B1-10: 占位符替换不得触发 $& 或二次递归展开',
     );
-    assert.throws(() => validateStPresetRaw({ prompts: [] }), StPresetValidationError, 'B1-9: 空 ST 预设必须拒绝导入');
+    assert.throws(
+      () => parseImportedNativePreset({ prompts: [] }),
+      PresetImportValidationError,
+      'B1-9: 非原生预设或空模块预设必须拒绝导入',
+    );
     assert.deepEqual(detectOverusedMotifs(['他负手立于阶前'], ['负手']), [], 'B1-10: 仅出现 1 次不应触发黑名单禁用');
     assert.ok(
       detectOverusedMotifs(['他负手立于阶前', '他再次负手望月'], ['负手']).length === 1,

@@ -19,6 +19,7 @@ import type {
   PipelineNotice,
   PresetDocument,
   PresetModule,
+  PresetPlacement,
   PresetTargetAgent,
   ProseDrillMode,
   ProseSearchResult,
@@ -259,13 +260,16 @@ export interface ModelProbeResult {
 }
 
 export interface PresetAgentPreview {
-  coldText: string;
-  hotText: string;
+  beforeHistoryText: string;
+  afterHistoryText: string;
+  postActionText: string;
+  thinkingChecks: string[];
   activeCount: number;
   targetMinChars: number;
   targetMaxChars?: number;
-  coldEstTokens: number;
-  hotEstTokens: number;
+  beforeHistoryEstTokens: number;
+  afterHistoryEstTokens: number;
+  postActionEstTokens: number;
 }
 
 export interface InspectableTurnItem {
@@ -556,7 +560,7 @@ export const api = {
     }),
   deletePreset: (presetId: string) =>
     req<{ ok: boolean }>(`/api/presets/${encodeURIComponent(presetId)}`, { method: 'DELETE' }),
-  patchPresetSpec: (presetId: string, spec: Partial<NarrativeSpec>) =>
+  patchPresetSpec: (presetId: string, spec: { targetMinChars?: number; targetMaxChars?: number | null }) =>
     req<{ preset: PresetDocument }>(`/api/presets/${encodeURIComponent(presetId)}/spec`, {
       method: 'PATCH',
       body: JSON.stringify(spec),
@@ -569,7 +573,21 @@ export const api = {
   patchPresetModule: (
     presetId: string,
     moduleId: string,
-    patch: Partial<Pick<PresetModule, 'enabled' | 'targetAgent' | 'content' | 'name' | 'cacheTier' | 'layer'>>,
+    patch: Partial<
+      Pick<
+        PresetModule,
+        | 'enabled'
+        | 'targetAgent'
+        | 'placement'
+        | 'group'
+        | 'kind'
+        | 'radioGroup'
+        | 'thinkingCheck'
+        | 'order'
+        | 'content'
+        | 'name'
+      >
+    >,
   ) =>
     req<{ preset: PresetDocument }>(
       `/api/presets/${encodeURIComponent(presetId)}/modules/${encodeURIComponent(moduleId)}`,
@@ -583,6 +601,27 @@ export const api = {
       `/api/presets/${encodeURIComponent(presetId)}/modules/${encodeURIComponent(moduleId)}`,
       { method: 'DELETE' },
     ),
+  reorderPresetModules: (presetId: string, orderedModuleIds: string[]) =>
+    req<{ preset: PresetDocument }>(`/api/presets/${encodeURIComponent(presetId)}/modules/reorder`, {
+      method: 'POST',
+      body: JSON.stringify({ orderedModuleIds }),
+    }),
+  copyPresetModulesFrom: (
+    presetId: string,
+    body: {
+      sourcePresetId: string;
+      moduleIds: string[];
+      targetGroup?: string;
+      targetPlacement?: PresetPlacement;
+    },
+  ) =>
+    req<{ preset: PresetDocument; copiedIds: string[] }>(
+      `/api/presets/${encodeURIComponent(presetId)}/modules/copy-from`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
   previewPresetCompile: (presetId: string, vars?: { protagonist?: string; companion?: string }) => {
     const qs = new URLSearchParams();
     if (vars?.protagonist) qs.set('protagonist', vars.protagonist);
@@ -591,13 +630,16 @@ export const api = {
     return req<{
       presetId: string;
       vars: { protagonist: string; companion: string };
+      thinkingChecks: string[];
       agents: Record<PresetTargetAgent, PresetAgentPreview>;
     }>(`/api/presets/${encodeURIComponent(presetId)}/preview${suffix}`);
   },
-  importStPreset: (name: string, rawJson: unknown, protagonistName?: string) =>
-    req<{ preset: PresetDocument }>('/api/presets/import-st', {
+  exportPreset: (presetId: string) =>
+    req<PresetDocument>(`/api/presets/${encodeURIComponent(presetId)}/export`),
+  importNativePreset: (rawJson: unknown, name?: string) =>
+    req<{ preset: PresetDocument }>('/api/presets/import', {
       method: 'POST',
-      body: JSON.stringify({ name, rawJson, protagonistName }),
+      body: JSON.stringify({ name, rawJson }),
     }),
 
   // ==================== Saves, Timeline Rollback/Fork, Memories & Open Loops ====================

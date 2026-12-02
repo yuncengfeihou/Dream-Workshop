@@ -15,7 +15,7 @@ async function main() {
   try {
     const res = await buildAndPersistR2Save({
       worldPack,
-      presetId: 'dreamforge-native-v2',
+      presetId: 'dreamforge-native',
       forceRebuild,
     });
     console.log('\n=== Phase 5 Round 2 Realistic 1000-Turn Dataset Ready ===');

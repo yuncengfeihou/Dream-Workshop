@@ -133,7 +133,7 @@ async function runLiveTurns(tmpDir: string) {
   const presetEngine = new PresetEngine();
   const presets = presetEngine.list();
   const presetId =
-    presets.find((p) => p.id === 'dreamforge-native-v2')?.id ||
+    presets.find((p) => p.id === 'dreamforge-native')?.id ||
     presets[0]?.id ||
     presetEngine.ensureDefaultPreset().id;
   const openings = wp.listOpenings();
@@ -547,7 +547,7 @@ async function runLiveHttpChecks(baseUrl: string) {
   assert.equal(presetsRes.status, 200);
   const presetsJson = (await presetsRes.json()) as { presets: Array<{ id: string }> };
   const presets = presetsJson.presets || [];
-  const presetId = presets.find((p) => p.id === 'dreamforge-native-v2')?.id || presets[0]?.id || 'default';
+  const presetId = presets.find((p) => p.id === 'dreamforge-native')?.id || presets[0]?.id || 'default';
 
   const openingA = wpEntry.openings?.[0]?.id;
   const openingB = wpEntry.openings?.[1]?.id || wpEntry.openings?.[0]?.id;

@@ -14,7 +14,7 @@
 | **世界书蓝灯**（`constant: true`） | `activationPolicy: 'always'` **`[v0.4]`**（v0.3 为 `constant: true`） | **仅保留**世界公理/红线、主角团核心底卡、核心大本营/舞台总览；删除一切 `[mvu_update]`/`[initvar]`/`@@preprocessing` 蓝灯！ |
 | **世界书绿灯**（关键词触发） | `entities`（`auto` / `semantic`）+ `entity_relations` | **拆散多人群像合辑为一实体一行**；静动剥离后期剧透至 `canonArcHints`；提取关系边与 `card`（80–140 字语义简卡）。 |
 | **MVU / MVU Zod 变量系统** | `initialState` + `meters` / `buckets` / `lists` + `calendarConfig` + `explicitSkills` | 改为极简三原子声明式配置，删除好感数值、碎银、XML 输出规则与手写 JSONPatch 提示词。 |
-| **对话预设**（Mirror 等 JSON） | `NarrativeProfile`（`data/presets/*.preset.json`） | 剥离 `setvar/getvar` 宏与单 Pass 外壳，分流至结构化规格 / L0 文风 / L0 戏剧公理 / 热区熵源；**严禁硬编码具体作品人名**。 |
+| **对话预设**（Mirror / Ariadne 等 JSON） | `PresetDocument v3`（`data/presets/*.preset.json`） | 剥离 `setvar/getvar` 宏、JS 脚本与单 Pass 外壳，分流至极简字数 `spec` + 三段注入位（`before_history` / `after_history` / `post_action`）+ `thinkingCheck`；**严禁硬编码具体作品人名**。 |
 | **正则脚本**（`regex_scripts`） | 三作用域文本管线 **`[v0.4]`**（`on_store` / `for_prompt` / `for_display`） | 淘汰隐藏 `<Thoughtchain>/<UpdateVariable>` 的旧正则；保留标签净化与富文本组件美化规则。 |
 | **内嵌脚本 / HTML 状态栏 / 手机界面** | 90% 转 `uiConfig`（声明式皮肤+术语+组件）；10% 转 `uiExtensions` 沙盒微件 **`[v0.4]`** | 普通状态栏直接删代码、由引擎右侧沙盘自动渲染；仅手机/论坛/地图等强交互面板迁入沙盒 iframe SDK。 |
 
@@ -58,22 +58,22 @@
   * 冷冰冰的单一“好感度数值”（造梦工坊已有原生 **CSE 三层 + 单向态度演变史 `directedStances`**，活人感强得多）；
   * 琐碎的碎银零钱或纯展示用的衍生拼接字符串字段。
 
-### 4. 对话预设（ST Preset JSON） → 造梦工坊原生四层预设
-ST 预设中真正值钱的是**文风滤镜、去油腻规则、人物本心洞察与戏剧张力原则**；其余 60%+ 都是单 Pass 外壳：
+### 4. 对话预设（ST Preset JSON） → 造梦工坊原生三段预设（`PresetDocument v3`）
+ST 预设中真正值钱的是**文风滤镜、去油腻校准卡、人物本心洞察、结尾留白与戏剧张力原则**；其余 60%+ 都是单 Pass 外壳与宏脚本：
 
 1. **直接丢弃的 ST 预设条目**：
-   * 装饰分隔栏（`╭──...──╮`）、`变量初始化`、`汇总注入`、`思维链起笔/闭合`、`<Thoughtchain>`/`<UpdateVariable>`/`<mirror_options>` 格式模板、`防截断`、`落笔成真`、`破限越狱壳`。
+   * 装饰分隔栏（`╭──...──╮`）、`变量初始化`、`汇总注入`、`setvar/getvar/addvar` 宏脚本、内嵌 5MB JS 杂项脚本、`<UpdateVariable>`/`<mirror_options>` 格式模板、`防截断`、`落笔成真`、`破限越狱壳`。
 2. **清理与动态化**：
-   * 完整剥离 `{{setvar::k::v}}`（注意嵌套大括号！）与 `{{getvar::k}}`、`{{//注释}}`；
+   * 完整剥离 `{{setvar::k::v}}`、`{{getvar::k}}`、`{{//注释}}` 等 ST 专属宏；
    * **严禁把 `{{user}}` 静态写死为某张卡的主角名**！统一转为运行时变量 `{{protagonist}}`（`{{char}}` 转为 `{{companion}}` 或泛指“角色”）；
    * 若原预设里混入了具体作品的专属补丁（如某朝代/具体人名/具体势力），**请剥离回该作品的 `WorldPackMeta.sandboxRules`**，保持预设 100% 跨卡通用！
-3. **归位四层与冷热缓存**：
-   * **结构化规格（`spec`）**：人称、镜头焦点、抢话边界、字数上下限、对话去冒号倾向；
-   * **L0 极冷 · 文风笔法（`writerCraft`）**：主文风滤镜、去八股、去油腻、环境白描；
-   * **L0 极冷 · 戏剧心理公理（`dramaPrinciples`）**：本心洞察、反恋爱脑、禁无端发情、留住棱角、日常不硬塞危机（**务必保持 `cacheTier: 'cold'`**，无论极速还是深谋模式均吃前缀缓存！）；
-   * **L2 热区（`hotEntropy`）**：仅保留含 `{{roll:...}}` / `{{random::...}}` 的随机戏剧熵源。
+3. **归位极简篇幅规格与三段注入位（`schemaVersion: 3`）**：
+   * **极简篇幅规格（`spec`）**：仅声明 `targetMinChars` 与可选 `targetMaxChars`；人称视角、镜头重心、主角行动边界与玩家输入承接全部作为可编辑 `radioGroup` 模块置于前置区；
+   * **前置常驻（`placement: 'before_history'` · L0 极冷吃缓存）**：基础叙事协议、主文风与体裁、叙事节奏与氛围、戏剧与人物准则（`targetAgent: 'director'`，极速/深谋均驻留 L0 极冷前缀，绝不展开随机宏）；
+   * **后置背景热区（`placement: 'after_history'` · L2 输入前）**：仅放含 `{{roll:...}}` / `{{random::...}}` 的动态戏剧熵源；
+   * **后置临笔锚定区（`placement: 'post_action'` · L2 输入后紧贴落笔前）**：放精炼高权重的去 AI 味校准卡、结尾交互落点与含 `{{thinking_checklist}}` 的落笔自检模块（建议合计 ≤ 1,000 字），重要规则可附一句话 `thinkingCheck` 自动跨 `writer + director` 聚合。
 
-> **实操提示**：v0.3 可先通过前端「镜匣调音台 → 导入 ST 预设 JSON」做初转，再手动检查并清理上述残留项；v0.4 Phase 2 升级 `st-importer.ts` 后将自动完成栈平衡剥离与冷热归位。
+> **实操提示（v0.9 生效）**：主程序已移除旧版 `st-importer.ts` 与 `/api/presets/import-st`；社区 ST 预设方言众多，请由 AI Agent 或独立转换工具语义提炼为标准 `PresetDocument v3` JSON 后，通过预设工坊「导入 JSON」（`POST /api/presets/import`）严格校验导入，并可使用「缝合模块」跨预设按需挑选单个模块复用。
 
 ### 5. 正则脚本（`regex_scripts`） → 三作用域文本管线 **`[v0.4]`**
 拿到原卡的正则列表后，逐条归类为 3 档：
