@@ -85,6 +85,8 @@ interface Props {
   activeSaveTitle?: string;
   worldpacks: WorldPackListItem[];
   preferredWorldPackId?: string | null;
+  preferredRuleTier?: RuleTier;
+  preferredRuleTierNonce?: number;
   globalTextRules: TextTransformRule[];
   colorMode: UiColorMode;
   onPresetsRefresh: () => Promise<void>;
@@ -346,6 +348,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   activeSaveTitle,
   worldpacks,
   preferredWorldPackId,
+  preferredRuleTier,
+  preferredRuleTierNonce,
   globalTextRules,
   colorMode,
   onPresetsRefresh,
@@ -443,7 +447,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   const previewPostRef = useRef<HTMLDivElement>(null);
 
   // Tab 2: Text rules workbench state
-  const [ruleTier, setRuleTier] = useState<RuleTier>('global');
+  const [ruleTier, setRuleTier] = useState<RuleTier>(preferredRuleTier || 'global');
   const [ruleSearch, setRuleSearch] = useState('');
   const [ruleScopeFilter, setRuleScopeFilter] = useState<'all' | TextRuleScope>('all');
   const [selectedRuleWpId, setSelectedRuleWpId] = useState<string>(
@@ -460,6 +464,12 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   const [testView, setTestView] = useState<'display' | 'on_store' | 'for_prompt' | 'markdown'>('display');
   const previewSeqRef = useRef(0);
   const ruleWpSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (preferredRuleTier && preferredRuleTierNonce) {
+      setRuleTier(preferredRuleTier);
+    }
+  }, [preferredRuleTier, preferredRuleTierNonce]);
 
   const showToast = useCallback(
     (msg: string) => {

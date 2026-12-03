@@ -11,6 +11,7 @@ import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import { computeAgeReport } from '../shared/calendar.js';
 import { summarizeStateEffects } from '../shared/state-effects.js';
+import { InitialStatePatchSchema, mergeInitialStatePatch } from '../shared/worldpack-initial-state.js';
 import { lintWorldPack } from '../shared/worldpack-linter.js';
 import { applyTextRules, mergeTextRules } from '../shared/text-rules.js';
 import {
@@ -1153,6 +1154,28 @@ app.delete('/api/worldpacks/:id', async (c) => {
   return c.json({ ok: true, deletedSaveIds });
 });
 
+app.get('/api/worldpacks/:id/export-json', (c) => {
+  const id = safeWorldPackKey(c.req.param('id'));
+  const wp = openWorldPack(id);
+  const payload = {
+    format: 'dreamforge-worldpack-json',
+    version: 1,
+    exportedAt: Date.now(),
+    meta: wp.getMeta(),
+    initialState: wp.getInitialState(),
+    openings: wp.listOpenings(),
+    entities: wp.listEntities(),
+    relations: wp.listRelations(),
+  };
+  const safeAscii = id.replace(/[^a-zA-Z0-9_-]/g, '_') || 'worldpack';
+  const utf8Name = encodeURIComponent(payload.meta.title || safeAscii);
+  return c.body(JSON.stringify(payload, null, 2), 200, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-disposition': `attachment; filename="${safeAscii}.worldpack.json"; filename*=UTF-8''${utf8Name}.worldpack.json`,
+    'cache-control': 'no-store',
+  });
+});
+
 app.get('/api/worldpacks/:id/export', (c) => {
   const id = safeWorldPackKey(c.req.param('id'));
   const src = path.join(worldPacksDir, `${id}.worldpack.sqlite`);
@@ -1444,6 +1467,50 @@ app.patch('/api/worldpacks/:id/meta', async (c) => {
   return c.json({ meta });
 });
 
+app.patch('/api/worldpacks/:id/initial-state', async (c) => {
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = InitialStatePatchSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: '开局初始状态格式不正确',
+        issues: parsed.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      },
+      400,
+    );
+  }
+
+  const wp = openWorldPack(c.req.param('id'));
+  const curMeta = wp.getMeta();
+  const nextState = mergeInitialStatePatch(wp.getInitialState(), parsed.data);
+  const nextMeta =
+    nextState.protagonist.name !== curMeta.protagonistName
+      ? mergeWorldPackMetaPatch(curMeta, { protagonistName: nextState.protagonist.name })
+      : curMeta;
+  const report = lintWorldPack({
+    meta: nextMeta,
+    initialState: nextState,
+    entities: wp.listEntities(),
+    relations: wp.listRelations(),
+    openings: wp.listOpenings(),
+  });
+  if (!report.ok) {
+    return c.json(
+      {
+        error: `开局初始状态未通过契约体检：${report.errors.map((issue) => issue.message).join('；')}`,
+        report,
+      },
+      400,
+    );
+  }
+
+  const initialState = wp.updateInitialState(nextState, true);
+  return c.json({ initialState, meta: wp.getMeta(), report });
+});
+
 app.get('/api/worldpacks/:id/entities', (c) => {
   const wp = openWorldPack(c.req.param('id'));
   const category = c.req.query('category') || '';
@@ -1462,6 +1529,7 @@ app.get('/api/worldpacks/:id/entities', (c) => {
         e.region || '',
         ...e.mvuNames,
         ...e.aliases,
+        ...(e.keywords || []),
         ...e.attachedLocations || [],
       ]
         .join(' ')
@@ -1603,6 +1671,26 @@ app.delete('/api/worldpacks/:id/relations/:relationId', (c) => {
 app.get('/api/worldpacks/:id/openings', (c) => {
   const wp = openWorldPack(c.req.param('id'));
   return c.json({ openings: wp.listOpenings() });
+});
+
+app.put('/api/worldpacks/:id/openings/reorder', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { orderedIds?: unknown } | null;
+  const orderedIds = body?.orderedIds;
+  if (
+    !Array.isArray(orderedIds) ||
+    orderedIds.some((id) => typeof id !== 'string' || !id.trim()) ||
+    new Set(orderedIds).size !== orderedIds.length
+  ) {
+    return c.json({ error: 'orderedIds 必须是不重复的开场白 ID 数组' }, 400);
+  }
+
+  const wp = openWorldPack(c.req.param('id'));
+  try {
+    const openings = wp.reorderOpenings(orderedIds.map((id) => id.trim()));
+    return c.json({ openings });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
 });
 
 app.post('/api/worldpacks/:id/openings', async (c) => {

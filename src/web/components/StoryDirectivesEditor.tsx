@@ -1,35 +1,40 @@
-import React from 'react';
-import { Calendar, Flag, Plus, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Calendar, ChevronDown, ChevronRight, Flag, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
+import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import type {
   StoryDirective,
   StoryDirectiveKind,
   StoryDirectiveLifecycle,
   WorldPackMeta,
 } from '../../shared/types.js';
-import { ConditionSpecEditor } from './ConditionSpecEditor.js';
+import { ConditionSpecEditor, summarizeConditionSpec } from './ConditionSpecEditor.js';
 import { StateEffectEditor } from './StateEffectEditor.js';
 
 interface Props {
   meta: WorldPackMeta;
   onChange: (next: WorldPackMeta) => void;
+  characterNames?: string[];
+  onToast?: (message: string) => void;
 }
 
 const KIND_OPTIONS: Array<{ value: StoryDirectiveKind; label: string }> = [
-  { value: 'scheduled_event', label: '既定日程 / 委托 (scheduled_event)' },
-  { value: 'stage_shift', label: '阶段跃迁 (stage_shift)' },
-  { value: 'condition_rule', label: '规则 / 阈值演出 (condition_rule)' },
-  { value: 'ending', label: '可选结局分支 (ending)' },
-  { value: 'custom', label: '自定义指令 (custom)' },
+  { value: 'scheduled_event', label: '日程 / 委托' },
+  { value: 'stage_shift', label: '阶段跃迁' },
+  { value: 'condition_rule', label: '规则 / 阈值演出' },
+  { value: 'ending', label: '结局分支' },
+  { value: 'custom', label: '自定义触发器' },
 ];
 
 const LIFECYCLE_OPTIONS: Array<{ value: StoryDirectiveLifecycle; label: string; hint: string }> = [
-  { value: 'once', label: '单次触发 (once)', hint: '满足后触发一次即消费，支持 exclusiveGroup 互斥结局' },
-  { value: 'until_resolved', label: '持续至核销 (until_resolved)', hint: '触发后持续生效直到满足 resolvedCondition 或人工/场记核销' },
-  { value: 'persistent', label: '条件常驻 (persistent)', hint: '条件满足期间每回生效，条件不再成立自动熄灭（不可被前置引用）' },
+  { value: 'once', label: '只触发一次', hint: '满足后触发一次即结束，可设置互斥结局组' },
+  { value: 'until_resolved', label: '持续生效直到结束', hint: '触发后持续生效，直到满足自动结束条件或由后台结束' },
+  { value: 'persistent', label: '条件满足期间一直生效', hint: '条件成立时每回生效，条件不再成立自动熄灭' },
 ];
 
-export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
+export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange, characterNames = [], onToast }) => {
   const directives = meta.storyDirectives || [];
+  const [expandedIndices, setExpandedIndices] = useState<Set<number>>(() => new Set());
+  const [advancedIndices, setAdvancedIndices] = useState<Set<number>>(() => new Set());
 
   const updateAt = (idx: number, patch: Partial<StoryDirective>) => {
     const list = [...directives];
@@ -69,7 +74,7 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
               lifecycle: 'persistent',
               priority: 80,
               condition: {},
-              instruction: '描述该世界规则或数值阈值成立时的画面约束与感官演出（未开天眼 Copilot 仅透出此类规则）…',
+              instruction: '描述该世界规则或数值阈值成立时的画面约束与感官演出…',
             }
           : kind === 'stage_shift'
             ? {
@@ -88,9 +93,16 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
                 lifecycle: 'until_resolved',
                 priority: 40,
                 condition: { minElapsedDays: 7 },
-                instruction: '描述到期触发或持续施压的剧情事件，在核销前保持余波…',
+                instruction: '描述到期触发或持续施压的剧情事件，在结束前保持余波…',
               };
-    onChange({ ...meta, storyDirectives: [...directives, fresh] });
+    if (!resolveWorldCapabilities(meta).directives) onToast?.('已自动开启剧情触发器与多结局');
+    const newIndex = directives.length;
+    setExpandedIndices((prev) => new Set(prev).add(newIndex));
+    onChange({
+      ...meta,
+      capabilities: { ...(meta.capabilities || {}), directives: true },
+      storyDirectives: [...directives, fresh],
+    });
   };
 
   return (
@@ -99,10 +111,10 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
         <div>
           <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
             <ShieldAlert className="h-4 w-4" />
-            <span>条件指令与多结局引擎（StoryDirectives · {directives.length}）</span>
+            <span>剧情触发器与多结局（{directives.length}）</span>
           </div>
           <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            纯声明式条件求值（0ms 零脚本）；同互斥组（exclusiveGroup）的 once 结局按 priority 择优触发且自动锁死其余分支。
+            满足条件时自动触发事件、切换阶段或进入结局；同一互斥结局组只会触发优先级最高的一条。
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -127,11 +139,15 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
 
       {directives.length === 0 ? (
         <div className="df-surface p-4 text-center text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-          当前无条件指令（无结局限制即为纯自由涌现沙盒）。可按需点击上方快捷模板添加。
+          当前没有剧情触发器（不限制结局即为自由沙盒）。可按需点击上方模板添加。
         </div>
       ) : (
         <div className="space-y-4">
-          {directives.map((dir, idx) => (
+          {directives.map((dir, idx) => {
+            const expanded = expandedIndices.has(idx);
+            const conditionSummary = summarizeConditionSpec(dir.condition, meta).join(' 且 ') || '条件满足时';
+            const lifecycleLabel = LIFECYCLE_OPTIONS.find((option) => option.value === dir.lifecycle)?.label || dir.lifecycle;
+            return (
             <div
               key={idx}
               data-directive-editor-id={dir.id}
@@ -139,40 +155,92 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
               style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>
-                    #{idx + 1} · {dir.title || dir.id}
-                  </span>
-                  {dir.exclusiveGroup && (
-                    <span
-                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                      style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-                    >
-                      互斥组：{dir.exclusiveGroup}
-                    </span>
-                  )}
-                </div>
                 <button
                   type="button"
-                  onClick={() => onChange({ ...meta, storyDirectives: directives.filter((_, i) => i !== idx) })}
-                  className="df-btn-ghost h-7 px-2 text-[11px]"
-                  style={{ color: 'var(--accent-danger)' }}
+                  onClick={() =>
+                    setExpandedIndices((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(idx)) next.delete(idx);
+                      else next.add(idx);
+                      return next;
+                    })
+                  }
+                  className="flex min-w-0 flex-1 items-start gap-2 text-left"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>删除</span>
+                  <span className="mt-0.5" style={{ color: 'var(--accent-primary)' }}>
+                    {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="flex flex-wrap items-center gap-2 text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>
+                      <span>{dir.title || dir.id}</span>
+                      <span className="rounded px-1.5 py-0.5 text-[10px] font-medium" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
+                        {lifecycleLabel}
+                      </span>
+                      {dir.exclusiveGroup && (
+                        <span className="rounded px-1.5 py-0.5 text-[10px] font-medium" style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}>
+                          互斥结局组：{dir.exclusiveGroup}
+                        </span>
+                      )}
+                    </span>
+                    <span className="mt-1 block truncate text-[10.5px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                      {conditionSummary}
+                      {dir.onFireEffects?.length ? ` → 自动执行 ${dir.onFireEffects.length} 项变化` : ''}
+                    </span>
+                  </span>
                 </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAdvancedIndices((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(idx)) next.delete(idx);
+                        else next.add(idx);
+                        return next;
+                      })
+                    }
+                    className="df-btn-ghost h-7 px-2 text-[11px]"
+                  >
+                    高级标识
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const shiftSet = (prev: Set<number>) => {
+                        const next = new Set<number>();
+                        for (const i of prev) {
+                          if (i < idx) next.add(i);
+                          else if (i > idx) next.add(i - 1);
+                        }
+                        return next;
+                      };
+                      setExpandedIndices(shiftSet);
+                      setAdvancedIndices(shiftSet);
+                      onChange({ ...meta, storyDirectives: directives.filter((_, i) => i !== idx) });
+                    }}
+                    className="df-btn-ghost h-7 px-2 text-[11px]"
+                    style={{ color: 'var(--accent-danger)' }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>删除</span>
+                  </button>
+                </div>
               </div>
 
+              {expanded && (
+              <>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                <label className="flex flex-col gap-1 sm:col-span-3">
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>指令 ID</span>
-                  <input
-                    value={dir.id}
-                    onChange={(e) => updateAt(idx, { id: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '_') })}
-                    className="df-input h-8 px-2.5 font-mono text-xs"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 sm:col-span-3">
+                {advancedIndices.has(idx) && (
+                  <label className="flex flex-col gap-1 sm:col-span-3">
+                    <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>高级标识</span>
+                    <input
+                      value={dir.id}
+                      onChange={(e) => updateAt(idx, { id: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '_') })}
+                      className="df-input h-8 px-2.5 font-mono text-xs"
+                    />
+                  </label>
+                )}
+                <label className={`flex flex-col gap-1 ${advancedIndices.has(idx) ? 'sm:col-span-3' : 'sm:col-span-4'}`}>
                   <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>标题</span>
                   <input
                     value={dir.title}
@@ -180,8 +248,8 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
                     className="df-input h-8 px-2.5 text-xs"
                   />
                 </label>
-                <label className="flex flex-col gap-1 sm:col-span-3">
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>指令类别</span>
+                <label className={`flex flex-col gap-1 ${advancedIndices.has(idx) ? 'sm:col-span-3' : 'sm:col-span-4'}`}>
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>触发器类别</span>
                   <select
                     value={dir.kind}
                     onChange={(e) => updateAt(idx, { kind: e.target.value as StoryDirectiveKind })}
@@ -192,8 +260,8 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
                     ))}
                   </select>
                 </label>
-                <label className="flex flex-col gap-1 sm:col-span-3">
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>生命周期</span>
+                <label className={`flex flex-col gap-1 ${advancedIndices.has(idx) ? 'sm:col-span-3' : 'sm:col-span-4'}`}>
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>触发方式</span>
                   <select
                     value={dir.lifecycle}
                     onChange={(e) => updateAt(idx, { lifecycle: e.target.value as StoryDirectiveLifecycle })}
@@ -219,7 +287,7 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
                 {dir.lifecycle === 'once' ? (
                   <label className="flex flex-col gap-1 sm:col-span-4">
                     <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      互斥组名（exclusiveGroup · 同组只触发最高优先级一条）
+                      互斥结局组（同组只触发优先级最高的一条）
                     </span>
                     <input
                       value={dir.exclusiveGroup || ''}
@@ -237,7 +305,7 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
 
               <label className="flex flex-col gap-1">
                 <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                  注入导演与主笔的叙事/规则指令正文（instruction）
+                  触发时写给导演与主笔的指引
                 </span>
                 <textarea
                   rows={3}
@@ -250,8 +318,8 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
 
               {/* 触发条件 ConditionSpec */}
               <ConditionSpecEditor
-                label="触发条件（condition）"
-                description="全部顶层条件为 AND；若需多选一触发可添加深度 1 的 OR 分支组（anyOf）。"
+                label="触发条件"
+                description="填写的条件需要同时满足；如需多选一触发，可添加“或者”条件。"
                 value={dir.condition}
                 onChange={(nextCond) => updateAt(idx, { condition: nextCond || {} })}
                 meta={meta}
@@ -261,8 +329,8 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
               {/* 自动核销条件 resolvedCondition（仅 until_resolved 展示） */}
               {dir.lifecycle === 'until_resolved' && (
                 <ConditionSpecEditor
-                  label="确定性自动核销条件（resolvedCondition · 可选）"
-                  description="一旦满足此条件，引擎将自动核销该指令为 resolved，场记无需人工介入。"
+                  label="自动结束条件（可选）"
+                  description="满足后由引擎自动结束该触发器，无需后台模型判断。"
                   value={dir.resolvedCondition}
                   onChange={(nextCond) => updateAt(idx, { resolvedCondition: nextCond })}
                   meta={meta}
@@ -276,10 +344,14 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange }) => {
                   value={dir.onFireEffects}
                   onChange={(nextEffects) => updateAt(idx, { onFireEffects: nextEffects })}
                   meta={meta}
+                  characterNames={characterNames}
                 />
               )}
+              </>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </section>

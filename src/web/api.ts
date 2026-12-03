@@ -44,6 +44,7 @@ import type {
   WorldPackSimulateResponse,
   WorldPackUiConfig,
 } from '../shared/types.js';
+import type { InitialStatePatch } from '../shared/worldpack-initial-state.js';
 import type { WorldPackLintReport } from '../shared/worldpack-linter.js';
 import type { WorldPackTemplateDescriptor, WorldPackTemplateId } from '../shared/worldpack-templates.js';
 import type { SaveUiStatePatch, SaveUiStateRecord, UiStateDocument, UiStatePatch } from '../shared/ui-state.js';
@@ -437,6 +438,14 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+  updateWorldPackInitialState: (id: string, patch: InitialStatePatch) =>
+    req<{ initialState: LiveWorldState; meta: WorldPackMeta }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/initial-state`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
   listWorldPackEntities: (id: string, params?: { category?: string; q?: string; region?: string }) => {
     const qs = new URLSearchParams();
     if (params?.category) qs.set('category', params.category);
@@ -516,6 +525,11 @@ export const api = {
       `/api/worldpacks/${encodeURIComponent(id)}/openings/${encodeURIComponent(openingId)}`,
       { method: 'DELETE' },
     ),
+  reorderWorldPackOpenings: (id: string, orderedIds: string[]) =>
+    req<{ openings: WorldPackOpening[] }>(`/api/worldpacks/${encodeURIComponent(id)}/openings/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ orderedIds }),
+    }),
   simulateWorldPack: (id: string, body: WorldPackSimulateRequest = {}) =>
     req<WorldPackSimulateResponse>(`/api/worldpacks/${encodeURIComponent(id)}/simulate`, {
       method: 'POST',
@@ -537,6 +551,7 @@ export const api = {
   deleteWorldPack: (id: string) =>
     req<{ ok: boolean; deletedSaveIds: string[] }>(`/api/worldpacks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   exportWorldPackUrl: (id: string) => `/api/worldpacks/${encodeURIComponent(id)}/export`,
+  exportWorldPackJsonUrl: (id: string) => `/api/worldpacks/${encodeURIComponent(id)}/export-json`,
   importWorldPack: async (file: File) => {
     const form = new FormData();
     form.append('file', file);

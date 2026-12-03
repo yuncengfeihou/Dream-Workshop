@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Compass, Sliders } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type {
@@ -85,6 +85,10 @@ export const StudioWorkspace: React.FC<Props> = ({
   onToast,
 }) => {
   const childDirtyRef = useRef<(() => boolean) | null>(null);
+  const [ruleTierIntent, setRuleTierIntent] = useState<{ tier: 'global' | 'preset' | 'worldpack'; nonce: number }>({
+    tier: 'global',
+    nonce: 0,
+  });
 
   const registerChildDirty = useCallback((fn: (() => boolean) | null) => {
     childDirtyRef.current = fn;
@@ -163,6 +167,14 @@ export const StudioWorkspace: React.FC<Props> = ({
           onWorldPackChanged={onWorldPackChanged}
           onNotice={onNotice}
           onToast={onToast}
+          onOpenTextRules={() => {
+            if (childDirtyRef.current?.() && !window.confirm('当前工坊存在未保存草稿，确认放弃并前往正文规则？')) {
+              return;
+            }
+            setRuleTierIntent((prev) => ({ tier: 'worldpack', nonce: prev.nonce + 1 }));
+            onPresetTabChange('rules');
+            onSectionChange('presets');
+          }}
         />
       ) : (
         <PresetsRulesWorkspace
@@ -179,6 +191,8 @@ export const StudioWorkspace: React.FC<Props> = ({
           activeSaveTitle={activeSaveTitle}
           worldpacks={worldpacks}
           preferredWorldPackId={preferredWorldPackId || activeWorldPackId || null}
+          preferredRuleTier={ruleTierIntent.tier}
+          preferredRuleTierNonce={ruleTierIntent.nonce}
           globalTextRules={globalTextRules}
           colorMode={colorMode}
           onPresetsRefresh={onPresetsRefresh}

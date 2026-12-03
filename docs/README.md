@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
 > **引擎版本**：`DreamForge v0.9.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 3`，服务端口 `127.0.0.1:3789`）  
-> **当前状态**：**`DreamForge v0.9.0` 全站缺陷修复（FIX-1–FIX-5）与 v0.9.0 升级均已全量落地验收**——v0.9.0 全 XML 协议、场记防误锁流控与 `PresetDocument v3` 三段调音台，叠加强化 `auto_channel` 统一门控与 `/simulate` SSOT、Copilot 同源净化与并发竞态守卫、短回合 `repair` 非空校验、流式控制标签边界、内嵌微件自闭合/回调、预设篇幅/单选互斥与世界包工坊持久化/导出安全等 **17 项 P1 + 17 项 P2** 全部根治；`T1–T44` 与 **22 项 Linter** 等 10 项构建/自动化门禁全绿，隔离浏览器 5 项交互冒烟通过；正式服务已重启，`/api/health` 返回 `v0.9.0` HTTP 200。
+> **当前状态**：**`DreamForge v0.9.0` 全站缺陷修复（FIX-1–FIX-5）与世界包工坊减负升级（WP-1–WP-5）均已全量落地验收**——在 v0.9.0 全 XML 协议、场记流控、`PresetDocument v3` 与 22 项 Linter 基础上，世界包工坊已完成三色触发灯、人物关系双栏/SVG 星图、作品配置四卡与隐形上下文补全、初始状态编辑、机制扩展白话分层、体检一键定位、试演台能力自适应与 JSON 快捷导出；`T1–T44`、生命周期/回滚套件与桌面/移动端浏览器验收全绿，正式服务已重启，`/api/health` 返回 `v0.9.0` HTTP 200。
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -32,7 +32,7 @@
     │   ├── 造梦工坊v0.8创作扩展接口与确定性结算演进方案.md # 【v0.8-lite · 已落地验收 · 浏览器与真模型验收见第十一节】彻底砍掉内置骰子/onResolveEffects/伪 FTS，并移除旧微件模板 `widget-templates.ts` 与历史导入器 `import-jiangdaren.ts / jiangdaren-decomposed.ts`（保留通用开局样板 `worldpack-templates.ts`）；聚焦三块独立轻量体验升级：Batch 8A 自定义 UI 面板 SDK 底座 + 清理历史包袱 + SDK 开发文档、Batch 8C 纯确定性规则试演台（`/simulate` 取代 `/directory-preview` 并同步迁移 `verify-phase3`）、Batch 8B-lite（可选：仅单点 `layer=0` 的 `onFireEffects`）
     │   ├── 造梦工坊UI布局与创作工坊信息架构改造方案.md # 【全部 [√] · 已验收】聊天顶栏专属化与悬浮胶囊收编、移动端混合导航、聊天主战场减负、创作工坊两行壳 5+2 无套娃重组、作品外观合流、系统设置主次折叠与 BUG-1~BUG-5 根治
     │   ├── 造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md # 【全部 [√] · 已验收 · 零 SQLite Schema 变更】Batch 9A（去【】全 XML 化与透视镜保真）、Batch 9B（场记结算期禁发不禁写、刷新自愈、重续精准等待与导演纸条速填芯片）、Batch 9C（PresetDocument v3 仅留字数硬规格、删 layer/cotMode 与 st-importer、三段注入位、{{thinking_checklist}} 聚合、底层流式思考分流、跨预设缝合与原生 JSON 导入导出）、Batch 9D（预设工坊二级分组折叠、单选全关、缝合弹窗与 5 格三明治拓扑预览）
-    │   ├── 造梦工坊世界包工坊减负、隐形上下文补全与交互升级方案.md # 【设计定稿待施工 · 零 Schema 变更】Batch WP-1~WP-5：三色触发灯（蓝/紫/绿）与按能力隐藏无关项、双栏人物索引+纯 SVG 1-hop 关系星图、补齐隐形注入上下文（主角/同伴底稿、systemRules、开局初始状态与改名联动同步等）、移除与全局冲突的字体/明暗/大块皮肤、护栏卡降级并拆出可编辑显式技能、机制页全面去黑话与分层递进、体检一键跳转及清空不落盘 Bug 修复
+    │   ├── 造梦工坊世界包工坊减负、隐形上下文补全与交互升级方案.md # 【全部 [√] · 已验收 · 零 Schema 变更】Batch WP-1~WP-5：三色触发灯（蓝/紫/绿）与按能力隐藏无关项、双栏人物索引+纯 SVG 1-hop 关系星图、补齐隐形注入上下文（主角/同伴底稿、systemRules、开局初始状态与改名联动同步等）、移除与全局冲突的字体/明暗/大块皮肤、护栏卡降级并拆出可编辑显式技能、机制页全面去黑话与分层递进、体检一键跳转及清空不落盘 Bug 修复
     │   └── 造梦工坊全站缺陷修复精确方案（创作工坊、正则预设与上下文生命周期）.md # 【全部 [√] · 已全量实施并验收 · 零 Schema 变更】Batch FIX-1~FIX-5：17 项 P1 与 17 项 P2 全栈精准修复（auto_channel 统一门控与 /simulate 对齐、常驻卡别名透传、worldEntityChecks 排覆灭、短回合 repair 非空 502、Copilot 清洗与竞态守卫、SSE 断流校准、内嵌微件自闭合与命名捕获组防崩溃、流式控制标签边界、预设 v3 篇幅覆盖与单选互斥、世界包可空清空与导入安全、promote-entity 完整保留等）+ T39–T44 回归门禁
     └── reports/
         ├── v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md # 【v0.9.0 主报告】Batch 9A–9D/9V 验收（9 项离线门禁含 T35–T38 + 隔离桌面/移动端 E2E + 隔离 step-5 真模型双轨冒烟与分级清单）
@@ -213,3 +213,12 @@
   2. **Batch 9B（场记流控与风味速填）**：`aftermathPending` 期间保持起草/纸条/技能/微件暂存可用，锁定发送与回车并隐藏旧建议选项展示占位；`loadBootstrap` 与 `refreshActiveSave` 双路刷新自愈；后端 `hasPendingAncestors` 防重续误报；`ActionDock` 导演纸条新增 5 颗一次性风味速填芯片。
   3. **Batch 9C/9D（`PresetDocument v3` 三段调音台与流式思考分流）**：`NarrativeSpec` 仅留字数硬规格；移除 `layer / cotMode / cacheTier / st-importer.ts`；三段注入位（`before_history` 绝不展开随机宏守 KV Cache、`after_history` → `<hot_perturbations>`、`post_action` → `<pre_write_checklist>`）+ `{{thinking_checklist}}` 跨 Agent 聚合 + 单选全关 + 旧 v2 预设无崩溃归一化；流式思考标签分流器与混合思考 `\n\n---\n\n` + `firstTextMs` 校准；原生 48 模块配方库（默认隐式 + 可选显式 `<Thoughtchain>`）；预设工坊 4 大区 + `group` 二级折叠、跨预设缝合弹窗、原生 JSON 严格导入导出与 5 格三明治拓扑预览。
 - **验证证据**：9 项离线门禁全绿（`typecheck`、`build`、`lint:worldpack`、`test:invariants` **T1–T38**、`test:v2` 19/19、`test:lifecycle` H-1–H-12、`test:rollback` R-T1–R-T9、`test:phase3` 90 文件 0 硬编码、`test:phase4`）；隔离桌面/移动端 Playwright E2E-1~E2E-5 全通（抓出并根治 F5 冷启动漏锁与新增/缝合折叠隐藏 2 项真实问题）；隔离 `VACUUM INTO` 热备副本 + 真实 `step-5` 双轨冒烟实证隐式与显式 `<Thoughtchain>` 均 0 标签泄漏、0 下轮回灌、`streamed === stored` 字节精确对齐；正式服 `127.0.0.1:3789` 已重启并核验 `/api/health` 返回 `DreamForge v0.9.0` HTTP 200。
+
+---
+
+## 十四、世界包工坊减负、隐形上下文补全与交互升级（WP-1–WP-5 · 已全量落地验收）
+
+- **方案**：[造梦工坊世界包工坊减负、隐形上下文补全与交互升级方案.md](./design/造梦工坊世界包工坊减负、隐形上下文补全与交互升级方案.md)（全部 `[√]`），验收证据并入 [v0.9.0 主报告](./reports/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)。
+- **核心交付**：词条三色触发灯与计数筛选、8 分类图标、能力自适应字段与关键词/参考轨编辑；关系页左角色索引 + 右聚焦卡片/纯 SVG 1-hop 星图 + 抽屉编辑 + 词条双向跳转；作品配置四卡重构、主角/同伴底稿与进阶写作引导、开局初始状态编辑与改名联动、外观区减负与护栏边界说明；机制扩展常用/进阶分层、`calendarConfig`/`buckets`/`explicitSkills` 可编辑、条件智能裁剪与结算中文下拉；体检一键定位、试演台白话与能力自适应、吸底保存来源细分、JSON 快捷导出。
+- **新增端点**：`PATCH /api/worldpacks/:id/initial-state`（严格 Zod + lint，仅写世界包）、`PUT /api/worldpacks/:id/openings/reorder`（完整 ID 集合事务重排）、`GET /api/worldpacks/:id/export-json`（只读 JSON 备份）。契约正文已同步。
+- **验证证据**：`typecheck`、`build`、`lint:worldpack`、`test:invariants` T1–T44、`test:batch-d`、`test:phase3`、`test:phase4`、`test:lifecycle` H-1–H-12、`test:rollback` R-T1–R-T9 全部通过；桌面 `1440×900` 与移动端 `390×844` 浏览器验收通过，并抓出/根治同伴名清空联动一致性问题；正式服务已重启，`/api/health` HTTP 200，JSON 导出返回 `application/json; charset=utf-8`。

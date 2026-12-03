@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { CsvTextInput } from './CsvTextInput.js';
+import { WorldPackCalendarConfigEditor } from './WorldPackCalendarConfigEditor.js';
 import type {
   CustomMeterDef,
   WorldEntityKind,
@@ -24,6 +25,7 @@ import type {
 interface Props {
   meta: WorldPackMeta;
   onChange: (next: WorldPackMeta) => void;
+  onToast?: (message: string) => void;
 }
 
 const WORLD_ENTITY_KIND_OPTIONS: Array<{ kind: WorldEntityKind; label: string; hint: string }> = [
@@ -95,7 +97,7 @@ function MeterListEditor(props: {
             <div key={idx} className="space-y-2 rounded-xl p-2.5 text-[11px]" style={{ background: 'var(--bg-panel)' }}>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>唯一 key</span>
+                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>高级标识</span>
                   <input
                     value={m.key}
                     onChange={(e) => updateAt(idx, { key: e.target.value.replace(/\s+/g, '_') })}
@@ -166,7 +168,7 @@ function MeterListEditor(props: {
                       checked={m.allowChroniclerDecrease !== false}
                       onChange={(e) => updateAt(idx, { allowChroniclerDecrease: e.target.checked })}
                     />
-                    <span>允许场记扣减</span>
+                    <span>允许剧情自动扣减</span>
                   </label>
                   <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
                     <input
@@ -174,14 +176,14 @@ function MeterListEditor(props: {
                       checked={m.showInPrompt !== false}
                       onChange={(e) => updateAt(idx, { showInPrompt: e.target.checked })}
                     />
-                    <span>注入主笔热区</span>
+                    <span>写正文时展示给 AI</span>
                   </label>
                 </div>
                 <div className="flex flex-1 items-center justify-end gap-1.5">
                   <input
                     value={m.description || ''}
                     onChange={(e) => updateAt(idx, { description: e.target.value || undefined })}
-                    placeholder="给场记的增减规则说明（可选）"
+                    placeholder="什么时候会增减的说明（可选）"
                     className="df-input h-7 min-w-[140px] flex-1 px-2 text-[10.5px]"
                   />
                   <button
@@ -203,7 +205,7 @@ function MeterListEditor(props: {
   );
 }
 
-export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) => {
+export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, onToast }) => {
   const caps = resolveWorldCapabilities(meta);
   const rawCaps: WorldPackCapabilities = meta.capabilities || {};
 
@@ -242,10 +244,10 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
         <div>
           <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
             <Sliders className="h-4 w-4" />
-            <span>引擎能力总控（7 项正交按需插拔）</span>
+            <span>玩法功能开关</span>
           </div>
           <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            未开启的能力在 Pass 2 主笔、Pass 3 场记和游玩台抽屉中均为 0 字零负担，守住场记高成功率。
+            未开启的功能不会进入 AI 上下文，也不占额度；按作品需要勾选即可。
           </p>
         </div>
       </div>
@@ -263,8 +265,8 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
           },
           {
             key: 'storyPhases',
-            title: '多幕阶段门控',
-            desc: '按阶段/卷次（phase 1..20）解锁实体与指令，适用于分幕推进',
+            title: '多幕阶段推进',
+            desc: '按阶段或卷次解锁词条与剧情触发器，适合分幕推进的长篇作品',
             checked: caps.storyPhases,
             icon: GitBranch,
             onToggle: (v: boolean) => patchCaps({ storyPhases: v }),
@@ -272,7 +274,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
           {
             key: 'calendarAging',
             title: '纪年算岁与名分',
-            desc: '跨年推演主角与角色年龄标尺、子嗣及职称名分（短周期/副本卡建议关闭）',
+            desc: '跨年自动推算人物年龄、子嗣与职称名分；短周期作品可保持关闭',
             checked: caps.calendarAging,
             icon: Hourglass,
             onToggle: (v: boolean) => patchCaps({ calendarAging: v }),
@@ -280,15 +282,15 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
           {
             key: 'regions',
             title: '多区 / 多副本隔离',
-            desc: '按大区或副本隔离实体、角色与规则，切换大区自动卸载旧区噪音',
+            desc: '按大区或副本隔离人物、地点与规则，切换区域时自动整理上下文',
             checked: caps.regions,
             icon: Compass,
             onToggle: (v: boolean) => patchCaps({ regions: v }),
           },
           {
             key: 'directives',
-            title: '条件指令与多结局',
-            desc: '启用声明式条件求值核（StoryDirective），驱动日程、阈值演出与互斥结局',
+            title: '剧情触发器与多结局',
+            desc: '满足条件时自动触发事件、切换阶段或进入结局',
             checked: caps.directives,
             icon: ShieldAlert,
             onToggle: (v: boolean) => patchCaps({ directives: v }),
@@ -352,10 +354,10 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-semibold">
                 <Layers className="h-3.5 w-3.5 shrink-0" style={{ color: caps.worldEntitiesEnabled ? 'var(--accent-primary)' : 'var(--text-muted)' }} />
-                <span>动态世界实体层</span>
+                <span>随剧情动态生长的物品与场所</span>
               </div>
               <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                按需勾选允许边玩边生长的实体子类
+                边玩边新建、损毁或封存地点、势力、道具与规则
               </div>
             </div>
           </label>
@@ -389,7 +391,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--accent-primary)' }}>
             <Gauge className="h-4 w-4" />
-            <span>三作用域数值指标（EntityMetrics）</span>
+            <span>数值条系统</span>
           </div>
           <div className="flex flex-wrap gap-3 text-[11px]">
             <label className="flex cursor-pointer items-center gap-1.5">
@@ -433,26 +435,70 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
 
         {(caps.protagonistMetrics || meta.meters.length > 0) && (
           <MeterListEditor
-            title="主角数值槽（meters）"
+            title="主角数值条"
             subtitle="如生命值、理智、信用点、金币等主角专属数值"
             meters={meta.meters}
-            onChange={(meters) => onChange({ ...meta, meters })}
+            onChange={(meters) => {
+              const added = meters.length > meta.meters.length;
+              if (added && !caps.protagonistMetrics) onToast?.('已自动开启主角数值条');
+              onChange({
+                ...meta,
+                meters,
+                capabilities:
+                  added && !caps.protagonistMetrics
+                    ? {
+                        ...rawCaps,
+                        entityMetrics: { ...(rawCaps.entityMetrics || {}), protagonist: true },
+                      }
+                    : rawCaps,
+              });
+            }}
           />
         )}
         {(caps.characterMetrics || (meta.characterMetrics?.length ?? 0) > 0) && (
           <MeterListEditor
-            title="逐角色数值槽（characterMetrics）"
-            subtitle="如好感度、信任度、默契、士气，自动水合静态与动态角色"
+            title="角色数值条"
+            subtitle="如好感度、信任度、默契、士气；自动套用到所有登场角色，无需逐个初始化"
             meters={meta.characterMetrics || []}
-            onChange={(characterMetrics) => onChange({ ...meta, characterMetrics })}
+            onChange={(characterMetrics) => {
+              const prevLen = meta.characterMetrics?.length ?? 0;
+              const added = characterMetrics.length > prevLen;
+              if (added && !caps.characterMetrics) onToast?.('已自动开启角色数值条');
+              onChange({
+                ...meta,
+                characterMetrics,
+                capabilities:
+                  added && !caps.characterMetrics
+                    ? {
+                        ...rawCaps,
+                        entityMetrics: { ...(rawCaps.entityMetrics || {}), character: true },
+                      }
+                    : rawCaps,
+              });
+            }}
           />
         )}
         {(caps.factionMetrics || (meta.factionMetrics?.length ?? 0) > 0) && (
           <MeterListEditor
-            title="逐势力数值槽（factionMetrics）"
-            subtitle="如势力实力、声望、控制度，按 faction 域规范名归属"
+            title="势力数值条"
+            subtitle="如势力实力、声望、控制度，按势力名称归属"
             meters={meta.factionMetrics || []}
-            onChange={(factionMetrics) => onChange({ ...meta, factionMetrics })}
+            onChange={(factionMetrics) => {
+              const prevLen = meta.factionMetrics?.length ?? 0;
+              const added = factionMetrics.length > prevLen;
+              if (added && !caps.factionMetrics) onToast?.('已自动开启势力数值条');
+              onChange({
+                ...meta,
+                factionMetrics,
+                capabilities:
+                  added && !caps.factionMetrics
+                    ? {
+                        ...rawCaps,
+                        entityMetrics: { ...(rawCaps.entityMetrics || {}), faction: true },
+                      }
+                    : rawCaps,
+              });
+            }}
           />
         )}
       </div>
@@ -463,22 +509,24 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
           <div className="df-surface space-y-2.5 p-3.5">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="text-xs font-semibold">大区 / 副本清单（regions）</div>
+                <div className="text-xs font-semibold">大区 / 副本清单</div>
                 <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                  配置大区规范名与别名，实体与开场白地点将自动解析并隔离
+                  配置大区名称与别名，人物、地点与开场白会自动归属匹配
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  if (!caps.regions) onToast?.('已自动开启多区 / 多副本隔离');
                   onChange({
                     ...meta,
+                    capabilities: { ...rawCaps, regions: true },
                     regions: [
                       ...regions,
                       { id: `reg_${Date.now().toString(36)}`, name: `新区域${regions.length + 1}`, aliases: [] },
                     ],
-                  })
-                }
+                  });
+                }}
                 className="df-btn h-7 px-2.5 text-[11px]"
               >
                 <Plus className="h-3 w-3" />
@@ -538,17 +586,19 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
           <div className="df-surface space-y-2.5 p-3.5">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="text-xs font-semibold">多幕阶段名称（phaseNames）</div>
+                <div className="text-xs font-semibold">阶段名称</div>
                 <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                  供实体 minPhase/maxPhase 与剧情指令门控引用
+                  供词条与剧情触发器设置生效阶段
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   const nextNum = phaseEntries.length > 0 ? phaseEntries[phaseEntries.length - 1][0] + 1 : 1;
+                  if (!caps.storyPhases) onToast?.('已自动开启多幕阶段推进');
                   onChange({
                     ...meta,
+                    capabilities: { ...rawCaps, storyPhases: true },
                     phaseNames: { ...meta.phaseNames, [nextNum]: `第 ${nextNum} 阶段` },
                   });
                 }}
@@ -562,7 +612,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
               {phaseEntries.map(([num, label]) => (
                 <div key={num} className="flex items-center gap-2 rounded-lg p-1.5 text-xs" style={{ background: 'var(--bg-panel)' }}>
                   <span className="w-14 shrink-0 text-center font-mono text-[11px]" style={{ color: 'var(--accent-primary)' }}>
-                    Phase {num}
+                    阶段 {num}
                   </span>
                   <input
                     value={label}
@@ -594,6 +644,20 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
           </div>
         )}
       </div>
+
+      {caps.calendarAging && (
+        <div className="df-surface space-y-3 p-3.5">
+          <div>
+            <div className="text-xs font-semibold" style={{ color: 'var(--accent-primary)' }}>
+              纪年算岁配置
+            </div>
+            <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+              设置每年天数、开局基准年龄与跨年提醒；年龄标尺只在该功能开启时出现。
+            </div>
+          </div>
+          <WorldPackCalendarConfigEditor meta={meta} onChange={onChange} />
+        </div>
+      )}
     </section>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Layers, Plus, Trash2 } from 'lucide-react';
 import { hasAnyCondition } from '../../shared/world-capabilities.js';
 import type {
@@ -15,13 +15,14 @@ interface Props {
 }
 
 const SCHEMA_META: Record<CustomModuleSchemaKind, { label: string; hint: string }> = {
-  kv_map: { label: '键值表 (kv_map)', hint: '适合巡查表、炼丹炉状态、局势备忘等扁平文本键值' },
-  metric_map: { label: '数值组 (metric_map)', hint: '适合技能熟练度、法术位、属性熟练条等带上下界数值' },
-  item_list: { label: '条目清单 (item_list)', hint: '适合纪念清单、任务日志、特殊背包（若用背包请关 worldEntities.item）' },
+  kv_map: { label: '文字记录表', hint: '适合巡查表、炼丹炉状态、局势备忘等文字记录' },
+  metric_map: { label: '多项数值组', hint: '适合技能熟练度、法术位、属性熟练条等数值' },
+  item_list: { label: '自由条目清单', hint: '适合纪念清单、任务日志或特殊背包' },
 };
 
 export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
   const modules = meta.customModules || [];
+  const [advancedModuleIndices, setAdvancedModuleIndices] = useState<Set<number>>(() => new Set());
 
   const alwaysOnCount = useMemo(
     () => modules.filter((m) => !hasAnyCondition(m.activeWhen) && m.showInPrompt !== false).length,
@@ -34,16 +35,17 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
     onChange({ ...meta, customModules: list });
   };
 
-  const addModule = (schema: CustomModuleSchemaKind) => {
+  const addModule = (schema: CustomModuleSchemaKind, label?: string) => {
     const id = `mod_${Date.now().toString(36).slice(-4)}_${modules.length + 1}`;
     const fresh: CustomModuleDef = {
       id,
       label:
-        schema === 'metric_map'
-          ? '新数值模块'
+        label ||
+        (schema === 'metric_map'
+          ? '新数值面板'
           : schema === 'item_list'
-            ? '新清单模块'
-            : '新状态面板',
+            ? '新条目清单'
+            : '新文字记录表'),
       schema,
       fields:
         schema === 'item_list'
@@ -58,10 +60,10 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
             ],
       chroniclerRule:
         schema === 'metric_map'
-          ? '当正文发生对应数值变化时，通过 MODULE_UPDATED(op="delta" 或 "set") 更新对应字段。'
+          ? '当剧情导致对应数值变化时，由后台自动记录增减或设值。'
           : schema === 'item_list'
-            ? '当新增或移除重要条目时，通过 MODULE_UPDATED(op="upsert" 或 "remove") 维护清单。'
-            : '当对应状态发生实质变化时，通过 MODULE_UPDATED(op="set") 更新字段值。',
+            ? '当重要条目新增或移除时，由后台自动维护清单。'
+            : '当对应状态发生实质变化时，由后台自动更新记录。',
       writerRule: '',
       showInPrompt: true,
       showInSidebar: true,
@@ -76,16 +78,16 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
         <div>
           <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
             <Layers className="h-4 w-4" />
-            <span>自定义状态模块（CustomModules · {modules.length}）</span>
+            <span>进阶 · 自定义数据面板（{modules.length}）</span>
           </div>
           <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            限定 3 种扁平原子容器；活跃模块仅进 Pass 2 L2 热区与 Pass 3 user 消息，休眠时 0 字零污染。
+            文字记录表、多项数值组或自由条目清单；只在满足激活条件时进入上下文。
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
           <button type="button" onClick={() => addModule('kv_map')} className="df-btn h-7 px-2.5 text-[11px]">
             <Plus className="h-3 w-3" />
-            <span>+ 键值表</span>
+            <span>+ 文字记录表</span>
           </button>
           <button type="button" onClick={() => addModule('metric_map')} className="df-btn h-7 px-2.5 text-[11px]">
             <Plus className="h-3 w-3" />
@@ -109,14 +111,25 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
         >
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>
-            当前有 {alwaysOnCount} 个无 activeWhen 条件的常驻模块（建议 ≤ 4 个），建议为副本/场景专属模块挂载 activeWhen 自动休眠。
+            当前有 {alwaysOnCount} 个始终启用的数据面板（建议不超过 4 个）；副本或场景专属面板可设置激活条件，避免长期占用上下文。
           </span>
         </div>
       )}
 
       {modules.length === 0 ? (
-        <div className="df-surface p-4 text-center text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-          当前未配置自定义模块。可按题材需要点击上方按钮添加「键值表 / 数值组 / 条目清单」。
+        <div className="df-surface space-y-3 p-4 text-center text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+          <div>尚未创建自定义数据面板。可从零开始，也可使用下面的通用模板。</div>
+          <div className="flex flex-wrap justify-center gap-2">
+            <button type="button" onClick={() => addModule('kv_map', '约会纪念册')} className="df-btn h-7 px-2.5 text-[11px]">
+              约会纪念册
+            </button>
+            <button type="button" onClick={() => addModule('metric_map', '技能熟练度')} className="df-btn h-7 px-2.5 text-[11px]">
+              技能熟练度
+            </button>
+            <button type="button" onClick={() => addModule('kv_map', '局势备忘表')} className="df-btn h-7 px-2.5 text-[11px]">
+              局势备忘表
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
@@ -144,27 +157,55 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                       {SCHEMA_META[mod.schema].label}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onChange({ ...meta, customModules: modules.filter((_, i) => i !== idx) })}
-                    className="df-btn-ghost h-7 px-2 text-[11px]"
-                    style={{ color: 'var(--accent-danger)' }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>删除模块</span>
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAdvancedModuleIndices((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(idx)) next.delete(idx);
+                          else next.add(idx);
+                          return next;
+                        })
+                      }
+                      className="df-btn-ghost h-7 px-2 text-[11px]"
+                    >
+                      {advancedModuleIndices.has(idx) ? '收起标识' : '高级标识'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdvancedModuleIndices((prev) => {
+                          const next = new Set<number>();
+                          for (const i of prev) {
+                            if (i < idx) next.add(i);
+                            else if (i > idx) next.add(i - 1);
+                          }
+                          return next;
+                        });
+                        onChange({ ...meta, customModules: modules.filter((_, i) => i !== idx) });
+                      }}
+                      className="df-btn-ghost h-7 px-2 text-[11px]"
+                      style={{ color: 'var(--accent-danger)' }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>删除模块</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* 基础属性 */}
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>模块 ID（唯一标识）</span>
-                    <input
-                      value={mod.id}
-                      onChange={(e) => updateModule(idx, { id: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '_') })}
-                      className="df-input h-8 px-2.5 font-mono text-xs"
-                    />
-                  </label>
+                <div className={`grid grid-cols-1 gap-2.5 ${advancedModuleIndices.has(idx) ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
+                  {advancedModuleIndices.has(idx) && (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>高级标识（自动生成）</span>
+                      <input
+                        value={mod.id}
+                        onChange={(e) => updateModule(idx, { id: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '_') })}
+                        className="df-input h-8 px-2.5 font-mono text-xs"
+                      />
+                    </label>
+                  )}
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>显示标题</span>
                     <input
@@ -238,7 +279,7 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                       checked={mod.showInPrompt !== false}
                       onChange={(e) => updateModule(idx, { showInPrompt: e.target.checked })}
                     />
-                    <span>激活时注入 Pass 2 / Pass 3 上下文</span>
+                    <span>激活时展示给 AI，并由后台自动记录</span>
                   </label>
                   <label className="flex cursor-pointer items-center gap-1.5">
                     <input
@@ -255,9 +296,9 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                   <div className="space-y-2 rounded-xl p-3" style={{ background: 'var(--bg-panel)' }}>
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <div className="text-[11px] font-semibold">字段白名单（fields · 可选）</div>
+                        <div className="text-[11px] font-semibold">字段设置（可选）</div>
                         <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          填写后严格校验键名、默认值与数值范围；留空则允许场记自由增删扁平键
+                          填写后限定可记录字段、默认值与数值范围；留空则由后台按需记录
                         </div>
                       </div>
                       <button
@@ -285,17 +326,19 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                     </div>
                     {fields.map((f, fIdx) => (
                       <div key={fIdx} className="grid grid-cols-2 gap-1.5 rounded-lg p-2 sm:grid-cols-12" style={{ background: 'var(--bg-elevated)' }}>
-                        <input
-                          value={f.key}
-                          onChange={(e) => updateField(fIdx, { key: e.target.value.replace(/\s+/g, '_') })}
-                          placeholder="字段 key"
-                          className="df-input h-7 px-2 font-mono text-[10.5px] sm:col-span-2"
-                        />
+                        {advancedModuleIndices.has(idx) && (
+                          <input
+                            value={f.key}
+                            onChange={(e) => updateField(fIdx, { key: e.target.value.replace(/\s+/g, '_') })}
+                            placeholder="字段标识"
+                            className="df-input h-7 px-2 font-mono text-[10.5px] sm:col-span-2"
+                          />
+                        )}
                         <input
                           value={f.label}
                           onChange={(e) => updateField(fIdx, { label: e.target.value })}
-                          placeholder="中文名"
-                          className="df-input h-7 px-2 text-[10.5px] sm:col-span-2"
+                          placeholder="字段名称"
+                          className={`df-input h-7 px-2 text-[10.5px] ${advancedModuleIndices.has(idx) ? 'sm:col-span-2' : 'sm:col-span-3'}`}
                         />
                         {mod.schema === 'metric_map' ? (
                           <>
@@ -305,7 +348,7 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                               onChange={(e) =>
                                 updateField(fIdx, { min: e.target.value !== '' ? Number(e.target.value) : undefined })
                               }
-                              placeholder="min"
+                              placeholder="下限"
                               className="df-input h-7 px-1.5 text-[10.5px] sm:col-span-1"
                             />
                             <input
@@ -314,7 +357,7 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                               onChange={(e) =>
                                 updateField(fIdx, { max: e.target.value !== '' ? Number(e.target.value) : undefined })
                               }
-                              placeholder="max"
+                              placeholder="上限"
                               className="df-input h-7 px-1.5 text-[10.5px] sm:col-span-1"
                             />
                             <input
@@ -346,7 +389,7 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                           }
                           className="df-input h-7 px-1 text-[10.5px] sm:col-span-3"
                         >
-                          <option value="full">场记自由读写</option>
+                          <option value="full">后台自动读写</option>
                           {mod.schema === 'metric_map' && <option value="increase_only">仅增不减</option>}
                           <option value="readonly">只读(仅人工/系统)</option>
                         </select>
@@ -370,19 +413,19 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <label className="flex flex-col gap-1">
                     <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                      Pass 3 场记更新规则（chroniclerRule · 必填）
+                      后台自动记录规则（必填）
                     </span>
                     <textarea
                       rows={3}
                       value={mod.chroniclerRule}
                       onChange={(e) => updateModule(idx, { chroniclerRule: e.target.value })}
-                      placeholder="指导后台场记何时发出 MODULE_UPDATED 事件…"
+                      placeholder="用白话说明什么时候会变化，例如：角色受伤或消耗时扣减，休整后恢复。"
                       className="df-input w-full p-2 text-[11px] leading-relaxed"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                      Pass 2 主笔叙事引导（writerRule · 可选，仅入 L2 热区）
+                      写正文时的叙事引导（可选）
                     </span>
                     <textarea
                       rows={3}
@@ -396,8 +439,8 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
 
                 {/* activeWhen 条件门控 */}
                 <ConditionSpecEditor
-                  label="模块激活条件（activeWhen）"
-                  description="满足时才进入 Pass 2 与 Pass 3 上下文，不满足时 0 字休眠（如仅在某副本大区激活）。"
+                  label="面板激活条件（可选）"
+                  description="满足条件时才展示给 AI 并由后台记录；不满足时自动休眠，例如仅在某个副本大区启用。"
                   value={mod.activeWhen}
                   onChange={(nextCond) => updateModule(idx, { activeWhen: nextCond })}
                   meta={meta}

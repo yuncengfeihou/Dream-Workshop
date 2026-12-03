@@ -114,6 +114,66 @@ export function mergeWorldPackMetaPatch(
     nextUiConfig = mergedUi;
   }
 
+  let nextCalendarConfig = cur.calendarConfig;
+  if (patch.calendarConfig) {
+    const rawCalPatch = patch.calendarConfig as unknown as Record<string, unknown>;
+    const mergedCal: Record<string, unknown> = {
+      ...(cur.calendarConfig || {}),
+      ...rawCalPatch,
+    };
+    if ('fallbackRuleText' in rawCalPatch) {
+      const rawFallback = rawCalPatch.fallbackRuleText;
+      const cleanFallback =
+        rawFallback === null || rawFallback === undefined ? '' : String(rawFallback).trim();
+      if (cleanFallback) mergedCal.fallbackRuleText = cleanFallback;
+      else delete mergedCal.fallbackRuleText;
+    }
+    if ('childTracker' in rawCalPatch) {
+      const rawChild = rawCalPatch.childTracker as { characterName?: unknown; label?: unknown } | null | undefined;
+      const charName = rawChild && typeof rawChild === 'object' ? String(rawChild.characterName ?? '').trim() : '';
+      if (!rawChild || !charName) {
+        delete mergedCal.childTracker;
+      } else {
+        mergedCal.childTracker = {
+          characterName: charName,
+          label: String(rawChild.label ?? '').trim() || '子嗣',
+        };
+      }
+    }
+    if ('protagonistAppearance' in rawCalPatch) {
+      const rawApp = rawCalPatch.protagonistAppearance as { minAge?: unknown; note?: unknown } | null | undefined;
+      const note = rawApp && typeof rawApp === 'object' ? String(rawApp.note ?? '').trim() : '';
+      const minAge = rawApp && typeof rawApp === 'object' ? Number(rawApp.minAge) : 0;
+      if (!rawApp || (!note && !(Number.isFinite(minAge) && minAge > 0))) {
+        delete mergedCal.protagonistAppearance;
+      } else {
+        mergedCal.protagonistAppearance = {
+          minAge: Number.isFinite(minAge) ? Math.max(0, minAge) : 0,
+          note,
+        };
+      }
+    }
+    nextCalendarConfig = mergedCal as unknown as WorldPackMeta['calendarConfig'];
+  }
+
+  let nextStyleFingerprint = cur.styleFingerprint;
+  if (patch.styleFingerprint) {
+    const rawStylePatch = patch.styleFingerprint as unknown as Record<string, unknown>;
+    const mergedStyle: Record<string, unknown> = {
+      ...(cur.styleFingerprint || {}),
+      ...rawStylePatch,
+    };
+    for (const key of ['targetMaxChars', 'dialogueMedianChars', 'noColonRatioTarget'] as const) {
+      if (key in rawStylePatch) {
+        const rawVal = rawStylePatch[key];
+        const num = rawVal === null || rawVal === undefined || rawVal === '' ? NaN : Number(rawVal);
+        if (Number.isFinite(num)) mergedStyle[key] = num;
+        else delete mergedStyle[key];
+      }
+    }
+    nextStyleFingerprint = mergedStyle as unknown as WorldPackMeta['styleFingerprint'];
+  }
+
   const merged: WorldPackMeta = {
     ...cur,
     ...patch,
@@ -144,13 +204,11 @@ export function mergeWorldPackMetaPatch(
                 : cur.capabilities?.entityMetrics,
           }
         : cur.capabilities,
-    calendarConfig: patch.calendarConfig ? { ...cur.calendarConfig, ...patch.calendarConfig } : cur.calendarConfig,
+    calendarConfig: nextCalendarConfig,
     narrativeGuidance: patch.narrativeGuidance
       ? { ...cur.narrativeGuidance, ...patch.narrativeGuidance }
       : cur.narrativeGuidance,
-    styleFingerprint: patch.styleFingerprint
-      ? { ...cur.styleFingerprint, ...patch.styleFingerprint }
-      : cur.styleFingerprint,
+    styleFingerprint: nextStyleFingerprint,
     uiConfig: nextUiConfig,
   };
 
@@ -457,13 +515,57 @@ export class WorldPackStore {
     return JSON.parse(row.value_json) as LiveWorldState;
   }
 
-  public updateInitialState(next: LiveWorldState): LiveWorldState {
-    this.db
-      .prepare(
-        'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
-      )
-      .run('initial_state', JSON.stringify(next));
-    return next;
+  public updateInitialState(next: LiveWorldState, syncProtagonistName = false): LiveWorldState {
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+        )
+        .run('initial_state', JSON.stringify(next));
+
+      if (syncProtagonistName) {
+        const curMeta = this.getMeta();
+        const nextName = next.protagonist.name.trim();
+        if (nextName && nextName !== curMeta.protagonistName) {
+          const mergedMeta = mergeWorldPackMetaPatch(curMeta, { protagonistName: nextName });
+          this.db
+            .prepare(
+              'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+            )
+            .run('meta', JSON.stringify(mergedMeta));
+        }
+      }
+
+      this.db.exec('COMMIT');
+      return next;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public reorderOpenings(orderedIds: string[]): WorldPackOpening[] {
+    const current = this.listOpenings();
+    const currentIds = new Set(current.map((opening) => opening.id));
+    if (
+      orderedIds.length !== current.length ||
+      new Set(orderedIds).size !== orderedIds.length ||
+      orderedIds.some((id) => !currentIds.has(id))
+    ) {
+      throw new Error('开场白排序必须完整包含当前作品的每一条开场白，且不能重复');
+    }
+
+    this.db.exec('BEGIN');
+    try {
+      const updateSeq = this.db.prepare('UPDATE openings SET seq = ? WHERE id = ?');
+      orderedIds.forEach((id, seq) => updateSeq.run(seq, id));
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.listOpenings();
   }
 
   public listOpenings(): WorldPackOpening[] {

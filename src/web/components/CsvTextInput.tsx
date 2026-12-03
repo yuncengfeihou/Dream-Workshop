@@ -20,7 +20,8 @@ export const CsvTextInput: React.FC<{
   onCommit: (next?: string[]) => void;
   placeholder?: string;
   className?: string;
-}> = ({ values, onCommit, placeholder, className }) => {
+  style?: React.CSSProperties;
+}> = ({ values, onCommit, placeholder, className, style }) => {
   const joined = (values || []).join(', ');
   const [draft, setDraft] = useState(joined);
   const [focused, setFocused] = useState(false);
@@ -56,6 +57,7 @@ export const CsvTextInput: React.FC<{
       }}
       placeholder={placeholder}
       className={className}
+      style={style}
     />
   );
 };

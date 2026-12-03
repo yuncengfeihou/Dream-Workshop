@@ -39,7 +39,7 @@ const DIRECTIVE_STATUS_META: Record<
 > = {
   active: { label: '本回激活', color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
   fired_once: { label: '已触发', color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
-  resolved: { label: '已核销', color: 'var(--text-muted)', bg: 'var(--bg-elevated)' },
+  resolved: { label: '已结束', color: 'var(--text-muted)', bg: 'var(--bg-elevated)' },
   blocked_exclusive: { label: '互斥封锁', color: '#d97706', bg: 'rgba(245, 158, 11, 0.14)' },
   unmet: { label: '条件未满', color: 'var(--text-muted)', bg: 'var(--bg-elevated)' },
 };
@@ -48,11 +48,11 @@ const ENTITY_STATUS_META: Record<
   string,
   { label: string; color: string; bg: string }
 > = {
-  always: { label: 'L0 常驻', color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
-  demoted_always: { label: '降落 L2', color: '#d97706', bg: 'rgba(245, 158, 11, 0.14)' },
-  auto_active: { label: '目录激活', color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
-  eligible: { label: '语义可召回', color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
-  blocked_by_gate: { label: '门控拦截', color: 'var(--accent-danger)', bg: 'var(--accent-danger-soft)' },
+  always: { label: '常驻底卡', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.14)' },
+  demoted_always: { label: '转入本回动态区', color: '#d97706', bg: 'rgba(245, 158, 11, 0.14)' },
+  auto_active: { label: '自动触发', color: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.14)' },
+  eligible: { label: '可按需召回', color: '#10b981', bg: 'rgba(16, 185, 129, 0.14)' },
+  blocked_by_gate: { label: '未达解锁条件', color: 'var(--accent-danger)', bg: 'var(--accent-danger-soft)' },
 };
 
 export const WorldPackSimulatorPanel: React.FC<Props> = ({
@@ -320,74 +320,74 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
 
           {/* 高频快捷覆写控件区 */}
           <div
-            className="grid grid-cols-1 gap-3 border-t pt-3.5 sm:grid-cols-3"
+            className={`grid grid-cols-1 gap-3 border-t pt-3.5 ${
+              caps.storyPhases && caps.regions ? 'sm:grid-cols-3' : caps.storyPhases || caps.regions ? 'sm:grid-cols-2' : 'sm:grid-cols-1'
+            }`}
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            <div className="flex flex-col gap-1.5">
-              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                阶段 phase{phaseOverride !== undefined ? '（已覆写）' : ''}
-              </span>
-              <DfSelect
-                value={phaseOverride !== undefined ? String(phaseOverride) : ''}
-                onChange={(val) => setPhaseOverride(val ? Number(val) : undefined)}
-                size="sm"
-                className="w-full"
-                options={[
-                  {
-                    value: '',
-                    label: result
-                      ? `跟随底板（第${result.phase}阶段）`
-                      : '跟随底板阶段',
-                  },
-                  ...phaseEntries.map(([p, name]) => ({
-                    value: p,
-                    label: `第${p}阶段 · ${name}`,
-                  })),
-                ]}
-              />
-            </div>
+            {caps.storyPhases && (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  当前阶段{phaseOverride !== undefined ? '（已覆写）' : ''}
+                </span>
+                <DfSelect
+                  value={phaseOverride !== undefined ? String(phaseOverride) : ''}
+                  onChange={(val) => setPhaseOverride(val ? Number(val) : undefined)}
+                  size="sm"
+                  className="w-full"
+                  options={[
+                    {
+                      value: '',
+                      label: result ? `跟随底板（第 ${result.phase} 阶段）` : '跟随底板阶段',
+                    },
+                    ...phaseEntries.map(([phase, name]) => ({
+                      value: phase,
+                      label: `第 ${phase} 阶段 · ${name}`,
+                    })),
+                  ]}
+                />
+              </div>
+            )}
 
             <label className="flex flex-col gap-1.5">
               <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                已历天数 elapsedDays{daysOverride !== undefined ? '（已覆写）' : ''}
+                已过天数{daysOverride !== undefined ? '（已覆写）' : ''}
               </span>
               <input
                 type="number"
                 min={0}
                 max={365000}
                 value={daysOverride ?? ''}
-                onChange={(e) => {
-                  const raw = e.target.value.trim();
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
                   setDaysOverride(raw === '' ? undefined : Math.max(0, Number(raw) || 0));
                 }}
-                placeholder={
-                  result ? `跟随底板（当前 ${result.elapsedDays} 天）` : '留空跟随底板'
-                }
+                placeholder={result ? `跟随底板（当前 ${result.elapsedDays} 天）` : '留空跟随底板'}
                 className="df-input h-8 w-full px-2.5 text-xs"
               />
             </label>
 
-            <div className="flex flex-col gap-1.5">
-              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                大区 currentRegion{regionOverride !== undefined ? '（已覆写）' : ''}
-              </span>
-              <DfSelect
-                value={regionOverride ?? ''}
-                onChange={(val) => setRegionOverride(val === '' ? undefined : val)}
-                size="sm"
-                className="w-full"
-                options={[
-                  {
-                    value: '',
-                    label: result
-                      ? `自动解析（${result.currentRegion || '全区/通用'}）`
-                      : '自动按地点解析',
-                  },
-                  { value: '__ALL__', label: '全区（不过滤）' },
-                  ...allRegions.map((r) => ({ value: r, label: r })),
-                ]}
-              />
-            </div>
+            {caps.regions && (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  所在大区{regionOverride !== undefined ? '（已覆写）' : ''}
+                </span>
+                <DfSelect
+                  value={regionOverride ?? ''}
+                  onChange={(value) => setRegionOverride(value === '' ? undefined : value)}
+                  size="sm"
+                  className="w-full"
+                  options={[
+                    {
+                      value: '',
+                      label: result ? `自动解析（${result.currentRegion || '全区 / 通用'}）` : '自动按地点解析',
+                    },
+                    { value: '__ALL__', label: '全区（不过滤）' },
+                    ...allRegions.map((region) => ({ value: region, label: region })),
+                  ]}
+                />
+              </div>
+            )}
           </div>
 
           {/* 主角指标快捷覆写 */}
@@ -510,7 +510,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
           {caps.directives && (effectiveMeta.storyDirectives || []).length > 0 && (
             <div className="space-y-1.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <div className="text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                指令触发/核销态快捷调试（点击循环：底板 → 已触发 → 已核销 → 未触发）
+                触发器状态调试（点击循环：底板 → 已触发 → 已结束 → 未触发）
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {(effectiveMeta.storyDirectives || [])
@@ -521,7 +521,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                     const eff = hasOv ? ov : effectiveState?.directiveStates?.[d.id];
                     const badge =
                       eff?.status === 'resolved'
-                        ? '已核销'
+                        ? '已结束'
                         : eff?.status === 'fired'
                           ? '已触发'
                           : '未触发';
@@ -611,7 +611,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 font-bold" style={{ color: 'var(--accent-primary)' }}>
                     <Flag className="h-3.5 w-3.5" />
-                    <span>剧情指令判定（{result.storyDirectives.length}）</span>
+                    <span>触发器判定（{result.storyDirectives.length}）</span>
                   </span>
                   <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                     激活 {result.storyDirectives.filter((d) => d.status === 'active').length}
@@ -619,19 +619,25 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                 </div>
                 {result.storyDirectives.length === 0 ? (
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    {caps.directives ? '尚未配置剧情指令。' : '当前世界包未启用「剧情指令」能力。'}
+                    {caps.directives ? '尚未配置剧情触发器。' : '当前世界包未启用「剧情触发器与多结局」功能。'}
                   </div>
                 ) : (
                   <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
                     {result.storyDirectives.map((d) => {
                       const st = DIRECTIVE_STATUS_META[d.status] || DIRECTIVE_STATUS_META.unmet;
+                      const lifecycleLabel =
+                        d.lifecycle === 'once'
+                          ? '只触发一次'
+                          : d.lifecycle === 'until_resolved'
+                            ? '持续至结束'
+                            : '持续生效';
                       return (
                         <div key={d.id} className="df-surface space-y-1 p-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="truncate font-semibold">
                               {d.title}{' '}
-                              <span className="font-mono text-[10px] font-normal opacity-60">
-                                ({d.lifecycle})
+                              <span className="text-[10px] font-normal opacity-60">
+                                ({lifecycleLabel})
                               </span>
                             </span>
                             <span
@@ -648,7 +654,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                           )}
                           {d.onFireEffectsSummary && d.onFireEffectsSummary.length > 0 && (
                             <div className="text-[10.5px]" style={{ color: 'var(--accent-secondary)' }}>
-                              触发结算预览：{d.onFireEffectsSummary.join('；')}
+                              触发后自动变化：{d.onFireEffectsSummary.join('；')}
                             </div>
                           )}
                         </div>
@@ -663,7 +669,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 font-bold" style={{ color: 'var(--accent-primary)' }}>
                     <Sliders className="h-3.5 w-3.5" />
-                    <span>自定义模块激活态（{result.customModules.length}）</span>
+                    <span>数据面板激活状态（{result.customModules.length}）</span>
                   </span>
                   <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                     活跃 {result.customModules.filter((m) => m.active).length} / 休眠{' '}
@@ -672,11 +678,18 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                 </div>
                 {result.customModules.length === 0 ? (
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    当前世界包未声明自定义状态模块。
+                    当前世界包未声明自定义数据面板。
                   </div>
                 ) : (
                   <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-                    {result.customModules.map((m) => (
+                    {result.customModules.map((m) => {
+                      const schemaLabel =
+                        m.schema === 'metric_map'
+                          ? '多项数值组'
+                          : m.schema === 'item_list'
+                            ? '自由条目清单'
+                            : '文字记录表';
+                      return (
                       <div
                         key={m.id}
                         className="df-surface flex items-center justify-between gap-2 px-2.5 py-2"
@@ -684,12 +697,12 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                         <div className="min-w-0">
                           <div className="truncate font-semibold">
                             {m.label}{' '}
-                            <span className="font-mono text-[10px] font-normal opacity-65">
-                              [{m.schema}] {m.id}
+                            <span className="text-[10px] font-normal opacity-65">
+                              [{schemaLabel}]
                             </span>
                           </div>
                           <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                            {m.showInPrompt ? '注入主笔 L2 热区' : '仅面板数据舱（不进主笔 Prompt）'}
+                            {m.showInPrompt ? '写正文时展示给 AI' : '仅侧栏展示（不进 AI 上下文）'}
                           </div>
                         </div>
                         <span
@@ -699,22 +712,23 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                             color: m.active ? 'var(--accent-secondary)' : 'var(--text-muted)',
                           }}
                         >
-                          {m.active ? '活跃' : '休眠 (0字)'}
+                          {m.active ? '活跃' : '休眠（不占上下文）'}
                         </span>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
             </div>
 
-            {/* 词条门控准入态分栏 */}
+            {/* 词条触发资格分栏 */}
             <div className="df-card space-y-3 p-3.5 sm:p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 font-bold" style={{ color: 'var(--accent-primary)' }}>
                   <Layers className="h-3.5 w-3.5" />
                   <span>
-                    词条门控准入态（常驻/自动 {result.entities.alwaysAndAuto.length} · 按需语义{' '}
+                    词条触发资格（常驻/自动 {result.entities.alwaysAndAuto.length} · 按需语义{' '}
                     {result.entities.semantic.length}）
                   </span>
                 </span>
@@ -741,7 +755,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    常驻 / 自动目录词条（{visibleAlwaysAuto.length}）
+                    常驻 / 自动词条（{visibleAlwaysAuto.length}）
                   </div>
                   <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
                     {visibleAlwaysAuto.length === 0 ? (
@@ -781,7 +795,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
 
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    语义按需词条门控资格（{visibleSemantic.length}）
+                    按需召回词条（{visibleSemantic.length}）
                   </div>
                   <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
                     {visibleSemantic.length === 0 ? (
@@ -828,15 +842,18 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                 style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
-                    style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                  >
-                    当前大区：{result.currentRegion || '全区/通用'}
-                  </span>
+                  {caps.regions && (
+                    <span
+                      className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
+                      style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                    >
+                      所在大区：{result.currentRegion || '全区 / 通用'}
+                    </span>
+                  )}
                   <span style={{ color: 'var(--text-muted)' }}>
-                    地点：{result.location} · 第{result.phase}阶段
-                    {result.phaseName ? `（${result.phaseName}）` : ''} · 已历 {result.elapsedDays} 天
+                    地点：{result.location}
+                    {caps.storyPhases ? ` · 第 ${result.phase} 阶段${result.phaseName ? `（${result.phaseName}）` : ''}` : ''}
+                    {` · 已过 ${result.elapsedDays} 天`}
                   </span>
                 </div>
                 <span className="font-mono text-[11px]" style={{ color: 'var(--accent-secondary)' }}>

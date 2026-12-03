@@ -325,6 +325,103 @@ async function main() {
     });
     assert.equal(newOp.opening.title, '第二开场：浮空塔渗透');
 
+    const reordered = await reqJson<{ openings: WorldPackOpening[] }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/openings/reorder`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ orderedIds: [newOp.opening.id, 'op_1'] }),
+      },
+    );
+    assert.deepEqual(
+      reordered.openings.map((opening) => opening.id),
+      [newOp.opening.id, 'op_1'],
+      '开场白排序必须按 orderedIds 持久化',
+    );
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/openings/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ orderedIds: ['op_1', newOp.opening.id] }),
+    });
+
+    const patchedInitialState = await reqJson<{
+      initialState: LiveWorldState;
+      meta: WorldPackMeta;
+    }>(`${baseUrl}/api/worldpacks/${tempWpId}/initial-state`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        protagonist: {
+          health: '轻度疲劳',
+          currentFocus: '核查失窃核心芯片线索与浮空塔停机坪的入侵记录',
+        },
+      }),
+    });
+    assert.equal(patchedInitialState.initialState.protagonist.currentFocus, '核查失窃核心芯片线索与浮空塔停机坪的入侵记录');
+
+    const invalidInitialStateRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/initial-state`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ world: { phase: 0 } }),
+    });
+    assert.equal(invalidInitialStateRes.status, 400, '非法初始状态必须被 Zod 校验拦截');
+
+    const clearedInitialState = await reqJson<{ initialState: LiveWorldState }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/initial-state`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          world: { region: null },
+          protagonist: { age: 25, baseAge: 25, rankTitle: null, health: null },
+        }),
+      },
+    );
+    assert.equal(clearedInitialState.initialState.world.region, undefined);
+    assert.equal(clearedInitialState.initialState.protagonist.rankTitle, undefined);
+    assert.equal(clearedInitialState.initialState.protagonist.health, undefined);
+    assert.equal(clearedInitialState.initialState.protagonist.age, 25);
+    assert.equal(clearedInitialState.initialState.protagonist.baseAge, 25);
+
+    const setNullableMeta = await reqJson<{ meta: WorldPackMeta }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/meta`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          styleFingerprint: { targetMaxChars: 300 },
+          calendarConfig: {
+            fallbackRuleText: '测试',
+            childTracker: { characterName: '零号', label: '幼体' },
+          },
+        }),
+      },
+    );
+    assert.equal(setNullableMeta.meta.styleFingerprint.targetMaxChars, 300);
+    assert.equal(setNullableMeta.meta.calendarConfig.fallbackRuleText, '测试');
+    assert.equal(setNullableMeta.meta.calendarConfig.childTracker?.characterName, '零号');
+
+    const clearedNullableMeta = await reqJson<{ meta: WorldPackMeta }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/meta`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          styleFingerprint: { targetMaxChars: null },
+          calendarConfig: {
+            fallbackRuleText: null,
+            childTracker: null,
+          },
+        }),
+      },
+    );
+    assert.equal(clearedNullableMeta.meta.styleFingerprint.targetMaxChars, undefined);
+    assert.equal(clearedNullableMeta.meta.calendarConfig.fallbackRuleText, undefined);
+    assert.equal(clearedNullableMeta.meta.calendarConfig.childTracker, undefined);
+    const rereadAfterClear = await reqJson<{ meta: WorldPackMeta; initialState: LiveWorldState }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}`,
+    );
+    assert.equal(rereadAfterClear.meta.styleFingerprint.targetMaxChars, undefined);
+    assert.equal(rereadAfterClear.meta.calendarConfig.fallbackRuleText, undefined);
+    assert.equal(rereadAfterClear.meta.calendarConfig.childTracker, undefined);
+    assert.equal(rereadAfterClear.initialState.world.region, undefined);
+    assert.equal(rereadAfterClear.initialState.protagonist.rankTitle, undefined);
+    assert.equal(rereadAfterClear.initialState.protagonist.health, undefined);
+
     const simRes = await reqJson<{
       currentRegion: string;
       directoryText: string;
@@ -339,6 +436,30 @@ async function main() {
     assert.equal(simRes.currentRegion, '下城九区');
     assert.ok(simRes.directoryText.includes('零号') && simRes.directoryText.includes('已更新的单行钩子'));
     assert.ok(Array.isArray(simRes.entities.alwaysAndAuto) && Array.isArray(simRes.entities.semantic));
+
+    const patchedInitialCharacters = await reqJson<{ initialState: LiveWorldState }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/initial-state`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          characters: {
+            零号: {
+              status: '活跃',
+              role: '黑市黑客',
+              attitude: '审慎观望',
+              delta: '正在旧港地下机房活动',
+              location: '下城九区·旧港地下机房',
+              region: '下城九区',
+              tier: 'vip',
+              cse: { core: '谨慎', adaptive: '保持距离', situational: '等待交易' },
+              directedStances: {},
+              cseHistory: [],
+            },
+          },
+        }),
+      },
+    );
+    assert.equal(patchedInitialCharacters.initialState.characters['零号'].role, '黑市黑客');
 
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/openings/${newOp.opening.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/relations/${newRel.relation.id}`, { method: 'DELETE' });
@@ -381,11 +502,16 @@ async function main() {
     createdPresetId = '';
 
     // 3.4 Saves CRUD (Create, Rename, OpenLoops Create & Patch, FloorMemory CRUD, Inspect List, Delete)
-    const createdSave = await reqJson<{ meta: { id: string; headTurnId: string } }>(`${baseUrl}/api/saves`, {
+    const createdSave = await reqJson<{
+      meta: { id: string; headTurnId: string };
+      state: LiveWorldState;
+    }>(`${baseUrl}/api/saves`, {
       method: 'POST',
       body: JSON.stringify({ worldPackId: tempWpId, openingId: 'op_1', title: 'P3 初始测试档' }),
     });
     createdSaveId = createdSave.meta.id;
+    assert.equal(createdSave.state.protagonist.currentFocus, '核查失窃核心芯片线索与浮空塔停机坪的入侵记录');
+    assert.equal(createdSave.state.characters['零号'].role, '黑市黑客');
 
     const renamed = await reqJson<{ meta: { title: string } }>(`${baseUrl}/api/saves/${createdSaveId}`, {
       method: 'PATCH',

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
-import { hasAnyCondition } from '../../shared/world-capabilities.js';
+import { hasAnyCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { CsvTextInput } from './CsvTextInput.js';
 import type {
   CharacterConditionCheck,
@@ -89,25 +89,81 @@ export function cleanConditionSpec(spec?: ConditionSpec): ConditionSpec | undefi
   return hasAnyCondition(cleaned) ? cleaned : undefined;
 }
 
-export function summarizeConditionSpec(cond?: ConditionSpec): string[] {
+export function summarizeConditionSpec(cond?: ConditionSpec, meta?: WorldPackMeta): string[] {
   if (!cond) return [];
   const parts: string[] = [];
-  if (cond.minElapsedDays !== undefined) parts.push(`已历≥${cond.minElapsedDays}日`);
-  if (cond.maxElapsedDays !== undefined) parts.push(`已历≤${cond.maxElapsedDays}日`);
-  if (cond.minPhase !== undefined) parts.push(`阶段≥${cond.minPhase}`);
-  if (cond.maxPhase !== undefined) parts.push(`阶段≤${cond.maxPhase}`);
-  if (cond.requiredRegions?.length) parts.push(`大区:${cond.requiredRegions.join('/')}`);
-  if (cond.excludedRegions?.length) parts.push(`非大区:${cond.excludedRegions.join('/')}`);
-  if (cond.metricChecks?.length) parts.push(`数值检定×${cond.metricChecks.length}`);
-  if (cond.moduleKvChecks?.length) parts.push(`模块键值×${cond.moduleKvChecks.length}`);
-  if (cond.moduleListChecks?.length) parts.push(`模块列表×${cond.moduleListChecks.length}`);
-  if (cond.characterChecks?.length) parts.push(`角色状态×${cond.characterChecks.length}`);
-  if (cond.worldEntityChecks?.length) parts.push(`实体状态×${cond.worldEntityChecks.length}`);
-  if (cond.requiredDirectivesFired?.length) parts.push(`需前置指令×${cond.requiredDirectivesFired.length}`);
-  if (cond.excludedDirectivesFired?.length) parts.push(`排除指令×${cond.excludedDirectivesFired.length}`);
-  if (cond.requiredBucketMatches?.length) parts.push(`账本匹配×${cond.requiredBucketMatches.length}`);
-  if (cond.excludedBucketMatches?.length) parts.push(`账本排除×${cond.excludedBucketMatches.length}`);
-  if (cond.anyOf?.length) parts.push(`OR分支×${cond.anyOf.length}`);
+  const opLabels: Record<MetricCompareOp, string> = {
+    gte: '≥',
+    gt: '>',
+    lte: '≤',
+    lt: '<',
+    eq: '=',
+    neq: '≠',
+  };
+  const moduleLabel = (id: string) => meta?.customModules?.find((module) => module.id === id)?.label || id;
+  const bucketLabel = (key: string) => meta?.buckets?.find((bucket) => bucket.key === key)?.label || key;
+  const directiveLabel = (id: string) => meta?.storyDirectives?.find((directive) => directive.id === id)?.title || id;
+
+  if (cond.minElapsedDays !== undefined) parts.push(`已过 ≥ ${cond.minElapsedDays} 天`);
+  if (cond.maxElapsedDays !== undefined) parts.push(`已过 ≤ ${cond.maxElapsedDays} 天`);
+  if (cond.minPhase !== undefined) parts.push(`当前阶段 ≥ ${cond.minPhase}`);
+  if (cond.maxPhase !== undefined) parts.push(`当前阶段 ≤ ${cond.maxPhase}`);
+  if (cond.requiredRegions?.length) parts.push(`所在大区为 ${cond.requiredRegions.join(' / ')}`);
+  if (cond.excludedRegions?.length) parts.push(`所在大区不是 ${cond.excludedRegions.join(' / ')}`);
+
+  for (const check of cond.metricChecks || []) {
+    const defs =
+      check.scope === 'protagonist'
+        ? meta?.meters
+        : check.scope === 'character'
+          ? meta?.characterMetrics
+          : check.scope === 'faction'
+            ? meta?.factionMetrics
+            : meta?.customModules?.find((module) => module.id === check.target)?.fields;
+    const keyLabel = defs?.find((field) => field.key === check.key)?.label || check.key;
+    const target =
+      check.scope === 'protagonist'
+        ? meta?.protagonistName || '主角'
+        : check.scope === 'module'
+          ? moduleLabel(check.target || '')
+          : check.target;
+    parts.push(`${target ? `${target} · ` : ''}${keyLabel} ${opLabels[check.op]} ${check.value}`);
+  }
+  for (const check of cond.moduleKvChecks || []) {
+    const module = meta?.customModules?.find((item) => item.id === check.moduleId);
+    const fieldLabel = module?.fields?.find((field) => field.key === check.key)?.label || check.key;
+    const condition = check.includes
+      ? `包含「${check.includes}」`
+      : check.equals !== undefined
+        ? `等于「${check.equals}」`
+        : '已记录';
+    parts.push(`${moduleLabel(check.moduleId)} · ${fieldLabel} ${check.negate ? '不' : ''}${condition}`);
+  }
+  for (const check of cond.moduleListChecks || []) {
+    parts.push(
+      `${moduleLabel(check.moduleId)} ${check.absent ? '不含' : check.minCount ? `至少 ${check.minCount} 个` : '包含'}「${check.itemName}」`,
+    );
+  }
+  for (const check of cond.characterChecks || []) {
+    parts.push(`${check.name} ${check.negate ? '不是' : '处于'}「${check.status}」`);
+  }
+  for (const check of cond.worldEntityChecks || []) {
+    const kindLabel = check.kind ? WORLD_ENTITY_KINDS.find((k) => k.value === check.kind)?.label : '';
+    const kind = kindLabel ? `${kindLabel} ` : '';
+    parts.push(`${kind}${check.name} ${check.absent ? '不存在' : check.status ? `处于「${check.status}」` : '存在'}`);
+  }
+  for (const id of cond.requiredDirectivesFired || []) parts.push(`已触发「${directiveLabel(id)}」`);
+  for (const id of cond.excludedDirectivesFired || []) parts.push(`尚未触发「${directiveLabel(id)}」`);
+  for (const match of cond.requiredBucketMatches || []) {
+    parts.push(`账本「${bucketLabel(match.bucketKey)}」${match.entryKey ? `「${match.entryKey}」` : ''}包含「${match.includes}」`);
+  }
+  for (const match of cond.excludedBucketMatches || []) {
+    parts.push(`账本「${bucketLabel(match.bucketKey)}」不包含「${match.includes}」`);
+  }
+  if (cond.anyOf?.length) {
+    const branches = cond.anyOf.map((branch) => summarizeConditionSpec(branch, meta).join(' 且 ')).filter(Boolean);
+    if (branches.length > 0) parts.push(`（${branches.join(' 或 ')}）`);
+  }
   return parts;
 }
 
@@ -134,6 +190,43 @@ const AtomicConditionFields: React.FC<{
       ),
     [meta.storyDirectives, excludeDirectiveId],
   );
+  const caps = resolveWorldCapabilities(meta);
+  const showRegions =
+    caps.regions || regions.length > 0 || Boolean(value.requiredRegions?.length || value.excludedRegions?.length);
+  const showPhases = caps.storyPhases || value.minPhase !== undefined || value.maxPhase !== undefined;
+  const showMetrics =
+    caps.protagonistMetrics ||
+    caps.characterMetrics ||
+    caps.factionMetrics ||
+    metricModules.length > 0 ||
+    Boolean(value.metricChecks?.length);
+  const showModules =
+    kvModules.length > 0 ||
+    listModules.length > 0 ||
+    Boolean(value.moduleKvChecks?.length || value.moduleListChecks?.length);
+  const showWorldEntities = caps.worldEntitiesEnabled || Boolean(value.worldEntityChecks?.length);
+  const showBuckets =
+    (meta.buckets?.length ?? 0) > 0 ||
+    Boolean(value.requiredBucketMatches?.length || value.excludedBucketMatches?.length);
+  const showDirectives =
+    (caps.directives && trackableDirectives.length > 0) ||
+    Boolean(value.requiredDirectivesFired?.length || value.excludedDirectivesFired?.length);
+  const dormantFeatures: string[] = [];
+  if (!caps.regions && (value.requiredRegions?.length || value.excludedRegions?.length)) dormantFeatures.push('多区');
+  if (!caps.storyPhases && (value.minPhase !== undefined || value.maxPhase !== undefined)) dormantFeatures.push('多幕阶段');
+  if (
+    !caps.protagonistMetrics &&
+    !caps.characterMetrics &&
+    !caps.factionMetrics &&
+    metricModules.length === 0 &&
+    value.metricChecks?.length
+  ) {
+    dormantFeatures.push('数值条');
+  }
+  if (!caps.worldEntitiesEnabled && value.worldEntityChecks?.length) dormantFeatures.push('动态物品与场所');
+  if (!caps.directives && (value.requiredDirectivesFired?.length || value.excludedDirectivesFired?.length)) {
+    dormantFeatures.push('剧情触发器');
+  }
 
   const patch = (partial: Partial<AtomicCondition>) => onChange({ ...value, ...partial });
 
@@ -145,10 +238,18 @@ const AtomicConditionFields: React.FC<{
 
   return (
     <div className="space-y-3 text-[11px]">
+      {dormantFeatures.length > 0 && (
+        <div
+          className="rounded-lg px-2.5 py-2 text-[10.5px]"
+          style={{ background: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b' }}
+        >
+          已保留以下条件，但对应功能尚未开启：{dormantFeatures.join('、')}。开启后才会参与判断。
+        </div>
+      )}
       {/* 1. 时间与阶段范围 */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-2 ${showPhases ? 'sm:grid-cols-4' : 'sm:grid-cols-2'}`}>
         <label className="flex flex-col gap-1">
-          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>最少已历天数</span>
+          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>最少已过天数</span>
           <input
             type="number"
             min={0}
@@ -159,7 +260,7 @@ const AtomicConditionFields: React.FC<{
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>最多已历天数</span>
+          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>最多已过天数</span>
           <input
             type="number"
             min={0}
@@ -169,31 +270,36 @@ const AtomicConditionFields: React.FC<{
             className="df-input h-7 px-2 text-xs"
           />
         </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>最低阶段</span>
-          <input
-            type="number"
-            min={1}
-            value={value.minPhase ?? ''}
-            onChange={(e) => patch({ minPhase: e.target.value !== '' ? Number(e.target.value) : undefined })}
-            placeholder="不限"
-            className="df-input h-7 px-2 text-xs"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>最高阶段</span>
-          <input
-            type="number"
-            min={1}
-            value={value.maxPhase ?? ''}
-            onChange={(e) => patch({ maxPhase: e.target.value !== '' ? Number(e.target.value) : undefined })}
-            placeholder="不限"
-            className="df-input h-7 px-2 text-xs"
-          />
-        </label>
+        {showPhases && (
+          <>
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>最低阶段</span>
+              <input
+                type="number"
+                min={1}
+                value={value.minPhase ?? ''}
+                onChange={(e) => patch({ minPhase: e.target.value !== '' ? Number(e.target.value) : undefined })}
+                placeholder="不限"
+                className="df-input h-7 px-2 text-xs"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>最高阶段</span>
+              <input
+                type="number"
+                min={1}
+                value={value.maxPhase ?? ''}
+                onChange={(e) => patch({ maxPhase: e.target.value !== '' ? Number(e.target.value) : undefined })}
+                placeholder="不限"
+                className="df-input h-7 px-2 text-xs"
+              />
+            </label>
+          </>
+        )}
       </div>
 
       {/* 2. 大区门控 */}
+      {showRegions && (
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div className="space-y-1">
           <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>限定大区（满足任一即可）</span>
@@ -236,12 +342,14 @@ const AtomicConditionFields: React.FC<{
           />
         </div>
       </div>
+      )}
 
       {/* 3. 四作用域数值检定 */}
+      {showMetrics && (
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
           <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-            数值检定（主角 / 角色 / 势力 / 模块）
+            数值判断（主角 / 角色 / 势力 / 数据面板）
           </span>
           <button
             type="button"
@@ -309,7 +417,7 @@ const AtomicConditionFields: React.FC<{
                 <option value="protagonist">主角</option>
                 <option value="character">角色</option>
                 <option value="faction">势力</option>
-                <option value="module">模块</option>
+                <option value="module">数据面板</option>
               </select>
               {mc.scope === 'protagonist' ? (
                 <div className="flex items-center px-1.5 text-[10.5px] sm:col-span-3" style={{ color: 'var(--text-muted)' }}>
@@ -321,10 +429,10 @@ const AtomicConditionFields: React.FC<{
                   onChange={(e) => updateRow({ target: e.target.value })}
                   className="df-input h-7 px-1.5 text-[11px] sm:col-span-3"
                 >
-                  <option value="">选择 metric_map 模块</option>
+                  <option value="">选择数值面板</option>
                   {metricModules.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.label} ({m.id})
+                      {m.label}
                     </option>
                   ))}
                 </select>
@@ -342,10 +450,10 @@ const AtomicConditionFields: React.FC<{
                   onChange={(e) => updateRow({ key: e.target.value })}
                   className="df-input h-7 px-1.5 text-[11px] sm:col-span-3"
                 >
-                  <option value="">选择指标 key</option>
+                  <option value="">选择数值</option>
                   {availableKeys.map((k) => (
                     <option key={k.key} value={k.key}>
-                      {k.label} ({k.key})
+                      {k.label}
                     </option>
                   ))}
                   {mc.key && !availableKeys.some((k) => k.key === mc.key) && (
@@ -356,7 +464,7 @@ const AtomicConditionFields: React.FC<{
                 <input
                   value={mc.key}
                   onChange={(e) => updateRow({ key: e.target.value })}
-                  placeholder="指标 key"
+                  placeholder="数值标识"
                   className="df-input h-7 px-2 text-[11px] sm:col-span-3"
                 />
               )}
@@ -394,13 +502,14 @@ const AtomicConditionFields: React.FC<{
           );
         })}
       </div>
+      )}
 
       {/* 4. 角色与动态世界实体条件 */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         {/* 角色状态检查 */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>角色生死/状态</span>
+            <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>人物状态</span>
             <button
               type="button"
               onClick={() => {
@@ -467,9 +576,10 @@ const AtomicConditionFields: React.FC<{
         </div>
 
         {/* 世界实体检查 */}
+        {showWorldEntities && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>道具/势力/据点/规则状态</span>
+            <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>物品 / 场所状态</span>
             <button
               type="button"
               onClick={() => {
@@ -558,14 +668,15 @@ const AtomicConditionFields: React.FC<{
             );
           })}
         </div>
+        )}
       </div>
 
       {/* 5. 自定义模块键值/列表检查 */}
-      {(kvModules.length > 0 || listModules.length > 0 || (value.moduleKvChecks?.length ?? 0) > 0 || (value.moduleListChecks?.length ?? 0) > 0) && (
+      {showModules && (
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>模块键值检查 (kv_map)</span>
+              <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>文字记录判断</span>
               <button
                 type="button"
                 disabled={kvModules.length === 0}
@@ -614,14 +725,14 @@ const AtomicConditionFields: React.FC<{
                       >
                         <option value="">字段</option>
                         {mod.fields.map((f) => (
-                          <option key={f.key} value={f.key}>{f.label} ({f.key})</option>
+                          <option key={f.key} value={f.key}>{f.label}</option>
                         ))}
                       </select>
                     ) : (
                       <input
                         value={kv.key}
                         onChange={(e) => updateRow({ key: e.target.value })}
-                        placeholder="key"
+                        placeholder="字段名"
                         className="df-input h-7 flex-1 px-1.5 text-[10.5px]"
                       />
                     )}
@@ -666,7 +777,7 @@ const AtomicConditionFields: React.FC<{
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>模块列表检查 (item_list)</span>
+              <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>条目清单判断</span>
               <button
                 type="button"
                 disabled={listModules.length === 0}
@@ -744,13 +855,11 @@ const AtomicConditionFields: React.FC<{
       )}
 
       {/* 6. 前置/排除指令（仅允许引用 once / until_resolved，防误配 persistent） */}
-      {(trackableDirectives.length > 0 ||
-        (value.requiredDirectivesFired?.length ?? 0) > 0 ||
-        (value.excludedDirectivesFired?.length ?? 0) > 0) && (
+      {showDirectives && (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div className="space-y-1">
             <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-              前置已触发指令（仅 once / until_resolved）
+              前置已触发剧情（单次或持续触发器）
             </span>
             <div className="flex flex-wrap gap-1">
               {trackableDirectives.map((d) => {
@@ -777,7 +886,7 @@ const AtomicConditionFields: React.FC<{
           </div>
           <div className="space-y-1">
             <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-              排除已触发指令（若已触发则不成立）
+              排除已触发剧情（若已触发则不成立）
             </span>
             <div className="flex flex-wrap gap-1">
               {trackableDirectives.map((d) => {
@@ -806,10 +915,10 @@ const AtomicConditionFields: React.FC<{
       )}
 
       {/* 7. 账本桶匹配（仅当存在 buckets 或已有配置时展示） */}
-      {((meta.buckets?.length ?? 0) > 0 || (value.requiredBucketMatches?.length ?? 0) > 0) && (
+      {showBuckets && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>账本桶条件匹配</span>
+            <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>账本记录匹配</span>
             <button
               type="button"
               onClick={() => {
@@ -828,16 +937,38 @@ const AtomicConditionFields: React.FC<{
           </div>
           {(value.requiredBucketMatches || []).map((bm, idx) => (
             <div key={idx} className="flex items-center gap-1 rounded-lg p-1.5" style={{ background: 'var(--bg-panel)' }}>
-              <input
-                value={bm.bucketKey}
-                onChange={(e) => {
-                  const list = [...(value.requiredBucketMatches || [])];
-                  list[idx] = { ...bm, bucketKey: e.target.value };
-                  patch({ requiredBucketMatches: list });
-                }}
-                placeholder="桶 key"
-                className="df-input h-7 w-28 px-2 text-[10.5px]"
-              />
+              {(meta.buckets?.length ?? 0) > 0 ? (
+                <select
+                  value={bm.bucketKey}
+                  onChange={(event) => {
+                    const list = [...(value.requiredBucketMatches || [])];
+                    list[idx] = { ...bm, bucketKey: event.target.value };
+                    patch({ requiredBucketMatches: list });
+                  }}
+                  className="df-input h-7 w-28 px-2 text-[10.5px]"
+                >
+                  <option value="">选择账本</option>
+                  {(meta.buckets || []).map((bucket) => (
+                    <option key={bucket.key} value={bucket.key}>
+                      {bucket.label}
+                    </option>
+                  ))}
+                  {bm.bucketKey && !(meta.buckets || []).some((bucket) => bucket.key === bm.bucketKey) && (
+                    <option value={bm.bucketKey}>{bm.bucketKey}（未定义）</option>
+                  )}
+                </select>
+              ) : (
+                <input
+                  value={bm.bucketKey}
+                  onChange={(event) => {
+                    const list = [...(value.requiredBucketMatches || [])];
+                    list[idx] = { ...bm, bucketKey: event.target.value };
+                    patch({ requiredBucketMatches: list });
+                  }}
+                  placeholder="账本标识"
+                  className="df-input h-7 w-28 px-2 text-[10.5px]"
+                />
+              )}
               <input
                 value={bm.entryKey || ''}
                 onChange={(e) => {
@@ -898,7 +1029,7 @@ export const ConditionSpecEditor: React.FC<Props> = ({
     }
   }, [value]);
 
-  const summaryParts = useMemo(() => summarizeConditionSpec(value), [value]);
+  const summaryParts = useMemo(() => summarizeConditionSpec(value, meta), [value, meta]);
   const curVal: ConditionSpec = value || {};
 
   const emitWithBranches = (nextRoot: AtomicCondition, nextBranches: AtomicCondition[]) => {
@@ -978,7 +1109,7 @@ export const ConditionSpecEditor: React.FC<Props> = ({
             <div className="space-y-2 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
               <div className="flex items-center justify-between">
                 <span className="text-[10.5px] font-semibold" style={{ color: 'var(--accent-secondary)' }}>
-                  可选 OR 分支组（anyOf · 满足任一分支即可，深度严格限 1 层）
+                  满足以下任意一组即可（“或者”条件）
                 </span>
                 <button
                   type="button"
@@ -987,7 +1118,7 @@ export const ConditionSpecEditor: React.FC<Props> = ({
                   style={{ color: 'var(--accent-secondary)' }}
                 >
                   <Plus className="h-3 w-3" />
-                  <span>新增 OR 分支</span>
+                  <span>新增“或者”条件</span>
                 </button>
               </div>
               {draftBranches.map((branch, bIdx) => (
@@ -998,7 +1129,7 @@ export const ConditionSpecEditor: React.FC<Props> = ({
                 >
                   <div className="flex items-center justify-between text-[10.5px]">
                     <span className="font-semibold" style={{ color: 'var(--accent-secondary)' }}>
-                      OR 分支 #{bIdx + 1}
+                      第 {bIdx + 1} 组
                     </span>
                     <button
                       type="button"
