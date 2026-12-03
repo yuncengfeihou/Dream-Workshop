@@ -49,8 +49,9 @@
 4. **零向后兼容、不计 API 成本与数据库版本守卫**：
    - 本引擎为本地自用持续演进项目，**无需保留旧格式、旧字段、已淘汰开关的向后兼容分支或 `ALTER TABLE` 渐进迁移逻辑**，也不得为省模型费而跳过真模型验证或阉割召回精度。
    - 全部 SQLite 存储（`SaveStore` / `WorldPackStore` / `CanonRagStore`）统一受 [src/server/db/schema-version.ts](./src/server/db/schema-version.ts) 的 `PRAGMA user_version` 守卫：调整表结构或不兼容字段时**必须同步递增对应 `*_SCHEMA_VERSION`**；旧文件版本不匹配时直接报错拒绝加载，由用户删除重建。
-5. **文档、方案进度标记、测试报告与脚本归口**：
+5. **文档、方案三态命名、进度标记、测试报告与脚本归口**：
    - 根目录仅保留 `AGENTS.md`、`HANDOFF.md`、`README.md`、`ARCHITECTURE.md`、`造梦工坊及小说改编角色卡开发经验文档.md` 五份常驻文件，**严禁在根目录新增零散 `.md` 文件**；其余文档按用途归入 `docs/guides/`、`docs/design/`、`docs/reports/`（同一大版本的验收与对比合并为单一主报告），并同步更新 [docs/README.md](./docs/README.md)。
+   - **方案三态前缀实时命名铁律与归档分区（`docs/design/`）**：所有设计/施工方案文件**必须**携带三态前缀之一——`[未开工]`（定稿待动工）、`[正在进行]`（已进入编码/调试/验收阶段）、`[已完成]`（全部子项 `[√]` 且验收通过）；**常驻核心契约 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 不加状态前缀**。任何方案一旦发生状态切换，**必须第一时间使用 `git mv` 重命名**；验收通过翻转为 `[已完成]` 后及时迁入 `docs/design/archive/`（对应验收主报告随大版本封板归入 `docs/reports/archive/`），保持 `docs/design/` 一级目录仅放 `CONTEXT_AND_WORLDPACK_CONTRACT.md` 与当前活跃的 `[未开工]` / `[正在进行]` 方案，并同步更新 `docs/README.md`、`HANDOFF.md` 及全仓跨文档链接（Windows PowerShell 操作含 `[...]` 文件名时必须用 `-LiteralPath` 防通配符误匹配）。
    - 凡落盘于 `docs/design/` 的改造/修复方案，**每个问题项、批次子项、路线表行与验证条目之前必须显式标明 `[ ]`（待完成）或 `[√]`（已完成）**，随施工即时更新。
    - 自动化脚本一律归入 `scripts/suites/` 或 `scripts/benchmarks/` 并注册到 `package.json` 及 [docs/README.md](./docs/README.md)；评测基准与 JSON 归档于 `data/benchmarks/`（基线文件以版本/模型后缀固定命名，日常复跑输出 `*-latest.json`）。
 6. **数据存储全本地服务端化（严禁浏览器业务存储）**：
@@ -61,10 +62,10 @@
 8. **方案反过度设计、审查分级收口与源码级完备复核**：
    - **反过度设计红线**：引擎只交付通用底座与单点高杠杆原语，不内置具体玩法前端模板或历史专用兼容导入器；设计新特性前先审视是否会与 `layer = 0/1/2` 事件分层、异步 `backgroundAftermath` 及回滚/重续/重同步形成多入口交叉状态机——能用单点机制吃掉 80%+ 收益的，严禁铺开多层状态机。
    - **审查三层定级与反纸面死循环**：审查/复核结论必须拆成三层写明：①**代码事实**（路径、行号、能否稳定复现）；②**触发与生命周期**（单点快照、持续时长、是否自愈）；③**产品定级**（是否违背契约或缺少显式补救入口），并严格区分 **「架构/真实逻辑 Bug（必须改方案或必修）」**、**「5–10 行常规施工细节（开工顺手带过，严禁以此反复触发 `revN` 纸面重写）」** 与 **「极端低概率假设（直接略过，严禁鸡蛋里挑骨头）」**。同一设计方案经 1–2 轮源码级复核且无架构硬伤后即应强制封盘开工，杜绝脱离实操的纸面审查死循环。
-   - **源码级完备复核纪律**：凡评估方案或删改路由/类型/符号，必须基于真实源码做证据核验，且全仓引用排查必须**递归扫描** `src/`、`scripts/`、`package.json` 与 `docs/`（Windows PowerShell 严禁用浅层 `src\**\*.ts` 漏检深层子目录，必须使用 `Get-ChildItem -Recurse` 或等价递归工具）。专用审查流程遵循工作区技能 `.agents/skills/dreamforge-audit/SKILL.md`。
+   - **源码级完备复核纪律**：凡评估方案或删改路由/类型/符号，必须基于真实源码做证据核验，且全仓引用排查必须**递归扫描** `src/`、`scripts/`、`package.json` 与 `docs/`（Windows PowerShell 严禁用浅层 `src\**\*.ts` 漏检深层子目录，必须使用 `Get-ChildItem -Recurse` 或等价递归工具）。第三方施工方案编写遵循 `.agents/skills/dreamforge-exec-spec/SKILL.md`（外包改造推荐拆分为**单批 ≤ 500 行、单批跑绿 `pnpm run verify:all`**），专用审查验收流程遵循 `.agents/skills/dreamforge-audit/SKILL.md`。
    - **实机验证分层**：真实 API / 真实存档冒烟必须使用 `VACUUM INTO` 热备副本 + 隔离临时 `data/` 目录，**严禁直接写入原存档**；报告必须区分**已实测 / 夹具复现 / 仅源码推断**并列出未覆盖清单。
 9. **阶段交付人话报告与编译后自动重启交付**：
    - 每次完成阶段性改造与测试验收后，主动向用户输出**不讲晦涩代码、直接说人话的改造与测试总结报告**（以前什么痛点 → 改成了什么样 → 实测成绩与抓出的坑 → 下一步）。
-   - 每次完成前后端源码改动并通过 `pnpm run build` 后，**必须主动停止旧版 `127.0.0.1:3789` 服务进程、后台拉起新版 `pnpm start` 并通过 `GET /api/health` 核验最新版本号与 HTTP 200 后再交付**。
+   - 每次完成前后端源码改动并通过 `pnpm run build`（或 `pnpm run verify:all`）后，**必须执行 `pnpm run server:restart` 停止旧版服务进程、后台拉起最新版并将控制台日志统一输出至 `logs/server-console*.log`，再核验 `GET /api/health` 返回最新版本号与 HTTP 200 后交付**。
 10. **跨会话交接协议**：
-   - 遵循全局 `session-handoff` 技能：新会话仅读取根目录 `AGENTS.md` + `HANDOFF.md`；`HANDOFF.md` 保持 `≤ 150` 行原位覆写。每次交接会话更新 `HANDOFF.md` 时，必须把**「是否需要更新产品契约文档 `CONTEXT_AND_WORLDPACK_CONTRACT.md`」**作为必检项核验并在交接面板注明同步状态。经验沉淀遵循 `st-card-lessons` 归档至 `造梦工坊及小说改编角色卡开发经验文档.md`。
+   - 遵循全局 `session-handoff` 技能：新会话仅读取根目录 `AGENTS.md` + `HANDOFF.md`；`HANDOFF.md` 保持 `≤ 150` 行原位覆写。每次交接会话更新 `HANDOFF.md` 时，必须把**「是否需要更新产品契约文档 `CONTEXT_AND_WORLDPACK_CONTRACT.md`」**与**「`docs/design/` 方案状态前缀（`[未开工]`/`[正在进行]`/`[已完成]`）及内部 `[ ]`/`[√]` 是否实时同步」**作为必检项核验并在交接面板注明同步状态。经验沉淀遵循 `st-card-lessons` 归档至 `造梦工坊及小说改编角色卡开发经验文档.md`。

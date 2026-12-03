@@ -1,6 +1,6 @@
 {
   "name": "dreamforge-engine",
-  "version": "0.1.0",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "description": "造梦工坊 — 长篇小说改编 AI 文游独立引擎（三段式 Multi-Pass + Event Sourcing SQLite + 多路预设路由 + 批处理 KV Cache）",
@@ -25,6 +25,8 @@
     "test:phase4": "tsx scripts/suites/verify-phase4.ts",
     "test:phase5": "tsx scripts/suites/verify-phase5.ts",
     "test:quick": "tsx scripts/suites/verify-lifecycle-hardening.ts && tsx scripts/suites/verify-memory-v2.ts && tsx scripts/suites/verify-phase3.ts && tsx scripts/suites/verify-phase4.ts && tsx scripts/suites/verify-phase5.ts --skip-live-writer",
+    "verify:all": "tsc --noEmit && tsx scripts/suites/lint-worldpacks.ts && tsx scripts/suites/verify-invariants.ts && tsx scripts/suites/verify-batch-d.ts && tsx scripts/suites/verify-lifecycle-hardening.ts && tsx scripts/suites/verify-timeline-rollback.ts && tsx scripts/suites/verify-memory-v2.ts && tsx scripts/suites/verify-phase3.ts && tsx scripts/suites/verify-phase4.ts && vite build",
+    "server:restart": "tsx scripts/suites/restart-server.ts",
     "bench:build": "tsx scripts/benchmarks/build-p5-datasets.ts --force && tsx scripts/benchmarks/build-p5-r2-dataset.ts --force",
     "bench:exams": "tsx scripts/benchmarks/eval-p5-r2-writer-exams.ts",
     "bench:r2": "tsx scripts/benchmarks/eval-p5-r2-matrix.ts",

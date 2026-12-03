@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
-> **架构状态**：当前已实现并验收 **`DreamForge v0.9.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`；零 SQLite Schema 变更；在 v0.6–v0.8 的线性时间线 + `SaveLifecycleService` + 唯一实体准入渲染核 + 7 项正交能力动态裁剪 + 动态实体/自定义模块/声明式条件指令 + 沙盒微件 SDK v0.8 + 纯确定性规则试演台 + 21 项 Linter + 现代 5+2 工坊布局基础上，全面落地 v0.9：全链路去 `【】` 纯 XML 上下文协议与透视镜所见即所发、场记结算期前端「禁发不禁写」流控与刷新自愈 + 后端 `hasPendingAncestors` 精准追踪 + 导演纸条风味速填芯片、`PresetDocument v3` 极简篇幅规格 + 三段注入位（`before_history / after_history / post_action`）+ `{{thinking_checklist}}` 跨 Agent 自检聚合 + 流式思考标签分流器、跨预设单模块缝合与纯原生 JSON 严格导入导出，并彻底移除历史 `st-importer.ts`）。  
+> **架构状态**：当前已实现并验收 **`DreamForge v0.9.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`；零 SQLite Schema 变更；在 v0.6–v0.8 的线性时间线 + `SaveLifecycleService` + 唯一实体准入渲染核 + 7 项正交能力动态裁剪 + 动态实体/自定义模块/声明式条件指令 + 沙盒微件 SDK v0.8 + 纯确定性规则试演台 + 22 项 Linter + 现代 5+2 工坊布局基础上，全面落地 v0.9：全链路去 `【】` 纯 XML 上下文协议与透视镜所见即所发、场记结算期前端「禁发不禁写」流控与刷新自愈 + 后端 `hasPendingAncestors` 精准追踪 + 导演纸条风味速填芯片、`PresetDocument v3` 极简篇幅规格 + 三段注入位（`before_history / after_history / post_action`）+ `{{thinking_checklist}}` 跨 Agent 自检聚合 + 流式思考标签分流器、跨预设单模块缝合与纯原生 JSON 严格导入导出，并彻底移除历史 `st-importer.ts`）。  
 > **体验第一性原理**：**`记忆力 > 生成速度（请求到正文落完，后台不算） >> 缓存率`**；千轮长会话总上下文控制在 **`≤ 300K tokens`** 均可接受（宁给高信号证据留足空间，绝不为省几千 Token 饿死记忆力）。
 
 ---
@@ -107,10 +107,10 @@ flowchart TB
 ## 四、延伸文档索引
 
 * **上下文生命周期与世界包核心契约（SSOT）**：[./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
-* **v0.9 上下文协议净化、场记流控与三段式写作预设优化方案（Batch 9A–9D / 9V 已验收）**：[./docs/design/造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./docs/design/造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)；主报告：[./docs/reports/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md](./docs/reports/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)
-* **v0.8 创作扩展接口与确定性结算演进方案（`v0.8-lite`，Batch 8A / 8C / 8B-lite 已落地验收）**：[./docs/design/造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./docs/design/造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)；SDK 速查：[./docs/guides/自定义UI面板SDK开发指南.md](./docs/guides/自定义UI面板SDK开发指南.md)
-* **v0.7 统一世界引擎与状态记忆演进方案（`v0.7-rev4`，Batch A–D 已验收）**：[./docs/design/造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./docs/design/造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)
+* **v0.9 上下文协议净化、场记流控与三段式写作预设优化方案（Batch 9A–9D / 9V 已验收）**：[./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)；主报告：[./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md](./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)
+* **v0.8 创作扩展接口与确定性结算演进方案（`v0.8-lite`，Batch 8A / 8C / 8B-lite 已落地验收）**：[./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)；SDK 速查：[./docs/guides/自定义UI面板SDK开发指南.md](./docs/guides/自定义UI面板SDK开发指南.md)
+* **v0.7 统一世界引擎与状态记忆演进方案（`v0.7-rev4`，Batch A–D 已验收）**：[./docs/design/archive/[已完成]造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./docs/design/archive/[已完成]造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)
 * **造梦工坊文档与测试命令总索引**：[./docs/README.md](./docs/README.md)
-* **v0.6.0 上下文生命周期原子化验收报告**：[./docs/reports/v0.6.0上下文生命周期原子化工程加固验收报告.md](./docs/reports/v0.6.0上下文生命周期原子化工程加固验收报告.md)
+* **v0.6.0 上下文生命周期原子化验收报告**：[./docs/reports/archive/v0.6.0上下文生命周期原子化工程加固验收报告.md](./docs/reports/archive/v0.6.0上下文生命周期原子化工程加固验收报告.md)
 * **ST 资产迁移与格式转换速查**：[./docs/guides/ST资产迁移与造梦工坊格式转换指南.md](./docs/guides/ST资产迁移与造梦工坊格式转换指南.md)
 * **造梦工坊工程实证与踩坑主库**：[./造梦工坊及小说改编角色卡开发经验文档.md](./造梦工坊及小说改编角色卡开发经验文档.md)

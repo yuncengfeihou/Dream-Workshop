@@ -1,18 +1,18 @@
 # HANDOFF（造梦工坊 · 当前会话交接面板）
 
-> **更新时间**：2026-12-03 15:45 ｜ **当前版本**：`DreamForge v0.9.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 3`；**零 SQLite Schema 变更**）
-> **服务状态**：本地 `http://127.0.0.1:3789` **已停止旧进程并启动最新版构建产物**（`GET /api/health` 返回 HTTP 200 `DreamForge v0.9.0`）。
-> **Git 状态**：分支 `main`；本轮 **WP-1–WP-5 及审查收口修复（6 P1 + 8 P2）全部源码、测试与文档**已完成本地验收，并纳入本次 Git 提交。
-> **契约同步状态**：**已同步至最新版运行态**。[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 已补充 `PATCH /initial-state`、`PUT /openings/reorder` 与 `GET /export-json` 契约；[docs/README.md](./docs/README.md) 与 [v0.9.0 主报告](./docs/reports/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md) 已合入 WP 验收与审查修补。`ARCHITECTURE.md` 无结构分层变更，无需改写。
-> **激活阶段**：**世界包工坊减负、隐形上下文补全与交互升级（WP-1–WP-5）已完成审查修复并验收上线。**
+> **更新时间**：2026-12-03 16:30 ｜ **当前版本**：`DreamForge v0.9.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 3`；**零 SQLite Schema 变更**）
+> **服务状态**：本地 `http://127.0.0.1:3789` **已通过 `pnpm run server:restart` 停旧启新**（`GET /api/health` 返回 HTTP 200 `DreamForge v0.9.0`）。
+> **Git 状态**：分支 `main`；已完成文档整理、日志清理、`verify:all` 与 `server:restart` 脚手架及拆分规划，待同步推送。
+> **契约同步状态**：**已同步至最新版运行态**。[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 已修正源码锚点、补全可空清空/`explicitSkills` 主角槽契约及 `archive/` 演进指针；[AGENTS.md](./AGENTS.md)、[docs/README.md](./docs/README.md) 与 [ARCHITECTURE.md](./ARCHITECTURE.md) 已全量对齐。
+> **激活阶段**：**工程基建收口完成；下会话优先评审拍板「核心大文件渐进式模块化拆分规划」。**
 
 ---
 
 ## 1. 立即执行清单（Next Action）
 
-- [√] **Git 整理与提交：** 已核对本地工作区改动，确认零 `.env` / 个人存档 / 临时验收资产混入，并纳入本次提交。
+- [ ] **核心大文件拆分规划评审（优先）：** 下会话评审 [\[未开工\]造梦工坊核心大文件渐进式模块化拆分规划方案.md](./docs/design/[未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md)，拍板试点顺序（S-1 / S-2）与外包分工边界后再动工。
 - [ ] **真模型长链路抽检（按需）：** 本轮未跑真大模型 Live 对话 / Copilot 流式实机；可在 `127.0.0.1:3789` 对短回合护栏 `repair`、Copilot 思考分流与异名思考闭合做补充实测。
-- [ ] **主题视觉全量回归（按需）：** 本轮完成桌面与移动端关键路径目检，未做 4 套主题 × 明暗 8 组合全量截图回归。
+- [ ] **主题视觉全量回归（按需）：** 本轮未做 4 套主题 × 明暗 8 组合全量截图回归。
 
 ---
 
@@ -65,14 +65,15 @@
 
 ## 5. 关键文件锚点
 
-- [WP-1–WP-5 方案（全部 [√]）](./docs/design/造梦工坊世界包工坊减负、隐形上下文补全与交互升级方案.md)
+- [核心大文件拆分规划草案（未开工）](./docs/design/[未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md)
 - [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
-- [v0.9.0 主报告（含 WP 验收增补）](./docs/reports/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)
-- [verify-phase3.ts](./scripts/suites/verify-phase3.ts)
+- [WP-1–WP-5 归档方案](./docs/design/archive/[已完成]造梦工坊世界包工坊减负、隐形上下文补全与交互升级方案.md) ｜ [v0.9.0 归档主报告](./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)
+- [第三方施工方案技能](./.agents/skills/dreamforge-exec-spec/SKILL.md) ｜ [独立验收技能](./.agents/skills/dreamforge-audit/SKILL.md)
+- [一键全量离线门禁 `verify:all`](./package.json) ｜ [服务重启脚本 `server:restart`](./scripts/suites/restart-server.ts)
 - 核心源码：`src/server/index.ts`、`src/server/db/worldpack.ts`、`src/shared/worldpack-initial-state.ts`、`src/web/api.ts`、`WorldPackStudio.tsx`、`WorldPackConfigPanel.tsx`、`WorldPackMechanicsPanel.tsx`、`WorldPackRelationGraph.tsx`、`RelationNameCombobox.tsx`、`WorldPackInitialStateEditor.tsx`、`WorldPackBucketsEditor.tsx`、`WorldPackCalendarConfigEditor.tsx`、`WorldPackExplicitSkillsEditor.tsx`、`ConditionSpecEditor.tsx`、`StateEffectEditor.tsx`、`StoryDirectivesEditor.tsx`、`CustomModulesEditor.tsx`、`WorldPackCapabilitiesPanel.tsx`、`WorldPackSimulatorPanel.tsx`。
 
 ---
 
 ## 6. 新会话一键启动口令
 
-> `接手会话：请读取 AGENTS.md 与 HANDOFF.md，当前造梦工坊 WP-1–WP-5 已全量验收上线在 127.0.0.1:3789，源码与文档已纳入 Git 版本管理；请待命处理真模型抽检或主题视觉全量回归。`
+> `接手会话：请读取 AGENTS.md 与 HANDOFF.md，当前造梦工坊 v0.9.0 基线已稳定运行在 127.0.0.1:3789；请审阅 docs/design/[未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md 并与我确认试点批次（S-1/S-2）与外包策略。`

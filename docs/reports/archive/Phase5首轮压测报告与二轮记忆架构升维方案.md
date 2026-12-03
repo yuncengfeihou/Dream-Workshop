@@ -8,11 +8,11 @@
 ## 一、Phase 5 首轮（Round 1）测试结果与已完成改动归档
 
 ### 1.1 首轮构建的双套千轮基准与实测结果
-- **数据集构建（[scripts/benchmarks/build-p5-datasets.ts](../../scripts/benchmarks/build-p5-datasets.ts) + [scripts/benchmarks/lib/p5-dataset-lib.ts](../../scripts/benchmarks/lib/p5-dataset-lib.ts)）**：
+- **数据集构建（[scripts/benchmarks/build-p5-datasets.ts](../../../scripts/benchmarks/build-p5-datasets.ts) + [scripts/benchmarks/lib/p5-dataset-lib.ts](../../../scripts/benchmarks/lib/p5-dataset-lib.ts)）**：
   - 采用离线直接灌库 + 批量 4096 维真实向量化落盘缓存，单套 1000 轮耗时约 `24s`（Embedding `22s` + SQLite `1.2s`），利用 DAG `targetTurnId` 零冗余切片 200 / 500 / 1000 轮：
     - **Dataset A (`stress_synthetic`)**：`data/benchmarks/p5_stress_synthetic_1000.sqlite`（26 精写埋点 + 480+ 同人物/同主题强混淆近邻 + 494 常规推进）；
     - **Dataset B (`canon_hybrid`)**：`data/benchmarks/p5_canon_hybrid_1000.sqlite`（相同 26 埋点 + 只读切分《姜大人》原著 416 章真实自然段落）；
-    - 配套 34 题（Direct 4 / Alias 5 / Metaphor 5 / Causal 4 / Multi-Intent 6 / Idle & Hard Pseudo-Idle 10），完整原始 JSON 存于 [data/benchmarks/p5-retrieval-matrix-report.json](../../data/benchmarks/p5-retrieval-matrix-report.json)。
+    - 配套 34 题（Direct 4 / Alias 5 / Metaphor 5 / Causal 4 / Multi-Intent 6 / Idle & Hard Pseudo-Idle 10），完整原始 JSON 存于 [data/benchmarks/p5-retrieval-matrix-report.json](../../../data/benchmarks/p5-retrieval-matrix-report.json)。
 
 - **P5.1 Token 曲线与 1000 轮真主笔实测（历史首轮脚本，已由 `bench:exams` 接替）**：
   - 默认 `4→8` 滑窗（`batchSize=4`）在 1000 轮实际产出 **249 卷 L2 不可变卷宗**；
@@ -46,13 +46,13 @@
 > **关键反转发现**：把 Reranker 文档从 420 字放宽到 1000 字在单路实测中 **0 额外延迟**！首轮日志中大量 15s 超时的真因是测试脚本开了 `concurrency=3` 连续轰炸硅基流动排队队列 ＋ 15s 超时偏紧，并非文档长度导致！
 
 ### 1.2 首轮已落盘的代码改动清单
-1. **[src/server/db/save-store.ts](../../src/server/db/save-store.ts)**：修补三路粗召回向量支路硬截 `32` 与人物共现平局只取最早 `18` 回的暗雷，改为按 `limit` 动态扩扇出并用向量相似度打破同人物平局。
-2. **[src/shared/types.ts](../../src/shared/types.ts)** & **[src/server/config.ts](../../src/server/config.ts)**：新增 `tiered_auto`、`adaptive`、`wideRerankPoolThreshold=160` 及独立非推理通道 `fastRewrite`（默认复用硅基流动 Key 调 `Qwen/Qwen3-30B-A3B-Instruct-2507`），接入 6 路模型连通体检。
-3. **[src/server/llm/retrieval.ts](../../src/server/llm/retrieval.ts)**：校准 `estimateTokens()` 为 `0.90/0.32`（1000 轮真主笔实测 `est=136,892` vs `actual=138,308`，误差降至 **`1.02%`**）；升级宽漏斗重排为 `RRF60 → Reranker Top-32 → Jev`。
-4. **[src/server/llm/query-rewrite.ts](../../src/server/llm/query-rewrite.ts)** & **[src/server/engine/pass0-compiler.ts](../../src/server/engine/pass0-compiler.ts)**：落地跨题材中性 `shouldTriggerAdaptiveRewrite`、独立非推理改写、**软降级防误杀闸门**（LLM 判不需要但规则未判纯闲聊时降级走 0.5s `RRF32→Jev` 而非硬跳过），以及多子查询按 `bestRank` 保位合并 RRF。
-5. **[src/server/engine/pass2-writer.ts](../../src/server/engine/pass2-writer.ts)**：抽离纯函数 `assemblePass2WriterPrompt()` 实现生产生成与压测单一真源共用。
-6. **[src/server/index.ts](../../src/server/index.ts)** / **[src/web/api.ts](../../src/web/api.ts)** / **[src/web/components/InspectorSettingsWorkspace.tsx](../../src/web/components/InspectorSettingsWorkspace.tsx)**：开放 `wideRerankPoolThreshold`、6 路模型只读展示与连通体检、新精排/改写下拉选项。
-7. **首轮回归结果**：`pnpm run typecheck && pnpm run build` 0 错；Phase 3（4/4）、Phase 4（5/5）、Phase 5（4/4，[scripts/suites/verify-phase5.ts](../../scripts/suites/verify-phase5.ts)）全绿；1000 轮三线高潮真主笔从漏召脑补“右耳黑痣”逆转为 **7/7 轮次＋原文钻取全命中、正文 9/9 零脑补**。
+1. **[src/server/db/save-store.ts](../../../src/server/db/save-store.ts)**：修补三路粗召回向量支路硬截 `32` 与人物共现平局只取最早 `18` 回的暗雷，改为按 `limit` 动态扩扇出并用向量相似度打破同人物平局。
+2. **[src/shared/types.ts](../../../src/shared/types.ts)** & **[src/server/config.ts](../../../src/server/config.ts)**：新增 `tiered_auto`、`adaptive`、`wideRerankPoolThreshold=160` 及独立非推理通道 `fastRewrite`（默认复用硅基流动 Key 调 `Qwen/Qwen3-30B-A3B-Instruct-2507`），接入 6 路模型连通体检。
+3. **[src/server/llm/retrieval.ts](../../../src/server/llm/retrieval.ts)**：校准 `estimateTokens()` 为 `0.90/0.32`（1000 轮真主笔实测 `est=136,892` vs `actual=138,308`，误差降至 **`1.02%`**）；升级宽漏斗重排为 `RRF60 → Reranker Top-32 → Jev`。
+4. **[src/server/llm/query-rewrite.ts](../../../src/server/llm/query-rewrite.ts)** & **[src/server/engine/pass0-compiler.ts](../../../src/server/engine/pass0-compiler.ts)**：落地跨题材中性 `shouldTriggerAdaptiveRewrite`、独立非推理改写、**软降级防误杀闸门**（LLM 判不需要但规则未判纯闲聊时降级走 0.5s `RRF32→Jev` 而非硬跳过），以及多子查询按 `bestRank` 保位合并 RRF。
+5. **[src/server/engine/pass2-writer.ts](../../../src/server/engine/pass2-writer.ts)**：抽离纯函数 `assemblePass2WriterPrompt()` 实现生产生成与压测单一真源共用。
+6. **[src/server/index.ts](../../../src/server/index.ts)** / **[src/web/api.ts](../../../src/web/api.ts)** / **[src/web/components/InspectorSettingsWorkspace.tsx](../../../src/web/components/InspectorSettingsWorkspace.tsx)**：开放 `wideRerankPoolThreshold`、6 路模型只读展示与连通体检、新精排/改写下拉选项。
+7. **首轮回归结果**：`pnpm run typecheck && pnpm run build` 0 错；Phase 3（4/4）、Phase 4（5/5）、Phase 5（4/4，[scripts/suites/verify-phase5.ts](../../../scripts/suites/verify-phase5.ts)）全绿；1000 轮三线高潮真主笔从漏召脑补“右耳黑痣”逆转为 **7/7 轮次＋原文钻取全命中、正文 9/9 零脑补**。
 
 ---
 
@@ -64,13 +64,13 @@
 
 | # | 位置（源码锚点） | 现状（过度压缩 / 隐藏刀） | 真实精度损失 | 二轮升维改造目标（瞄准 180K–240K 黄金丰满区） |
 | :-: | :--- | :--- | :--- | :--- |
-| **1** | **FTS5 关键词前缀截断 Bug**<br>[save-store.ts:1071](../../src/server/db/save-store.ts#L1071) & [pass0-compiler.ts:665,827](../../src/server/engine/pass0-compiler.ts#L665) | `save-store.ts` 只取前 `32` 个 Bigram，而传入的 `searchQuerySurface` 开头是 `当前时空 + 近两回 1320 字剧情`，**把玩家本轮行动挤在 32 个词之后，导致单查询模式 FTS5 基本没搜到玩家输入！** | 暗号、人名、地名全靠向量硬扛，字面精准检索近乎废掉一半 | **必须立刻根治**：把「玩家本轮行动 + 改写子查询 + 焦点人名」置顶喂给 FTS5，过滤日期/套话停用词，并将 Bigram 截断放宽至 **`96–128`**！ |
-| **2** | **重排与 Jev 终审的“盲人摸象”截断**<br>[retrieval.ts:50,73-101,241,248](../../src/server/llm/retrieval.ts#L50) | ① `formatFloorMemoryForRerank` 每项只取前 2 条，且**彻底丢弃 `keyActions` 和 `privateNotes`**；<br>② Reranker 被砍到 `420` 字；<br>③ **Jev 终审每条记忆被 `.slice(0, 360)` 砍断**，查询面被砍到 `1800` 字！ | 排在 360 字之后的原话、行动、主角暗算，**Reranker 和 Jev 压根看不见**，直接误杀漏召 | ① 补全 `keyActions` + `privateNotes` + 全量原话/承诺/知情传递；<br>② Reranker 文档放宽至 **`1,500–2,000` 字**（已实测 1000 字 0 额外延迟）；<br>③ Jev 单条记忆放宽至 **`1,200` 字**，`state` 查询面放宽至 **`3,600` 字**！ |
-| **3** | **场记 `FloorMemory` 索引定位与细节防漏**<br>[pass3-aftermath.ts:332,337,400-429](../../src/server/engine/pass3-aftermath.ts#L332) | 送场记正文截断 `7200` 字；`summary` 硬压 `100–180 字`；缺专门记录外貌/物件/数字/禁忌的锚点字段 | 过度追求短摘要会丢配角特征、道具暗记与微妙细节；但反过来把摘要写到 800+ 字又会稀释向量信噪比 | **索引与载荷解耦**：送场记正文放宽至 **`16,000` 字**；`summary` 弹性 **`200–350 字`**（不注水，仅作高纯度检索索引），配合结构化 `keyActions/exactQuotes/commitments/infoTransfers/privateNotes` ＋ **新增 `notableDetails: string[]`（外貌/物件/数字/印记/禁忌微锚点）**，单张完整索引卡达 **`600–1,000 字`**高信噪比！ |
-| **4** | **主笔记忆载荷（Payload）与原文回捞机制**<br>[retrieval.ts:120-150](../../src/server/llm/retrieval.ts#L120) & [pass0-compiler.ts:884-908](../../src/server/engine/pass0-compiler.ts#L884) | ① 注入主笔时截断条目且**从未输出 `privateNotes`**；<br>② 原文钻取只抠 `320` 字断句，且纯靠 Bigram 易钻偏；<br>③ 注入按 `jevScore` 乱序排列，旧约可能压过新约 | 无论摘要写 300 还是 800 字，二道转述永远无法 100% 替代原文；320 字断句丢失上下文；时间乱序易导致旧约覆盖新约 | **核心命中直出整篇无损原文（0 转述失真）**：<br>① **核心高相关命中（`jev ≥ 0.75` 或 Top-5~8）直接从 SQLite `turns` 表拉出 100% 完整无损原始正文（含当时 `userInput`）喂给主笔**（5–8 篇仅占 `15K–24K tok`！）；<br>② 次相关与长事件弧其余节点注入完整结构化富卡（含 `privateNotes` 与 `notableDetails`）＋ 扩展原段；<br>③ **新增第 4 路本地 `turns_prose_fts` 原始正文全文索引（0ms 零向量成本）**，哪怕场记漏记了某个冷门微细节也能直接把原回合捞进宽漏斗候选池；<br>④ **所有召回记忆注入主笔前强制按 `turnIndex` 升序排列**，显式声明以较晚回合为最新事实，根治时序穿帮！ |
-| **5** | **L1 近期高清原文滑窗偏窄**<br>[config.ts:191-192](../../src/server/config.ts#L191) | 默认 `4→8` 轮（低谷只剩 4 轮完整正文，仅占 `~10K tok`） | 一场 6–10 轮连续大戏中途就被踢出高清窗，刚发生不久的站位与措辞退化成摘要 | 默认升级为 **`6→12` 轮**（开放 `4→8` / `6→12` / `8→16` 三档快捷切换）：6–12 轮完整原文占 `18K–36K tok`，场内连贯性与 KV 缓存连续命中双赢。 |
-| **6** | **L2 阶段卷宗防“Context Rot 注意力稀释”**<br>[pass3-aftermath.ts:542](../../src/server/engine/pass3-aftermath.ts#L542) | 每 4 轮压 `320–520` 字（1000 轮 249 卷 ≈ `95K tok`，已占总上下文 70%） | **独立反直觉判断**：L2 中 85% 是与当前回合无关的远古日常，若把每卷硬拉胖到 850+ 字只会制造 160K 无关流水账、加剧大模型“中间迷失（Context Rot）”！ | **L2 坚持“轻骨架宏观史纲”定位**，随滑窗升为 `6→12`（每 6 轮 1 卷，1000 轮约 `165` 卷），每卷控制在 **`450–600 字`高密度里程碑体**（总计稳守 **`80K–95K tok`**），把省出来的宝贵注意力预算全部砸给 **Layer 2 近期高清原文** 和 **Layer 5 核心命中的整篇无损历史原稿**！ |
-| **7** | **CSE 演变史 / 知情矩阵 / 活体目录 / 实体上限偏紧**<br>[pass0-compiler.ts:228,314,335,349,528,1142](../../src/server/engine/pass0-compiler.ts#L228) | `cseHistory.slice(-3)`、`activatedEntities.slice(0, 20)`、`publicFacts.slice(-30)`、`generalLocal.slice(-12)`、`livingCharLines.slice(0, 42)` | 千轮核心人物心路转折被砍到只剩 3 条；早期公开铁律事实超过 30 条被丢弃；大场面超过 20 个实体被截 | `cseHistory` 放宽至 **`8` 条**；`activatedEntities` 放宽至 **`32` 条**；`private/local/public` 事实放宽至 **`100 / 100+24 / 80`**；活体目录人物/据点/线索放宽至 **`80 / 40 / 24`**；宽漏斗粗搜池放宽至 **`四路 RRF Top-80 → Reranker Top-36~38 → Jev`**！ |
+| **1** | **FTS5 关键词前缀截断 Bug**<br>[save-store.ts:1071](../../../src/server/db/save-store.ts#L1071) & [pass0-compiler.ts:665,827](../../../src/server/engine/pass0-compiler.ts#L665) | `save-store.ts` 只取前 `32` 个 Bigram，而传入的 `searchQuerySurface` 开头是 `当前时空 + 近两回 1320 字剧情`，**把玩家本轮行动挤在 32 个词之后，导致单查询模式 FTS5 基本没搜到玩家输入！** | 暗号、人名、地名全靠向量硬扛，字面精准检索近乎废掉一半 | **必须立刻根治**：把「玩家本轮行动 + 改写子查询 + 焦点人名」置顶喂给 FTS5，过滤日期/套话停用词，并将 Bigram 截断放宽至 **`96–128`**！ |
+| **2** | **重排与 Jev 终审的“盲人摸象”截断**<br>[retrieval.ts:50,73-101,241,248](../../../src/server/llm/retrieval.ts#L50) | ① `formatFloorMemoryForRerank` 每项只取前 2 条，且**彻底丢弃 `keyActions` 和 `privateNotes`**；<br>② Reranker 被砍到 `420` 字；<br>③ **Jev 终审每条记忆被 `.slice(0, 360)` 砍断**，查询面被砍到 `1800` 字！ | 排在 360 字之后的原话、行动、主角暗算，**Reranker 和 Jev 压根看不见**，直接误杀漏召 | ① 补全 `keyActions` + `privateNotes` + 全量原话/承诺/知情传递；<br>② Reranker 文档放宽至 **`1,500–2,000` 字**（已实测 1000 字 0 额外延迟）；<br>③ Jev 单条记忆放宽至 **`1,200` 字**，`state` 查询面放宽至 **`3,600` 字**！ |
+| **3** | **场记 `FloorMemory` 索引定位与细节防漏**<br>[pass3-aftermath.ts:332,337,400-429](../../../src/server/engine/pass3-aftermath.ts#L332) | 送场记正文截断 `7200` 字；`summary` 硬压 `100–180 字`；缺专门记录外貌/物件/数字/禁忌的锚点字段 | 过度追求短摘要会丢配角特征、道具暗记与微妙细节；但反过来把摘要写到 800+ 字又会稀释向量信噪比 | **索引与载荷解耦**：送场记正文放宽至 **`16,000` 字**；`summary` 弹性 **`200–350 字`**（不注水，仅作高纯度检索索引），配合结构化 `keyActions/exactQuotes/commitments/infoTransfers/privateNotes` ＋ **新增 `notableDetails: string[]`（外貌/物件/数字/印记/禁忌微锚点）**，单张完整索引卡达 **`600–1,000 字`**高信噪比！ |
+| **4** | **主笔记忆载荷（Payload）与原文回捞机制**<br>[retrieval.ts:120-150](../../../src/server/llm/retrieval.ts#L120) & [pass0-compiler.ts:884-908](../../../src/server/engine/pass0-compiler.ts#L884) | ① 注入主笔时截断条目且**从未输出 `privateNotes`**；<br>② 原文钻取只抠 `320` 字断句，且纯靠 Bigram 易钻偏；<br>③ 注入按 `jevScore` 乱序排列，旧约可能压过新约 | 无论摘要写 300 还是 800 字，二道转述永远无法 100% 替代原文；320 字断句丢失上下文；时间乱序易导致旧约覆盖新约 | **核心命中直出整篇无损原文（0 转述失真）**：<br>① **核心高相关命中（`jev ≥ 0.75` 或 Top-5~8）直接从 SQLite `turns` 表拉出 100% 完整无损原始正文（含当时 `userInput`）喂给主笔**（5–8 篇仅占 `15K–24K tok`！）；<br>② 次相关与长事件弧其余节点注入完整结构化富卡（含 `privateNotes` 与 `notableDetails`）＋ 扩展原段；<br>③ **新增第 4 路本地 `turns_prose_fts` 原始正文全文索引（0ms 零向量成本）**，哪怕场记漏记了某个冷门微细节也能直接把原回合捞进宽漏斗候选池；<br>④ **所有召回记忆注入主笔前强制按 `turnIndex` 升序排列**，显式声明以较晚回合为最新事实，根治时序穿帮！ |
+| **5** | **L1 近期高清原文滑窗偏窄**<br>[config.ts:191-192](../../../src/server/config.ts#L191) | 默认 `4→8` 轮（低谷只剩 4 轮完整正文，仅占 `~10K tok`） | 一场 6–10 轮连续大戏中途就被踢出高清窗，刚发生不久的站位与措辞退化成摘要 | 默认升级为 **`6→12` 轮**（开放 `4→8` / `6→12` / `8→16` 三档快捷切换）：6–12 轮完整原文占 `18K–36K tok`，场内连贯性与 KV 缓存连续命中双赢。 |
+| **6** | **L2 阶段卷宗防“Context Rot 注意力稀释”**<br>[pass3-aftermath.ts:542](../../../src/server/engine/pass3-aftermath.ts#L542) | 每 4 轮压 `320–520` 字（1000 轮 249 卷 ≈ `95K tok`，已占总上下文 70%） | **独立反直觉判断**：L2 中 85% 是与当前回合无关的远古日常，若把每卷硬拉胖到 850+ 字只会制造 160K 无关流水账、加剧大模型“中间迷失（Context Rot）”！ | **L2 坚持“轻骨架宏观史纲”定位**，随滑窗升为 `6→12`（每 6 轮 1 卷，1000 轮约 `165` 卷），每卷控制在 **`450–600 字`高密度里程碑体**（总计稳守 **`80K–95K tok`**），把省出来的宝贵注意力预算全部砸给 **Layer 2 近期高清原文** 和 **Layer 5 核心命中的整篇无损历史原稿**！ |
+| **7** | **CSE 演变史 / 知情矩阵 / 活体目录 / 实体上限偏紧**<br>[pass0-compiler.ts:228,314,335,349,528,1142](../../../src/server/engine/pass0-compiler.ts#L228) | `cseHistory.slice(-3)`、`activatedEntities.slice(0, 20)`、`publicFacts.slice(-30)`、`generalLocal.slice(-12)`、`livingCharLines.slice(0, 42)` | 千轮核心人物心路转折被砍到只剩 3 条；早期公开铁律事实超过 30 条被丢弃；大场面超过 20 个实体被截 | `cseHistory` 放宽至 **`8` 条**；`activatedEntities` 放宽至 **`32` 条**；`private/local/public` 事实放宽至 **`100 / 100+24 / 80`**；活体目录人物/据点/线索放宽至 **`80 / 40 / 24`**；宽漏斗粗搜池放宽至 **`四路 RRF Top-80 → Reranker Top-36~38 → Jev`**！ |
 
 ### 升级后 1000 轮 Token 构成（高信噪比“好脂肪”而非无关流水账）
 - **Layer 0 极冷基座**：`~9K – 13K` tokens（精炼公理与预设，不注水）
@@ -161,21 +161,21 @@
 
 ### 6.1 二轮核心架构升维与前端 6 路模型配置台落地
 1. **FTS5 前置截断 Bug 根治 ＋ 第 4 路 `turns_prose_fts` 原始正文全文索引**：
-   - 新增 100% 跨题材中性 `extractFtsBigrams(priorityText, secondaryText, 180)`（[src/shared/calendar.ts](../../src/shared/calendar.ts)），将玩家输入、改写子查询与焦点人名置顶并过滤停用 2-gram，彻底根治旧版 `slice(0, 32)` 把玩家行动挤掉的严重漏召；
-   - 在 [src/server/db/save-store.ts](../../src/server/db/save-store.ts) 新增第 4 路 0ms 本地信号 `turns_prose_fts`（带自动懒回填 `ensureProseFtsIndexed()` 与写入/编辑同步，RRF 权重 `0.95`），连同 `notable_details_json`、`privateNotes` 一起纳入索引。
+   - 新增 100% 跨题材中性 `extractFtsBigrams(priorityText, secondaryText, 180)`（[src/shared/calendar.ts](../../../src/shared/calendar.ts)），将玩家输入、改写子查询与焦点人名置顶并过滤停用 2-gram，彻底根治旧版 `slice(0, 32)` 把玩家行动挤掉的严重漏召；
+   - 在 [src/server/db/save-store.ts](../../../src/server/db/save-store.ts) 新增第 4 路 0ms 本地信号 `turns_prose_fts`（带自动懒回填 `ensureProseFtsIndexed()` 与写入/编辑同步，RRF 权重 `0.95`），连同 `notable_details_json`、`privateNotes` 一起纳入索引。
 2. **索引与载荷彻底解耦 ＋ 时序升序铁律**：
-   - 索引端：[src/server/llm/retrieval.ts](../../src/server/llm/retrieval.ts) 补全 `keyActions / notableDetails / privateNotes / exactQuotes / commitments / infoTransfers` 完整富卡，Reranker 放宽至 `1600` 字、Jev 放宽至 `1200` 字（`state` `3600` 字）；场记输入放宽至 `16,000` 字，`summary` 弹性 `200–350` 字 + `notableDetails` 微锚点；
+   - 索引端：[src/server/llm/retrieval.ts](../../../src/server/llm/retrieval.ts) 补全 `keyActions / notableDetails / privateNotes / exactQuotes / commitments / infoTransfers` 完整富卡，Reranker 放宽至 `1600` 字、Jev 放宽至 `1200` 字（`state` `3600` 字）；场记输入放宽至 `16,000` 字，`summary` 弹性 `200–350` 字 + `notableDetails` 微锚点；
    - 载荷端：核心高相关命中（默认 Top-6 ＋ 同事件弧最新节点升级）直接从 SQLite `turns` 表拉出 **100% 完整无损历史原稿（含当时玩家行动）**直出给主笔，其余次相关节点输出完整富卡 ＋ 900 字上下文扩展原段；全部召回严格按 **`turnIndex` 升序排列**并声明较晚回合覆盖早期旧约。
 3. **`6→12` 黄金丰满区 ＋ 全链路超时放宽**：
    - 默认滑窗升为 **`6→12`**（L2 卷宗守住 `450–600` 字轻骨架防 Context Rot，千轮约 `165` 卷）；放宽 `cseHistory(8)`、`activatedEntities(32)`、`epistemicFacts(100/100+24/80)`、`liveDirectory(80/40/24)`、`relations(24)`；
    - 全通道超时提升为 `Jev 20s / Embedding 30s / Rerank 35s / Rewrite 25s(思考自动45s) / Writer 300s / Chronicler 180s / L2 120s`。
 4. **前端 6 路模型全可视化配置台 ＋ 实机浏览器 QA**：
-   - [src/server/config.ts](../../src/server/config.ts) 与 `/api/settings` 持久化全 6 路模型端点及丰满度参数至 gitignored `data/engine-settings.json`（保存即热重载并自动重置熔断器）；
-   - [src/web/components/InspectorSettingsWorkspace.tsx](../../src/web/components/InspectorSettingsWorkspace.tsx) 落地 6 张可编辑模型卡（含 `Qwen3-Reranker-8B/4B` 与 `Qwen3-14B(关思考·推荐)/Qwen3-30B-A3B/Qwen2.5-32B/复用logic` 快捷切换、一键复用硅基 Key、单路保存+测连通、三档滑窗与丰满度控件、透视镜 `无损原稿直出` / `原文FTS #N` 徽章），Chromium 实机 QA 0 控制台/网络报错（热切 `4B` 体检 `218ms` 通过后恢复默认 `8B`）。
+   - [src/server/config.ts](../../../src/server/config.ts) 与 `/api/settings` 持久化全 6 路模型端点及丰满度参数至 gitignored `data/engine-settings.json`（保存即热重载并自动重置熔断器）；
+   - [src/web/components/InspectorSettingsWorkspace.tsx](../../../src/web/components/InspectorSettingsWorkspace.tsx) 落地 6 张可编辑模型卡（含 `Qwen3-Reranker-8B/4B` 与 `Qwen3-14B(关思考·推荐)/Qwen3-30B-A3B/Qwen2.5-32B/复用logic` 快捷切换、一键复用硅基 Key、单路保存+测连通、三档滑窗与丰满度控件、透视镜 `无损原稿直出` / `原文FTS #N` 徽章），Chromium 实机 QA 0 控制台/网络报错（热切 `4B` 体检 `218ms` 通过后恢复默认 `8B`）。
 
 ### 6.2 二轮同源千轮基准纯净单并发（`concurrency = 1`）五组实验实测总表
-- 数据集：[scripts/benchmarks/lib/p5-r2-dataset-lib.ts](../../scripts/benchmarks/lib/p5-r2-dataset-lib.ts) + [scripts/benchmarks/build-p5-r2-dataset.ts](../../scripts/benchmarks/build-p5-r2-dataset.ts) → `data/benchmarks/p5_r2_realistic_1000.sqlite`（1,000 轮、42 篇 2,500–3,300 字真实长文同源埋点融入《姜大人》416 章、165 卷 `6→12` L2 卷宗、4096 维真实向量、48 题 8 维度 `D/A/M/C/T/B/I/N`）；
-- 原始报告：[data/benchmarks/p5-r2-eval-report.json](../../data/benchmarks/p5-r2-eval-report.json)（Exp 1–5 对照）与 [data/benchmarks/p5-r2-final-prod48-report.json](../../data/benchmarks/p5-r2-final-prod48-report.json)（三项生产暗雷根治后最终生产管线全量 48 题实测）：
+- 数据集：[scripts/benchmarks/lib/p5-r2-dataset-lib.ts](../../../scripts/benchmarks/lib/p5-r2-dataset-lib.ts) + [scripts/benchmarks/build-p5-r2-dataset.ts](../../../scripts/benchmarks/build-p5-r2-dataset.ts) → `data/benchmarks/p5_r2_realistic_1000.sqlite`（1,000 轮、42 篇 2,500–3,300 字真实长文同源埋点融入《姜大人》416 章、165 卷 `6→12` L2 卷宗、4096 维真实向量、48 题 8 维度 `D/A/M/C/T/B/I/N`）；
+- 原始报告：[data/benchmarks/p5-r2-eval-report.json](../../../data/benchmarks/p5-r2-eval-report.json)（Exp 1–5 对照）与 [data/benchmarks/p5-r2-final-prod48-report.json](../../../data/benchmarks/p5-r2-final-prod48-report.json)（三项生产暗雷根治后最终生产管线全量 48 题实测）：
 
 | 实验与方案（单并发 `concurrency=1` · 990 可召回池 · 48 题 8 维度） | CoarseR | Pure R@16 | Arc R | NDCG@12 | C 因果 | T 全链(最新) | B 深埋 | I 隐式多意图 | 闲聊误报 | 超时 | P50 / P95 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :-: | :---: |
@@ -205,7 +205,7 @@
 3. **暗雷 3 · 跨场景切换时前两回无关长文淹没 Jev 终审（`C2` 得分 `0.78 → 0.23` 暴跌）**：`pass0-compiler.ts` 把前两回长达 `1,320` 字的无关旧场景正文直接塞进 `Jev` `queryContext`，导致玩家切场景复盘旧案时被无关正文稀释分数。→ **根治**：拆出行动优先去噪版 `cleanMemoryQueryContext`（仅附 ≤260 字上回尾声）并保持中性线索提示头 ＋ `EXPLICIT_NO_BUSINESS_RE` 0ms 显式拒谈闲聊闸门，`C2 / D3` 瞬间恢复 `100%` 且 `N1–N10` 保持 `0/10` 误报！
 
 ### 6.4 `6→12` Token 曲线与三场 1000 轮真主笔（`spark-x2.6`）端到端大考成绩
-- 脚本与报告：[scripts/benchmarks/eval-p5-r2-writer-exams.ts](../../scripts/benchmarks/eval-p5-r2-writer-exams.ts) → [data/benchmarks/p5-r2-writer-exams.v042-spark.json](../../data/benchmarks/p5-r2-writer-exams.v042-spark.json)
+- 脚本与报告：[scripts/benchmarks/eval-p5-r2-writer-exams.ts](../../../scripts/benchmarks/eval-p5-r2-writer-exams.ts) → [data/benchmarks/p5-r2-writer-exams.v042-spark.json](../../../data/benchmarks/p5-r2-writer-exams.v042-spark.json)
 - **`6→12` 黄金丰满区 Token 曲线**（0 重叠、0 缺口）：`200 轮`（32 卷 L2 + 8 轮窗）= `63,229 tok (21.1%)`｜`500 轮`（82 卷 L2 + 8 轮窗）= `90,939 tok (30.3%)`｜`999 轮`（165 卷 L2 + 9 轮窗 + 3 篇无损远古原稿）= `140,009 tok (46.7%)`。
 
 | 真主笔大考（1000 轮深度 · `spark-x2.6` · `6→12` 滑窗） | 估算 / 真实 API Token（误差） | 首字 / 全文耗时 | 召回与无损原稿 | 核心核验项 | 结果 |

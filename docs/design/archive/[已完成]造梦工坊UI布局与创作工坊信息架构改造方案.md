@@ -4,7 +4,7 @@
 > **日期**：`2026-12-01`  
 > **当前基线**：`DreamForge v0.8.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1`）  
 > **改造范围**：纯前端布局、信息架构、高频交互减负与 5 项源码核实的前端缺陷修复；**未改动任何服务端 API、SQLite Schema、Pass 0–3、状态投影、WorldPack 契约或 Copilot 链路**。  
-> **关联文档**：[AGENTS.md](../../AGENTS.md)、[CONTEXT_AND_WORLDPACK_CONTRACT.md](./CONTEXT_AND_WORLDPACK_CONTRACT.md)、[v0.8 创作扩展方案](./造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)、[UI 布局与创作工坊改造验收报告](../reports/v0.8.0UI布局与创作工坊改造验收报告.md)
+> **关联文档**：[AGENTS.md](../../../AGENTS.md)、[CONTEXT_AND_WORLDPACK_CONTRACT.md](../CONTEXT_AND_WORLDPACK_CONTRACT.md)、[v0.8 创作扩展方案](./[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)、[UI 布局与创作工坊改造验收报告](../../reports/archive/v0.8.0UI布局与创作工坊改造验收报告.md)
 
 ---
 
@@ -184,7 +184,7 @@
 
 ### 5.3 验证透明边界要求
 
-- [√] 验收报告已归档于 [docs/reports/v0.8.0UI布局与创作工坊改造验收报告.md](../reports/v0.8.0UI布局与创作工坊改造验收报告.md)，明确区分 **已实测 / 夹具复现 / 仅源码推断** 与 **未覆盖项**。
+- [√] 验收报告已归档于 [docs/reports/v0.8.0UI布局与创作工坊改造验收报告.md](../../reports/archive/v0.8.0UI布局与创作工坊改造验收报告.md)，明确区分 **已实测 / 夹具复现 / 仅源码推断** 与 **未覆盖项**。
 - [√] 全部写入型浏览器 E2E 均在隔离临时服务（`127.0.0.1:3791` + 独立空 `data/`）执行，未触碰用户原存档与正式配置，验收完毕后已彻底清理临时目录并确认正式服 `127.0.0.1:3789` 健康在线。
 
 ---
@@ -205,4 +205,4 @@
 
 - [√] **方案裁决**：已按 `UI-1 → UI-2 → UI-3` 全量实施并通过自动化门禁与隔离实机浏览器 E2E（46/46）验收。
 - [√] **服务交付**：正式服务 `127.0.0.1:3789` 已使用最新编译产物重启并核验 `GET /api/health` 返回 `DreamForge v0.8.0` HTTP 200。
-- [√] **文档同步**：本方案全部条目已翻转为 `[√]`，单一主验收报告已归档至 `docs/reports/` 并同步注册到 [docs/README.md](../README.md)。
+- [√] **文档同步**：本方案全部条目已翻转为 `[√]`，单一主验收报告已归档至 `docs/reports/` 并同步注册到 [docs/README.md](../../README.md)。
