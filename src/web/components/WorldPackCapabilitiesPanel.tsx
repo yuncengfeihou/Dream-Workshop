@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
+import { CsvTextInput } from './CsvTextInput.js';
 import type {
   CustomMeterDef,
   WorldEntityKind,
@@ -498,15 +499,11 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange }) 
                       placeholder="大区/副本规范名"
                       className="df-input h-7 flex-1 px-2 text-xs font-medium"
                     />
-                    <input
-                      value={(r.aliases || []).join(', ')}
-                      onChange={(e) => {
-                        const aliases = e.target.value
-                          .split(/[,，、]+/)
-                          .map((s) => s.trim())
-                          .filter(Boolean);
+                    <CsvTextInput
+                      values={r.aliases}
+                      onCommit={(nextAliases) => {
                         const list = [...regions];
-                        list[idx] = { ...r, aliases };
+                        list[idx] = { ...r, aliases: nextAliases || [] };
                         onChange({ ...meta, regions: list });
                       }}
                       placeholder="别名/下属地名关键词（逗号分隔）"

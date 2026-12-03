@@ -52,6 +52,119 @@ function parseTriggersSafe(raw: unknown): EntityTriggers | undefined {
   }
 }
 
+function cleanNullableRecord(
+  base: Record<string, unknown> | undefined,
+  patch: Record<string, unknown> | undefined,
+): Record<string, string> | undefined {
+  if (patch === undefined) return base as Record<string, string> | undefined;
+  const next: Record<string, string> = {};
+  for (const [k, v] of Object.entries({ ...(base || {}), ...patch })) {
+    if (v === '' || v === null || v === undefined) continue;
+    const s = String(v).trim();
+    if (s) next[k] = s;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/**
+ * 统一合并 WorldPackMeta 局部补丁（供 WorldPackStore.updateMeta 与 /lint、/simulate 预检共用，消除落盘与 preLint 分裂）
+ */
+export function mergeWorldPackMetaPatch(
+  cur: WorldPackMeta,
+  patch?: Partial<WorldPackMeta>,
+): WorldPackMeta {
+  if (!patch) return cur;
+  const sanitizedTags =
+    patch.tags !== undefined
+      ? Array.from(
+          new Set(
+            (Array.isArray(patch.tags) ? patch.tags : [])
+              .map((t) => (typeof t === 'string' ? t.trim().slice(0, 20) : ''))
+              .filter(Boolean),
+          ),
+        ).slice(0, 20)
+      : cur.tags;
+
+  let nextUiConfig = cur.uiConfig;
+  if (patch.uiConfig !== undefined) {
+    const mergedUi: NonNullable<WorldPackMeta['uiConfig']> = {
+      ...(cur.uiConfig || {}),
+      ...patch.uiConfig,
+    };
+    const nextTerm = cleanNullableRecord(
+      cur.uiConfig?.terminology as Record<string, unknown> | undefined,
+      patch.uiConfig.terminology as Record<string, unknown> | undefined,
+    );
+    if (nextTerm) mergedUi.terminology = nextTerm;
+    else delete mergedUi.terminology;
+
+    const nextPalette = cleanNullableRecord(
+      cur.uiConfig?.paletteOverrides as Record<string, unknown> | undefined,
+      patch.uiConfig.paletteOverrides as Record<string, unknown> | undefined,
+    );
+    if (nextPalette) mergedUi.paletteOverrides = nextPalette;
+    else delete mergedUi.paletteOverrides;
+
+    if (patch.uiConfig.sidebarLayout !== undefined) {
+      mergedUi.sidebarLayout = {
+        ...(cur.uiConfig?.sidebarLayout || {}),
+        ...patch.uiConfig.sidebarLayout,
+      };
+    }
+    nextUiConfig = mergedUi;
+  }
+
+  const merged: WorldPackMeta = {
+    ...cur,
+    ...patch,
+    id: cur.id,
+    createdAt: cur.createdAt ?? patch.createdAt,
+    tags: sanitizedTags,
+    schemaVersion: Math.max(3, cur.schemaVersion || 3),
+    capabilities:
+      patch.capabilities !== undefined
+        ? {
+            ...(cur.capabilities || {}),
+            ...patch.capabilities,
+            worldEntities:
+              patch.capabilities.worldEntities !== undefined
+                ? {
+                    enabled: patch.capabilities.worldEntities.enabled,
+                    kinds: Array.isArray(patch.capabilities.worldEntities.kinds)
+                      ? [...patch.capabilities.worldEntities.kinds]
+                      : [...(cur.capabilities?.worldEntities?.kinds || [])],
+                  }
+                : cur.capabilities?.worldEntities,
+            entityMetrics:
+              patch.capabilities.entityMetrics !== undefined
+                ? {
+                    ...(cur.capabilities?.entityMetrics || {}),
+                    ...patch.capabilities.entityMetrics,
+                  }
+                : cur.capabilities?.entityMetrics,
+          }
+        : cur.capabilities,
+    calendarConfig: patch.calendarConfig ? { ...cur.calendarConfig, ...patch.calendarConfig } : cur.calendarConfig,
+    narrativeGuidance: patch.narrativeGuidance
+      ? { ...cur.narrativeGuidance, ...patch.narrativeGuidance }
+      : cur.narrativeGuidance,
+    styleFingerprint: patch.styleFingerprint
+      ? { ...cur.styleFingerprint, ...patch.styleFingerprint }
+      : cur.styleFingerprint,
+    uiConfig: nextUiConfig,
+  };
+
+  if ('companionName' in patch) {
+    const rawComp = patch.companionName as string | null | undefined;
+    if (rawComp === null || rawComp === undefined || !String(rawComp).trim()) {
+      delete merged.companionName;
+    } else {
+      merged.companionName = String(rawComp).trim();
+    }
+  }
+  return merged;
+}
+
 export class WorldPackStore {
   private db: DatabaseSync;
   public readonly filePath: string;
@@ -195,7 +308,7 @@ export class WorldPackStore {
 
       for (const e of bundle.entities) {
         const activationPolicy: ActivationPolicy = e.activationPolicy ?? (e.constant ? 'always' : 'semantic');
-        const isConstant = activationPolicy === 'always' || Boolean(e.constant);
+        const isConstant = activationPolicy === 'always';
         const directoryVisibility: DirectoryVisibility =
           e.directoryVisibility ?? defaultDirectoryVisibility(e.category);
         const shortHook = (e.shortHook || deriveShortHook(e.card, e.comment)).trim();
@@ -273,77 +386,57 @@ export class WorldPackStore {
 
   public updateMeta(patch: Partial<WorldPackMeta>): WorldPackMeta {
     const cur = this.getMeta();
-    const sanitizedTags =
-      patch.tags !== undefined
-        ? Array.from(
-            new Set(
-              (Array.isArray(patch.tags) ? patch.tags : [])
-                .map((t) => (typeof t === 'string' ? t.trim().slice(0, 20) : ''))
-                .filter(Boolean),
-            ),
-          ).slice(0, 20)
-        : cur.tags;
-    const merged: WorldPackMeta = {
-      ...cur,
-      ...patch,
-      id: cur.id,
-      createdAt: cur.createdAt ?? patch.createdAt,
-      tags: sanitizedTags,
-      schemaVersion: Math.max(3, cur.schemaVersion || 3),
-      capabilities:
-        patch.capabilities !== undefined
-          ? {
-              ...(cur.capabilities || {}),
-              ...patch.capabilities,
-              worldEntities:
-                patch.capabilities.worldEntities !== undefined
-                  ? {
-                      enabled: patch.capabilities.worldEntities.enabled,
-                      kinds: [...patch.capabilities.worldEntities.kinds],
-                    }
-                  : cur.capabilities?.worldEntities,
-              entityMetrics:
-                patch.capabilities.entityMetrics !== undefined
-                  ? {
-                      ...(cur.capabilities?.entityMetrics || {}),
-                      ...patch.capabilities.entityMetrics,
-                    }
-                  : cur.capabilities?.entityMetrics,
+    const merged = mergeWorldPackMetaPatch(cur, patch);
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+        )
+        .run('meta', JSON.stringify(merged));
+
+      const initRow = this.db.prepare('SELECT value_json FROM kv_store WHERE key = ?').get('initial_state') as
+        | { value_json: string }
+        | undefined;
+      if (initRow) {
+        const initState = JSON.parse(initRow.value_json) as LiveWorldState;
+        let changed = false;
+        const nextProt = merged.protagonistName?.trim();
+        if (
+          nextProt &&
+          nextProt !== cur.protagonistName &&
+          initState.protagonist.name === cur.protagonistName
+        ) {
+          initState.protagonist.name = nextProt;
+          if (initState.worldEntities) {
+            for (const we of Object.values(initState.worldEntities)) {
+              if (we.owner === cur.protagonistName) {
+                we.owner = nextProt;
+              }
             }
-          : cur.capabilities,
-      calendarConfig: patch.calendarConfig ? { ...cur.calendarConfig, ...patch.calendarConfig } : cur.calendarConfig,
-      narrativeGuidance: patch.narrativeGuidance
-        ? { ...cur.narrativeGuidance, ...patch.narrativeGuidance }
-        : cur.narrativeGuidance,
-      styleFingerprint: patch.styleFingerprint
-        ? { ...cur.styleFingerprint, ...patch.styleFingerprint }
-        : cur.styleFingerprint,
-      uiConfig:
-        patch.uiConfig !== undefined
-          ? {
-              ...(cur.uiConfig || {}),
-              ...patch.uiConfig,
-              terminology:
-                patch.uiConfig.terminology !== undefined
-                  ? { ...(cur.uiConfig?.terminology || {}), ...patch.uiConfig.terminology }
-                  : cur.uiConfig?.terminology,
-              paletteOverrides:
-                patch.uiConfig.paletteOverrides !== undefined
-                  ? { ...(cur.uiConfig?.paletteOverrides || {}), ...patch.uiConfig.paletteOverrides }
-                  : cur.uiConfig?.paletteOverrides,
-              sidebarLayout:
-                patch.uiConfig.sidebarLayout !== undefined
-                  ? { ...(cur.uiConfig?.sidebarLayout || {}), ...patch.uiConfig.sidebarLayout }
-                  : cur.uiConfig?.sidebarLayout,
-            }
-          : cur.uiConfig,
-    };
-    this.db
-      .prepare(
-        'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
-      )
-      .run('meta', JSON.stringify(merged));
-    return merged;
+          }
+          changed = true;
+        }
+        const nextPhaseName = merged.phaseNames?.[initState.world.phase]?.trim();
+        if (nextPhaseName && nextPhaseName !== initState.world.phaseName) {
+          initState.world.phaseName = nextPhaseName;
+          changed = true;
+        }
+        if (changed) {
+          this.db
+            .prepare(
+              'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+            )
+            .run('initial_state', JSON.stringify(initState));
+        }
+      }
+
+      this.db.exec('COMMIT');
+      return merged;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   /** 仅用于 import 后重写整份 meta（允许变更 id，不合并） */
@@ -362,6 +455,15 @@ export class WorldPackStore {
       | undefined;
     if (!row) throw new Error(`WorldPack missing initial_state: ${this.filePath}`);
     return JSON.parse(row.value_json) as LiveWorldState;
+  }
+
+  public updateInitialState(next: LiveWorldState): LiveWorldState {
+    this.db
+      .prepare(
+        'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+      )
+      .run('initial_state', JSON.stringify(next));
+    return next;
   }
 
   public listOpenings(): WorldPackOpening[] {
@@ -606,7 +708,7 @@ export class WorldPackStore {
           region: r.region ? String(r.region) : undefined,
           attachedLocations,
           triggers: parseTriggersSafe(r.triggers_json),
-          priority: Number(r.priority || 100),
+          priority: Number(r.priority ?? 100),
           physiologyAnchor: r.physiology_anchor ? String(r.physiology_anchor) : undefined,
         };
       });

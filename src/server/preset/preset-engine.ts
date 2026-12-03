@@ -59,6 +59,7 @@ const ImportedTextRuleSchema = z.object({
     .object({
       titleTemplate: z.string().optional(),
       subtitleTemplate: z.string().optional(),
+      speakerTemplate: z.string().optional(),
       bodyTemplate: z.string().optional(),
       line1Template: z.string().optional(),
       line2Template: z.string().optional(),
@@ -66,7 +67,7 @@ const ImportedTextRuleSchema = z.object({
       markdownFallback: z.string().optional(),
     })
     .optional(),
-  order: z.number().finite(),
+  order: z.number().finite().default(100),
   source: z.enum(['global', 'preset', 'worldpack']).optional(),
 });
 
@@ -307,7 +308,8 @@ export function parseImportedNativePreset(
 
 function compileLengthSpecBlock(spec: NarrativeSpec, vars?: PresetInterpolationVars): string {
   const effectiveMin = vars?.targetMinCharsOverride ?? spec.targetMinChars;
-  const effectiveMax = vars?.targetMaxCharsOverride ?? spec.targetMaxChars;
+  const effectiveMax =
+    vars && 'targetMaxCharsOverride' in vars ? vars.targetMaxCharsOverride : spec.targetMaxChars;
   const line =
     effectiveMax && effectiveMax > effectiveMin
       ? `- 目标篇幅：约 ${effectiveMin}–${effectiveMax} 汉字，以实景细节与人物互动自然成篇，不注水亦不草草收束。`
@@ -1354,7 +1356,8 @@ export class PresetEngine {
         ? (patch.radioGroup !== undefined ? patch.radioGroup.trim() || undefined : target.radioGroup)
         : undefined;
 
-    if (patch.enabled === true && nextKind === 'radio' && nextRadioGroup) {
+    const nextEnabled = patch.enabled ?? target.enabled;
+    if (nextEnabled && nextKind === 'radio' && nextRadioGroup) {
       for (const m of doc.modules) {
         if (m.radioGroup === nextRadioGroup && m.id !== target.id) {
           m.enabled = false;

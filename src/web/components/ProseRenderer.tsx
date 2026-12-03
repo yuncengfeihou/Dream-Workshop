@@ -253,6 +253,8 @@ const InlineWidgetBlock = React.memo<{
         onFillInput={widgetHostActions?.onFillInput}
         onSubmitAction={widgetHostActions?.onSubmitAction}
         onTriggerSkill={widgetHostActions?.onTriggerSkill}
+        onEmitStateEvents={widgetHostActions?.onEmitStateEvents}
+        onStageTurnPayload={widgetHostActions?.onStageTurnPayload}
       />
     </div>
   );

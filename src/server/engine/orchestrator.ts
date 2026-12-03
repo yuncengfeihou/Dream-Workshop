@@ -672,6 +672,7 @@ async function generateTurnFromParent(
     meta: wpMeta,
     constantEntities,
     demotedAlwaysEntities,
+    allEntities: allWpEntities,
     preset,
     presetEngine,
     state: stateBefore,

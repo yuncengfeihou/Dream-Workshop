@@ -343,13 +343,15 @@ export const LibraryWorkspace: React.FC<Props> = ({
       ).slice(0, 20);
       const selectedTpl =
         WORLDPACK_TEMPLATES.find((t) => t.id === createTemplateId) || WORLDPACK_TEMPLATES[0];
+      const showCompanion =
+        createTemplateId === 'romance_multi_ending' || createTemplateId === 'rpg_tabletop';
       const { id } = await api.createWorldPack({
         templateId: createTemplateId,
         title: createTitle.trim(),
         genre: createGenre.trim(),
         tags,
         protagonistName: createProtagonist.trim(),
-        ...(createCompanion.trim() ? { companionName: createCompanion.trim() } : {}),
+        ...(showCompanion && createCompanion.trim() ? { companionName: createCompanion.trim() } : {}),
       });
       setCreateOpen(false);
       setCreateTemplateId('blank');
@@ -1998,7 +2000,12 @@ export const LibraryWorkspace: React.FC<Props> = ({
                         <button
                           key={tpl.id}
                           type="button"
-                          onClick={() => setCreateTemplateId(tpl.id)}
+                          onClick={() => {
+                            setCreateTemplateId(tpl.id);
+                            if (tpl.id !== 'romance_multi_ending' && tpl.id !== 'rpg_tabletop') {
+                              setCreateCompanion('');
+                            }
+                          }}
                           data-template-id={tpl.id}
                           className="rounded-xl border p-3 text-left transition-all"
                           style={{

@@ -48,6 +48,7 @@ import {
   evaluateStoryDirectives,
 } from './context/condition-evaluator.js';
 import {
+  evaluateAutoEntityActivation,
   evaluateCharacterPresence,
   evaluateEntityAccess,
   evaluateEntityTriggers,
@@ -746,7 +747,7 @@ export async function runPass0Compiler(params: {
   const copilotMode = params.mode === 'copilot';
   const unlockHiddenLore = copilotMode && Boolean(params.unlockHiddenLore);
   const copilotForceFullRecall = copilotMode && params.deepPass0 !== false;
-  const effectiveRules = params.textRules ?? mergeTextRules(getGlobalTextRules(), meta.textRules);
+  const effectiveRules = params.textRules ?? mergeTextRules(getGlobalTextRules(), undefined, meta.textRules);
   const sanitizeForPrompt = (text: string) => sanitizeProseForPrompt(text, effectiveRules);
   const retrievalCfg = getEngineConfig().retrieval;
   const memoryRerankMode = params.memoryRerankModeOverride ?? retrievalCfg.memoryRerankMode;
@@ -841,7 +842,6 @@ export async function runPass0Compiler(params: {
     (e) => !(e.constant || e.activationPolicy === 'always'),
   );
   const eligible: WorldPackEntity[] = [];
-  const autoTriggeredIds = new Set<string>();
 
   for (const e of rawPhaseNonConstant) {
     const access = evaluateEntityAccess(e, state, currentRegion, {
@@ -852,14 +852,6 @@ export async function runPass0Compiler(params: {
     });
     if (!access.allowed) continue;
     eligible.push(e);
-    if (
-      !unlockHiddenLore &&
-      e.activationPolicy === 'auto' &&
-      access.triggersInfo?.hasTriggers &&
-      access.triggersInfo.matched
-    ) {
-      autoTriggeredIds.add(e.id);
-    }
   }
 
   const prevTurnId = prevTurnRecord?.id;
@@ -1617,17 +1609,41 @@ export async function runPass0Compiler(params: {
   // ==================== Channel 2: 0ms 确定性自动通道（驻地挂载 / 平铺 triggers / 显式技能 / Open Loops） ====================
   const locationSurface = `${state.world.location} ${actionIntent.text}`;
   for (const e of eligible) {
-    if (isSingleEntityDeceased(e, state)) continue;
-    // 2a. 驻地挂载 attachedLocations
-    const matchedLoc = (e.attachedLocations || []).find((loc) => loc && locationSurface.includes(loc));
-    if (matchedLoc) {
-      activateEntity(e, 'full', `attached_location:${matchedLoc}`, e.category === 'character' ? 2.4 : 0.85);
-      if (e.category === 'character') addLivingHints(e);
+    if (e.activationPolicy === 'auto') {
+      const autoEval = evaluateAutoEntityActivation(e, state, currentRegion, {
+        meta,
+        allEntities,
+        unlockHiddenLore,
+        actionText: actionIntent.text,
+      });
+      if (autoEval.active) {
+        const floor =
+          autoEval.matchedBy === 'attached_location'
+            ? e.category === 'character'
+              ? 2.4
+              : 0.85
+            : e.category === 'character'
+              ? 2.3
+              : 0.82;
+        activateEntity(e, 'full', autoEval.reason || 'auto_trigger_matched', floor);
+        if (e.category === 'character') addLivingHints(e);
+      }
+      continue;
     }
-    // 2b. activationPolicy='auto' 且满足 4 项平铺 triggers
-    if (autoTriggeredIds.has(e.id)) {
-      activateEntity(e, 'full', 'auto_trigger_matched', e.category === 'character' ? 2.3 : 0.82);
-      if (e.category === 'character') addLivingHints(e);
+
+    if ((e.attachedLocations?.length ?? 0) > 0) {
+      const channelAccess = evaluateEntityAccess(e, state, currentRegion, {
+        purpose: 'auto_channel',
+        meta,
+        allEntities,
+        unlockHiddenLore,
+      });
+      if (!channelAccess.allowed) continue;
+      const matchedLoc = (e.attachedLocations || []).find((loc) => loc && locationSurface.includes(loc));
+      if (matchedLoc) {
+        activateEntity(e, 'full', `attached_location:${matchedLoc}`, e.category === 'character' ? 2.4 : 0.85);
+        if (e.category === 'character') addLivingHints(e);
+      }
     }
   }
 

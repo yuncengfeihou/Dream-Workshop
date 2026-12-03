@@ -1902,7 +1902,7 @@ export async function repairProseWithCritic(params: {
   });
 
   const textRules = mergeTextRules(getGlobalTextRules(), params.preset.textRules, params.meta.textRules);
-  return applyTextRules(res.text.trim() || params.proseText, textRules, 'on_store');
+  return applyTextRules(res.text.trim(), textRules, 'on_store');
 }
 
 /**

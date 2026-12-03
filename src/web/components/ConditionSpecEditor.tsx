@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { hasAnyCondition } from '../../shared/world-capabilities.js';
+import { CsvTextInput } from './CsvTextInput.js';
 import type {
   CharacterConditionCheck,
   ConditionSpec,
@@ -57,53 +58,6 @@ const WORLD_ENTITY_STATUSES: Array<{ value: WorldEntityStatus; label: string }> 
   { value: 'sealed', label: '封印中' },
   { value: 'archived', label: '已归档' },
 ];
-
-function splitCsv(raw: string): string[] {
-  return Array.from(
-    new Set(
-      raw
-        .split(/[,，、\n]+/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
-  );
-}
-
-const CsvTextInput: React.FC<{
-  values?: string[];
-  onCommit: (next?: string[]) => void;
-  placeholder?: string;
-  className?: string;
-}> = ({ values, onCommit, placeholder, className }) => {
-  const joined = (values || []).join(', ');
-  const [draft, setDraft] = useState(joined);
-  const [focused, setFocused] = useState(false);
-
-  useEffect(() => {
-    if (!focused) setDraft(joined);
-  }, [joined, focused]);
-
-  return (
-    <input
-      value={draft}
-      onFocus={() => setFocused(true)}
-      onChange={(e) => {
-        const nextRaw = e.target.value;
-        setDraft(nextRaw);
-        const parsed = splitCsv(nextRaw);
-        onCommit(parsed.length ? parsed : undefined);
-      }}
-      onBlur={() => {
-        setFocused(false);
-        const parsed = splitCsv(draft);
-        onCommit(parsed.length ? parsed : undefined);
-        setDraft(parsed.join(', '));
-      }}
-      placeholder={placeholder}
-      className={className}
-    />
-  );
-};
 
 function cleanAtomic(atom: AtomicCondition): AtomicCondition {
   const out: AtomicCondition = {};
@@ -934,11 +888,23 @@ export const ConditionSpecEditor: React.FC<Props> = ({
   defaultExpanded = false,
 }) => {
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const [draftBranches, setDraftBranches] = useState<AtomicCondition[]>(() => value?.anyOf || []);
+  const lastEmittedRef = useRef<ConditionSpec | undefined>(value);
+
+  useEffect(() => {
+    if (value !== lastEmittedRef.current) {
+      lastEmittedRef.current = value;
+      setDraftBranches(value?.anyOf || []);
+    }
+  }, [value]);
+
   const summaryParts = useMemo(() => summarizeConditionSpec(value), [value]);
   const curVal: ConditionSpec = value || {};
 
-  const emit = (next: ConditionSpec) => {
-    onChange(cleanConditionSpec(next));
+  const emitWithBranches = (nextRoot: AtomicCondition, nextBranches: AtomicCondition[]) => {
+    const cleaned = cleanConditionSpec({ ...nextRoot, anyOf: nextBranches });
+    lastEmittedRef.current = cleaned;
+    onChange(cleaned);
   };
 
   return (
@@ -976,10 +942,14 @@ export const ConditionSpecEditor: React.FC<Props> = ({
           )}
         </button>
 
-        {summaryParts.length > 0 && (
+        {(summaryParts.length > 0 || draftBranches.length > 0) && (
           <button
             type="button"
-            onClick={() => onChange(undefined)}
+            onClick={() => {
+              setDraftBranches([]);
+              lastEmittedRef.current = undefined;
+              onChange(undefined);
+            }}
             className="text-[10px] hover:underline"
             style={{ color: 'var(--accent-danger)' }}
           >
@@ -998,7 +968,7 @@ export const ConditionSpecEditor: React.FC<Props> = ({
 
           <AtomicConditionFields
             value={curVal}
-            onChange={(nextAtom) => emit({ ...nextAtom, anyOf: curVal.anyOf })}
+            onChange={(nextAtom) => emitWithBranches(nextAtom, draftBranches)}
             meta={meta}
             excludeDirectiveId={excludeDirectiveId}
           />
@@ -1012,7 +982,7 @@ export const ConditionSpecEditor: React.FC<Props> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => emit({ ...curVal, anyOf: [...(curVal.anyOf || []), { minElapsedDays: 0 }] })}
+                  onClick={() => setDraftBranches((prev) => [...prev, {}])}
                   className="df-btn-ghost h-6 gap-0.5 px-1.5 text-[10px]"
                   style={{ color: 'var(--accent-secondary)' }}
                 >
@@ -1020,7 +990,7 @@ export const ConditionSpecEditor: React.FC<Props> = ({
                   <span>新增 OR 分支</span>
                 </button>
               </div>
-              {(curVal.anyOf || []).map((branch, bIdx) => (
+              {draftBranches.map((branch, bIdx) => (
                 <div
                   key={bIdx}
                   className="space-y-2 rounded-xl border p-2.5"
@@ -1033,8 +1003,9 @@ export const ConditionSpecEditor: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        const next = (curVal.anyOf || []).filter((_, i) => i !== bIdx);
-                        emit({ ...curVal, anyOf: next.length ? next : undefined });
+                        const nextList = draftBranches.filter((_, i) => i !== bIdx);
+                        setDraftBranches(nextList);
+                        emitWithBranches(curVal, nextList);
                       }}
                       className="df-btn-ghost h-6 px-1.5 text-[10px]"
                       style={{ color: 'var(--accent-danger)' }}
@@ -1046,9 +1017,9 @@ export const ConditionSpecEditor: React.FC<Props> = ({
                   <AtomicConditionFields
                     value={branch}
                     onChange={(nextBranch) => {
-                      const list = [...(curVal.anyOf || [])];
-                      list[bIdx] = nextBranch;
-                      emit({ ...curVal, anyOf: list });
+                      const nextList = draftBranches.map((b, i) => (i === bIdx ? nextBranch : b));
+                      setDraftBranches(nextList);
+                      emitWithBranches(curVal, nextList);
                     }}
                     meta={meta}
                     excludeDirectiveId={excludeDirectiveId}

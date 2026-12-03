@@ -75,6 +75,7 @@ export interface AssemblePass2PromptParams {
   meta: WorldPackMeta;
   constantEntities: WorldPackEntity[];
   demotedAlwaysEntities?: WorldPackEntity[];
+  allEntities?: WorldPackEntity[];
   preset: PresetDocument;
   presetEngine: PresetEngine;
   state: LiveWorldState;
@@ -133,13 +134,14 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
   const mergedRules = mergeTextRules(getGlobalTextRules(), preset.textRules, meta.textRules);
 
   // ==================== Layer 0：不可变极冷前缀（纯静态世界公理 + always 常驻静底卡 + 原生预设 L0） ====================
+  const effectiveAllEntities = params.allEntities ?? [...constantEntities, ...demotedAlwaysEntities];
   const constantLoreText = constantEntities
     .filter(
       (e) =>
         evaluateEntityAccess(e, state, compiled.currentRegion, {
           purpose: 'constant',
           meta,
-          allEntities: constantEntities,
+          allEntities: effectiveAllEntities,
         }).allowed,
     )
     .map((e) => `### ${e.comment}\n${e.content}`)
@@ -384,7 +386,7 @@ ${directorSheet.beats
         evaluateEntityAccess(e, state, compiled.currentRegion, {
           purpose: 'constant',
           meta,
-          allEntities: demotedAlwaysEntities,
+          allEntities: effectiveAllEntities,
         }).allowed,
     )
     .map((e) =>

@@ -15,14 +15,14 @@
 4. **非空落库、全 XML 边界与消息交替协议性**：
    - 主笔正文在经过流式分流与 `on_store` 规则清洗后，只要 `!cleaned.trim()`（含仅输出思考标签、未闭合思考标签或控制标签的情况）即必须拦截报错、**严禁落库、严禁入队 Pass 3**；同时**严禁设置全局固定字数下限（如 200 字）**，短句型原创 WorldPack 必须正常放行；上轮 `thinkingText` 物理永不回灌下轮上下文；
    - Pass 2 组装 L1 历史对话遵循全 XML 协议与严格交替：第 0 回虚拟 `user` 占位固定为静态 `<session_start />`（零题材偏置），历史 `user` 统一包裹 `<player_action turn="N">...</player_action>`，历史 `assistant` 保持纯净正文（遇遗留空正文补安全占位）；透视镜 `promptSegments` 的 `L1_window` 严格按真实 `user` / `assistant` 逐条拆分并展示角色徽章；
-   - 外置大脑 Copilot 组装模型消息时，**只保留已成对获答的问答历史**，历史上连续未答的 `user` 不得叠加，末尾因中止或报错残留的悬空 `user` 必须剔除（同时保留数据库展示记录供重试/编辑重发）；`<recent_story_window>` 统一采用 `<turn index="0" type="opening"><prose>...</prose></turn>` 与 `<turn index="N"><player_input>...</player_input><prose>...</prose></turn>` XML 结构，消除 `【...】` 混叠。
+   - 外置大脑 Copilot 组装模型消息时，L0 同步注入 `<system_rules>` 与 `<volume title="...">`，**只保留已成对获答的问答历史**（历史消息过滤后为空串的条目跳过不覆盖前项），历史上连续未答的 `user` 不得叠加，末尾因中止或报错残留的悬空 `user` 必须剔除（同时保留数据库展示记录供重试/编辑重发）；`<recent_story_window>` 统一采用 `<turn index="0" type="opening"><prose>...</prose></turn>` 与 `<turn index="N"><player_input>...</player_input><prose>...</prose></turn>` XML 结构；流式输出经 `createStreamingControlTagFilter({ onThinkingDelta })` 将标签思考合并落盘至 `thinkingText`，落库前执行 `on_store` + 非空拦截，写入前核验 `signal.aborted`、`timelineRevision` 与 `contentRevision` 防止中止/修改后过期回写，且流式生成期间 `DELETE /copilot/messages/:messageId` 返回 HTTP 409 拒绝删除。
 5. **状态单调、身份单一真源与重放确定性**：
-   - 非 `user_edit` 事件禁止复活已故人物或 `destroyed` 世界实体；`FACT_LEARNED` 含非主角知情者自动升为 `local`，非人工编辑更新可见性单调不降级；同 `factId` 或精确同义摘要更新执行 LRU 尾移保活并记录派生 `updatedTurnId`，`local`（250）/ `public`（120）分类上限在新增、更新、升级与人工降级全分支统一执行（`private` 永不淘汰），`buildEpistemicMatrix` 从 `!topRelevantIdSet` 剩余集合保护最新 24 条 `local` 秘密；
+   - 非 `user_edit` 事件禁止复活已故人物或 `destroyed` 世界实体；`FACT_LEARNED` 含非主角知情者自动升为 `local`，非人工编辑更新可见性单调不降级（`user_edit` 设 `visibility: 'private'` 时重置 `knownBy` 为仅主角并允许降回 `private`）；同 `factId` 或精确同义摘要更新执行 LRU 尾移保活并记录派生 `updatedTurnId`，`local`（250）/ `public`（120）分类上限在新增、更新、升级与人工降级全分支统一执行（`private` 永不淘汰），`buildEpistemicMatrix` 从 `!topRelevantIdSet` 剩余集合保护最新 24 条 `local` 秘密；
    - 全部人物归一化唯一依据 `EntityCanonicalizer`（仅索引 `category === 'character'`）；世界实体归一化唯一依据按 `kind` 分域的 `WorldEntityCanonicalizer`，复合主键恒为 `${kind}:${canonicalName}`；
    - 活跃 `Open Loops` 超 80 条裁切时，由单一真源 `selectActiveOpenLoops` 统一保障**全部已到期（`triggerAfterDay <= elapsedDays`）未决项置顶保活**并按最近创建/更新活跃顺序保留其余条目，Pass 0 / Pass 3 / Query Rewrite 四链路一致；
    - `worldEntities` 仅裁切 `consumed / lost / archived` 历史至最近 120 条，永不淘汰 `destroyed` 封锁记录、生效 `rule` 与主角持有的活跃 `item`；`modules` 与 `directiveStates` 均只由事件溯源投影产生；
    - **事件溯源重放确定性**：同一存档与同一世界包，在主推演（`buildSharedContextFrame`）、详情接口（`buildSaveDetailResponse`）、重同步（`resyncTurnAftermath`）、上帝指令与导出等全部入口，必须使用一致的规范名归一化与完整 `meta + allEntities` 上下文投影出严格等价的 `LiveWorldState`。
-6. **主笔与外置大脑同源性**：Pass 2 主笔与 Copilot 共享 `computeMemoryPartition()`、`filterL2VolumesBeforeWindow()`、`findUnarchivedGapTurns()`、`wrapBridgeSummary`、`mergeTextRules`、`buildSharedContextFrame()` 与 Pass 0 编译器，避免两套上下文逻辑分叉漂移；能力裁剪、活跃自定义模块、动态实体 Overlay 与条件指令同源生成，Copilot 未开天眼时仅透出 `kind === 'condition_rule'` 的指令。
+6. **主笔与外置大脑同源性**：Pass 2 主笔与 Copilot 共享 `computeMemoryPartition()`、`filterL2VolumesBeforeWindow()`、`findUnarchivedGapTurns()`、`wrapBridgeSummary`、`mergeTextRules`、`buildSharedContextFrame()`、`evaluateAutoEntityActivation()` 与 Pass 0 编译器，避免两套上下文逻辑分叉漂移；Pass 2 与 Copilot 对 `constant` / `demotedAlways` 二次准入校验均透传全量 `allEntities`，Pass 0 通道 2 与试演器 `/simulate` 的 `auto` 实体同源走 `auto_channel`（归一化静态 `region`、放行 `directoryVisibility: 'hidden'`、拦截不活跃/跨区/覆灭/已结实体，Copilot 开天眼时不自动倾倒未解锁 `auto` 卡）；能力裁剪、活跃自定义模块、动态实体 Overlay 与条件指令同源生成，Copilot 未开天眼时仅透出 `kind === 'condition_rule'` 的指令。
 
 ---
 
@@ -31,16 +31,16 @@
 | 操作 / 异常场景 | `turns`（正文与版本） | `domain_events` / 状态树 | `memory_l1`（L1 记忆） | `memory_l2_volumes`（L2 卷宗） | Prompt / 前端行为 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **仅保存正文**（TurnCard） | 更新 `prose_text`、`prose_version +1`、正文 FTS；取消在途场记 | 不变（显式契约） | 不变（显式契约） | 不变（显式契约） | 下回读取新正文；不自动重跑后场 |
-| **保存并重抽场记**（`resyncTurnAftermath`） | 更新正文与 `prose_version +1`（或原版重抽） | **仅替换该回 `layer = 1` 的 `chronicler` 与后场衍生自动核销事件；永久保留回合诞生 `layer = 0` 事件及其 `enabled = 0` 手工禁用状态；含头节点在内的全部回合均永久保留 `layer = 2` 的 `user_edit` 与后续回** | 重抽；若原为 `user` / `user_deleted` 且未强覆则保留人工记忆 | 非头回合重同步不自动建新卷；头回合触发自动检查；旧卷可手动重建 | 非头回合状态重投影响最新 `HEAD`；`content_revision +1` |
+| **保存并重抽场记**（`resyncTurnAftermath`） | 更新正文与 `prose_version +1`（或原版重抽） | **仅替换该回 `layer = 1` 的 `chronicler` 与后场衍生自动核销事件；永久保留回合诞生 `layer = 0` 事件及其 `enabled = 0` 手工禁用状态；含头节点在内的全部回合均永久保留 `layer = 2` 的 `user_edit` 与后续回** | 重抽；若原为 `user` / `user_deleted` 且未强覆则保留人工记忆 | 非头回合重同步不自动建新卷；头回合触发自动检查；旧卷可手动重建 | 返回完整 `layer=0/1/2` 事件与 `contentRevision`；非头回合/历史旧窗口原地更新且影响最新 `HEAD`；`content_revision +1` |
 | **回合诞生原子落盘**（`appendTurn` / `replaceTurnSuffixAtomic`） | 与正文写入同一原子事务 | 写入本回已确定的 `layer = 0`（`source = 'system_rule'`）事件：`once`/首次 `until_resolved` 的 `fired`、回合前已满足 `resolvedCondition` 的 `resolved`、显式按钮技能扣费 | 跟随已落盘回合 | 同左 | `prose_done` 推送落盘后的最新投影；客户端中止不写孤儿回合 |
 | **手动编修/开关事件、状态抽屉微调 & 上帝指令**（`user_edit` / `state-events`） | 不变 | 写入 `layer = 2`（`source = 'user_edit'`）事件或切换 `enabled`；确定性状态抽屉微调与一键核销同步触发 `until_resolved` 自动核销检查；复活已故人物必须同步清理墓碑与死亡 CSE，复原 `destroyed` 世界实体仅允许此来源，重抽场记永不覆盖 | 不变 | 不变 | `content_revision +1`；排空 Copilot 与在途场记后再写入，下回实时生效 |
-| **护栏外科精修**（`repairProseWithCritic`） | 经 `on_store` 净化且非空校验后，原地更新 `prose_text`、`prose_version +1` 并清空 `guardrail_json` | 默认不变（可随后按需显式触发重同步场记） | 不变 | 不变 | 写前排空 Copilot 与该回在途场记；更新后 `content_revision +1` |
+| **护栏外科精修**（`repairProseWithCritic`） | 经 `on_store` 净化且强制非空校验（空结果拦截 HTTP 502，**不回退原正文也不清空告警**）后，原地更新 `prose_text`、`prose_version +1` 并清空 `guardrail_json` | 默认不变（可随后按需显式触发重同步场记） | 不变 | 不变 | 写前排空 Copilot 与该回在途场记；更新后 `content_revision +1` |
 | **修改一条记忆** | 不变 | 不变 | `PATCH` 更新字段、`source='user'`、重算向量与 FTS | 不自动重压；可手动点单卷重建 | 手动重建 L2 立即采纳修改后内容 |
-| **删除记忆 · 抹除不入史（默认 `suppress`）** | 不变 | 不变 | **转为轻墓碑** `source='user_deleted'`，清空摘要/实体/向量与 FTS；列表与检索不可见 | 已封存旧卷可手动重建，**严禁回退 `proseText` 复活被删剧情** | 不标黄告警；普通重抽不覆盖（除非显式“重新提取”） |
+| **删除记忆 · 抹除不入史（默认 `suppress`）** | 不变 | 不变 | **转为轻墓碑** `source='user_deleted'`，清空摘要/实体/向量与 FTS；列表与检索（含 `turns_prose_fts`）均不可见 | 已封存旧卷可手动重建，**严禁回退 `proseText` 复活被删剧情** | 不标黄告警；普通重抽不覆盖（除非显式“重新提取”） |
 | **删除记忆 · 清除以便重抽（`purge`）** | 不变 | 不变 | 物理删除 `memory_l1` 与 FTS | 同上（等待重抽后再重建） | 回合显示缺失记忆提示，可点「重新提取」 |
 | **中途切换滑窗档位**（如 `6→12` ↔ `8→16`） | 不变 | 不变 | 不变 | 不改表、不废卷、不提前强压 | 过渡期未入卷回合经 L2 热区 `<window_bridge_summary>` 无缝补齐，下批归档后自动收敛为 0 缺口 |
 | **更换 Embedding 模型** | 不变 | 不变 | 暂保留旧向量 BLOB | 不变 | `cosineSimilarity` 遇到异维向量严格返回 `0` 并日志告警，干净降级由 FTS5/实体接管 |
-| **SSE 流式中止 / 异常断流** | 若已落盘则保留，未落盘则无孤儿 | 仅跟随已落盘回合 | 仅跟随已落盘回合 | 同左 | 前端无论是否收到 `prose_done` 均静默校准一次存档，消除假回滚错觉 |
+| **SSE 流式中止 / 异常断流** | 若已落盘则保留，未落盘则无孤儿 | 仅跟随已落盘回合 | 仅跟随已落盘回合 | 同左 | 前端无论提前干净 EOF 还是未收到 `prose_done` / 遇流内 `REVISION_CONFLICT`，均静默校准一次存档，消除假回滚错觉 |
 | **Pass 3 后台长耗时（>135s）** | 不变 | 服务端继续运行至收敛 | 服务端继续运行至收敛 | 服务端继续运行至收敛 | 前端轮询依 `busy` 持续（退避至收敛，独立错误计数），不在 135s 强行吞状态 |
 | **第 0 回原地切换开场白**（`switchOpening`） | 仅限单回合序幕阶段且校验 `expectedRevision`；原地更新序幕 `prose_text`、`prose_version +1` | 清空锚定第 0 回的全部 `domain_events` 并更新 `initial_state_json` | 清空第 0 回记忆 | 无 L2 卷宗 | 清空锚定第 0 回的 `bookmarks` 与 `copilot_topics`、重置阅读定位与草稿；`timeline_revision +1` |
 | **删除 / 物理回滚回合**（`turnIndex >= 1`） | 移 `HEAD` 到 `parent(N)`、`timeline_revision +1`、单语句 `DELETE turns WHERE turn_index >= N`（序幕不可删） | 随外键 `ON DELETE CASCADE` 清理 `>= N`；`HEAD` 投影回滚至 `N-1` | 随外键与 `trg_turns_after_delete` 同步清空 `>= N` 与 `memory_l1_fts` | `to_turn_id` 指向 `>= N` 的整卷级联删除 | `save_ui_state` 同事务切换阅读定位到父节点、草稿还原被删输入与导演纸条；Copilot 锚定 `>= N` 话题/消息级联删除并刷新 `timelineRevision` |
@@ -97,7 +97,7 @@
 
 ### 4.4 声明式条件核与剧情指令
 
-`ConditionSpec`（[`types.ts`](../../src/shared/types.ts#L133-L150)）支持四作用域指标（`protagonist / character / faction / module`）、`moduleKvChecks`、`moduleListChecks`、`characterChecks`、`worldEntityChecks`、`requiredDirectivesFired`、`excludedDirectivesFired`、时间/阶段/大区/账本条件及深度 1 的 `anyOf`；`requiredDirectivesFired` / `excludedDirectivesFired` 仅允许引用 `once` 或 `until_resolved` 指令。
+`ConditionSpec`（[`types.ts`](../../src/shared/types.ts#L133-L150)）支持四作用域指标（`protagonist / character / faction / module`）、`moduleKvChecks`、`moduleListChecks`、`characterChecks`、`worldEntityChecks`（`!absent && status === undefined` 时默认排除 `'destroyed' | 'consumed' | 'lost' | 'archived'` 终态）、`requiredDirectivesFired`、`excludedDirectivesFired`、时间/阶段/大区/账本条件及深度 1 的 `anyOf`；`requiredDirectivesFired` / `excludedDirectivesFired` 仅允许引用 `once` 或 `until_resolved` 指令。
 
 `StoryDirective`（[`types.ts`](../../src/shared/types.ts#L297-L318)）支持 `once + exclusiveGroup`、`until_resolved + resolvedCondition`、`persistent`，提供规则与叙事指引；`once` / `until_resolved` 可选声明 `onFireEffects`（`StateEffect[]`，仅 5 类原子原语：`meter` / `module` / `phase` / `world_entity` / `bucket`），`persistent` 严禁声明（Linter `EFFECT_FORBIDDEN_ON_PERSISTENT`）；无 `onResolveEffects`、无内核骰子、无任意脚本。Pass 0/1/2 同源注入 `<story_directives>` 并落入 L2 热区；Copilot 在 `unlockHiddenLore === false` 时仅透出 `kind === 'condition_rule'`（[`condition-evaluator.ts`](../../src/server/engine/context/condition-evaluator.ts#L548-L560)）。
 
@@ -115,7 +115,7 @@
 
 1. **`mvuNames` 主键归属契约**：`mvuNames` 是 `character` 实体的状态树主键与人名反哺唯一键；非角色实体不应把人物姓名作为实体主键，关联人物应通过 `relations` 或 `keywords` 表达；引擎在人名反哺、`autoPull` 目标匹配时严格以 `category === 'character'` 优先/限定。
 2. **`minPhase` + `ConditionSpec` vs `directoryVisibility` vs `constant / always` 正交契约**：`triggers` 是硬防剧透门控；`directoryVisibility: 'hidden'` 仅代表不主动挂在活态目录，严禁全局禁止 `hidden` 实体的语义激活；`constant / always` 仍须经过准入裁决，且禁止挂载易变条件。
-3. **静态健康体检契约**：所有 WorldPack 必须通过 `pnpm run lint:worldpack`。`WorldPackLinter` 共 21 项检查（[`worldpack-linter.ts`](../../src/shared/worldpack-linter.ts#L17-L41)）：`EMPTY_ENTITY_TEXT`、`DUPLICATE_CHAR_MVU_NAME`、`UNKNOWN_REGION`、`DANGLING_SCENE_ENTRY`、`NON_CHAR_MVU_NAMES`、`DANGLING_RELATION_NAME`、`OPENING_REGION_UNMATCHED`、`HIDDEN_SHORT_NAME_RISK`、`ALWAYS_VOLATILE_CONDITION`、`DANGLING_METRIC_KEY`、`DANGLING_MODULE_ID`、`DANGLING_DIRECTIVE_ID`、`INVALID_DIRECTIVE_LIFECYCLE_REF`、`DIRECTIVE_CYCLE`、`DUPLICATE_ID`、`INVALID_MODULE_WRITE_POLICY`、`CAPABILITY_CONFIG_MISMATCH`、`TOO_MANY_ALWAYS_ON_MODULES`、`EFFECT_FORBIDDEN_ON_PERSISTENT`、`EFFECT_DANGLING_REF`、`EFFECT_CAPABILITY_DISABLED`；`ALWAYS_VOLATILE_CONDITION` 为 `error`，指令循环依赖由 DFS 检出并为 `error`，零 `error` 方可稳定运行。
+3. **静态健康体检契约**：所有 WorldPack 必须通过 `pnpm run lint:worldpack`。`WorldPackLinter` 共 22 项检查（[`worldpack-linter.ts`](../../src/shared/worldpack-linter.ts#L19-L41)）：`EMPTY_ENTITY_TEXT`、`DUPLICATE_CHAR_MVU_NAME`、`UNKNOWN_REGION`、`DANGLING_SCENE_ENTRY`、`NON_CHAR_MVU_NAMES`、`DANGLING_RELATION_NAME`、`OPENING_REGION_UNMATCHED`、`HIDDEN_SHORT_NAME_RISK`、`ALWAYS_VOLATILE_CONDITION`、`DANGLING_METRIC_KEY`、`DANGLING_MODULE_ID`、`DANGLING_DIRECTIVE_ID`、`INVALID_DIRECTIVE_LIFECYCLE_REF`、`DIRECTIVE_CYCLE`、`DUPLICATE_ID`、`INVALID_MODULE_WRITE_POLICY`、`CAPABILITY_CONFIG_MISMATCH`、`TOO_MANY_ALWAYS_ON_MODULES`、`EFFECT_FORBIDDEN_ON_PERSISTENT`、`EFFECT_DANGLING_REF`、`EFFECT_CAPABILITY_DISABLED`、`UNREACHABLE_AUTO_ENTITY`；`ALWAYS_VOLATILE_CONDITION` 与空 `id`/空 `target`/空 `metric_map set` 均为 `error`，指令循环依赖由 DFS 检出并为 `error`，`UNREACHABLE_AUTO_ENTITY` 为 `warn`，零 `error` 方可稳定运行。
 4. **在线编辑 WorldPack、实体固化写回与保存前防错契约**：历史 `domain_events` 保持不可变留存；投影忽略未声明字段，渲染按新能力裁剪不崩溃；动态世界实体或野生 NPC 经 `POST /api/saves/:id/promote-entity` 沉淀写回 WorldPack 前，强制经 `WorldEntityCanonicalizer` / `EntityCanonicalizer` 重名与别名校验（冲突默认 HTTP 409 拦截，仅显式 `onConflict: 'merge'` 允许合并，非角色词条 `mvuNames` 严禁填人物主键）；百科工坊保存配置或词条前实时调用 `POST /api/worldpacks/:id/lint` 无副作用预检，存在 `error` 一律拦截。
 
 ---
@@ -135,8 +135,8 @@
 2. `Pass 2` 主推演与 `Copilot` 外置大脑这两条同源链路是否同步修改？
 3. 在「线性时间线 / 物理回滚 / 覆盖重续 / 物理分叉 / 切档 / 第 0 回切开场白 / 编辑与删改记忆 / `user_edit` 编修 / 护栏精修 / `save_ui_state` CAS / 前端单调合并 / 场记期流控」场景下是否依然自洽无孤儿？
 4. 若大模型输出空串、纯思考标签、未闭合思考标签、残缺 JSON、超长字数、未登记地名，或客户端毫秒级中止，是否会写入脏数据或破坏现有时间线？
-5. 改动后是否依然保持当前 `SAVE_SCHEMA_VERSION = 8`（以及 `WORLDPACK_SCHEMA_VERSION = 2`、`CANON_SCHEMA_VERSION = 1`、`PRESET_SCHEMA_VERSION = 3`）守卫、`SaveLifecycleService` 唯一收口、全仓零硬编码，且全部 WorldPack 通过 `lint:worldpack`、`test:lifecycle`、`test:rollback` 与 `test:invariants`（T1–T38）？
+5. 改动后是否依然保持当前 `SAVE_SCHEMA_VERSION = 8`（以及 `WORLDPACK_SCHEMA_VERSION = 2`、`CANON_SCHEMA_VERSION = 1`、`PRESET_SCHEMA_VERSION = 3`）守卫、`SaveLifecycleService` 唯一收口、全仓零硬编码，且全部 WorldPack 通过 `lint:worldpack`、`test:lifecycle`、`test:rollback` 与 `test:invariants`（T1–T44）？
 
 > **契约同步门禁（架构升级 / 跨会话交接必查）**：每次架构升级、状态/记忆/世界包数据结构演进，或执行跨会话交接更新 `HANDOFF.md` 时，必须同步评估本文件与 [ARCHITECTURE.md](../../ARCHITECTURE.md)、[docs/README.md](../README.md) 是否需要更新，严禁文档滞后或内部自相矛盾。  
-> **演进规划指针**：[造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)（`v0.7-rev4`；Batch A–D 已合入）；[造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)（`v0.8-lite`；Batch 8A / 8C / 8B-lite 已落地并合入）；[造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)（`v0.9 rev3`；Batch 9A–9D 与 9V 已全量落地验收并合入本契约正文）。
+> **演进规划指针**：[造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)（`v0.7-rev4`；Batch A–D 已合入）；[造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)（`v0.8-lite`；Batch 8A / 8C / 8B-lite 已落地并合入）；[造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)（`v0.9 rev3`；Batch 9A–9D 与 9V 已全量落地验收并合入本契约正文）；[造梦工坊全站缺陷修复精确方案（创作工坊、正则预设与上下文生命周期）.md](./造梦工坊全站缺陷修复精确方案（创作工坊、正则预设与上下文生命周期）.md)（`FIX-1~FIX-5` 全部 `[√]` 验收并合入本契约正文）。
 

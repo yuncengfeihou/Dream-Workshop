@@ -203,7 +203,10 @@ export function resolveTargetCharBounds(params: {
     (typeof wpMax === 'number' && wpMax > 0) || (Number.isFinite(wpMin) && wpMin > 0 && wpMin < 500);
 
   if (wpDeclaresShortOrBounded) {
-    const minChars = Math.max(50, Math.round(wpMin > 0 ? wpMin : 120));
+    const minChars =
+      wpMin > 0
+        ? Math.max(50, Math.round(wpMin))
+        : Math.max(50, Math.min(120, typeof wpMax === 'number' && wpMax > 0 ? Math.round(wpMax) : 120));
     const maxChars =
       typeof wpMax === 'number' && wpMax > 0 ? Math.max(minChars, Math.round(wpMax)) : undefined;
     return { minChars, maxChars };

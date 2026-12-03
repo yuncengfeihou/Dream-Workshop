@@ -60,6 +60,17 @@ export const DEFAULT_GLOBAL_TEXT_RULES: TextTransformRule[] = [
     source: 'global',
   },
   {
+    id: 'global_strip_st_meta_unclosed_tail',
+    name: '清除尾部未闭合控制标签 (<UpdateVariable>/<mirror_options> 等至末尾)',
+    enabled: true,
+    scope: 'on_store',
+    pattern: '<(?:UpdateVariable|JSONPatch|mirror_options|mirror_status)(?:\\s[^>]*)?>[\\s\\S]*$',
+    flags: 'gi',
+    replacement: '',
+    order: 22,
+    source: 'global',
+  },
+  {
     id: 'global_strip_content_wrappers',
     name: '剥离孤立 <content> 与 <StatusPlaceHolderImpl/> 包装',
     enabled: true,
@@ -114,6 +125,17 @@ export const DEFAULT_GLOBAL_TEXT_RULES: TextTransformRule[] = [
     flags: 'gi',
     replacement: '',
     order: 8,
+    source: 'global',
+  },
+  {
+    id: 'global_prompt_strip_st_meta_unclosed_tail',
+    name: '回灌前纵深防御：清除尾部未闭合控制标签',
+    enabled: true,
+    scope: 'for_prompt',
+    pattern: '<(?:UpdateVariable|JSONPatch|mirror_options|mirror_status)(?:\\s[^>]*)?>[\\s\\S]*$',
+    flags: 'gi',
+    replacement: '',
+    order: 8.5,
     source: 'global',
   },
   {
@@ -289,12 +311,50 @@ export function applyTextRules(
 ): string {
   if (!text) return '';
   let out = text.replace(/\r\n/g, '\n');
+  let firstClosedThinkIndex = -1;
   const active = rules.filter((r) => r.enabled && r.scope === scope);
   for (const r of active) {
     const re = compileRegexSafe(r.pattern, r.flags || 'gm');
     if (!re) continue;
     re.lastIndex = 0;
-    out = out.replace(re, r.replacement ?? '');
+    const isUnclosedHeadRule =
+      r.id === 'global_strip_think_unclosed_head' ||
+      r.id === 'global_prompt_strip_think_unclosed_head' ||
+      /^\^\[\\s\\S\]\*\?<\\\/\([^)]*(?:think|Thoughtchain)/i.test(r.pattern);
+    if (isUnclosedHeadRule) {
+      if (re.test(out)) {
+        re.lastIndex = 0;
+        STREAM_STRAY_THINK_CLOSE_RE.lastIndex = 0;
+        const closeMatch = STREAM_STRAY_THINK_CLOSE_RE.exec(out);
+        STREAM_STRAY_THINK_CLOSE_RE.lastIndex = 0;
+        const strayCloseAfterClosedThink =
+          firstClosedThinkIndex >= 0 && (!closeMatch || closeMatch.index >= firstClosedThinkIndex);
+        const strippedHead = out.replace(re, r.replacement ?? '');
+        if (strayCloseAfterClosedThink || !strippedHead.trim()) {
+          out = out.replace(STREAM_STRAY_THINK_CLOSE_RE, '');
+        } else {
+          out = strippedHead.replace(STREAM_STRAY_THINK_CLOSE_RE, '');
+        }
+      }
+      continue;
+    }
+    const isClosedThinkRule =
+      r.id === 'global_strip_think_tags' ||
+      r.id === 'global_prompt_strip_think_tags' ||
+      (/<(?:\\?:)?(?:think|thinking|thought|Thoughtchain|reasoning)/i.test(r.pattern) &&
+        /<\\\/(?:\\?:)?(?:think|thinking|thought|Thoughtchain|reasoning)/i.test(r.pattern));
+    let matchedIdx = -1;
+    if (isClosedThinkRule && firstClosedThinkIndex < 0) {
+      re.lastIndex = 0;
+      const closedMatch = re.exec(out);
+      re.lastIndex = 0;
+      matchedIdx = closedMatch ? closedMatch.index : -1;
+    }
+    const next = out.replace(re, r.replacement ?? '');
+    if (isClosedThinkRule && next !== out && matchedIdx >= 0 && firstClosedThinkIndex < 0) {
+      firstClosedThinkIndex = matchedIdx;
+    }
+    out = next;
   }
   return out.replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -327,11 +387,18 @@ export const SILENT_CONTROL_TAGS = [
 
 const STREAM_CONTROL_TAGS = [...THINKING_BLOCK_TAGS, ...SILENT_CONTROL_TAGS] as const;
 const STREAM_TAG_UNION = STREAM_CONTROL_TAGS.join('|');
-const STREAM_CLOSED_BLOCK_RE = new RegExp(
-  `<(?:${STREAM_TAG_UNION})(?:\\s[^>]*)?>[\\s\\S]*?<\\/(?:${STREAM_TAG_UNION})>`,
+const STREAM_CLOSED_THINK_RE = new RegExp(
+  `<(?:${THINKING_BLOCK_TAGS.join('|')})(?:\\s[^>]*)?>[\\s\\S]*?<\\/(?:${THINKING_BLOCK_TAGS.join('|')})>`,
   'gi',
 );
-const STREAM_UNCLOSED_HEAD_RE = /^[\s\S]*?<\/(?:think|thinking|thought|Thoughtchain|reasoning)>/i;
+const STREAM_CLOSED_CONTROL_RE = new RegExp(
+  `<(?:${SILENT_CONTROL_TAGS.join('|')})(?:\\s[^>]*)?>[\\s\\S]*?<\\/(?:${SILENT_CONTROL_TAGS.join('|')})>`,
+  'gi',
+);
+const STREAM_UNCLOSED_HEAD_RE = /^[\s\S]*?<\/(?:think|thinking|thought|Thoughtchain|reasoning)\s*>/i;
+const STREAM_STRAY_THINK_CLOSE_RE = /<\/(?:think|thinking|thought|Thoughtchain|reasoning)\s*>/gi;
+const THINKING_CLOSE_RE = new RegExp(`<\\/(?:${THINKING_BLOCK_TAGS.join('|')})\\s*>`, 'i');
+const MAX_THINKING_CLOSE_TAIL = Math.max(...THINKING_BLOCK_TAGS.map((t) => t.length)) + 5;
 const STREAM_UNCLOSED_TAIL_RE = new RegExp(`<(?:${STREAM_TAG_UNION})(?:\\s[^>]*)?>[\\s\\S]*$`, 'gi');
 const STREAM_CONTENT_WRAPPER_RE = /<\/?content>|<StatusPlaceHolderImpl\s*\/?>/gi;
 const STREAM_PARTIAL_OPEN_TAG_RE = /<\/?[a-zA-Z_-]{0,24}$/;
@@ -342,8 +409,25 @@ const STREAM_PARTIAL_OPEN_TAG_RE = /<\/?[a-zA-Z_-]{0,24}$/;
 export function sanitizeStreamingProse(prose: string): string {
   if (!prose) return '';
   let out = prose.replace(/\r\n/g, '\n');
-  out = out.replace(STREAM_CLOSED_BLOCK_RE, '');
-  out = out.replace(STREAM_UNCLOSED_HEAD_RE, '');
+  STREAM_CLOSED_THINK_RE.lastIndex = 0;
+  const firstClosedMatch = STREAM_CLOSED_THINK_RE.exec(out);
+  const firstClosedThinkIndex = firstClosedMatch ? firstClosedMatch.index : -1;
+  STREAM_CLOSED_THINK_RE.lastIndex = 0;
+  const afterThinkStrip = out.replace(STREAM_CLOSED_THINK_RE, '');
+  out = afterThinkStrip.replace(STREAM_CLOSED_CONTROL_RE, '');
+  if (STREAM_UNCLOSED_HEAD_RE.test(out)) {
+    STREAM_STRAY_THINK_CLOSE_RE.lastIndex = 0;
+    const closeMatch = STREAM_STRAY_THINK_CLOSE_RE.exec(out);
+    STREAM_STRAY_THINK_CLOSE_RE.lastIndex = 0;
+    const strayCloseAfterClosedThink =
+      firstClosedThinkIndex >= 0 && (!closeMatch || closeMatch.index >= firstClosedThinkIndex);
+    const strippedHead = out.replace(STREAM_UNCLOSED_HEAD_RE, '');
+    if (strayCloseAfterClosedThink || !strippedHead.trim()) {
+      out = out.replace(STREAM_STRAY_THINK_CLOSE_RE, '');
+    } else {
+      out = strippedHead.replace(STREAM_STRAY_THINK_CLOSE_RE, '');
+    }
+  }
   out = out.replace(STREAM_UNCLOSED_TAIL_RE, '');
   out = out.replace(STREAM_CONTENT_WRAPPER_RE, '');
   const partialMatch = out.match(STREAM_PARTIAL_OPEN_TAG_RE);
@@ -369,7 +453,7 @@ export interface StreamingControlTagFilterOptions {
  * 服务端流式输出增量过滤器：
  * - 命中 THINKING_BLOCK_TAGS 时按安全尾缓冲实时将思考增量分流给 onThinkingDelta，并在闭合后清洗紧随前导空行；
  * - 命中 SILENT_CONTROL_TAGS 时静默吞掉；
- * - 仅在末尾可能出现潜在起始标签时短暂暂存（<=28 字符）；未闭合思考标签绝不吐入正文。
+ * - 仅在末尾可能出现潜在起始标签时短暂暂存（<=128 字符）；未闭合思考标签绝不吐入正文。
  */
 export function createStreamingControlTagFilter(
   options?: StreamingControlTagFilterOptions,
@@ -383,6 +467,7 @@ export function createStreamingControlTagFilter(
   let thinkingStartedInBlock = false;
   let blockBuffer = '';
   let emittedAnyText = false;
+  let seenClosedThinkingBlock = false;
   let trimLeadingNewlinesAfterBlock = false;
 
   const isKnownBlockTag = (name: string): string | null => {
@@ -396,10 +481,27 @@ export function createStreamingControlTagFilter(
   };
 
   const isPrefixOfKnownTag = (raw: string): boolean => {
-    const clean = raw.replace(/^<\//, '').replace(/^</, '').toLowerCase();
-    if (!clean) return true;
     const allTags = [...STREAM_CONTROL_TAGS, 'content', 'StatusPlaceHolderImpl'];
-    return allTags.some((t) => t.toLowerCase().startsWith(clean));
+    if (raw.startsWith('</')) {
+      const rest = raw.slice(2);
+      if (!rest) return true;
+      const wsIdx = rest.search(/\s/);
+      if (wsIdx < 0) {
+        const lower = rest.toLowerCase();
+        return allTags.some((t) => t.toLowerCase().startsWith(lower));
+      }
+      const tagName = rest.slice(0, wsIdx).toLowerCase();
+      return allTags.some((t) => t.toLowerCase() === tagName) && /^\s*$/.test(rest.slice(wsIdx));
+    }
+    const rest = raw.slice(1);
+    if (!rest) return true;
+    const wsIdx = rest.search(/\s/);
+    if (wsIdx < 0) {
+      const lower = rest.toLowerCase();
+      return allTags.some((t) => t.toLowerCase().startsWith(lower));
+    }
+    const tagName = rest.slice(0, wsIdx).toLowerCase();
+    return allTags.some((t) => t.toLowerCase() === tagName);
   };
 
   const push = (delta: string): string => {
@@ -411,17 +513,20 @@ export function createStreamingControlTagFilter(
       if (insideBlockTag) {
         blockBuffer += pending;
         pending = '';
-        const closeRe = new RegExp(`<\\/${insideBlockTag}\\s*>`, 'i');
-        const m = closeRe.exec(blockBuffer);
+        const sameCloseRe = new RegExp(`<\\/${insideBlockTag}\\s*>`, 'i');
+        const m = sameCloseRe.exec(blockBuffer) ?? (insideThinking ? THINKING_CLOSE_RE.exec(blockBuffer) : null);
         if (m) {
-          if (insideThinking && options?.onThinkingDelta) {
-            let piece = blockBuffer.slice(0, m.index);
-            if (!thinkingStartedInBlock) {
-              piece = piece.replace(/^[\r\n]+/, '');
-            }
-            if (piece) {
-              thinkingStartedInBlock = true;
-              options.onThinkingDelta(piece);
+          if (insideThinking) {
+            seenClosedThinkingBlock = true;
+            if (options?.onThinkingDelta) {
+              let piece = blockBuffer.slice(0, m.index);
+              if (!thinkingStartedInBlock) {
+                piece = piece.replace(/^[\r\n]+/, '');
+              }
+              if (piece) {
+                thinkingStartedInBlock = true;
+                options.onThinkingDelta(piece);
+              }
             }
           }
           const rest = blockBuffer.slice(m.index + m[0].length);
@@ -434,8 +539,8 @@ export function createStreamingControlTagFilter(
           continue;
         }
         if (insideThinking && options?.onThinkingDelta) {
-          // 保留足以容纳闭合标签（</tagName> 及可选空白）的安全尾缓冲，实时推送安全前缀
-          const closeTagLen = insideBlockTag.length + 4;
+          // 保留足以容纳最长思考闭合标签的安全尾缓冲（支持跨标签名异名闭合），实时推送安全前缀
+          const closeTagLen = MAX_THINKING_CLOSE_TAIL;
           if (blockBuffer.length > closeTagLen) {
             let emitPart = blockBuffer.slice(0, blockBuffer.length - closeTagLen);
             blockBuffer = blockBuffer.slice(blockBuffer.length - closeTagLen);
@@ -467,7 +572,6 @@ export function createStreamingControlTagFilter(
       const ltIdx = pending.indexOf('<');
       if (ltIdx < 0) {
         out += pending;
-        if (pending.trim()) emittedAnyText = true;
         pending = '';
         break;
       }
@@ -475,17 +579,15 @@ export function createStreamingControlTagFilter(
       if (ltIdx > 0) {
         const plain = pending.slice(0, ltIdx);
         out += plain;
-        if (plain.trim()) emittedAnyText = true;
         pending = pending.slice(ltIdx);
       }
 
       const gtIdx = pending.indexOf('>');
       if (gtIdx < 0) {
-        if (pending.length <= 28 && isPrefixOfKnownTag(pending)) {
+        if (pending.length <= 128 && isPrefixOfKnownTag(pending)) {
           break;
         }
         out += pending[0];
-        emittedAnyText = true;
         pending = pending.slice(1);
         continue;
       }
@@ -513,14 +615,15 @@ export function createStreamingControlTagFilter(
       if (closeMatch) {
         const knownClose = isKnownBlockTag(closeMatch[1]);
         if (knownClose) {
-          // 遇到开头缺失起始标签的孤立 </think>：若此前尚未输出正文则直接吞掉并清洗后续前导空行
-          if (!emittedAnyText) {
+          // 遇到开头缺失起始标签的孤立 </think>：仅在尚未闭合真实思考块且尚未输出正文时吞掉前导并洗空行；
+          // 若此前已闭合过思考块或已出正文（文末孤立 </think>），仅剥除标签本身，绝不误删正文
+          if (!emittedAnyText && !seenClosedThinkingBlock) {
             if (isThinkingBlockTag(knownClose) && options?.onThinkingDelta && out.trim()) {
               options.onThinkingDelta(out.replace(/^[\r\n]+/, ''));
             }
             out = '';
+            trimLeadingNewlinesAfterBlock = true;
           }
-          trimLeadingNewlinesAfterBlock = true;
           pending = pending.slice(gtIdx + 1);
           continue;
         }
@@ -536,10 +639,10 @@ export function createStreamingControlTagFilter(
       }
 
       out += tagExpr;
-      emittedAnyText = true;
       pending = pending.slice(gtIdx + 1);
     }
 
+    if (out.trim()) emittedAnyText = true;
     return out;
   };
 
@@ -609,8 +712,11 @@ function parseXmlAttributes(attrSource: string): Record<string, string> {
 }
 
 function buildInlineWidgetTagRegex(tagName: string): RegExp {
-  // 支持 <tag a="1">body</tag> 以及自闭合 <tag a="1" />
-  return new RegExp(`<${tagName}(\\s+[^>]*)?(?:\\/>|>([\\s\\S]*?)<\\/${tagName}>)`, 'gi');
+  // 支持 <tag a="1">body</tag> 以及自闭合 <tag a="1" />（绝不跨正文吞掉后续同名标签）
+  return new RegExp(
+    `<${tagName}(\\s+(?:[^>"'/]|"[^"]*"|'[^']*'|\\/(?!>))*)?(?:\\s*\\/>|>([\\s\\S]*?)<\\/${tagName}>)`,
+    'gi',
+  );
 }
 
 interface MatchedSpan {
@@ -850,7 +956,9 @@ export function degradeProseToMarkdown(
     const re = compileRegexSafe(rule.pattern, rule.flags || 'gi');
     if (!re) continue;
     out = out.replace(re, (...args) => {
-      const matchArr = args.slice(0, -2) as unknown as RegExpMatchArray;
+      const hasGroupsObj =
+        typeof args[args.length - 1] === 'object' && args[args.length - 1] !== null;
+      const matchArr = args.slice(0, hasGroupsObj ? -3 : -2) as unknown as RegExpMatchArray;
       const cfg = rule.componentConfig || {};
       if (cfg.markdownFallback !== undefined) {
         const rendered = interpolateGroups(cfg.markdownFallback, matchArr);
@@ -871,7 +979,7 @@ export function degradeProseToMarkdown(
           .trim();
         return plain ? `> ${plain}` : '';
       }
-      const body = (matchArr[2] ?? matchArr[1] ?? matchArr[0] ?? '').trim();
+      const body = String(matchArr[2] ?? matchArr[1] ?? matchArr[0] ?? '').trim();
       return body ? `> ${body.replace(/\n/g, '\n> ')}` : '';
     });
   }

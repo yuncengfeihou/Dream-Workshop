@@ -159,6 +159,7 @@ export const StudioWorkspace: React.FC<Props> = ({
           liveState={liveState}
           resolvedTheme={resolvedTheme}
           colorMode={colorMode}
+          globalTextRules={globalTextRules}
           onWorldPackChanged={onWorldPackChanged}
           onNotice={onNotice}
           onToast={onToast}

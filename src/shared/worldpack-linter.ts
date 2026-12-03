@@ -7,6 +7,7 @@ import type {
   WorldPackRelation,
 } from './types.js';
 import {
+  cleanEntityDisplayName,
   hasAnyCondition,
   hasVolatileCondition,
   resolveWorldCapabilities,
@@ -36,7 +37,8 @@ export interface WorldPackLintIssue {
     | 'TOO_MANY_ALWAYS_ON_MODULES'
     | 'EFFECT_FORBIDDEN_ON_PERSISTENT'
     | 'EFFECT_DANGLING_REF'
-    | 'EFFECT_CAPABILITY_DISABLED';
+    | 'EFFECT_CAPABILITY_DISABLED'
+    | 'UNREACHABLE_AUTO_ENTITY';
   severity: WorldPackLintSeverity;
   targetId: string;
   targetLabel: string;
@@ -136,17 +138,27 @@ export function lintWorldPack(input: {
   const checkDuplicateKeys = (kindLabel: string, ids: Array<{ id: string; label: string }>) => {
     const seen = new Set<string>();
     for (const item of ids) {
-      if (!item.id) continue;
-      if (seen.has(item.id)) {
+      const cleanId = (item.id || '').trim();
+      if (!cleanId) {
         pushIssue({
           code: 'DUPLICATE_ID',
           severity: 'error',
-          targetId: item.id,
-          targetLabel: item.label || item.id,
-          message: `${kindLabel}存在重复标识「${item.id}」`,
+          targetId: item.label || kindLabel,
+          targetLabel: item.label || kindLabel,
+          message: `${kindLabel}存在空的标识（key/id 不能为空）`,
+        });
+        continue;
+      }
+      if (seen.has(cleanId)) {
+        pushIssue({
+          code: 'DUPLICATE_ID',
+          severity: 'error',
+          targetId: cleanId,
+          targetLabel: item.label || cleanId,
+          message: `${kindLabel}存在重复标识「${cleanId}」`,
         });
       }
-      seen.add(item.id);
+      seen.add(cleanId);
     }
   };
   checkDuplicateKeys('主角指标(meters)', (meta.meters || []).map((m) => ({ id: m.key, label: m.label })));
@@ -201,22 +213,44 @@ export function lintWorldPack(input: {
             targetLabel,
             message: `「${targetLabel}」引用了未定义的主角指标 key「${mc.key}」`,
           });
-        } else if (mc.scope === 'character' && !charMeterSet.has(mc.key)) {
-          pushIssue({
-            code: 'DANGLING_METRIC_KEY',
-            severity: 'error',
-            targetId,
-            targetLabel,
-            message: `「${targetLabel}」引用了未定义的角色指标 key「${mc.key}」`,
-          });
-        } else if (mc.scope === 'faction' && !factionMeterSet.has(mc.key)) {
-          pushIssue({
-            code: 'DANGLING_METRIC_KEY',
-            severity: 'error',
-            targetId,
-            targetLabel,
-            message: `「${targetLabel}」引用了未定义的势力指标 key「${mc.key}」`,
-          });
+        } else if (mc.scope === 'character') {
+          if (!mc.target?.trim()) {
+            pushIssue({
+              code: 'DANGLING_METRIC_KEY',
+              severity: 'error',
+              targetId,
+              targetLabel,
+              message: `「${targetLabel}」的角色指标检查必须指定目标角色 target`,
+            });
+          }
+          if (!charMeterSet.has(mc.key)) {
+            pushIssue({
+              code: 'DANGLING_METRIC_KEY',
+              severity: 'error',
+              targetId,
+              targetLabel,
+              message: `「${targetLabel}」引用了未定义的角色指标 key「${mc.key}」`,
+            });
+          }
+        } else if (mc.scope === 'faction') {
+          if (!mc.target?.trim()) {
+            pushIssue({
+              code: 'DANGLING_METRIC_KEY',
+              severity: 'error',
+              targetId,
+              targetLabel,
+              message: `「${targetLabel}」的势力指标检查必须指定目标势力 target`,
+            });
+          }
+          if (!factionMeterSet.has(mc.key)) {
+            pushIssue({
+              code: 'DANGLING_METRIC_KEY',
+              severity: 'error',
+              targetId,
+              targetLabel,
+              message: `「${targetLabel}」引用了未定义的势力指标 key「${mc.key}」`,
+            });
+          }
         } else if (mc.scope === 'module') {
           const mod = mc.target ? moduleById.get(mc.target) : undefined;
           if (!mod) {
@@ -344,6 +378,20 @@ export function lintWorldPack(input: {
 
     validateConditionRefs(e.id, e.comment, e.triggers);
 
+    if (
+      e.activationPolicy === 'auto' &&
+      (e.attachedLocations?.filter(Boolean).length ?? 0) === 0 &&
+      !hasAnyCondition(e.triggers)
+    ) {
+      pushIssue({
+        code: 'UNREACHABLE_AUTO_ENTITY',
+        severity: 'warn',
+        targetId: e.id,
+        targetLabel: e.comment,
+        message: '该词条设为自动触发，但既未配置关联地点也未配置解锁条件，运行时永远不会被召回',
+      });
+    }
+
     // 2. UNKNOWN_REGION on entity (error when meta.regions is explicitly declared)
     const reg = e.region?.trim();
     if (declaredRegions.size > 0 && reg && reg !== '通用' && !declaredRegions.has(reg)) {
@@ -442,6 +490,8 @@ export function lintWorldPack(input: {
       for (const al of e.aliases || []) if (al.trim()) staticCharNames.add(al.trim());
     } else if (e.category === 'institution') {
       if (e.comment?.trim()) staticFactionNames.add(e.comment.trim());
+      const cleanFacName = cleanEntityDisplayName(e).trim();
+      if (cleanFacName) staticFactionNames.add(cleanFacName);
       for (const al of e.aliases || []) if (al.trim()) staticFactionNames.add(al.trim());
     }
   }
@@ -596,8 +646,9 @@ export function lintWorldPack(input: {
             });
           }
           if (mod.schema === 'metric_map' && eff.op !== 'remove') {
-            const num = eff.op === 'set' ? Number(eff.value ?? eff.delta) : Number(eff.delta ?? eff.value);
-            const hasNum = eff.value !== undefined || eff.delta !== undefined;
+            const rawVal = eff.op === 'set' ? (eff.value ?? eff.delta) : (eff.delta ?? eff.value);
+            const hasNum = rawVal !== undefined && String(rawVal).trim() !== '';
+            const num = Number(rawVal);
             if (!hasNum || !Number.isFinite(num)) {
               pushIssue({
                 code: 'EFFECT_DANGLING_REF',

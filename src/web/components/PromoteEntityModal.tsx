@@ -11,6 +11,7 @@ import type {
   WorldEntityStatus,
   WorldPackMeta,
 } from '../../shared/types.js';
+import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { ApiHttpError, type PromoteEntityConflictInfo, type PromoteEntityPayload } from '../api.js';
 import { DfSelect } from './DfSelect.js';
 
@@ -108,7 +109,11 @@ export const PromoteEntityModal: React.FC<Props> = ({
   const [card, setCard] = useState(initCard);
   const [content, setContent] = useState(initContent);
   const [activationPolicy, setActivationPolicy] = useState<ActivationPolicy>(
-    isWorldEntity && target.entity.kind === 'rule' ? 'auto' : 'semantic',
+    isWorldEntity && target.entity.kind === 'rule'
+      ? resolveWorldCapabilities(worldPackMeta).regions && Boolean(initRegion)
+        ? 'auto'
+        : 'always'
+      : 'semantic',
   );
   const [directoryVisibility, setDirectoryVisibility] = useState<DirectoryVisibility>('auto');
 

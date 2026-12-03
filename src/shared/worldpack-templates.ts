@@ -994,6 +994,8 @@ export function buildWorldPackBundleFromTemplate(params: {
       directoryVisibility: 'auto',
       shortHook: '零号病房三条夜班明文规定，触犯将引发异常',
       region: '零号病房',
+      attachedLocations: ['零号病房', '护士台', '值班室'],
+      triggers: { requiredRegions: ['零号病房'] },
       priority: 10,
     },
     {

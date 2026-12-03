@@ -34,6 +34,7 @@ import type {
   EntityCategory,
   LiveWorldState,
   PipelineNotice,
+  TextTransformRule,
   ThemePresetId,
   UiColorMode,
   UiExtensionSlot,
@@ -44,12 +45,21 @@ import type {
   WorldPackRelation,
   WorldPackUiExtension,
 } from '../../shared/types.js';
-import { hasVolatileCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
+import {
+  DEFAULT_GLOBAL_TEXT_RULES,
+  mergeTextRules,
+} from '../../shared/text-rules.js';
+import {
+  hasVolatileCondition,
+  matchesTombstone,
+  resolveWorldCapabilities,
+} from '../../shared/world-capabilities.js';
 import type { WorldPackLintReport } from '../../shared/worldpack-linter.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
 import { estimateTokens, formatTokens } from '../../shared/tokens.js';
 import { api, type SaveListItem, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
 import { ConditionSpecEditor } from './ConditionSpecEditor.js';
+import { CsvTextInput } from './CsvTextInput.js';
 import { CustomModulesEditor } from './CustomModulesEditor.js';
 import { DfSelect } from './DfSelect.js';
 import { ProseRenderer } from './ProseRenderer.js';
@@ -78,6 +88,7 @@ interface Props {
   liveState?: LiveWorldState;
   resolvedTheme: ResolvedUiTheme;
   colorMode: UiColorMode;
+  globalTextRules?: TextTransformRule[];
   onWorldPackChanged: () => Promise<void>;
   onNotice?: (notice: PipelineNotice) => void;
   onToast?: (msg: string) => void;
@@ -113,23 +124,17 @@ const TIER_LABELS: Record<string, string> = {
   minor: '龙套',
 };
 
-function splitList(raw: string): string[] {
-  return raw
-    .split(/[，,\n]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
 /**
  * 仅提取「作品配置」与「机制与扩展」表单所拥有的字段切片，
  * 严格隔离 uiExtensions / textRules / tags / coverAsset / ambientAsset / regionAssets，
  * 杜绝整包覆写或局部保存反冲（根治 BUG-3 / BUG-4）。
  */
 function extractMetaFormSlice(meta: WorldPackMeta): Partial<WorldPackMeta> {
+  const term = meta.uiConfig?.terminology;
   return {
     title: meta.title,
     protagonistName: meta.protagonistName,
-    companionName: meta.companionName,
+    companionName: meta.companionName ?? '',
     storyFramework: meta.storyFramework,
     sandboxRules: meta.sandboxRules,
     guardrailRules: meta.guardrailRules,
@@ -149,7 +154,14 @@ function extractMetaFormSlice(meta: WorldPackMeta): Partial<WorldPackMeta> {
         ...(meta.uiConfig?.sidebarLayout || {}),
         showAgeClock: meta.uiConfig?.sidebarLayout?.showAgeClock,
       },
-      terminology: meta.uiConfig?.terminology,
+      terminology: {
+        turnUnit: term?.turnUnit ?? '',
+        submitAction: term?.submitAction ?? '',
+        saveUnit: term?.saveUnit ?? '',
+        newSaveAction: term?.newSaveAction ?? '',
+        exportAction: term?.exportAction ?? '',
+        sandboxTitle: term?.sandboxTitle ?? '',
+      },
     },
   };
 }
@@ -210,6 +222,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   liveState,
   resolvedTheme,
   colorMode,
+  globalTextRules = DEFAULT_GLOBAL_TEXT_RULES,
   onWorldPackChanged,
   onNotice,
   onToast,
@@ -268,6 +281,21 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   }, [preferredWorldPackId, activeWorldPackId, worldpacks, selectedWpId, onSelectedWorldPackChange]);
 
+  useEffect(() => {
+    if (selectedWpId && !worldpacks.some((w) => w.id === selectedWpId)) {
+      const fallback = worldpacks[0]?.id || '';
+      setSelectedWpId(fallback);
+      onSelectedWorldPackChange?.(fallback);
+      if (!fallback) {
+        setDetail(null);
+        setMetaDraft(null);
+        setEntityDraft(null);
+        setOpeningDraft(null);
+        setWidgetDraft(null);
+      }
+    }
+  }, [worldpacks, selectedWpId, onSelectedWorldPackChange]);
+
   const [detail, setDetail] = useState<WorldPackDetailPayload | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -316,6 +344,12 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [widgetPreviewLogs, setWidgetPreviewLogs] = useState<string[]>([]);
   const [debouncedWidgetHtml, setDebouncedWidgetHtml] = useState('');
   const wpLoadSeqRef = useRef(0);
+  const selectedEntityIdRef = useRef<string | null>(selectedEntityId);
+  selectedEntityIdRef.current = selectedEntityId;
+  const selectedOpeningIdRef = useRef<string | null>(selectedOpeningId);
+  selectedOpeningIdRef.current = selectedOpeningId;
+  const selectedWidgetIdRef = useRef<string | null>(selectedWidgetId);
+  selectedWidgetIdRef.current = selectedWidgetId;
 
   const pushError = useCallback(
     (stage: string, title: string, err: unknown) => {
@@ -371,24 +405,22 @@ export const WorldPackStudio: React.FC<Props> = ({
   const runLintCheck = useCallback(
     async (
       wpId: string,
-      draft?: {
-        meta?: Partial<WorldPackMeta>;
-        entity?: WorldPackEntity;
-        opening?: WorldPackOpening;
-        relation?: WorldPackRelation;
-      },
+      draft?: Parameters<typeof api.lintWorldPack>[1],
     ): Promise<WorldPackLintReport | null> => {
       if (!wpId) return null;
+      const seq = wpLoadSeqRef.current;
       setLintLoading(true);
       try {
         const { report } = await api.lintWorldPack(wpId, draft);
+        if (seq !== wpLoadSeqRef.current) return null;
         setLintReport(report);
         return report;
       } catch (err) {
+        if (seq !== wpLoadSeqRef.current) return null;
         pushError('契约体检', '执行 WorldPack 体检失败', err);
         return null;
       } finally {
-        setLintLoading(false);
+        if (seq === wpLoadSeqRef.current) setLintLoading(false);
       }
     },
     [pushError],
@@ -413,34 +445,37 @@ export const WorldPackStudio: React.FC<Props> = ({
           })
           .catch(() => undefined);
 
-        if (!preserveSelection || !selectedEntityId || !res.entities.some((e) => e.id === selectedEntityId)) {
+        const prevEntityId = selectedEntityIdRef.current;
+        if (!preserveSelection || !prevEntityId || !res.entities.some((e) => e.id === prevEntityId)) {
           const first = res.entities[0] || null;
           setSelectedEntityId(first?.id || null);
           setEntityDraft(first ? structuredClone(first) : null);
           setIsNewEntity(false);
         } else {
-          const cur = res.entities.find((e) => e.id === selectedEntityId);
+          const cur = res.entities.find((e) => e.id === prevEntityId);
           if (cur) setEntityDraft(structuredClone(cur));
         }
 
-        if (!preserveSelection || !selectedOpeningId || !res.openings.some((o) => o.id === selectedOpeningId)) {
+        const prevOpeningId = selectedOpeningIdRef.current;
+        if (!preserveSelection || !prevOpeningId || !res.openings.some((o) => o.id === prevOpeningId)) {
           const firstOp = res.openings[0] || null;
           setSelectedOpeningId(firstOp?.id || null);
           setOpeningDraft(firstOp ? structuredClone(firstOp) : null);
           setOpeningIsNew(false);
         } else {
-          const curOp = res.openings.find((o) => o.id === selectedOpeningId);
+          const curOp = res.openings.find((o) => o.id === prevOpeningId);
           if (curOp) setOpeningDraft(structuredClone(curOp));
         }
 
         const exts = res.meta.uiExtensions || [];
-        if (!preserveSelection || !selectedWidgetId || !exts.some((w) => w.id === selectedWidgetId)) {
+        const prevWidgetId = selectedWidgetIdRef.current;
+        if (!preserveSelection || !prevWidgetId || !exts.some((w) => w.id === prevWidgetId)) {
           const firstExt = exts[0] || null;
           setSelectedWidgetId(firstExt?.id || null);
           setWidgetDraft(firstExt ? structuredClone(firstExt) : null);
           setWidgetIsNew(false);
         } else {
-          const curExt = exts.find((w) => w.id === selectedWidgetId);
+          const curExt = exts.find((w) => w.id === prevWidgetId);
           if (curExt) setWidgetDraft(structuredClone(curExt));
         }
       } catch (err) {
@@ -450,7 +485,6 @@ export const WorldPackStudio: React.FC<Props> = ({
         if (seq === wpLoadSeqRef.current) setLoading(false);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [pushError],
   );
 
@@ -483,12 +517,13 @@ export const WorldPackStudio: React.FC<Props> = ({
   const relationEntitySuggestions = useMemo(() => {
     if (!detail) return [];
     const set = new Set<string>();
-    if (detail.meta.protagonistName) set.add(detail.meta.protagonistName);
-    if (detail.meta.companionName) set.add(detail.meta.companionName);
+    if (detail.meta.protagonistName?.trim()) set.add(detail.meta.protagonistName.trim());
+    if (detail.meta.companionName?.trim()) set.add(detail.meta.companionName.trim());
     for (const e of detail.entities) {
-      if (e.comment) set.add(e.comment);
-      for (const n of e.mvuNames || []) {
-        if (n) set.add(n);
+      if (e.category !== 'character') continue;
+      for (const n of [...(e.mvuNames || []), ...(e.aliases || [])]) {
+        const clean = n.trim();
+        if (clean) set.add(clean);
       }
     }
     return Array.from(set);
@@ -612,7 +647,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (!entityDraft || !liveState || selectedWpId !== activeWorldPackId) return null;
     for (const name of entityDraft.mvuNames) {
       if (liveState.characters[name]) return { name, data: liveState.characters[name], tombstone: null };
-      const tomb = liveState.tombstones.find((t) => t.startsWith(name));
+      const tomb = liveState.tombstones.find((t) => matchesTombstone(t, name));
       if (tomb) return { name, data: null, tombstone: tomb };
     }
     return null;
@@ -622,16 +657,24 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const handleSaveEntity = async () => {
     if (!entityDraft || !selectedWpId) return;
+    const seq = wpLoadSeqRef.current;
+    const targetWpId = selectedWpId;
     setSavingEntity(true);
     try {
-      const payload: WorldPackEntity = {
+      const payload = {
         ...entityDraft,
         constant: entityDraft.activationPolicy === 'always',
+        region: entityDraft.region?.trim() ? entityDraft.region.trim() : null,
+        physiologyAnchor: entityDraft.physiologyAnchor?.trim()
+          ? entityDraft.physiologyAnchor.trim()
+          : null,
+        triggers: entityDraft.triggers ?? null,
       };
-      const preLint = await runLintCheck(selectedWpId, {
+      const preLint = await runLintCheck(targetWpId, {
         ...(metaDirty && metaDraft ? { meta: extractMetaFormSlice(metaDraft) } : {}),
         entity: payload,
       });
+      if (seq !== wpLoadSeqRef.current) return;
       if (preLint && !preLint.ok) {
         setLintPanelOpen(true);
         pushError(
@@ -642,15 +685,16 @@ export const WorldPackStudio: React.FC<Props> = ({
         return;
       }
       const res = isNewEntity
-        ? await api.createWorldPackEntity(selectedWpId, payload)
-        : await api.updateWorldPackEntity(selectedWpId, entityDraft.id, payload);
+        ? await api.createWorldPackEntity(targetWpId, payload)
+        : await api.updateWorldPackEntity(targetWpId, entityDraft.id, payload);
+      if (seq !== wpLoadSeqRef.current) return;
       const savedEntity = res.entity;
       setIsNewEntity(false);
       setSelectedEntityId(savedEntity.id);
       setEntityDraft(structuredClone(savedEntity));
       // 仅更新 detail.entities 切片，绝不覆写 metaDraft / openingDraft / widgetDraft
       setDetail((prev) => {
-        if (!prev || prev.meta.id !== selectedWpId) return prev;
+        if (!prev || prev.meta.id !== targetWpId) return prev;
         const exists = prev.entities.some((e) => e.id === savedEntity.id);
         return {
           ...prev,
@@ -660,10 +704,12 @@ export const WorldPackStudio: React.FC<Props> = ({
         };
       });
       await onWorldPackChanged();
+      if (seq !== wpLoadSeqRef.current) return;
       const warnSuffix =
         preLint && preLint.warnings.length > 0 ? `（另有 ${preLint.warnings.length} 条体检建议）` : '';
       showToast(`已保存词条「${savedEntity.comment}」${warnSuffix}`);
     } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
       pushError('世界设定', '保存词条失败', err);
     } finally {
       setSavingEntity(false);
@@ -742,18 +788,21 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const handleSaveOpening = async () => {
     if (!openingDraft || !selectedWpId) return;
+    const seq = wpLoadSeqRef.current;
+    const targetWpId = selectedWpId;
     setSavingOpening(true);
     try {
       const res = openingIsNew
-        ? await api.createWorldPackOpening(selectedWpId, openingDraft)
-        : await api.updateWorldPackOpening(selectedWpId, openingDraft.id, openingDraft);
+        ? await api.createWorldPackOpening(targetWpId, openingDraft)
+        : await api.updateWorldPackOpening(targetWpId, openingDraft.id, openingDraft);
+      if (seq !== wpLoadSeqRef.current) return;
       const savedOp = res.opening;
       setOpeningIsNew(false);
       setSelectedOpeningId(savedOp.id);
       setOpeningDraft(structuredClone(savedOp));
       // 仅更新 detail.openings 切片
       setDetail((prev) => {
-        if (!prev || prev.meta.id !== selectedWpId) return prev;
+        if (!prev || prev.meta.id !== targetWpId) return prev;
         const exists = prev.openings.some((o) => o.id === savedOp.id);
         return {
           ...prev,
@@ -763,8 +812,10 @@ export const WorldPackStudio: React.FC<Props> = ({
         };
       });
       await onWorldPackChanged();
+      if (seq !== wpLoadSeqRef.current) return;
       showToast(`已保存开场白「${savedOp.title}」`);
     } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
       pushError('世界百科工坊', '保存开场白失败', err);
     } finally {
       setSavingOpening(false);
@@ -794,10 +845,13 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const handleSaveMeta = async () => {
     if (!metaDraft || !selectedWpId) return;
+    const seq = wpLoadSeqRef.current;
+    const targetWpId = selectedWpId;
     setSavingMeta(true);
     try {
       const slicePatch = extractMetaFormSlice(metaDraft);
-      const preLint = await runLintCheck(selectedWpId, { meta: slicePatch });
+      const preLint = await runLintCheck(targetWpId, { meta: slicePatch });
+      if (seq !== wpLoadSeqRef.current) return;
       if (preLint && !preLint.ok) {
         setLintPanelOpen(true);
         pushError(
@@ -807,15 +861,18 @@ export const WorldPackStudio: React.FC<Props> = ({
         );
         return;
       }
-      const { meta: savedMeta } = await api.updateWorldPackMeta(selectedWpId, slicePatch);
+      const { meta: savedMeta } = await api.updateWorldPackMeta(targetWpId, slicePatch);
+      if (seq !== wpLoadSeqRef.current) return;
       // 仅更新 detail.meta 与 metaDraft，绝不覆写未保存的 entityDraft / openingDraft / widgetDraft
-      setDetail((prev) => (prev && prev.meta.id === selectedWpId ? { ...prev, meta: savedMeta } : prev));
+      setDetail((prev) => (prev && prev.meta.id === targetWpId ? { ...prev, meta: savedMeta } : prev));
       setMetaDraft(structuredClone(savedMeta));
       await onWorldPackChanged();
+      if (seq !== wpLoadSeqRef.current) return;
       const warnSuffix =
         preLint && preLint.warnings.length > 0 ? `（另有 ${preLint.warnings.length} 条体检建议）` : '';
       showToast(`已保存作品配置${warnSuffix}`);
     } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
       pushError('世界百科工坊', '保存作品配置失败', err);
     } finally {
       setSavingMeta(false);
@@ -834,9 +891,12 @@ export const WorldPackStudio: React.FC<Props> = ({
     nextFocusId?: string | null,
   ) => {
     if (!selectedWpId) return;
+    const seq = wpLoadSeqRef.current;
+    const targetWpId = selectedWpId;
     setSavingWidget(true);
     try {
-      const { meta: savedMeta } = await api.updateWorldPackMeta(selectedWpId, { uiExtensions: nextList });
+      const { meta: savedMeta } = await api.updateWorldPackMeta(targetWpId, { uiExtensions: nextList });
+      if (seq !== wpLoadSeqRef.current) return;
       const savedExts = savedMeta.uiExtensions || [];
       if (nextFocusId !== undefined) setSelectedWidgetId(nextFocusId);
       setWidgetIsNew(false);
@@ -848,14 +908,16 @@ export const WorldPackStudio: React.FC<Props> = ({
       }
       // 仅切片刷新 uiExtensions，严禁覆写相邻页签未保存的 metaDraft / entityDraft / openingDraft
       setDetail((prev) =>
-        prev && prev.meta.id === selectedWpId
+        prev && prev.meta.id === targetWpId
           ? { ...prev, meta: { ...prev.meta, uiExtensions: savedExts } }
           : prev,
       );
       setMetaDraft((prev) => (prev ? { ...prev, uiExtensions: savedExts } : prev));
       await onWorldPackChanged();
+      if (seq !== wpLoadSeqRef.current) return;
       showToast(toastMsg);
     } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
       pushError('沙盒微件槽', '保存微件失败', err);
     } finally {
       setSavingWidget(false);
@@ -877,6 +939,15 @@ export const WorldPackStudio: React.FC<Props> = ({
       );
       return;
     }
+    const existing = detail.meta.uiExtensions || [];
+    if (widgetIsNew && existing.some((w) => w.id === cleanId)) {
+      pushError(
+        '沙盒微件槽',
+        '微件 ID 已存在',
+        `已存在 ID 为「${cleanId}」的微件，请更换唯一 ID 后再保存`,
+      );
+      return;
+    }
     const normalized: WorldPackUiExtension = {
       ...widgetDraft,
       id: cleanId,
@@ -884,7 +955,6 @@ export const WorldPackStudio: React.FC<Props> = ({
       matchTag: widgetDraft.slot === 'inline_widget' ? widgetDraft.matchTag?.trim() : undefined,
       enabled: widgetDraft.enabled !== false,
     };
-    const existing = detail.meta.uiExtensions || [];
     const idx = existing.findIndex((w) => w.id === (widgetIsNew ? cleanId : selectedWidgetId || cleanId));
     const nextList = [...existing];
     if (idx >= 0) nextList[idx] = normalized;
@@ -1815,10 +1885,10 @@ export const WorldPackStudio: React.FC<Props> = ({
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                               关联角色名（逗号分隔）
                             </span>
-                            <input
-                              value={entityDraft.mvuNames.join(', ')}
-                              onChange={(e) =>
-                                setEntityDraft({ ...entityDraft, mvuNames: splitList(e.target.value) })
+                            <CsvTextInput
+                              values={entityDraft.mvuNames}
+                              onCommit={(next) =>
+                                setEntityDraft({ ...entityDraft, mvuNames: next || [] })
                               }
                               className="df-input w-full px-3 py-1.5 text-xs"
                             />
@@ -1827,10 +1897,10 @@ export const WorldPackStudio: React.FC<Props> = ({
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                               别名与称谓
                             </span>
-                            <input
-                              value={entityDraft.aliases.join(', ')}
-                              onChange={(e) =>
-                                setEntityDraft({ ...entityDraft, aliases: splitList(e.target.value) })
+                            <CsvTextInput
+                              values={entityDraft.aliases}
+                              onCommit={(next) =>
+                                setEntityDraft({ ...entityDraft, aliases: next || [] })
                               }
                               className="df-input w-full px-3 py-1.5 text-xs"
                             />
@@ -1839,13 +1909,10 @@ export const WorldPackStudio: React.FC<Props> = ({
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                               关联地点（到达自动触发）
                             </span>
-                            <input
-                              value={(entityDraft.attachedLocations || []).join(', ')}
-                              onChange={(e) =>
-                                setEntityDraft({
-                                  ...entityDraft,
-                                  attachedLocations: splitList(e.target.value),
-                                })
+                            <CsvTextInput
+                              values={entityDraft.attachedLocations}
+                              onCommit={(next) =>
+                                setEntityDraft({ ...entityDraft, attachedLocations: next || [] })
                               }
                               className="df-input w-full px-3 py-1.5 text-xs"
                             />
@@ -1854,6 +1921,7 @@ export const WorldPackStudio: React.FC<Props> = ({
 
                         <div className="space-y-2">
                           <ConditionSpecEditor
+                            key={entityDraft.id}
                             label="解锁条件（triggers · 留空则无门槛）"
                             description="支持天数/阶段/大区/四作用域数值/模块键值与列表/角色生死/动态实体/前置指令与深度 1 的 OR 分支。"
                             value={entityDraft.triggers}
@@ -2145,7 +2213,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                       <ProseRenderer
                         prose={openingDraft.content}
                         explicitSkills={detail.meta.explicitSkills}
-                        textRules={detail.meta.textRules}
+                        textRules={mergeTextRules(globalTextRules, undefined, detail.meta.textRules)}
                         uiExtensions={detail.meta.uiExtensions}
                         widgetSnapshotBase={previewWidgetSnapshot || undefined}
                         colorMode={colorMode}

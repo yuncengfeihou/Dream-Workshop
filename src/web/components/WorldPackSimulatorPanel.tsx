@@ -104,7 +104,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
     setAdvancedError(null);
   }, []);
 
-  // 切换世界包时重置底板与全部手工覆盖
+  // 仅在切换世界包时重置底板与全部手工覆盖；saves 引用刷新时仅在已选底板被删除时回退
   useEffect(() => {
     const nextDefault =
       activeSaveId &&
@@ -115,7 +115,14 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
     setBaseSaveId(nextDefault);
     resetAllOverrides();
     setResult(null);
-  }, [worldPackId, activeSaveId, activeWorldPackId, saves, resetAllOverrides]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [worldPackId, resetAllOverrides]);
+
+  useEffect(() => {
+    if (baseSaveId && !saves.some((s) => s.id === baseSaveId && s.worldPackId === worldPackId)) {
+      setBaseSaveId('');
+    }
+  }, [saves, baseSaveId, worldPackId]);
 
   const handleChangeBaseSave = (nextSaveId: string) => {
     setBaseSaveId(nextSaveId);

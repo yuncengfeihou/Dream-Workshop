@@ -437,7 +437,7 @@ export async function rerankMemories(params: {
   let sfResults: Array<{ index: number; score: number }> | null = null;
 
   if (mode === 'direct_jev_small_pool') {
-    stage2Pool = params.candidates.slice(0, Math.min(38, retCfg.smallPoolDirectJevLimit));
+    stage2Pool = params.candidates.slice(-Math.max(1, retCfg.smallPoolDirectJevLimit));
   } else if (mode === 'rrf_jev') {
     stage2Pool = params.candidates.slice(0, wideTopN);
   } else {

@@ -668,6 +668,7 @@ export function projectWorldState(
           nextRegion = state.world.region;
         }
 
+        const nextTag = p.tag !== undefined ? p.tag.trim() || undefined : existing?.tag;
         const nextEnt: WorldEntityLiveState = {
           key,
           name: canonicalName,
@@ -676,7 +677,7 @@ export function projectWorldState(
           ...(nextRegion ? { region: nextRegion } : {}),
           ...(nextOwner ? { owner: nextOwner } : {}),
           ...(nextCount !== undefined ? { count: nextCount } : {}),
-          ...(p.tag !== undefined ? { tag: p.tag } : existing?.tag !== undefined ? { tag: existing.tag } : {}),
+          ...(nextTag !== undefined ? { tag: nextTag } : {}),
           summary: p.summary !== undefined ? p.summary : existing?.summary || canonicalName,
           ...(p.detail !== undefined ? { detail: p.detail } : existing?.detail !== undefined ? { detail: existing.detail } : {}),
           ...(existing?.metrics ? { metrics: existing.metrics } : {}),
@@ -964,7 +965,10 @@ export function projectWorldState(
         }
         if (existingIdx >= 0) {
           const [cur] = state.epistemicFacts.splice(existingIdx, 1);
-          const mergedKnowers = Array.from(new Set([...(cur.knownBy || []).map((k) => canon(k)), ...normalizedKnowers]));
+          const isManualDemoteToPrivate = ev.source === 'user_edit' && rawVis === 'private';
+          const mergedKnowers = isManualDemoteToPrivate
+            ? [state.protagonist.name]
+            : Array.from(new Set([...(cur.knownBy || []).map((k) => canon(k)), ...normalizedKnowers]));
           const nextRawVis =
             ev.source === 'user_edit'
               ? rawVis
@@ -974,7 +978,7 @@ export function projectWorldState(
           state.epistemicFacts.push({
             ...cur,
             summary: p.summary || cur.summary,
-            visibility: normalizeVisibility(nextRawVis, mergedKnowers),
+            visibility: isManualDemoteToPrivate ? 'private' : normalizeVisibility(nextRawVis, mergedKnowers),
             knownBy: mergedKnowers,
             updatedTurnId: ev.turnId,
             quote: p.quote || cur.quote,

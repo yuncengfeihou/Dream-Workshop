@@ -52,6 +52,7 @@ import {
   type QueryRewriteMode,
   type ReasoningEffort,
   type RouterProviderKind,
+  type SaveMeta,
   type TextTransformRule,
   type TurnInspectSnapshot,
   type WorldEntityKind,
@@ -94,14 +95,18 @@ import { dropUiStateForWorldPack, patchUiState, readUiState } from './ui-state.j
 import { CanonRagStore } from './db/canon-rag.js';
 import { RevisionConflictError, SaveStore } from './db/save-store.js';
 import { SchemaVersionError } from './db/schema-version.js';
-import { WorldPackStore } from './db/worldpack.js';
+import { mergeWorldPackMetaPatch, WorldPackStore } from './db/worldpack.js';
 import { aftermathQueue, type AftermathQueueManager } from './engine/aftermath-queue.js';
 import {
   evaluateActiveCustomModules,
   evaluateConditionSpec,
   evaluateStoryDirectives,
 } from './engine/context/condition-evaluator.js';
-import { evaluateEntityAccess } from './engine/context/entity-gate.js';
+import {
+  evaluateAutoEntityActivation,
+  evaluateEntityAccess,
+  normalizeRegionName,
+} from './engine/context/entity-gate.js';
 import { computeSaveLiveDiagnostics } from './engine/context/live-diagnostics.js';
 import {
   validateAndNormalizeActionIntent,
@@ -448,6 +453,47 @@ function assetMime(file: string): string {
   return ASSET_EXT_MIME[assetExt(file)] || 'application/octet-stream';
 }
 
+function alignInitialStateWithMeta(
+  initialState: LiveWorldState,
+  meta: WorldPackMeta,
+): LiveWorldState {
+  const prevProt = initialState.protagonist.name;
+  const nextProt = meta.protagonistName?.trim();
+  if (nextProt && nextProt !== prevProt) {
+    initialState.protagonist = { ...initialState.protagonist, name: nextProt };
+    if (initialState.worldEntities) {
+      for (const we of Object.values(initialState.worldEntities)) {
+        if (we.owner === prevProt) we.owner = nextProt;
+      }
+    }
+  }
+  const nextPhaseName = meta.phaseNames?.[initialState.world.phase]?.trim();
+  if (nextPhaseName) {
+    initialState.world = { ...initialState.world, phaseName: nextPhaseName };
+  }
+  return initialState;
+}
+
+function normalizeWorldPackEntityInput<T extends Partial<WorldPackEntity>>(raw: T): T {
+  const out = { ...raw };
+  if ('region' in out) {
+    const r = out.region as string | null | undefined;
+    out.region = typeof r === 'string' && r.trim() ? r.trim() : undefined;
+  }
+  if ('physiologyAnchor' in out) {
+    const pa = out.physiologyAnchor as string | null | undefined;
+    out.physiologyAnchor = typeof pa === 'string' && pa.trim() ? pa.trim() : undefined;
+  }
+  if ('triggers' in out && (out.triggers as unknown) === null) {
+    out.triggers = undefined;
+  }
+  if ('maxPhase' in out) {
+    const mp = out.maxPhase as number | string | null | undefined;
+    out.maxPhase = mp === null || mp === '' || mp === undefined ? null : Number(mp);
+  }
+  return out;
+}
+
 function vacuumInto(sourceFile: string, targetFile: string): void {
   fs.mkdirSync(path.dirname(targetFile), { recursive: true });
   if (fs.existsSync(targetFile)) fs.unlinkSync(targetFile);
@@ -774,6 +820,15 @@ interface CopilotSseParams {
   deepPass0: boolean;
   expectedRevision?: number;
   userMessage?: CopilotMessageRecord | null;
+  beforeStream?: (ctx: {
+    store: SaveStore;
+    meta: SaveMeta;
+  }) => {
+    question?: string;
+    history?: CopilotMessageRecord[];
+    expectedRevision?: number;
+    userMessage?: CopilotMessageRecord | null;
+  } | void;
 }
 
 async function respondCopilotSse(c: Context, params: CopilotSseParams): Promise<Response> {
@@ -782,13 +837,22 @@ async function respondCopilotSse(c: Context, params: CopilotSseParams): Promise<
     return c.json({ error: '该话题正在生成回复，请稍候或先中止上一条' }, 409);
   }
   copilotInFlight.add(inFlightKey);
+  const abortController = new AbortController();
+  const streamEntry = registerCopilotStreamDone(params.saveId, abortController);
+  let streamStarted = false;
   try {
     const store = openSave(params.saveId);
     const meta = store.getMeta();
     const wp = openWorldPack(meta.worldPackId);
+    const prepared = params.beforeStream?.({ store, meta }) || {};
+    const effectiveQuestion = prepared.question ?? params.question;
+    const effectiveHistory = prepared.history ?? params.history;
+    const effectiveExpectedRevision = prepared.expectedRevision ?? params.expectedRevision;
+    const effectiveUserMessage =
+      prepared.userMessage !== undefined ? prepared.userMessage : params.userMessage;
+
     return await streamSSE(c, async (stream) => {
-      const abortController = new AbortController();
-      const streamEntry = registerCopilotStreamDone(meta.id, abortController);
+      streamStarted = true;
       try {
         const abortRun = () => abortController.abort();
         if (c.req.raw.signal.aborted) abortRun();
@@ -801,19 +865,19 @@ async function respondCopilotSse(c: Context, params: CopilotSseParams): Promise<
           lastWrite = stream.writeSSE({ event, data: JSON.stringify(data) }).catch(() => undefined);
         };
 
-        if (params.userMessage) emit('user', { message: params.userMessage });
+        if (effectiveUserMessage) emit('user', { message: effectiveUserMessage });
         try {
           const result = await runCopilotTurn({
             saveStore: store,
             worldPack: wp,
             presetEngine,
             topicId: params.topicId,
-            question: params.question,
-            history: params.history,
+            question: effectiveQuestion,
+            history: effectiveHistory,
             persona: params.persona,
             unlockHiddenLore: params.unlockHiddenLore,
             deepPass0: params.deepPass0,
-            expectedRevision: params.expectedRevision,
+            expectedRevision: effectiveExpectedRevision,
             signal: abortController.signal,
             coordinator,
             aftermathQueue: queue,
@@ -849,7 +913,10 @@ async function respondCopilotSse(c: Context, params: CopilotSseParams): Promise<
       }
     });
   } catch (err) {
-    copilotInFlight.delete(inFlightKey);
+    if (!streamStarted) {
+      streamEntry.finish();
+      copilotInFlight.delete(inFlightKey);
+    }
     throw err;
   }
 }
@@ -1096,9 +1163,11 @@ app.get('/api/worldpacks/:id/export', (c) => {
     vacuumInto(src, tmp);
     const buf = fs.readFileSync(tmp);
     const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+    const safeAscii = id.replace(/[^a-zA-Z0-9_-]/g, '_') || 'worldpack';
+    const utf8Name = encodeURIComponent(meta.title || safeAscii);
     return c.body(ab, 200, {
       'content-type': 'application/x-sqlite3',
-      'content-disposition': `attachment; filename="${encodeURIComponent(meta.title)}.worldpack.sqlite"`,
+      'content-disposition': `attachment; filename="${safeAscii}.worldpack.sqlite"; filename*=UTF-8''${utf8Name}.worldpack.sqlite`,
       'content-length': String(buf.byteLength),
       'cache-control': 'no-store',
     });
@@ -1124,6 +1193,7 @@ app.post('/api/worldpacks/import', async (c) => {
   try {
     probe = new WorldPackStore(tmp);
     const meta = probe.getMeta();
+    probe.getInitialState();
     probe.close();
     probe = null;
     const base = safeWorldPackKey(meta.id) || makeLocalId('wp');
@@ -1133,10 +1203,58 @@ app.post('/api/worldpacks/import', async (c) => {
     }
     const final = path.join(worldPacksDir, `${id}.worldpack.sqlite`);
     vacuumInto(tmp, final);
+
+    const sanitizeOrCloneImportedAsset = (rawAsset: unknown): string | undefined => {
+      if (typeof rawAsset !== 'string') return undefined;
+      const trimmed = rawAsset.trim();
+      if (!trimmed || trimmed.includes('\\')) return undefined;
+      const parts = trimmed.split('/');
+      if (parts.length !== 2) return undefined;
+      const [oldScope, file] = parts;
+      if (oldScope !== sanitizeAssetScope(meta.id)) return undefined;
+      if (!ASSET_EXT_MIME[assetExt(file)]) return undefined;
+      const srcFp = resolveAssetPath(oldScope, file);
+      if (!srcFp || !fs.existsSync(srcFp)) return undefined;
+      const newScope = sanitizeAssetScope(id);
+      if (newScope !== oldScope) {
+        const dstFp = resolveAssetPath(newScope, file);
+        if (!dstFp) return undefined;
+        fs.mkdirSync(path.dirname(dstFp), { recursive: true });
+        fs.copyFileSync(srcFp, dstFp);
+        return `${newScope}/${file}`;
+      }
+      return `${oldScope}/${file}`;
+    };
+
+    let nextUiConfig = meta.uiConfig ? structuredClone(meta.uiConfig) : undefined;
+    if (nextUiConfig) {
+      const nextCover = sanitizeOrCloneImportedAsset(nextUiConfig.coverAsset);
+      if (nextCover) nextUiConfig.coverAsset = nextCover;
+      else delete nextUiConfig.coverAsset;
+
+      const nextAmbient = sanitizeOrCloneImportedAsset(nextUiConfig.ambientAsset);
+      if (nextAmbient) nextUiConfig.ambientAsset = nextAmbient;
+      else delete nextUiConfig.ambientAsset;
+
+      if (nextUiConfig.regionAssets && typeof nextUiConfig.regionAssets === 'object') {
+        const cleanedRegions: Record<string, string> = {};
+        for (const [reg, assetPath] of Object.entries(nextUiConfig.regionAssets)) {
+          const valid = sanitizeOrCloneImportedAsset(assetPath);
+          if (valid) cleanedRegions[reg] = valid;
+        }
+        if (Object.keys(cleanedRegions).length > 0) {
+          nextUiConfig.regionAssets = cleanedRegions;
+        } else {
+          delete nextUiConfig.regionAssets;
+        }
+      }
+    }
+
     let finalMeta: WorldPackMeta = {
       ...meta,
       id,
       ...(id !== meta.id ? { title: `${meta.title}（导入）`.slice(0, 120) } : {}),
+      ...(nextUiConfig ? { uiConfig: nextUiConfig } : {}),
       createdAt: Date.now(),
     };
     const wp = new WorldPackStore(final);
@@ -1254,35 +1372,7 @@ function mergeDraftWorldPackMeta(
   curMeta: WorldPackMeta,
   patch?: Partial<WorldPackMeta>,
 ): WorldPackMeta {
-  if (!patch) return curMeta;
-  return {
-    ...curMeta,
-    ...patch,
-    id: curMeta.id,
-    capabilities:
-      patch.capabilities !== undefined
-        ? {
-            ...(curMeta.capabilities || {}),
-            ...patch.capabilities,
-            worldEntities:
-              patch.capabilities.worldEntities !== undefined
-                ? {
-                    enabled: patch.capabilities.worldEntities.enabled,
-                    kinds: Array.isArray(patch.capabilities.worldEntities.kinds)
-                      ? [...patch.capabilities.worldEntities.kinds]
-                      : [...(curMeta.capabilities?.worldEntities?.kinds || [])],
-                  }
-                : curMeta.capabilities?.worldEntities,
-            entityMetrics:
-              patch.capabilities.entityMetrics !== undefined
-                ? {
-                    ...(curMeta.capabilities?.entityMetrics || {}),
-                    ...patch.capabilities.entityMetrics,
-                  }
-                : curMeta.capabilities?.entityMetrics,
-          }
-        : curMeta.capabilities,
-  };
+  return mergeWorldPackMetaPatch(curMeta, patch);
 }
 
 app.post('/api/worldpacks/:id/lint', async (c) => {
@@ -1298,11 +1388,12 @@ app.post('/api/worldpacks/:id/lint', async (c) => {
 
   let draftEntities = wp.listEntities();
   if (body.entity && typeof body.entity === 'object' && body.entity.id) {
-    const idx = draftEntities.findIndex((e) => e.id === body.entity!.id);
+    const normEnt = normalizeWorldPackEntityInput(body.entity);
+    const idx = draftEntities.findIndex((e) => e.id === normEnt.id);
     if (idx >= 0) {
-      draftEntities = draftEntities.map((e, i) => (i === idx ? body.entity! : e));
+      draftEntities = draftEntities.map((e, i) => (i === idx ? normEnt : e));
     } else {
-      draftEntities = [...draftEntities, body.entity];
+      draftEntities = [...draftEntities, normEnt];
     }
   }
   let draftOpenings = wp.listOpenings();
@@ -1383,9 +1474,11 @@ app.get('/api/worldpacks/:id/entities', (c) => {
 
 app.post('/api/worldpacks/:id/entities', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
-  const body = (await c.req.json()) as Partial<WorldPackEntity>;
+  const rawBody = (await c.req.json()) as Partial<WorldPackEntity>;
+  const body = normalizeWorldPackEntityInput(rawBody);
   if (!body.comment?.trim()) return c.json({ error: '实体标题 comment 不能为空' }, 400);
   const id = body.id?.trim() || `ent_${crypto.randomBytes(4).toString('hex')}`;
+  const activationPolicy: ActivationPolicy = body.activationPolicy || (body.constant ? 'always' : 'semantic');
   const entity: WorldPackEntity = {
     id,
     comment: body.comment.trim(),
@@ -1399,8 +1492,8 @@ app.post('/api/worldpacks/:id/entities', async (c) => {
     card: body.card || '',
     content: body.content || '',
     canonArcHints: Array.isArray(body.canonArcHints) ? body.canonArcHints : [],
-    constant: body.activationPolicy === 'always' || Boolean(body.constant),
-    activationPolicy: body.activationPolicy || (body.constant ? 'always' : 'semantic'),
+    constant: activationPolicy === 'always',
+    activationPolicy,
     directoryVisibility: body.directoryVisibility || 'auto',
     shortHook: body.shortHook || '',
     region: body.region || undefined,
@@ -1417,7 +1510,8 @@ app.put('/api/worldpacks/:id/entities/:entityId', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
   const entityId = c.req.param('entityId');
   const existing = wp.getEntity(entityId);
-  const body = (await c.req.json()) as Partial<WorldPackEntity>;
+  const rawBody = (await c.req.json()) as Partial<WorldPackEntity>;
+  const body = normalizeWorldPackEntityInput(rawBody);
   const merged: WorldPackEntity = {
     ...(existing || {
       id: entityId,
@@ -1442,6 +1536,10 @@ app.put('/api/worldpacks/:id/entities/:entityId', async (c) => {
     ...body,
     id: entityId,
   };
+  if (!merged.comment?.trim()) {
+    return c.json({ error: '实体标题 comment 不能为空' }, 400);
+  }
+  merged.comment = merged.comment.trim();
   const saved = wp.upsertEntity(merged);
   return c.json({ entity: saved });
 });
@@ -1585,7 +1683,10 @@ app.post('/api/worldpacks/:id/simulate', async (c) => {
     );
   }
 
-  let state: LiveWorldState = structuredClone(wp.getInitialState());
+  let state: LiveWorldState = alignInitialStateWithMeta(
+    structuredClone(wp.getInitialState()),
+    effectiveMeta,
+  );
   let source: 'save_live' | 'initial_state' = 'initial_state';
   let resolvedBaseSaveId: string | null = null;
   let locationHistory: Array<{ location?: string; region?: string }> = [];
@@ -1854,8 +1955,9 @@ app.post('/api/worldpacks/:id/simulate', async (c) => {
   }
 
   const caps = resolveWorldCapabilities(effectiveMeta);
-  const currentRegion =
-    currentRegionOverride !== undefined && currentRegionOverride !== ''
+  const currentRegion = !caps.regions
+    ? ''
+    : currentRegionOverride !== undefined && currentRegionOverride !== ''
       ? currentRegionOverride === '__ALL__'
         ? ''
         : currentRegionOverride
@@ -1904,8 +2006,7 @@ app.post('/api/worldpacks/:id/simulate', async (c) => {
         region: ent.region,
       });
     } else if (pol === 'auto') {
-      const access = evaluateEntityAccess(ent, state, currentRegion, {
-        purpose: 'directory',
+      const autoEval = evaluateAutoEntityActivation(ent, state, currentRegion, {
         meta: effectiveMeta,
         allEntities,
       });
@@ -1914,8 +2015,8 @@ app.post('/api/worldpacks/:id/simulate', async (c) => {
         comment: ent.comment,
         category: ent.category,
         policy: 'auto',
-        status: access.allowed ? 'auto_active' : 'blocked_by_gate',
-        reason: access.allowed ? undefined : access.reason,
+        status: autoEval.active ? 'auto_active' : 'blocked_by_gate',
+        reason: autoEval.active ? undefined : autoEval.reason,
         region: ent.region,
       });
     } else {
@@ -2261,7 +2362,7 @@ app.post('/api/saves', async (c) => {
   if (!chosenOpening) return c.json({ error: 'WorldPack has no openings' }, 400);
 
   const wpEntities = wp.listEntities();
-  const initialState = wp.getInitialState();
+  const initialState = alignInitialStateWithMeta(wp.getInitialState(), wpMeta);
   if (chosenOpening.initialLocation) {
     initialState.world.location = chosenOpening.initialLocation;
     if (resolveWorldCapabilities(wpMeta).regions) {
@@ -2570,9 +2671,15 @@ app.get('/api/saves/:id/copilot/topics/:topicId/messages', (c) => {
 
 app.delete('/api/saves/:id/copilot/messages/:messageId', (c) => {
   const store = openSave(c.req.param('id'));
-  const busy = rejectIfSaveBusy(c, store.getMeta().id);
+  const meta = store.getMeta();
+  const busy = rejectIfSaveBusy(c, meta.id);
   if (busy) return busy;
-  const deleted = store.deleteCopilotMessage(c.req.param('messageId'));
+  const msg = store.getCopilotMessage(c.req.param('messageId'));
+  if (!msg) return c.json({ error: 'Message not found' }, 404);
+  if (copilotInFlight.has(`${meta.id}::${msg.topicId}`)) {
+    return c.json({ error: '该话题正在生成回复，请先中止或等待完成' }, 409);
+  }
+  const deleted = store.deleteCopilotMessage(msg.id);
   if (!deleted) return c.json({ error: 'Message not found' }, 404);
   return c.json({ ok: true, message: deleted });
 });
@@ -2605,27 +2712,33 @@ app.post('/api/saves/:id/copilot/chat', async (c) => {
   if (copilotInFlight.has(`${meta.id}::${topicId}`)) {
     return c.json({ error: '该话题正在生成回复，请稍候或先中止上一条' }, 409);
   }
-  const all = store.listCopilotMessages(topicId);
-  const history = all.filter((m) => m.role !== 'error');
-  const userMessage = store.appendCopilotMessage({
-    topicId,
-    anchorTurnId: meta.headTurnId,
-    role: 'user',
-    content: question,
-  });
-  if (topic.title === '新话题' && !all.some((m) => m.role === 'user')) {
-    store.renameCopilotTopic(topicId, question.slice(0, 24), meta.headTurnId);
-  }
   return respondCopilotSse(c, {
     saveId: meta.id,
     topicId,
     question,
-    history,
+    history: [],
     persona: readCopilotPersona(body.persona),
     unlockHiddenLore: body.unlockHiddenLore === true,
     deepPass0: body.deepPass0 !== false,
     expectedRevision: meta.timelineRevision,
-    userMessage,
+    beforeStream: ({ store: s, meta: latestMeta }) => {
+      const all = s.listCopilotMessages(topicId);
+      const history = all.filter((m) => m.role !== 'error');
+      const userMessage = s.appendCopilotMessage({
+        topicId,
+        anchorTurnId: latestMeta.headTurnId,
+        role: 'user',
+        content: question,
+      });
+      if (topic.title === '新话题' && !all.some((m) => m.role === 'user')) {
+        s.renameCopilotTopic(topicId, question.slice(0, 24), latestMeta.headTurnId);
+      }
+      return {
+        history,
+        expectedRevision: latestMeta.timelineRevision,
+        userMessage,
+      };
+    },
   });
 });
 
@@ -2658,28 +2771,48 @@ app.post('/api/saves/:id/copilot/messages/:messageId/retry', async (c) => {
   if (copilotInFlight.has(`${saveId}::${message.topicId}`)) {
     return c.json({ error: '该话题正在生成回复，请稍候或先中止上一条' }, 409);
   }
-  store.deleteCopilotMessage(message.id);
-  const all = store.listCopilotMessages(message.topicId);
-  let lastUserIdx = -1;
-  for (let i = all.length - 1; i >= 0; i -= 1) {
-    if (all[i].role === 'user') {
-      lastUserIdx = i;
+  const preCheckList = store.listCopilotMessages(message.topicId).filter((m) => m.id !== message.id);
+  let preLastUserIdx = -1;
+  for (let i = preCheckList.length - 1; i >= 0; i -= 1) {
+    if (preCheckList[i].role === 'user') {
+      preLastUserIdx = i;
       break;
     }
   }
-  if (lastUserIdx < 0) return c.json({ error: '没有可重试的问题' }, 400);
-  const lastUser = store.updateCopilotMessage(all[lastUserIdx].id, {
-    anchorTurnId: meta.headTurnId,
-  }) || all[lastUserIdx];
+  if (preLastUserIdx < 0) return c.json({ error: '没有可重试的问题' }, 400);
+
   return respondCopilotSse(c, {
     saveId,
     topicId: message.topicId,
-    question: lastUser.content,
-    history: all.slice(0, lastUserIdx).filter((m) => m.role !== 'error'),
+    question: preCheckList[preLastUserIdx].content,
+    history: preCheckList.slice(0, preLastUserIdx).filter((m) => m.role !== 'error'),
     persona: readCopilotPersona(body.persona),
     unlockHiddenLore: body.unlockHiddenLore === true,
     deepPass0: body.deepPass0 !== false,
     expectedRevision: meta.timelineRevision,
+    beforeStream: ({ store: s, meta: latestMeta }) => {
+      s.deleteCopilotMessage(message.id);
+      const all = s.listCopilotMessages(message.topicId);
+      let lastUserIdx = -1;
+      for (let i = all.length - 1; i >= 0; i -= 1) {
+        if (all[i].role === 'user') {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      if (lastUserIdx < 0) {
+        throw new Error('没有可重试的问题');
+      }
+      const lastUser =
+        s.updateCopilotMessage(all[lastUserIdx].id, {
+          anchorTurnId: latestMeta.headTurnId,
+        }) || all[lastUserIdx];
+      return {
+        question: lastUser.content,
+        history: all.slice(0, lastUserIdx).filter((m) => m.role !== 'error'),
+        expectedRevision: latestMeta.timelineRevision,
+      };
+    },
   });
 });
 
@@ -2712,25 +2845,31 @@ app.post('/api/saves/:id/copilot/messages/:messageId/edit-resend', async (c) => 
   if (copilotInFlight.has(`${saveId}::${message.topicId}`)) {
     return c.json({ error: '该话题正在生成回复，请稍候或先中止上一条' }, 409);
   }
-  const all = store.listCopilotMessages(message.topicId);
-  const idx = all.findIndex((m) => m.id === message.id);
-  const history = idx >= 0 ? all.slice(0, idx).filter((m) => m.role !== 'error') : [];
-  const updated = store.updateCopilotMessage(message.id, {
-    content: question,
-    meta: null,
-    anchorTurnId: meta.headTurnId,
-  })!;
-  store.truncateCopilotMessagesAfter(message.topicId, message.id);
   return respondCopilotSse(c, {
     saveId,
     topicId: message.topicId,
     question,
-    history,
+    history: [],
     persona: readCopilotPersona(body.persona),
     unlockHiddenLore: body.unlockHiddenLore === true,
     deepPass0: body.deepPass0 !== false,
     expectedRevision: meta.timelineRevision,
-    userMessage: updated,
+    beforeStream: ({ store: s, meta: latestMeta }) => {
+      const all = s.listCopilotMessages(message.topicId);
+      const idx = all.findIndex((m) => m.id === message.id);
+      const history = idx >= 0 ? all.slice(0, idx).filter((m) => m.role !== 'error') : [];
+      const updated = s.updateCopilotMessage(message.id, {
+        content: question,
+        meta: null,
+        anchorTurnId: latestMeta.headTurnId,
+      })!;
+      s.truncateCopilotMessagesAfter(message.topicId, message.id);
+      return {
+        history,
+        expectedRevision: latestMeta.timelineRevision,
+        userMessage: updated,
+      };
+    },
   });
 });
 
@@ -2789,7 +2928,7 @@ app.patch('/api/saves/:id/opening', async (c) => {
         throw new SaveLifecycleHttpError('未找到指定开场白', 404);
       }
 
-      const initialState = wp.getInitialState();
+      const initialState = alignInitialStateWithMeta(wp.getInitialState(), wpMeta);
       if (chosenOpening.initialLocation) {
         initialState.world.location = chosenOpening.initialLocation;
         if (resolveWorldCapabilities(wpMeta).regions) {
@@ -3185,8 +3324,9 @@ app.post('/api/saves/:id/turns/:turnId/resync-aftermath', async (c) => {
       return c.json({
         ok: true,
         turn: finalRes.turn,
-        events: finalRes.events,
+        events: store.getTurnEvents(turnId),
         state: projectCanonicalState(store, wp, meta.headTurnId),
+        contentRevision: store.getMeta().contentRevision,
         floorMemorySummary: finalRes.floorMemorySummary,
         l2VolumeCreated: finalRes.l2VolumeCreated,
         preservedUserMemory: finalRes.preservedUserMemory,
@@ -3542,6 +3682,58 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
       const cleanContent = String(body.content || '').trim();
       const cleanShortHook = String(body.shortHook || '').trim();
 
+      const resolveSafePromoteRegion = (
+        rawReg: string | undefined,
+        fallback?: string,
+      ): string | undefined => {
+        if (rawReg === undefined) return fallback;
+        const trimmed = rawReg.trim();
+        if (!trimmed || trimmed === '通用') return undefined;
+        const norm = normalizeRegionName(trimmed, wpMeta);
+        const declaredRegions = new Set((wpMeta.regions || []).map((r) => r.name).filter(Boolean));
+        if (declaredRegions.size === 0 || declaredRegions.has(norm)) return norm;
+        return undefined;
+      };
+      const validatePromoteDraftLint = (
+        draftEntity: WorldPackEntity,
+        hasExistingConflict: boolean,
+      ): ReturnType<typeof lintWorldPack> | Response => {
+        const lintSig = (issue: { code: string; targetId: string; message: string }) =>
+          `${issue.code}::${issue.targetId}::${issue.message}`;
+        const baseLint = lintWorldPack({
+          meta: wpMeta,
+          initialState: wp.getInitialState(),
+          entities: allEntities,
+          relations: wp.listRelations(),
+          openings: wp.listOpenings(),
+        });
+        const baseSigs = new Set(baseLint.errors.map(lintSig));
+        const draftEntities = hasExistingConflict
+          ? allEntities.map((e) => (e.id === draftEntity.id ? draftEntity : e))
+          : [...allEntities, draftEntity];
+        const preLint = lintWorldPack({
+          meta: wpMeta,
+          initialState: wp.getInitialState(),
+          entities: draftEntities,
+          relations: wp.listRelations(),
+          openings: wp.listOpenings(),
+        });
+        const blocking = preLint.errors.filter(
+          (err) => err.targetId === draftEntity.id || !baseSigs.has(lintSig(err)),
+        );
+        if (blocking.length > 0) {
+          return c.json(
+            {
+              error: `固化实体未通过世界包契约校验：${blocking.map((e) => e.message).join('；')}`,
+              code: 'WORLDPACK_LINT_ERROR',
+              lintReport: preLint,
+            },
+            400,
+          );
+        }
+        return preLint;
+      };
+
       if (targetType === 'world_entity') {
         const kind = body.kind;
         if (!kind || !['place', 'faction', 'item', 'rule'].includes(kind)) {
@@ -3552,6 +3744,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
         const charCanon = new EntityCanonicalizer({ entities: allEntities, state: curState });
         const canonicalName = weCanon.canonicalizeName(kind, rawName) || rawName;
         const cleanComment = String(body.comment || '').trim() || canonicalName;
+        const caps = resolveWorldCapabilities(wpMeta);
 
         let persistedEntity: WorldPackEntity | null = null;
         let lintReport: ReturnType<typeof lintWorldPack> | null = null;
@@ -3590,11 +3783,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           }
 
           const staticCategory = WORLD_ENTITY_TO_STATIC_CATEGORY[kind];
-          const declaredRegions = new Set((wpMeta.regions || []).map((r) => r.name).filter(Boolean));
-          const safeRegion =
-            cleanRegion && cleanRegion !== '通用' && (declaredRegions.size === 0 || declaredRegions.has(cleanRegion))
-              ? cleanRegion
-              : undefined;
+          const safeRegion = resolveSafePromoteRegion(body.region, conflictEntity?.region);
           const mergedAliases = Array.from(
             new Set([
               ...(conflictEntity?.aliases || []),
@@ -3602,16 +3791,30 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
               ...(cleanComment !== canonicalName ? [canonicalName] : []),
             ]),
           ).filter((al) => al !== cleanComment);
-          const activationPolicy: ActivationPolicy =
+          let activationPolicy: ActivationPolicy =
             body.activationPolicy === 'always' || body.activationPolicy === 'auto' || body.activationPolicy === 'semantic'
               ? body.activationPolicy
               : conflictEntity?.activationPolicy || (kind === 'rule' ? 'auto' : 'semantic');
+          let nextTriggers = conflictEntity?.triggers;
+          const nextAttachedLocations = conflictEntity?.attachedLocations || [];
+          if (
+            kind === 'rule' &&
+            activationPolicy === 'auto' &&
+            !hasAnyCondition(nextTriggers) &&
+            nextAttachedLocations.length === 0
+          ) {
+            if (caps.regions && safeRegion) {
+              nextTriggers = { requiredRegions: [safeRegion] };
+            } else {
+              activationPolicy = 'always';
+            }
+          }
           const directoryVisibility: DirectoryVisibility =
             body.directoryVisibility === 'always' || body.directoryVisibility === 'hidden' || body.directoryVisibility === 'auto'
               ? body.directoryVisibility
               : conflictEntity?.directoryVisibility || 'auto';
 
-          persistedEntity = wp.upsertEntity({
+          const draftEntity: WorldPackEntity = {
             id: conflictEntity?.id || `ent_${kind}_${crypto.randomBytes(4).toString('hex')}`,
             comment: conflictEntity ? conflictEntity.comment : cleanComment,
             category: staticCategory,
@@ -3630,18 +3833,15 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
             directoryVisibility,
             shortHook: cleanShortHook || cleanCard.slice(0, 26),
             region: safeRegion,
-            attachedLocations: conflictEntity?.attachedLocations || [],
-            triggers: conflictEntity?.triggers,
+            attachedLocations: nextAttachedLocations,
+            triggers: nextTriggers,
             priority: conflictEntity?.priority ?? 60,
             physiologyAnchor: conflictEntity?.physiologyAnchor,
-          });
-          lintReport = lintWorldPack({
-            meta: wp.getMeta(),
-            initialState: wp.getInitialState(),
-            entities: wp.listEntities(),
-            relations: wp.listRelations(),
-            openings: wp.listOpenings(),
-          });
+          };
+          const lintOrResp = validatePromoteDraftLint(draftEntity, Boolean(conflictEntity));
+          if (lintOrResp instanceof Response) return lintOrResp;
+          persistedEntity = wp.upsertEntity(draftEntity);
+          lintReport = lintOrResp;
         }
 
         const existingDyn = curState.worldEntities?.[makeWorldEntityKey(kind, canonicalName)];
@@ -3651,9 +3851,14 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           kind,
           status: body.status || existingDyn?.status || 'active',
           region: cleanRegion ?? existingDyn?.region,
-          owner: body.owner !== undefined ? (body.owner.trim() ? charCanon.canonicalizeName(body.owner.trim()) : undefined) : existingDyn?.owner,
+          owner:
+            body.owner !== undefined
+              ? body.owner.trim()
+                ? charCanon.canonicalizeName(body.owner.trim())
+                : ''
+              : existingDyn?.owner,
           count: body.count !== undefined ? body.count : existingDyn?.count,
-          tag: body.tag !== undefined ? (body.tag.trim() || undefined) : existingDyn?.tag,
+          tag: body.tag !== undefined ? body.tag.trim() : existingDyn?.tag,
           summary: cleanCard || existingDyn?.summary || canonicalName,
           detail: cleanContent || existingDyn?.detail,
         };
@@ -3724,11 +3929,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           );
         }
 
-        const declaredRegions = new Set((wpMeta.regions || []).map((r) => r.name).filter(Boolean));
-        const safeRegion =
-          cleanRegion && cleanRegion !== '通用' && (declaredRegions.size === 0 || declaredRegions.has(cleanRegion))
-            ? cleanRegion
-            : undefined;
+        const safeRegion = resolveSafePromoteRegion(body.region, conflictEntity?.region);
         const primaryMvuName = conflictEntity?.mvuNames[0] || canonicalName;
         const mergedAliases = Array.from(
           new Set([
@@ -3746,11 +3947,11 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
             ? body.directoryVisibility
             : conflictEntity?.directoryVisibility || 'auto';
 
-        persistedEntity = wp.upsertEntity({
+        const draftEntity: WorldPackEntity = {
           id: conflictEntity?.id || `ent_char_${crypto.randomBytes(4).toString('hex')}`,
           comment: conflictEntity ? conflictEntity.comment : cleanComment,
           category: 'character',
-          entityScope: 'single',
+          entityScope: conflictEntity?.entityScope || 'single',
           minPhase: conflictEntity?.minPhase ?? 1,
           maxPhase: conflictEntity?.maxPhase ?? null,
           mvuNames: conflictEntity?.mvuNames.length ? conflictEntity.mvuNames : [primaryMvuName],
@@ -3768,14 +3969,11 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           triggers: conflictEntity?.triggers,
           priority: conflictEntity?.priority ?? 55,
           physiologyAnchor: conflictEntity?.physiologyAnchor,
-        });
-        lintReport = lintWorldPack({
-          meta: wp.getMeta(),
-          initialState: wp.getInitialState(),
-          entities: wp.listEntities(),
-          relations: wp.listRelations(),
-          openings: wp.listOpenings(),
-        });
+        };
+        const lintOrResp = validatePromoteDraftLint(draftEntity, Boolean(conflictEntity));
+        if (lintOrResp instanceof Response) return lintOrResp;
+        persistedEntity = wp.upsertEntity(draftEntity);
+        lintReport = lintOrResp;
       }
 
       const nextTier =
@@ -3790,6 +3988,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
             role: body.role?.trim() || existingChar.role,
             attitude: body.attitude?.trim() || existingChar.attitude,
             location: body.location?.trim() || existingChar.location,
+            ...(cleanRegion ? { region: cleanRegion } : {}),
             cseCore: body.cseCore?.trim() || existingChar.cse?.core || cleanCard || undefined,
             cseAdaptive: body.cseAdaptive?.trim() || existingChar.cse?.adaptive || undefined,
             cseSituational: body.cseSituational?.trim() || existingChar.cse?.situational || undefined,
@@ -3803,6 +4002,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
             attitude: body.attitude?.trim() || '审慎观望',
             delta: cleanShortHook || '已固化建档',
             location: body.location?.trim() || curState.world.location,
+            ...(cleanRegion ? { region: cleanRegion } : {}),
             cseCore: body.cseCore?.trim() || cleanCard || undefined,
             cseAdaptive: body.cseAdaptive?.trim() || undefined,
             cseSituational: body.cseSituational?.trim() || undefined,
@@ -4034,6 +4234,9 @@ app.post('/api/saves/:id/turns/:turnId/repair', async (c) => {
       const cleanRepaired = applyTextRules(repaired, textRules, 'on_store');
       const origLen = turn.proseText.trim().length;
       const newLen = cleanRepaired.trim().length;
+      if (newLen === 0) {
+        return c.json({ error: '精修结果经净化后为空，已中止覆盖并完整保留原正文' }, 502);
+      }
       if (origLen >= 300 && newLen < Math.max(80, Math.floor(origLen * 0.4))) {
         return c.json({ error: '精修返回正文疑似异常截断，已保留原正文与护栏告警' }, 502);
       }

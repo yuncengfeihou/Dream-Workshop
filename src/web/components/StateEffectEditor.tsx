@@ -21,6 +21,48 @@ const EFFECT_KIND_OPTIONS: Array<{ value: StateEffect['kind']; label: string }> 
   { value: 'bucket', label: '账本条目 (bucket)' },
 ];
 
+type ModuleOp = 'set' | 'delta' | 'upsert' | 'remove';
+
+function getAllowedModuleOps(schema?: string): ModuleOp[] {
+  if (schema === 'kv_map') return ['set', 'remove'];
+  if (schema === 'metric_map') return ['delta', 'set', 'remove'];
+  if (schema === 'item_list') return ['upsert', 'remove'];
+  return ['set', 'delta', 'upsert', 'remove'];
+}
+
+function rebuildModuleEffect(
+  meta: WorldPackMeta,
+  moduleId: string,
+  preferredOp?: ModuleOp,
+  prevKey = '',
+): Extract<StateEffect, { kind: 'module' }> {
+  const mod = (meta.customModules || []).find((m) => m.id === moduleId);
+  const validOps = getAllowedModuleOps(mod?.schema);
+  const op: ModuleOp = preferredOp && validOps.includes(preferredOp) ? preferredOp : validOps[0];
+  const key =
+    mod && mod.schema !== 'item_list' && mod.fields?.length
+      ? mod.fields.some((f) => f.key === prevKey)
+        ? prevKey
+        : mod.fields[0].key
+      : prevKey;
+  if (op === 'remove') {
+    return { kind: 'module', moduleId, op: 'remove', key };
+  }
+  if (op === 'delta') {
+    return { kind: 'module', moduleId, op: 'delta', key, delta: 1 };
+  }
+  if (op === 'upsert') {
+    return { kind: 'module', moduleId, op: 'upsert', key, countDelta: 1 };
+  }
+  return {
+    kind: 'module',
+    moduleId,
+    op: 'set',
+    key,
+    value: mod?.schema === 'metric_map' ? 0 : '',
+  };
+}
+
 function createDefaultEffect(kind: StateEffect['kind'], meta: WorldPackMeta): StateEffect {
   switch (kind) {
     case 'meter':
@@ -33,13 +75,7 @@ function createDefaultEffect(kind: StateEffect['kind'], meta: WorldPackMeta): St
       };
     case 'module': {
       const mod = meta.customModules?.[0];
-      return {
-        kind: 'module',
-        moduleId: mod?.id || '',
-        op: mod?.schema === 'item_list' ? 'upsert' : mod?.schema === 'metric_map' ? 'delta' : 'set',
-        key: mod?.fields?.[0]?.key || '',
-        ...(mod?.schema === 'metric_map' ? { delta: 1 } : { value: '' }),
-      };
+      return rebuildModuleEffect(meta, mod?.id || '');
     }
     case 'phase':
       return { kind: 'phase', phase: Math.min(20, Math.max(1, Object.keys(meta.phaseNames || {}).length || 2)) };
@@ -152,63 +188,84 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta }) =>
                     </>
                   )}
 
-                  {eff.kind === 'module' && (
-                    <>
-                      <select
-                        value={eff.moduleId}
-                        onChange={(e) => updateAt(idx, { ...eff, moduleId: e.target.value })}
-                        className="df-input h-7 px-2 text-[11px]"
-                      >
-                        <option value="">选择模块</option>
-                        {(meta.customModules || []).map((m) => (
-                          <option key={m.id} value={m.id}>{m.label} ({m.id})</option>
-                        ))}
-                      </select>
-                      <select
-                        value={eff.op}
-                        onChange={(e) => updateAt(idx, { ...eff, op: e.target.value as 'set' | 'delta' | 'upsert' | 'remove' })}
-                        className="df-input h-7 px-1.5 text-[11px]"
-                      >
-                        <option value="set">set</option>
-                        <option value="delta">delta</option>
-                        <option value="upsert">upsert</option>
-                        <option value="remove">remove</option>
-                      </select>
-                      <input
-                        value={eff.key}
-                        onChange={(e) => updateAt(idx, { ...eff, key: e.target.value })}
-                        placeholder="字段/条目 key"
-                        className="df-input h-7 w-28 px-2 font-mono text-[11px]"
-                      />
-                      {eff.op === 'delta' ? (
+                  {eff.kind === 'module' && (() => {
+                    const selectedMod = (meta.customModules || []).find((m) => m.id === eff.moduleId);
+                    const allowedOps = getAllowedModuleOps(selectedMod?.schema);
+                    return (
+                      <>
+                        <select
+                          value={eff.moduleId}
+                          onChange={(e) =>
+                            updateAt(idx, rebuildModuleEffect(meta, e.target.value, eff.op, eff.key))
+                          }
+                          className="df-input h-7 px-2 text-[11px]"
+                        >
+                          <option value="">选择模块</option>
+                          {(meta.customModules || []).map((m) => (
+                            <option key={m.id} value={m.id}>{m.label} ({m.id})</option>
+                          ))}
+                        </select>
+                        <select
+                          value={eff.op}
+                          onChange={(e) =>
+                            updateAt(
+                              idx,
+                              rebuildModuleEffect(meta, eff.moduleId, e.target.value as ModuleOp, eff.key),
+                            )
+                          }
+                          className="df-input h-7 px-1.5 text-[11px]"
+                        >
+                          {allowedOps.map((opOpt) => (
+                            <option key={opOpt} value={opOpt}>{opOpt}</option>
+                          ))}
+                        </select>
                         <input
-                          type="number"
-                          value={eff.delta ?? 0}
-                          onChange={(e) => updateAt(idx, { ...eff, delta: Number(e.target.value) || 0 })}
-                          placeholder="delta"
-                          className="df-input h-7 w-20 px-2 font-mono text-[11px]"
+                          value={eff.key}
+                          onChange={(e) => updateAt(idx, { ...eff, key: e.target.value })}
+                          placeholder="字段/条目 key"
+                          className="df-input h-7 w-28 px-2 font-mono text-[11px]"
                         />
-                      ) : eff.op === 'upsert' ? (
-                        <input
-                          type="number"
-                          value={eff.countDelta ?? ''}
-                          onChange={(e) => {
-                            const raw = e.target.value.trim();
-                            updateAt(idx, { ...eff, countDelta: raw === '' ? undefined : Math.round(Number(raw) || 0) });
-                          }}
-                          placeholder="countDelta"
-                          className="df-input h-7 w-24 px-2 font-mono text-[11px]"
-                        />
-                      ) : eff.op === 'set' ? (
-                        <input
-                          value={eff.value ?? ''}
-                          onChange={(e) => updateAt(idx, { ...eff, value: e.target.value })}
-                          placeholder="value"
-                          className="df-input h-7 w-28 px-2 text-[11px]"
-                        />
-                      ) : null}
-                    </>
-                  )}
+                        {eff.op === 'delta' ? (
+                          <input
+                            type="number"
+                            value={eff.delta ?? 0}
+                            onChange={(e) => updateAt(idx, { ...eff, delta: Number(e.target.value) || 0 })}
+                            placeholder="delta"
+                            className="df-input h-7 w-20 px-2 font-mono text-[11px]"
+                          />
+                        ) : eff.op === 'upsert' ? (
+                          <input
+                            type="number"
+                            value={eff.countDelta ?? ''}
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              updateAt(idx, { ...eff, countDelta: raw === '' ? undefined : Math.round(Number(raw) || 0) });
+                            }}
+                            placeholder="countDelta"
+                            className="df-input h-7 w-24 px-2 font-mono text-[11px]"
+                          />
+                        ) : eff.op === 'set' ? (
+                          <input
+                            type={selectedMod?.schema === 'metric_map' ? 'number' : 'text'}
+                            value={eff.value ?? ''}
+                            onChange={(e) =>
+                              updateAt(idx, {
+                                ...eff,
+                                value:
+                                  selectedMod?.schema === 'metric_map'
+                                    ? e.target.value === ''
+                                      ? ''
+                                      : Number(e.target.value)
+                                    : e.target.value,
+                              })
+                            }
+                            placeholder="value"
+                            className="df-input h-7 w-28 px-2 text-[11px]"
+                          />
+                        ) : null}
+                      </>
+                    );
+                  })()}
 
                   {eff.kind === 'phase' && (
                     <>
@@ -285,7 +342,9 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta }) =>
                   )}
 
                   <div className="ml-auto flex items-center gap-1">
-                    {(eff.kind === 'meter' || eff.kind === 'module' || eff.kind === 'world_entity') && (
+                    {(eff.kind === 'meter' ||
+                      (eff.kind === 'module' && eff.op === 'upsert') ||
+                      eff.kind === 'world_entity') && (
                       <button
                         type="button"
                         onClick={() => setExpandedExtra((p) => ({ ...p, [idx]: !p[idx] }))}
@@ -317,7 +376,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta }) =>
                   />
                 )}
 
-                {extraOpen && eff.kind === 'module' && (
+                {extraOpen && eff.kind === 'module' && eff.op === 'upsert' && (
                   <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                     <input
                       value={eff.detail || ''}

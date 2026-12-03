@@ -1603,6 +1603,8 @@ export type TurnSSEEvent =
       event: 'error';
       data: {
         message: string;
+        code?: string;
+        currentRevision?: number;
         preservedOldTimeline?: boolean;
         timelineRevision?: number;
       };

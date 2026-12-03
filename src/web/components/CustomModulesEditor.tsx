@@ -182,13 +182,30 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                         const cleanedFields =
                           nextSchema === 'item_list'
                             ? undefined
-                            : (mod.fields || []).map((f) => ({
-                                ...f,
-                                chroniclerWrite:
-                                  nextSchema === 'kv_map' && f.chroniclerWrite === 'increase_only'
-                                    ? 'full'
-                                    : f.chroniclerWrite,
-                              }));
+                            : (mod.fields || []).map((f) => {
+                                const nextField = { ...f };
+                                if (nextSchema === 'kv_map') {
+                                  delete nextField.min;
+                                  delete nextField.max;
+                                  if (nextField.chroniclerWrite === 'increase_only') {
+                                    nextField.chroniclerWrite = 'full';
+                                  }
+                                  if (nextField.defaultValue !== undefined) {
+                                    nextField.defaultValue = String(nextField.defaultValue);
+                                  }
+                                } else if (nextSchema === 'metric_map') {
+                                  if (nextField.defaultValue !== undefined) {
+                                    const raw = String(nextField.defaultValue).trim();
+                                    const num = Number(raw);
+                                    if (raw !== '' && Number.isFinite(num)) {
+                                      nextField.defaultValue = num;
+                                    } else {
+                                      delete nextField.defaultValue;
+                                    }
+                                  }
+                                }
+                                return nextField;
+                              });
                         updateModule(idx, { schema: nextSchema, fields: cleanedFields });
                       }}
                       className="df-input h-8 px-2 text-xs"

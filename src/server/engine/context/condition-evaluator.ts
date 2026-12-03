@@ -253,6 +253,15 @@ function evaluateAtomicCondition(
         failed.push(`worldEntity "${wc.name}" absent`);
         continue;
       }
+      if (
+        wc.status === undefined &&
+        (matchedEnt.status === 'destroyed' ||
+          matchedEnt.status === 'consumed' ||
+          matchedEnt.status === 'lost' ||
+          matchedEnt.status === 'archived')
+      ) {
+        failed.push(`worldEntity "${matchedEnt.name}".status=${matchedEnt.status} (gone)`);
+      }
       if (wc.status !== undefined && matchedEnt.status !== wc.status) {
         failed.push(`worldEntity "${matchedEnt.name}".status=${matchedEnt.status} != ${wc.status}`);
       }

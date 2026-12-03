@@ -3,7 +3,11 @@ import {
   filterL2VolumesBeforeWindow,
   findUnarchivedGapTurns,
 } from '../../shared/memory-partition.js';
-import { mergeTextRules } from '../../shared/text-rules.js';
+import {
+  applyTextRules,
+  createStreamingControlTagFilter,
+  mergeTextRules,
+} from '../../shared/text-rules.js';
 import type {
   ActionIntent,
   CopilotContextSummary,
@@ -108,6 +112,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
         metaAfterWait.timelineRevision,
       );
     }
+    const baselineContentRevision = metaAfterWait.contentRevision;
 
     params.onStatus('building_context');
     const cfg = getEngineConfig();
@@ -150,6 +155,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
       meta: wpMeta,
       constantEntities,
       demotedAlwaysEntities,
+      allEntities: allWpEntities,
       preset,
       state,
       l2Volumes,
@@ -182,8 +188,54 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
       context: contextSummary,
     };
 
-    params.onStatus('streaming');
+    const streamStartedAt = Date.now();
+    let thinkingStarted = false;
+    let thinkingStartedAt = 0;
+    let thinkingEndedAt = 0;
+    let nativeThinkingLength = 0;
+    let tagThinkingBuffer = '';
+    let firstProseMs = 0;
     let streamedFirstText = false;
+
+    const emitThinkingStartOnce = () => {
+      if (!thinkingStarted) {
+        thinkingStarted = true;
+        thinkingStartedAt = Date.now();
+        params.onStatus('thinking');
+      }
+    };
+
+    const emitThinkingChunk = (delta: string, source: 'native' | 'tag') => {
+      if (!delta) return;
+      emitThinkingStartOnce();
+      if (source === 'native') {
+        nativeThinkingLength += delta.length;
+        params.onThinkingDelta?.(delta);
+      } else {
+        const prefix = tagThinkingBuffer.length === 0 && nativeThinkingLength > 0 ? '\n\n---\n\n' : '';
+        const out = prefix + delta;
+        tagThinkingBuffer += out;
+        params.onThinkingDelta?.(out);
+      }
+    };
+
+    const emitProseDelta = (clean: string) => {
+      if (!clean) return;
+      if (!streamedFirstText && clean.trim()) {
+        streamedFirstText = true;
+        firstProseMs = Date.now() - streamStartedAt;
+        if (thinkingStartedAt > 0 && !thinkingEndedAt) {
+          thinkingEndedAt = Date.now();
+        }
+        params.onStatus('streaming');
+      }
+      params.onDelta(clean);
+    };
+
+    const streamFilter = createStreamingControlTagFilter({
+      onThinkingDelta: (delta) => emitThinkingChunk(delta, 'tag'),
+    });
+
     try {
       const result = await streamAnthropicText({
         endpoint,
@@ -194,22 +246,49 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
         effort: endpoint.effort,
         timeoutMs: endpoint.timeoutMs || 300_000,
         signal,
-        onThinkingStart: () => params.onStatus('thinking'),
-        onThinkingDelta: params.onThinkingDelta,
+        onThinkingStart: () => emitThinkingStartOnce(),
+        onThinkingDelta: (delta) => emitThinkingChunk(delta, 'native'),
         onTextDelta: (delta) => {
-          if (!streamedFirstText) {
-            streamedFirstText = true;
-            params.onStatus('streaming');
-          }
-          params.onDelta(delta);
+          const clean = streamFilter.push(delta);
+          if (clean) emitProseDelta(clean);
         },
         onUsage: params.onUsage,
       });
+      const flushedDelta = streamFilter.flush();
+      if (flushedDelta) emitProseDelta(flushedDelta);
 
+      const cleaned = applyTextRules(result.text, textRules, 'on_store');
+      if (!cleaned.trim()) {
+        const leakedControlTags = result.text.trim().length > 0;
+        throw new Error(
+          leakedControlTags
+            ? '外置大脑回复经净化规则清洗后为空（模型疑似仅输出了思考链或控制标签），已拦截落库，请重试'
+            : '外置大脑返回空回复，已拦截落库，请重试',
+        );
+      }
+
+      const combinedThinking =
+        result.thinking && tagThinkingBuffer
+          ? `${result.thinking}${tagThinkingBuffer}`
+          : result.thinking || tagThinkingBuffer.trim();
+      const effectiveThinkingMs =
+        thinkingStartedAt > 0
+          ? Math.max(result.thinkingMs, Math.max(0, (thinkingEndedAt || Date.now()) - thinkingStartedAt))
+          : result.thinkingMs;
+
+      if (signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       const metaBeforeCommit = saveStore.getMeta();
       if (metaBeforeCommit.timelineRevision !== baselineRevision) {
         throw new RevisionConflictError(
           `对话期间主线时间线已变更（期望 revision=${baselineRevision}，当前=${metaBeforeCommit.timelineRevision}）`,
+          metaBeforeCommit.timelineRevision,
+        );
+      }
+      if (metaBeforeCommit.contentRevision !== baselineContentRevision) {
+        throw new RevisionConflictError(
+          `对话期间存档内容已变更（期望 contentRevision=${baselineContentRevision}，当前=${metaBeforeCommit.contentRevision}），已取消过期回复落库`,
           metaBeforeCommit.timelineRevision,
         );
       }
@@ -218,13 +297,13 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
         topicId,
         anchorTurnId: metaBeforeCommit.headTurnId,
         role: 'assistant',
-        content: result.text,
-        thinkingText: result.thinking || undefined,
-        thinkingMs: result.thinkingMs || undefined,
+        content: cleaned,
+        thinkingText: combinedThinking || undefined,
+        thinkingMs: effectiveThinkingMs || undefined,
         meta: {
           ...baseMeta,
           latencyMs: result.latencyMs,
-          firstTextMs: result.firstTextMs,
+          firstTextMs: firstProseMs || result.firstTextMs,
           usage: { ...result.usage },
           layerSummary: prompt.layerSummary,
         },
@@ -234,7 +313,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
         topic: saveStore.getCopilotTopic(topicId)!,
         usage: result.usage,
         latencyMs: result.latencyMs,
-        firstTextMs: result.firstTextMs,
+        firstTextMs: firstProseMs || result.firstTextMs,
       };
     } catch (err) {
       if (signal.aborted) {
@@ -245,7 +324,10 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
       let errorMessage: CopilotMessageRecord | null = null;
       try {
         const latestMeta = saveStore.getMeta();
-        if (latestMeta.timelineRevision === baselineRevision) {
+        if (
+          latestMeta.timelineRevision === baselineRevision &&
+          latestMeta.contentRevision === baselineContentRevision
+        ) {
           errorMessage = saveStore.appendCopilotMessage({
             topicId,
             anchorTurnId: latestMeta.headTurnId,

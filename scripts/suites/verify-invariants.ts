@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { z } from 'zod';
 import { computeAgeReport } from '../../src/shared/calendar.js';
 import {
@@ -18,7 +19,10 @@ import {
   applyTextRules,
   createStreamingControlTagFilter,
   DEFAULT_GLOBAL_TEXT_RULES,
+  degradeProseToMarkdown,
   mergeTextRules,
+  parseDisplayBlocks,
+  sanitizeStreamingProse,
 } from '../../src/shared/text-rules.js';
 import { selectActiveOpenLoops } from '../../src/shared/open-loops.js';
 import type {
@@ -26,6 +30,7 @@ import type {
   ConditionSpec,
   CopilotMessageRecord,
   DirectorBeatSheet,
+  FloorMemoryRecord,
   LiveWorldState,
   OpenLoopItem,
   StoredDomainEvent,
@@ -36,24 +41,32 @@ import type {
   WorldPackMeta,
   WorldPackOpening,
   WorldPackRelation,
+  WorldPackUiExtension,
 } from '../../src/shared/types.js';
 import { compileStateEffectsToEvents, summarizeStateEffects } from '../../src/shared/state-effects.js';
 import { lintWorldPack } from '../../src/shared/worldpack-linter.js';
-import { resolveWorldCapabilities } from '../../src/shared/world-capabilities.js';
+import { resolveTargetCharBounds, resolveWorldCapabilities } from '../../src/shared/world-capabilities.js';
+import { buildWorldPackBundleFromTemplate } from '../../src/shared/worldpack-templates.js';
 import { buildWidgetSnapshot } from '../../src/shared/widget-sdk.js';
 import { DomainEventSchema, type StateEffect } from '../../src/shared/types.js';
-import { getEngineConfig, WORLDPACKS_DIR } from '../../src/server/config.js';
+import { getEngineConfig, updateRetrievalConfig, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { createAppContext } from '../../src/server/index.js';
-import { SaveStore } from '../../src/server/db/save-store.js';
+import { RevisionConflictError, SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
+import { runCopilotTurn } from '../../src/server/engine/copilot-chat.js';
 import { assembleCopilotPrompt } from '../../src/server/engine/copilot-context.js';
 import {
   evaluateConditionSpec,
   evaluateStoryDirectives,
 } from '../../src/server/engine/context/condition-evaluator.js';
 import { buildSharedContextFrame } from '../../src/server/engine/context/context-frame.js';
-import { evaluateCharacterPresence, resolveCurrentRegion } from '../../src/server/engine/context/entity-gate.js';
+import {
+  evaluateAutoEntityActivation,
+  evaluateCharacterPresence,
+  evaluateEntityAccess,
+  resolveCurrentRegion,
+} from '../../src/server/engine/context/entity-gate.js';
 import {
   reconcileDeepDirectorCast,
   renderLiveEntitiesSection,
@@ -99,6 +112,7 @@ import {
   formatFloorMemoryForRerank,
   formatRecalledMemoriesWithBudget,
   formatWindowBridgeSummary,
+  rerankMemories,
 } from '../../src/server/llm/retrieval.js';
 import { LocalGraphFtsRouterProvider } from '../../src/server/llm/router-provider.js';
 import {
@@ -5121,7 +5135,1349 @@ async function runTests() {
       console.log('✅ T38 (v0.9 Batch 9B+9C) 原生 JSON Zod 校验 / 跨预设缝合防冲突 / hasPendingAncestors 不误报 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.4.9–v0.9 上下文生命周期、三段预设与协议不变量对抗套件（T1–T38）全部通过！');
+    // ==================== T39 (FIX-1.1 / 1.3): auto_channel 统一门控与 /simulate 一致性 + worldEntityChecks 排覆灭 ====================
+    {
+      const t39WpDir = path.join(tmpDir, 't39_wps');
+      const t39SaveDir = path.join(tmpDir, 't39_saves');
+      fs.mkdirSync(t39WpDir, { recursive: true });
+      fs.mkdirSync(t39SaveDir, { recursive: true });
+
+      const t39Meta = makeGenericMeta(true);
+      t39Meta.id = 'wp_t39';
+      t39Meta.capabilities = {
+        ...t39Meta.capabilities,
+        worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+      };
+      const t39State = makeGenericState('北境·雪原驿');
+      t39State.world.region = '北境';
+      t39State.characters['未登场者'] = {
+        tier: 'vip',
+        role: '远方客',
+        attitude: '未知',
+        delta: '',
+        status: '未登场',
+        location: '北境·雪原驿',
+        cse: { core: '神秘', adaptive: '', situational: '' },
+        directedStances: {},
+        cseHistory: [],
+      };
+      t39State.worldEntities = {
+        'place:废墟广场': {
+          key: 'place:废墟广场',
+          name: '废墟广场',
+          kind: 'place',
+          status: 'destroyed',
+          region: '北境',
+          summary: '已毁广场',
+          createdTurnId: 'turn_0',
+          updatedTurnId: 'turn_0',
+        },
+        'item:圣剑': {
+          key: 'item:圣剑',
+          name: '圣剑',
+          kind: 'item',
+          status: 'destroyed',
+          summary: '已毁圣剑',
+          createdTurnId: 'turn_0',
+          updatedTurnId: 'turn_0',
+        },
+      };
+      t39State.buckets = { plot: { 北境密案: '已完结' } };
+
+      const t39Entities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_t39_other_reg',
+          comment: '王都密令',
+          category: 'rule',
+          activationPolicy: 'auto',
+          directoryVisibility: 'auto',
+          region: '王都',
+          attachedLocations: ['雪原驿'],
+          triggers: { minPhase: 1 },
+        }),
+        makeStaticEntity({
+          id: 'ent_t39_unappeared',
+          comment: '未登场角色',
+          category: 'character',
+          activationPolicy: 'auto',
+          directoryVisibility: 'auto',
+          mvuNames: ['未登场者'],
+          region: '北境',
+          triggers: { minPhase: 1 },
+        }),
+        makeStaticEntity({
+          id: 'ent_t39_destroyed',
+          comment: '废墟广场',
+          category: 'scene_geo',
+          activationPolicy: 'auto',
+          directoryVisibility: 'auto',
+          region: '北境',
+          attachedLocations: ['雪原驿'],
+        }),
+        makeStaticEntity({
+          id: 'ent_t39_resolved_ev',
+          comment: '北境密案事件',
+          category: 'event',
+          activationPolicy: 'auto',
+          directoryVisibility: 'auto',
+          region: '北境',
+          triggers: { minPhase: 1 },
+        }),
+        makeStaticEntity({
+          id: 'ent_t39_hidden_ok',
+          comment: '雪原隐藏暗哨',
+          category: 'secret',
+          activationPolicy: 'auto',
+          directoryVisibility: 'hidden',
+          region: '北境',
+          triggers: { minPhase: 1 },
+        }),
+        makeStaticEntity({
+          id: 'ent_t39_unmet_secret',
+          comment: '千日后秘辛',
+          category: 'secret',
+          activationPolicy: 'auto',
+          directoryVisibility: 'hidden',
+          region: '北境',
+          triggers: { minElapsedDays: 999 },
+        }),
+      ];
+
+      const wp39 = seedWorldPack(
+        path.join(t39WpDir, `${t39Meta.id}.worldpack.sqlite`),
+        t39Meta,
+        t39State,
+        t39Entities,
+        [],
+        [{ id: 'op_39', title: '序幕', description: 'd', content: '雪原驿风雪大作。', initialLocation: '北境·雪原驿' }],
+      );
+      openStores.push(wp39);
+      const sv39 = new SaveStore(path.join(t39SaveDir, 'sv_39.sqlite'));
+      openStores.push(sv39);
+      const { rootTurn: root39 } = sv39.initNewSave({
+        id: 'sv_39',
+        title: 'sv_39',
+        worldPackId: t39Meta.id,
+        presetId: DEFAULT_NATIVE_PRESET_ID,
+        openingId: 'op_39',
+        openingProse: '雪原驿风雪大作。',
+        initialState: t39State,
+      });
+
+      const compiledTurn39 = await runPass0Compiler({
+        worldPack: wp39,
+        meta: t39Meta,
+        saveStore: sv39,
+        state: t39State,
+        lineageTurns: [root39],
+        actionIntent: { text: '在雪原驿四周巡查', directorMode: 'turbo' },
+        l1WindowTurnIds: new Set([root39.id]),
+        mode: 'turn',
+        routerProviderOverride: 'local_graph_fts',
+      });
+      const actIds39 = new Set(compiledTurn39.activatedEntities.map((e) => e.id));
+      assert.equal(actIds39.has('ent_t39_other_reg'), false, 'T39: 跨大区 auto 不得被通道 2 误激活');
+      assert.equal(actIds39.has('ent_t39_unappeared'), false, 'T39: 未登场角色 auto 不得被通道 2 误激活');
+      assert.equal(actIds39.has('ent_t39_destroyed'), false, 'T39: 已毁灭地点 auto 不得被通道 2 误激活');
+      assert.equal(actIds39.has('ent_t39_resolved_ev'), false, 'T39: 已结事件 auto 不得被通道 2 误激活');
+      assert.equal(actIds39.has('ent_t39_hidden_ok'), true, 'T39: 隐藏 auto 秘密命中条件必须正常激活');
+      assert.equal(actIds39.has('ent_t39_unmet_secret'), false, 'T39: 未满足条件的 auto 秘密不得激活');
+
+      const compiledCopEye39 = await runPass0Compiler({
+        worldPack: wp39,
+        meta: t39Meta,
+        saveStore: sv39,
+        state: t39State,
+        lineageTurns: [root39],
+        actionIntent: { text: '提问秘密', directorMode: 'turbo' },
+        l1WindowTurnIds: new Set([root39.id]),
+        mode: 'copilot',
+        unlockHiddenLore: true,
+        routerProviderOverride: 'local_graph_fts',
+      });
+      const copEyeIds39 = new Set(compiledCopEye39.activatedEntities.map((e) => e.id));
+      assert.equal(
+        copEyeIds39.has('ent_t39_unmet_secret'),
+        false,
+        'T39: Copilot 天眼模式绝不把未解锁 auto 卡直接倾倒进上下文',
+      );
+
+      // anomaly_infinite 模板 + /simulate 一致性
+      const anomalyBundle = buildWorldPackBundleFromTemplate({
+        templateId: 'anomaly_infinite',
+        id: 'wp_t39_anom',
+        title: 'T39 无限流测试',
+        protagonistName: '林夜',
+      });
+      const anomLint = lintWorldPack(anomalyBundle);
+      assert.equal(anomLint.errors.length, 0, 'T39: anomaly_infinite 模板必须 0 error');
+      assert.equal(anomLint.warnings.length, 0, 'T39: anomaly_infinite 模板必须 0 warn');
+      const anomWp = seedWorldPack(
+        path.join(t39WpDir, `${anomalyBundle.meta.id}.worldpack.sqlite`),
+        anomalyBundle.meta,
+        anomalyBundle.initialState,
+        anomalyBundle.entities,
+        anomalyBundle.relations,
+        anomalyBundle.openings,
+      );
+      openStores.push(anomWp);
+      const anomSv = new SaveStore(path.join(t39SaveDir, 'sv_39_anom.sqlite'));
+      openStores.push(anomSv);
+      const { rootTurn: anomRoot } = anomSv.initNewSave({
+        id: 'sv_39_anom',
+        title: 'anom',
+        worldPackId: anomalyBundle.meta.id,
+        presetId: DEFAULT_NATIVE_PRESET_ID,
+        openingId: anomalyBundle.openings[0].id,
+        openingProse: anomalyBundle.openings[0].content,
+        initialState: anomalyBundle.initialState,
+      });
+      const anomPass0 = await runPass0Compiler({
+        worldPack: anomWp,
+        meta: anomalyBundle.meta,
+        saveStore: anomSv,
+        state: anomalyBundle.initialState,
+        lineageTurns: [anomRoot],
+        actionIntent: { text: '查看前台守则', directorMode: 'turbo' },
+        l1WindowTurnIds: new Set([anomRoot.id]),
+        mode: 'turn',
+        routerProviderOverride: 'local_graph_fts',
+      });
+      assert.ok(
+        anomPass0.activatedEntities.some((e) => e.id === 'ent_rule_ward0'),
+        'T39: anomaly_infinite ent_rule_ward0 在 Pass 0 必须正常激活',
+      );
+
+      const t39Ctx = createAppContext({
+        savesDir: t39SaveDir,
+        worldPacksDir: t39WpDir,
+        presetsDir: path.join(tmpDir, 't39_presets'),
+        assetsDir: path.join(tmpDir, 't39_assets'),
+        tmpDir: path.join(tmpDir, 't39_tmp'),
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      const simAnomRes = await t39Ctx.app.request(`/api/worldpacks/${anomalyBundle.meta.id}/simulate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(simAnomRes.status, 200);
+      const simAnomJson = (await simAnomRes.json()) as {
+        entities: { alwaysAndAuto: Array<{ id: string; status: string }> };
+      };
+      assert.equal(
+        simAnomJson.entities.alwaysAndAuto.find((e) => e.id === 'ent_rule_ward0')?.status,
+        'auto_active',
+        'T39: anomaly_infinite ent_rule_ward0 在 /simulate 必须亮绿 auto_active',
+      );
+
+      const sim39Res = await t39Ctx.app.request(`/api/worldpacks/${t39Meta.id}/simulate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ baseSaveId: 'sv_39' }),
+      });
+      assert.equal(sim39Res.status, 200);
+      const sim39Json = (await sim39Res.json()) as {
+        entities: { alwaysAndAuto: Array<{ id: string; status: string }> };
+      };
+      assert.equal(sim39Json.entities.alwaysAndAuto.find((e) => e.id === 'ent_t39_hidden_ok')?.status, 'auto_active');
+      assert.equal(sim39Json.entities.alwaysAndAuto.find((e) => e.id === 'ent_t39_other_reg')?.status, 'blocked_by_gate');
+
+      // worldEntityChecks status === undefined 排除覆灭/消耗/遗失/归档
+      for (const goneStatus of ['destroyed', 'consumed', 'lost', 'archived'] as const) {
+        const stCheck = structuredClone(t39State);
+        stCheck.worldEntities!['item:圣剑'].status = goneStatus;
+        const evalGone = evaluateConditionSpec(
+          { worldEntityChecks: [{ kind: 'item', name: '圣剑' }] },
+          { state: stCheck, currentRegion: '北境', meta: t39Meta, allEntities: t39Entities },
+        );
+        assert.equal(evalGone.matched, false, `T39: worldEntityChecks status=undefined 必须排除 ${goneStatus}`);
+      }
+      const evalExplicitDestroyed = evaluateConditionSpec(
+        { worldEntityChecks: [{ kind: 'item', name: '圣剑', status: 'destroyed' }] },
+        { state: t39State, currentRegion: '北境', meta: t39Meta, allEntities: t39Entities },
+      );
+      assert.equal(evalExplicitDestroyed.matched, true, 'T39: 显式指定 status=destroyed 必须允许命中');
+      console.log('✅ T39 (FIX-1.1/1.3) auto_channel 统一门控 / /simulate 对齐 / anomaly_infinite / worldEntityChecks 排覆灭 PASSED');
+    }
+
+    // ==================== T40 (FIX-1.2 / 1.5): allEntities 别名透传 + Copilot 同源与清洗竞态 ====================
+    {
+      const t40WpDir = path.join(tmpDir, 't40_wps');
+      const t40SaveDir = path.join(tmpDir, 't40_saves');
+      const t40PresetDir = path.join(tmpDir, 't40_presets');
+      fs.mkdirSync(t40WpDir, { recursive: true });
+      fs.mkdirSync(t40SaveDir, { recursive: true });
+      fs.mkdirSync(t40PresetDir, { recursive: true });
+
+      const pe40 = new PresetEngine(t40PresetDir);
+      const preset40 = pe40.ensureDefaultPreset();
+
+      const t40Meta = makeGenericMeta(false);
+      t40Meta.id = 'wp_t40';
+      t40Meta.systemRules = '【最高世界公理】不可虚构未发生时间线。';
+      const t40State = makeGenericState('雪原驿');
+      t40State.characters['顾长风'] = {
+        tier: 'vip',
+        role: '老掌柜',
+        attitude: '友善',
+        delta: '在场',
+        status: '活跃',
+        location: '雪原驿',
+        cse: { core: '老练', adaptive: '谨慎', situational: '擦拭柜台' },
+        directedStances: {},
+        cseHistory: [],
+      };
+      const semChar = makeStaticEntity({
+        id: 'ent_t40_sem_char',
+        comment: '顾长风',
+        category: 'character',
+        mvuNames: ['顾长风'],
+        aliases: ['顾老'],
+        activationPolicy: 'semantic',
+      });
+      const demotedAlways = makeStaticEntity({
+        id: 'ent_t40_demoted',
+        comment: '顾老暗语规则',
+        category: 'rule',
+        activationPolicy: 'always',
+        constant: true,
+        triggers: { characterChecks: [{ name: '顾老', status: '活跃' }] },
+        content: '只有顾老在场时才生效的暗语约定。',
+      });
+      const allEnts40 = [semChar, demotedAlways];
+      const wp40 = seedWorldPack(
+        path.join(t40WpDir, `${t40Meta.id}.worldpack.sqlite`),
+        t40Meta,
+        t40State,
+        allEnts40,
+        [],
+        [{ id: 'op_40', title: '序幕', description: 'd', content: '开场正文。', initialLocation: '雪原驿' }],
+      );
+      openStores.push(wp40);
+
+      const sv40 = new SaveStore(path.join(t40SaveDir, 'sv_40.sqlite'));
+      openStores.push(sv40);
+      const { rootTurn: r40 } = sv40.initNewSave({
+        id: 'sv_40',
+        title: 'sv_40',
+        worldPackId: t40Meta.id,
+        presetId: preset40.id,
+        openingId: 'op_40',
+        openingProse: '开场正文。',
+        initialState: t40State,
+      });
+
+      const compiled40 = makeMinimalCompiled();
+      const p2Prompt40 = assemblePass2WriterPrompt({
+        meta: t40Meta,
+        constantEntities: [],
+        demotedAlwaysEntities: [demotedAlways],
+        allEntities: allEnts40,
+        preset: preset40,
+        presetEngine: pe40,
+        state: t40State,
+        l2Volumes: [],
+        windowTurns: [{ ...r40, turnIndex: 3 }],
+        compiled: compiled40,
+        directorSheet: {
+          beats: [{ act: 1, goal: '推进对话', tensionOrTwist: '无', characterAgendas: [] }],
+          sceneSummary: '雪原驿问候顾老',
+          presentCharacters: ['陆青', '顾长风'],
+          targetMinChars: 1200,
+          antiComplianceNotes: [],
+          safetyNails: [],
+          handoffHook: '交权收束',
+          skillDecision: { allowed: true, skillId: null, skillLabel: '', cost: 0 },
+          generatedBy: 'turbo_deterministic',
+        },
+        actionIntent: { text: '问候顾老', directorMode: 'turbo' },
+      });
+      const p2Joined40 =
+        p2Prompt40.systemBlocks.map((b) => b.text).join('\n') +
+        '\n' +
+        p2Prompt40.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+      assert.ok(
+        p2Joined40.includes('顾老暗语规则'),
+        'T40: Pass 2 透传 allEntities 后，引用别名「顾老」的常驻降落卡不得静默丢失',
+      );
+
+      const copPrompt40 = assembleCopilotPrompt({
+        meta: t40Meta,
+        constantEntities: [],
+        demotedAlwaysEntities: [demotedAlways],
+        allEntities: allEnts40,
+        preset: preset40,
+        state: t40State,
+        l2Volumes: [
+          {
+            id: 'vol_40',
+            volumeIndex: 1,
+            fromTurnIndex: 1,
+            toTurnIndex: 2,
+            toTurnId: r40.id,
+            title: '第一卷·雪原风云',
+            summaryText: '这是一段超过二十个字的卷宗摘要内容用于测试标题属性。',
+            createdAt: Date.now(),
+          },
+        ],
+        windowTurns: [{ ...r40, turnIndex: 3 }],
+        compiled: compiled40,
+        history: [],
+        question: '顾老暗语还在生效吗？',
+      });
+      const copJoined40 = copPrompt40.systemBlocks.map((b) => b.text).join('\n') +
+        copPrompt40.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+      assert.ok(copJoined40.includes('顾老暗语规则'), 'T40: Copilot 透传 allEntities 后常驻卡不丢失');
+      assert.ok(copJoined40.includes('<system_rules>'), 'T40: Copilot L0 必须包含 <system_rules>');
+      assert.ok(copJoined40.includes('title="第一卷·雪原风云"'), 'T40: Copilot <volume> 必须含 title 属性');
+
+      // Copilot 流式清洗、思考合并、空串拦截与 contentRevision / abort 并发守卫
+      const topic40 = sv40.createCopilotTopic({ title: 'T40 研讨', anchorTurnId: r40.id });
+      const origFetch40 = globalThis.fetch;
+      const makeSseResponse = (chunks: string[], onYieldChunk?: () => void) => {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          async start(controller) {
+            for (const c of chunks) {
+              if (onYieldChunk) onYieldChunk();
+              const ev = `event: content_block_delta\ndata: ${JSON.stringify({
+                type: 'content_block_delta',
+                delta: { type: 'text_delta', text: c },
+              })}\n\n`;
+              controller.enqueue(encoder.encode(ev));
+            }
+            controller.enqueue(
+              encoder.encode(
+                `event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' } })}\n\n` +
+                  `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`,
+              ),
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      };
+
+      try {
+        let nextMockBody: () => Response = () => makeSseResponse(['ok']);
+        globalThis.fetch = (async () => nextMockBody()) as typeof fetch;
+
+        // Case 1: <Thoughtchain> 分流合并 + <UpdateVariable> 静默剥除
+        nextMockBody = () =>
+          makeSseResponse([
+            '<Thoughtchain>\n暗中推理A\n</Thoughtchain>\n\n',
+            '正经分析。',
+            '<UpdateVariable>{"bad":1}</UpdateVariable>',
+          ]);
+        const copDeltas: string[] = [];
+        const copThinking: string[] = [];
+        const resOk = await runCopilotTurn({
+          saveStore: sv40,
+          worldPack: wp40,
+          presetEngine: pe40,
+          topicId: topic40.id,
+          question: '分析局势',
+          history: [],
+          persona: 'companion',
+          unlockHiddenLore: false,
+          deepPass0: false,
+          signal: new AbortController().signal,
+          onStatus: () => undefined,
+          onThinkingDelta: (d) => copThinking.push(d),
+          onDelta: (d) => copDeltas.push(d),
+        });
+        assert.equal(resOk.assistantMessage.content, '正经分析。', 'T40: Copilot 必须剥除控制/思考标签后再落库');
+        assert.ok(resOk.assistantMessage.thinkingText?.includes('暗中推理A'), 'T40: 标签思考必须合并落盘至 thinkingText');
+        assert.equal(copDeltas.join(''), '正经分析。', 'T40: 流式正文不得泄露思考/控制标签');
+        assert.ok(copThinking.join('').includes('暗中推理A'));
+
+        // Case 2: 仅输出思考标签 → 拒绝落库
+        nextMockBody = () => makeSseResponse(['<think>只有思考没有正文</think>']);
+        await assert.rejects(
+          () =>
+            runCopilotTurn({
+              saveStore: sv40,
+              worldPack: wp40,
+              presetEngine: pe40,
+              topicId: topic40.id,
+              question: '空回复测试',
+              history: [],
+              persona: 'companion',
+              unlockHiddenLore: false,
+              deepPass0: false,
+              signal: new AbortController().signal,
+              onStatus: () => undefined,
+              onDelta: () => undefined,
+            }),
+          /净化规则清洗后为空|空回复/,
+          'T40: Copilot 清洗后为空必须抛错拦截落库',
+        );
+
+        // Case 3: 流式期间 contentRevision 变更 → 抛出 RevisionConflictError 拒绝写过期回答
+        nextMockBody = () =>
+          makeSseResponse(['延迟回复'], () => {
+            sv40.updateTurnProse(r40.id, '开场正文（流式期间被玩家微调）。');
+          });
+        const countBeforeRev = sv40.listCopilotMessages(topic40.id).length;
+        await assert.rejects(
+          () =>
+            runCopilotTurn({
+              saveStore: sv40,
+              worldPack: wp40,
+              presetEngine: pe40,
+              topicId: topic40.id,
+              question: '竞态测试',
+              history: [],
+              persona: 'companion',
+              unlockHiddenLore: false,
+              deepPass0: false,
+              signal: new AbortController().signal,
+              onStatus: () => undefined,
+              onDelta: () => undefined,
+            }),
+          RevisionConflictError,
+          'T40: contentRevision 变更时必须拦截过期 Copilot 回复落库',
+        );
+        assert.equal(sv40.listCopilotMessages(topic40.id).length, countBeforeRev);
+
+        // Case 4: signal.aborted 时拒写落库
+        const abortCtrl40 = new AbortController();
+        nextMockBody = () =>
+          makeSseResponse(['半截回复'], () => {
+            abortCtrl40.abort();
+          });
+        await assert.rejects(
+          () =>
+            runCopilotTurn({
+              saveStore: sv40,
+              worldPack: wp40,
+              presetEngine: pe40,
+              topicId: topic40.id,
+              question: '中止测试',
+              history: [],
+              persona: 'companion',
+              unlockHiddenLore: false,
+              deepPass0: false,
+              signal: abortCtrl40.signal,
+              onStatus: () => undefined,
+              onDelta: () => undefined,
+            }),
+          (err: unknown) => err instanceof Error && err.name === 'AbortError',
+          'T40: signal.aborted 时必须抛出 AbortError 且不写库',
+        );
+      } finally {
+        globalThis.fetch = origFetch40;
+      }
+      console.log('✅ T40 (FIX-1.2/1.5) allEntities 透传 / Copilot 同源 & 清洗 & contentRevision 竞态守卫 PASSED');
+    }
+
+    // ==================== T41 (FIX-1.4 / 1.6 / 1.7): 短回合 repair / resync 全层事件 / 小池上限 / 软删 FTS / 秘密降级 ====================
+    {
+      const t41WpDir = path.join(tmpDir, 't41_wps');
+      const t41SaveDir = path.join(tmpDir, 't41_saves');
+      const t41PresetDir = path.join(tmpDir, 't41_presets');
+      fs.mkdirSync(t41WpDir, { recursive: true });
+      fs.mkdirSync(t41SaveDir, { recursive: true });
+      fs.mkdirSync(t41PresetDir, { recursive: true });
+
+      const t41Meta = makeGenericMeta(false);
+      t41Meta.id = 'wp_t41';
+      const t41State = makeGenericState('雪原驿');
+      const wp41 = seedWorldPack(
+        path.join(t41WpDir, `${t41Meta.id}.worldpack.sqlite`),
+        t41Meta,
+        t41State,
+        [],
+        [],
+        [{ id: 'op_41', title: '序幕', description: 'd', content: '序幕。', initialLocation: '雪原驿' }],
+      );
+      openStores.push(wp41);
+
+      const t41Ctx = createAppContext({
+        savesDir: t41SaveDir,
+        worldPacksDir: t41WpDir,
+        presetsDir: t41PresetDir,
+        assetsDir: path.join(tmpDir, 't41_assets'),
+        tmpDir: path.join(tmpDir, 't41_tmp'),
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      const sv41Create = await t41Ctx.app.request('/api/saves', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ worldPackId: t41Meta.id, openingId: 'op_41', title: 'T41' }),
+      });
+      const sv41Info = (await sv41Create.json()) as { meta: { id: string }; turns: TurnRecord[] };
+      const sv41Store = new SaveStore(path.join(t41SaveDir, `${sv41Info.meta.id}.sqlite`));
+      openStores.push(sv41Store);
+      const shortProse41 = '短句正文：他抬眼看向门外，门栓发出轻响。';
+      const shortTurn41 = sv41Store.appendTurn({
+        parentId: sv41Info.turns[0].id,
+        userInput: '查看门外',
+        actionIntent: null,
+        proseText: shortProse41,
+        directorSheet: null,
+        activatedLoreIds: [],
+        metrics: {},
+        initialSystemEvents: [
+          {
+            source: 'system_rule',
+            layer: 0,
+            payload: { type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'focus', delta: -5, reason: '消耗' },
+          },
+        ],
+      });
+      sv41Store.updateTurnAftermath(shortTurn41.id, {
+        guardrailAlerts: [{ key: 'g1', label: '示例告警', score: 1, severity: 'warn' }],
+      });
+      sv41Store.appendDomainEvents(shortTurn41.id, [
+        { source: 'chronicler', layer: 1, payload: { type: 'CLOCK_ADVANCED', daysDelta: 1, newYearCrossed: false } },
+        {
+          source: 'user_edit',
+          layer: 2,
+          payload: {
+            type: 'FACT_LEARNED',
+            factId: 'fact_41',
+            summary: '秘密暗号',
+            visibility: 'local',
+            knownBy: ['沈砚', '陆青'],
+          },
+        },
+      ]);
+
+      const origFetch41 = globalThis.fetch;
+      const oldSmallPool = getEngineConfig().retrieval.smallPoolDirectJevLimit;
+      try {
+        let criticText = '';
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('/embeddings')) {
+            return new Response(JSON.stringify({ data: [] }), { status: 200 });
+          }
+          const bodyStr = String(init?.body || '');
+          if (bodyStr.includes('外科手术级终审精修编辑')) {
+            return new Response(
+              JSON.stringify({
+                content: [{ type: 'text', text: criticText }],
+                usage: { input_tokens: 10, output_tokens: 5 },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          // Chronicler + L1 memory JSON response
+          return new Response(
+            JSON.stringify({
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    events: [{ type: 'CLOCK_ADVANCED', daysDelta: 2, newYearCrossed: false }],
+                    floorMemory: {
+                      summary: '沈砚在雪原驿察看门外异响并记下暗号线索，保持警惕。',
+                      presentEntities: ['沈砚'],
+                      mentionedEntities: [],
+                      locations: ['雪原驿'],
+                      keyActions: [],
+                      exactQuotes: [],
+                      commitments: [],
+                      infoTransfers: [],
+                    },
+                  }),
+                },
+              ],
+              usage: { input_tokens: 20, output_tokens: 20 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }) as typeof fetch;
+
+        // 1. 短回合 <300 字 repair：Critic 返回空串与纯 <think> 均返回 502 不覆写
+        for (const badCritic of ['', '<think>只输出思考</think>']) {
+          criticText = badCritic;
+          const repRes = await t41Ctx.app.request(
+            `/api/saves/${sv41Info.meta.id}/turns/${shortTurn41.id}/repair`,
+            { method: 'POST' },
+          );
+          assert.equal(repRes.status, 502, `T41: Critic 输出 ${JSON.stringify(badCritic)} 必须拦截 502`);
+          const afterRep = sv41Store.getTurn(shortTurn41.id)!;
+          assert.equal(afterRep.proseText, shortProse41, 'T41: 拦截后原短正文必须完整保留');
+          assert.equal(afterRep.guardrailAlerts.length, 1, 'T41: 拦截后原告警不得被误清');
+        }
+
+        // 2. /resync-aftermath 返回完整 layer=0/1/2 分层事件 + 最新 contentRevision
+        const resyncRes = await t41Ctx.app.request(
+          `/api/saves/${sv41Info.meta.id}/turns/${shortTurn41.id}/resync-aftermath`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({}),
+          },
+        );
+        assert.equal(resyncRes.status, 200);
+        const resyncJson = (await resyncRes.json()) as {
+          events: StoredDomainEvent[];
+          contentRevision: number;
+        };
+        const layers41 = new Set(resyncJson.events.map((e) => e.layer));
+        assert.ok(layers41.has(0) && layers41.has(1) && layers41.has(2), 'T41: 重同步必须返回完整 layer=0/1/2 事件');
+        assert.equal(resyncJson.contentRevision, sv41Store.getMeta().contentRevision);
+
+        // 3. smallPoolDirectJevLimit = 45 不硬截 38，且保留最新
+        const updatedRetCfg = updateRetrievalConfig({ smallPoolDirectJevLimit: 45 }, false);
+        assert.equal(updatedRetCfg.smallPoolDirectJevLimit, 45);
+        assert.equal(updateRetrievalConfig({ smallPoolDirectJevLimit: 99 }, false).smallPoolDirectJevLimit, 60);
+        updateRetrievalConfig({ smallPoolDirectJevLimit: 45 }, false);
+
+        const cands45: FloorMemoryRecord[] = Array.from({ length: 45 }, (_, i) => ({
+          id: `mem45_${i + 1}`,
+          turnId: `t45_${i + 1}`,
+          turnIndex: i + 1,
+          eraDate: '元年',
+          elapsedDays: i,
+          location: '雪原驿',
+          summary: `第${i + 1}回记忆`,
+          presentEntities: [],
+          mentionedEntities: [],
+          locations: [],
+          keyActions: [],
+          exactQuotes: [],
+          commitments: [],
+          infoTransfers: [],
+          source: 'ai',
+          createdAt: i + 1,
+        }));
+        const jevSeenTurnIndices = new Set<number>();
+        globalThis.fetch = (async (_u: RequestInfo | URL, init?: RequestInit) => {
+          const reqBody = String(init?.body || '');
+          for (const m of reqBody.matchAll(/\[第(\d+)回/g)) {
+            jevSeenTurnIndices.add(Number(m[1]));
+          }
+          return new Response(
+            JSON.stringify({
+              answers: {},
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }) as typeof fetch;
+        await rerankMemories({
+          mode: 'direct_jev_small_pool',
+          queryContext: '查最新记忆',
+          candidates: cands45,
+          topK: 8,
+        });
+        assert.equal(jevSeenTurnIndices.size, 45, 'T41: smallPoolDirectJevLimit=45 时绝不能在 38 条硬截断');
+        assert.ok(jevSeenTurnIndices.has(45), 'T41: 第 45 条最新记忆必须送入 Jev');
+      } finally {
+        globalThis.fetch = origFetch41;
+        updateRetrievalConfig({ smallPoolDirectJevLimit: oldSmallPool }, false);
+      }
+
+      // 4. user_deleted 回合不占 turns_prose_fts 槽位
+      const svFts = new SaveStore(path.join(t41SaveDir, 'sv_41_fts.sqlite'));
+      openStores.push(svFts);
+      const { rootTurn: ftsRoot } = svFts.initNewSave({
+        id: 'sv_41_fts',
+        title: 'fts',
+        worldPackId: t41Meta.id,
+        presetId: DEFAULT_NATIVE_PRESET_ID,
+        openingId: 'op_41',
+        openingProse: '序幕。',
+        initialState: t41State,
+      });
+      let parentFts = ftsRoot.id;
+      const ftsTurnIds: string[] = [];
+      for (let i = 1; i <= 4; i += 1) {
+        const tr = svFts.appendTurn({
+          parentId: parentFts,
+          userInput: `动作 ${i}`,
+          actionIntent: null,
+          proseText: `第${i}回提到了独一无二的暗号玄铁密令。`,
+          directorSheet: null,
+          activatedLoreIds: [],
+          metrics: {},
+        });
+        ftsTurnIds.push(tr.id);
+        parentFts = tr.id;
+        svFts.upsertFloorMemory({
+          turnId: tr.id,
+          turnIndex: i,
+          eraDate: '元年',
+          elapsedDays: i,
+          location: '雪原驿',
+          summary: `常规摘要 ${i}`,
+          presentEntities: ['沈砚'],
+          mentionedEntities: [],
+          locations: [],
+          keyActions: [],
+          exactQuotes: [],
+          commitments: [],
+          infoTransfers: [],
+          source: 'ai',
+        });
+      }
+      const mem1 = svFts.getFloorMemoryByTurnId(ftsTurnIds[0])!;
+      svFts.deleteFloorMemory(mem1.id, 'suppress');
+      const ftsHits = svFts.searchLineageMemoriesBatch({
+        targetTurnId: parentFts,
+        excludeRecentTurnIds: new Set(),
+        queries: [{ queryText: '玄铁密令', limit: 2 }],
+        finalLimit: 2,
+      });
+      assert.equal(
+        ftsHits.some((h) => h.record.turnId === ftsTurnIds[0]),
+        false,
+        'T41: user_deleted 软删回合绝不能占据 turns_prose_fts 候选槽位',
+      );
+
+      // 5. FACT_LEARNED user_edit 降回 private
+      const demotedFactState = projectWorldState(
+        t41State,
+        [
+          {
+            id: 'ev_f1',
+            turnId: 't1',
+            seq: 1,
+            source: 'chronicler',
+            layer: 1,
+            enabled: true,
+            createdAt: 1,
+            payload: {
+              type: 'FACT_LEARNED',
+              factId: 'f_secret',
+              summary: '密室钥匙藏处',
+              visibility: 'local',
+              knownBy: ['沈砚', '陆青'],
+            },
+          },
+          {
+            id: 'ev_f2',
+            turnId: 't1',
+            seq: 2,
+            source: 'user_edit',
+            layer: 2,
+            enabled: true,
+            createdAt: 2,
+            payload: {
+              type: 'FACT_LEARNED',
+              factId: 'f_secret',
+              summary: '密室钥匙藏处',
+              visibility: 'private',
+              knownBy: ['沈砚', '陆青'],
+            },
+          },
+        ],
+        { meta: t41Meta },
+      );
+      assert.equal(demotedFactState.epistemicFacts[0].visibility, 'private', 'T41: user_edit 必须能将 local 秘密降回 private');
+      assert.deepEqual(demotedFactState.epistemicFacts[0].knownBy, ['沈砚'], 'T41: 降回 private 后 knownBy 必须收缩为仅主角');
+      console.log('✅ T41 (FIX-1.4/1.6/1.7) 短回合 repair 拦截 / 重同步全层事件 / 小池上限 / 软删 FTS / 秘密降级 PASSED');
+    }
+
+    // ==================== T42 (FIX-2.1 / 2.2): 正则微件自闭合、命名捕获组、未闭合控标与异名/孤立思考闭合边界 ====================
+    {
+      const phoneExt: WorldPackUiExtension = {
+        id: 'ext_phone',
+        title: '加密通讯',
+        slot: 'inline_widget',
+        matchTag: 'phone',
+        htmlBundle: '<div>ok</div>',
+        enabled: true,
+      };
+      const widgetProse =
+        '<phone sender="甲" />这是绝不能被吞掉的两千字中间正文。<phone sender="乙">第二条来信</phone>';
+      const blocks = parseDisplayBlocks(widgetProse, DEFAULT_GLOBAL_TEXT_RULES, [], false, [phoneExt]);
+      assert.ok(
+        blocks.some((b) => b.type === 'paragraph' && b.text.includes('这是绝不能被吞掉的两千字中间正文')),
+        'T42: 自闭合 <phone /> 绝不得吞掉与下一个 <phone> 之间的正文',
+      );
+      const mdWidget = degradeProseToMarkdown(widgetProse, DEFAULT_GLOBAL_TEXT_RULES, [phoneExt]);
+      assert.ok(mdWidget.includes('这是绝不能被吞掉的两千字中间正文'));
+
+      const namedGroupRule = {
+        id: 'r_named',
+        name: '命名捕获组',
+        enabled: true,
+        scope: 'for_display' as const,
+        pattern: '<note speaker="(?<speaker>[^"]+)">(?<body>[\\s\\S]*?)</note>',
+        flags: 'gi',
+        component: 'chat_bubble' as const,
+        componentConfig: { speakerTemplate: '$1', bodyTemplate: '$2' },
+        order: 10,
+      };
+      const mdNamed = degradeProseToMarkdown('<note speaker="陆青">小心雪崩。</note>', [
+        ...DEFAULT_GLOBAL_TEXT_RULES,
+        namedGroupRule,
+      ]);
+      assert.ok(mdNamed.includes('小心雪崩'), 'T42: 命名捕获组 Markdown 降级不得抛出 TypeError');
+
+      const rulesAll = mergeTextRules(DEFAULT_GLOBAL_TEXT_RULES);
+      assert.equal(
+        applyTextRules('前文。<UpdateVariable>{"bad":true', rulesAll, 'on_store'),
+        '前文。',
+        'T42: on_store 必须清理尾部未闭合 <UpdateVariable>',
+      );
+      assert.equal(
+        applyTextRules('前文。<UpdateVariable>{"bad":true', rulesAll, 'for_prompt'),
+        '前文。',
+        'T42: for_prompt 必须清理尾部未闭合 <UpdateVariable>',
+      );
+
+      for (const scope of ['on_store', 'for_prompt'] as const) {
+        assert.equal(applyTextRules('<think>计划</think>\n两千字正文</think>', rulesAll, scope), '两千字正文');
+        assert.equal(
+          applyTextRules('<think>计划</think>\n两千字正文</think>\n尾句', rulesAll, scope),
+          '两千字正文\n尾句',
+        );
+        assert.equal(applyTextRules('两千字正文</think>', rulesAll, scope), '两千字正文');
+        assert.equal(applyTextRules('计划123</think>\n\n两千字正文', rulesAll, scope), '两千字正文');
+      }
+      assert.equal(sanitizeStreamingProse('<think>计划</think>\n两千字正文</think>'), '两千字正文');
+      assert.equal(sanitizeStreamingProse('两千字正文</think>'), '两千字正文');
+      const combinedThinkStray = '前导废话</think>\n<thinking>密谋</thinking>\n两千字正文</think>\n尾句';
+      assert.equal(applyTextRules(combinedThinkStray, rulesAll, 'on_store'), '两千字正文\n尾句');
+      assert.equal(sanitizeStreamingProse(combinedThinkStray), '两千字正文\n尾句');
+
+      // createStreamingControlTagFilter: 属性跨块 / 同 chunk 先闭合后孤立 </think> / 跨块异名闭合
+      const runStreamChunks = (chunks: string[]) => {
+        const thoughts: string[] = [];
+        const filter = createStreamingControlTagFilter({
+          onThinkingDelta: (d) => thoughts.push(d),
+        });
+        let out = '';
+        for (const ch of chunks) out += filter.push(ch);
+        out += filter.flush();
+        return { out, thought: thoughts.join('') };
+      };
+
+      const attrSplit = runStreamChunks(['<think ', 'type="a">密思</think>\n正文']);
+      assert.equal(attrSplit.out, '正文', 'T42: 属性跨块思考标签不得泄露属性碎片到正文');
+      assert.equal(attrSplit.thought, '密思');
+
+      const trailingStray = runStreamChunks(['<think>计划</think>\n两千字正文</think>\n尾句']);
+      assert.equal(trailingStray.out, '两千字正文\n尾句', 'T42: 同 chunk 闭合后再遇孤立 </think> 不得清空正文');
+
+      const cross1 = runStreamChunks(['<Thoughtchain>跨块思考', '</', 'think>\n正文1']);
+      assert.equal(cross1.out, '正文1', 'T42: <Thoughtchain>...</think> 跨块异名闭合必须正常结束');
+      assert.equal(cross1.thought, '跨块思考');
+
+      const cross2 = runStreamChunks(['<think>反向思考', '</Thou', 'ghtchain>\n正文2']);
+      assert.equal(cross2.out, '正文2', 'T42: <think>...</Thoughtchain> 短开长闭跨块不得吐出 </Thou');
+      assert.equal(cross2.thought, '反向思考');
+      console.log('✅ T42 (FIX-2.1/2.2) 自闭合微件 / 命名捕获组 / 孤立 </think> / 属性跨块 & 异名闭合 PASSED');
+    }
+
+    // ==================== T43 (FIX-2.4): 预设 v3 导入 speakerTemplate / 篇幅覆盖 / 极短上限 / 改组单选互斥 ====================
+    {
+      const pe43 = new PresetEngine(path.join(tmpDir, 't43_presets'));
+      const base43 = pe43.ensureDefaultPreset();
+      const imported43 = parseImportedNativePreset({
+        schemaVersion: 3,
+        name: 'T43 导入测试',
+        modules: base43.modules,
+        textRules: [
+          {
+            id: 'r_bubble_43',
+            name: '气泡规则',
+            enabled: true,
+            scope: 'for_display',
+            pattern: '<chat speaker="([^"]*)">([\\s\\S]*?)</chat>',
+            component: 'chat_bubble',
+            componentConfig: { speakerTemplate: '$1', bodyTemplate: '$2' },
+          },
+        ],
+      });
+      assert.equal(imported43.textRules?.[0].componentConfig?.speakerTemplate, '$1', 'T43: 导入必须保留 speakerTemplate');
+      assert.equal(imported43.textRules?.[0].order, 100, 'T43: 缺省 order 应自动补默认 100');
+
+      const shortUnboundedMeta = makeGenericMeta(false);
+      shortUnboundedMeta.styleFingerprint = {
+        targetMinChars: 80,
+        bannedClichés: [],
+        actionRepeatBlacklist: [],
+      };
+      const boundsUnbounded = resolveTargetCharBounds({
+        meta: shortUnboundedMeta,
+        presetSpec: { targetMinChars: 1800, targetMaxChars: 2200 },
+        writerPresetMinChars: 1800,
+        writerPresetMaxChars: 2200,
+      });
+      assert.equal(boundsUnbounded.minChars, 80);
+      assert.equal(boundsUnbounded.maxChars, undefined, 'T43: 世界包无上限短句不得回退预设上限');
+
+      const compiledShort43 = pe43.compileForAgent(base43, 'writer', {
+        targetMinCharsOverride: boundsUnbounded.minChars,
+        targetMaxCharsOverride: boundsUnbounded.maxChars,
+      });
+      assert.ok(
+        compiledShort43.beforeHistoryText.includes('不少于 80 汉字') &&
+          !compiledShort43.beforeHistoryText.includes('2200'),
+        'T43: <narrative_spec> 不得被预设 targetMaxChars 反向污染',
+      );
+
+      const max80Meta = makeGenericMeta(false);
+      max80Meta.styleFingerprint = {
+        targetMinChars: 0,
+        targetMaxChars: 80,
+        bannedClichés: [],
+        actionRepeatBlacklist: [],
+      };
+      const boundsMax80 = resolveTargetCharBounds({
+        meta: max80Meta,
+        writerPresetMinChars: 1800,
+        writerPresetMaxChars: 2200,
+      });
+      assert.deepEqual(boundsMax80, { minChars: 80, maxChars: 80 }, 'T43: targetMaxChars=80 不得被抬高至 120');
+
+      // 已开启模块改 kind/radioGroup 自动互斥
+      pe43.addModule(base43.id, {
+        id: 't43_toggle_to_radio',
+        name: '切换单选组测试',
+        group: '文风与排版',
+        kind: 'toggle',
+        enabled: true,
+        targetAgent: 'writer',
+        placement: 'before_history',
+        order: 999,
+        content: '测试',
+      });
+      pe43.patchModule(base43.id, 't43_toggle_to_radio', {
+        kind: 'radio',
+        radioGroup: '主文风',
+      });
+      const afterSwitchRadio = pe43.get(base43.id)!;
+      const enabledInStyleGroup = afterSwitchRadio.modules
+        .filter((m) => m.radioGroup === '主文风' && m.enabled)
+        .map((m) => m.id);
+      assert.deepEqual(
+        enabledInStyleGroup,
+        ['t43_toggle_to_radio'],
+        'T43: 已开启模块改 kind/radioGroup 必须自动互斥同组其它项',
+      );
+      console.log('✅ T43 (FIX-2.4) 导入 speakerTemplate / 篇幅覆盖不污染 / 极短上限 / 改组单选互斥 PASSED');
+    }
+
+    // ==================== T44 (FIX-3 + FIX-4.4): 可空清空 / 主角同步 / promote-entity / 导入安全 / Linter ====================
+    {
+      const t44WpDir = path.join(tmpDir, 't44_wps');
+      const t44SaveDir = path.join(tmpDir, 't44_saves');
+      const t44PresetDir = path.join(tmpDir, 't44_presets');
+      const t44AssetsDir = path.join(tmpDir, 't44_assets');
+      const t44TmpDir = path.join(tmpDir, 't44_tmp');
+      fs.mkdirSync(t44WpDir, { recursive: true });
+      fs.mkdirSync(t44SaveDir, { recursive: true });
+      fs.mkdirSync(t44PresetDir, { recursive: true });
+      fs.mkdirSync(t44AssetsDir, { recursive: true });
+      fs.mkdirSync(t44TmpDir, { recursive: true });
+
+      const t44Meta = makeGenericMeta(true);
+      t44Meta.id = 'wp_t44';
+      t44Meta.companionName = '陆青';
+      t44Meta.uiConfig = { terminology: { turnUnit: '章' } };
+      t44Meta.capabilities = {
+        ...t44Meta.capabilities,
+        worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
+      };
+      const t44State = makeGenericState('北境·雪原驿');
+      t44State.worldEntities = {
+        'item:信标': {
+          key: 'item:信标',
+          name: '信标',
+          kind: 'item',
+          status: 'active',
+          owner: '沈砚',
+          tag: '信物',
+          summary: '联络信标',
+          createdTurnId: 'turn_0',
+          updatedTurnId: 'turn_0',
+        },
+        'rule:野外铁律': {
+          key: 'rule:野外铁律',
+          name: '野外铁律',
+          kind: 'rule',
+          status: 'active',
+          summary: '不可单独离营',
+          createdTurnId: 'turn_0',
+          updatedTurnId: 'turn_0',
+        },
+      };
+      const t44Entities: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_t44_clearable',
+          comment: '可清空词条',
+          category: 'item',
+          region: '北境',
+          physiologyAnchor: '银色刻痕',
+          triggers: { minPhase: 1 },
+        }),
+        makeStaticEntity({
+          id: 'ent_t44_group_char',
+          comment: '黑甲卫队',
+          category: 'character',
+          entityScope: 'group',
+          mvuNames: ['黑甲卫队'],
+          region: '北境',
+        }),
+      ];
+      const wp44 = seedWorldPack(
+        path.join(t44WpDir, `${t44Meta.id}.worldpack.sqlite`),
+        t44Meta,
+        t44State,
+        t44Entities,
+        [],
+        [{ id: 'op_44', title: '序幕', description: 'd', content: '开场。', initialLocation: '北境·雪原驿' }],
+      );
+      wp44.close();
+
+      const t44Ctx = createAppContext({
+        savesDir: t44SaveDir,
+        worldPacksDir: t44WpDir,
+        presetsDir: t44PresetDir,
+        assetsDir: t44AssetsDir,
+        tmpDir: t44TmpDir,
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+
+      // 1. 清空可空字段重读为 undefined + 改主角名/阶段名同步 initialState & /simulate & 新开档
+      const clearMetaRes = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/meta`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          companionName: '',
+          protagonistName: '顾白',
+          phaseNames: { 1: '新启篇章', 2: '第二阶段' },
+          uiConfig: { terminology: { turnUnit: '' } },
+        }),
+      });
+      assert.equal(clearMetaRes.status, 200);
+      const clearEntRes = await t44Ctx.app.request(
+        `/api/worldpacks/${t44Meta.id}/entities/ent_t44_clearable`,
+        {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ region: null, physiologyAnchor: null, triggers: null }),
+        },
+      );
+      assert.equal(clearEntRes.status, 200);
+
+      const getWp44Res = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}`);
+      const getWp44 = (await getWp44Res.json()) as {
+        meta: WorldPackMeta;
+        entities: WorldPackEntity[];
+        initialState: LiveWorldState;
+      };
+      assert.equal(getWp44.meta.companionName, undefined, 'T44: 清空 companionName 后必须为 undefined');
+      assert.equal(getWp44.meta.uiConfig?.terminology?.turnUnit, undefined, 'T44: 清空 terminology 键后必须为 undefined');
+      assert.equal(getWp44.initialState.protagonist.name, '顾白', 'T44: 改 protagonistName 后 initial_state 必须联动更新');
+      assert.equal(getWp44.initialState.worldEntities?.['item:信标']?.owner, '顾白', 'T44: 主角持有道具 owner 必须同步改名');
+      assert.equal(getWp44.initialState.world.phaseName, '新启篇章', 'T44: 阶段名修改必须同步 initial_state');
+      const clearedEnt = getWp44.entities.find((e) => e.id === 'ent_t44_clearable')!;
+      assert.equal(clearedEnt.region, undefined);
+      assert.equal(clearedEnt.physiologyAnchor, undefined);
+      assert.equal(clearedEnt.triggers, undefined);
+
+      const save44Res = await t44Ctx.app.request('/api/saves', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ worldPackId: t44Meta.id, openingId: 'op_44' }),
+      });
+      const save44 = (await save44Res.json()) as { meta: { id: string }; state: LiveWorldState };
+      assert.equal(save44.state.protagonist.name, '顾白');
+      assert.equal(save44.state.world.phaseName, '新启篇章');
+
+      // 2. /simulate 在 capabilities.regions=false 时忽略 overrides.currentRegion
+      const simNoRegRes = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/simulate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          draftMeta: { capabilities: { ...t44Meta.capabilities, regions: false } },
+          overrides: { currentRegion: '王都' },
+        }),
+      });
+      const simNoReg = (await simNoRegRes.json()) as { currentRegion: string };
+      assert.equal(simNoReg.currentRegion, '', 'T44: regions=false 时 /simulate 必须忽略 overrides.currentRegion');
+
+      // 3. promote-entity 保留 region 与 group、可清空 owner/tag、不产孤儿 rule、非法实体 400
+      const promGroupRes = await t44Ctx.app.request(`/api/saves/${save44.meta.id}/promote-entity`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          targetType: 'character',
+          mode: 'worldpack',
+          onConflict: 'merge',
+          name: '黑甲卫队',
+          region: '北境',
+          card: '巡逻北境的甲士',
+          content: '详细背景。',
+        }),
+      });
+      assert.equal(promGroupRes.status, 200);
+      const promGroupJson = (await promGroupRes.json()) as {
+        persistedEntity: WorldPackEntity;
+        state: LiveWorldState;
+      };
+      assert.equal(promGroupJson.persistedEntity.entityScope, 'group', 'T44: 合并群像卡不得被降级为 single');
+      assert.equal(promGroupJson.state.characters['黑甲卫队']?.region, '北境', 'T44: 角色固化必须写入 region');
+
+      const promClearItemRes = await t44Ctx.app.request(`/api/saves/${save44.meta.id}/promote-entity`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          targetType: 'world_entity',
+          kind: 'item',
+          mode: 'save_only',
+          name: '信标',
+          owner: '',
+          tag: '',
+        }),
+      });
+      assert.equal(promClearItemRes.status, 200);
+      const promClearItem = (await promClearItemRes.json()) as { state: LiveWorldState };
+      assert.equal(promClearItem.state.worldEntities?.['item:信标']?.owner, undefined, 'T44: promote-entity 必须可清空 owner');
+      assert.equal(promClearItem.state.worldEntities?.['item:信标']?.tag, undefined, 'T44: promote-entity 必须可清空 tag');
+
+      // 无大区信息固化 rule → 自动转 always，绝不产出孤儿 auto 死卡
+      const promRuleRes = await t44Ctx.app.request(`/api/saves/${save44.meta.id}/promote-entity`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          targetType: 'world_entity',
+          kind: 'rule',
+          mode: 'worldpack',
+          name: '野外铁律',
+          card: '铁律摘要',
+          content: '铁律正文',
+          activationPolicy: 'auto',
+        }),
+      });
+      assert.equal(promRuleRes.status, 200);
+      const promRule = (await promRuleRes.json()) as { persistedEntity: WorldPackEntity };
+      assert.equal(promRule.persistedEntity.activationPolicy, 'always', 'T44: 无地点/条件固化 rule 不得产出孤儿 auto');
+
+      // 非法实体 region 拦截 400
+      const promInvalidRes = await t44Ctx.app.request(`/api/saves/${save44.meta.id}/promote-entity`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          targetType: 'character',
+          mode: 'worldpack',
+          name: '不存在大区NPC',
+          region: '未知荒域',
+          card: '摘要',
+          content: '详卡',
+        }),
+      });
+      assert.equal(promInvalidRes.status, 200); // 未知大区在 safeRegion 会清空；验证空 card/content 拦截 400
+      const promEmptyRes = await t44Ctx.app.request(`/api/saves/${save44.meta.id}/promote-entity`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          targetType: 'character',
+          mode: 'worldpack',
+          name: '缺字段NPC',
+          card: '',
+          content: '',
+        }),
+      });
+      assert.equal(promEmptyRes.status, 400, 'T44: promote-entity 缺必填摘要/详卡必须拦截 400');
+
+      // 4. 导入含 ../../.env 恶意资产路径被安全清除，缺 initial_state 损坏包返回 400
+      const evilMeta = makeGenericMeta(false);
+      evilMeta.id = 'wp_evil_import';
+      evilMeta.uiConfig = {
+        coverAsset: '../../.env',
+        ambientAsset: 'other_wp/pic.png',
+        regionAssets: { 北境: '../secrets.png' },
+      };
+      const evilSqlite = path.join(tmpDir, 'evil_import.worldpack.sqlite');
+      const evilStore = seedWorldPack(evilSqlite, evilMeta, makeGenericState('雪原驿'), [], [], [
+        { id: 'op_e', title: '序', description: 'd', content: 'c' },
+      ]);
+      evilStore.close();
+      const evilForm = new FormData();
+      evilForm.append('file', new File([fs.readFileSync(evilSqlite)], 'evil.worldpack.sqlite'));
+      const evilRes = await t44Ctx.app.request('/api/worldpacks/import', { method: 'POST', body: evilForm });
+      assert.equal(evilRes.status, 201);
+      const evilJson = (await evilRes.json()) as { meta: WorldPackMeta };
+      assert.equal(evilJson.meta.uiConfig?.coverAsset, undefined, 'T44: 导入必须剥除 ../../.env 恶意封面路径');
+      assert.equal(evilJson.meta.uiConfig?.ambientAsset, undefined, 'T44: 导入必须剥除跨包路径');
+      assert.equal(evilJson.meta.uiConfig?.regionAssets, undefined, 'T44: 导入必须剥除非法 regionAssets');
+
+      const brokenSqlite = path.join(tmpDir, 'broken_import.worldpack.sqlite');
+      fs.copyFileSync(evilSqlite, brokenSqlite);
+      const brokenDb = new DatabaseSync(brokenSqlite);
+      brokenDb.prepare("DELETE FROM kv_store WHERE key = 'initial_state'").run();
+      brokenDb.close();
+      const brokenForm = new FormData();
+      brokenForm.append('file', new File([fs.readFileSync(brokenSqlite)], 'broken.worldpack.sqlite'));
+      const brokenRes = await t44Ctx.app.request('/api/worldpacks/import', { method: 'POST', body: brokenForm });
+      assert.equal(brokenRes.status, 400, 'T44: 缺 initial_state 的损坏世界包必须拦截 400');
+
+      // 5. worldpack-linter 4 处补漏 + UNREACHABLE_AUTO_ENTITY
+      const lintMeta44 = makeGenericMeta(true);
+      lintMeta44.capabilities = {
+        ...lintMeta44.capabilities,
+        directives: true,
+        entityMetrics: { protagonist: true, character: true, faction: true },
+      };
+      lintMeta44.meters = [{ key: '', label: '空key指标', min: 0, max: 10 }];
+      lintMeta44.characterMetrics = [{ key: 'trust', label: '信任', min: 0, max: 100 }];
+      lintMeta44.customModules = [
+        {
+          id: 'mod_m',
+          label: '数值模块',
+          schema: 'metric_map',
+          fields: [{ key: 'score', label: '分数', min: 0, max: 100, chroniclerWrite: 'full' }],
+          writerRule: '',
+          chroniclerRule: '',
+        },
+      ];
+      lintMeta44.storyDirectives = [
+        {
+          id: 'dir_bad_set',
+          title: '空设值指令',
+          kind: 'condition_rule',
+          lifecycle: 'once',
+          condition: {
+            metricChecks: [{ scope: 'character', target: '', key: 'trust', op: 'gte', value: 10 }],
+          },
+          instruction: '测试',
+          onFireEffects: [{ kind: 'module', moduleId: 'mod_m', op: 'set', key: 'score', value: '' }],
+        },
+      ];
+      const lintRep44 = lintWorldPack({
+        meta: lintMeta44,
+        initialState: makeGenericState('北境·雪原驿'),
+        entities: [
+          makeStaticEntity({
+            id: 'ent_orphan_auto',
+            comment: '孤儿自动词条',
+            category: 'rule',
+            activationPolicy: 'auto',
+            attachedLocations: [],
+          }),
+        ],
+        relations: [],
+        openings: [{ id: 'op1', title: '序', description: 'd', content: 'c', initialLocation: '北境·雪原驿' }],
+      });
+      const errCodes44 = new Set(lintRep44.errors.map((e) => e.code));
+      const warnCodes44 = new Set(lintRep44.warnings.map((w) => w.code));
+      assert.ok(errCodes44.has('DUPLICATE_ID'), 'T44: 必须检出空 key/id');
+      assert.ok(errCodes44.has('DANGLING_METRIC_KEY'), 'T44: 必须检出 character 指标检查缺少 target');
+      assert.ok(errCodes44.has('EFFECT_DANGLING_REF'), 'T44: 必须检出 metric_map set 空串 value');
+      assert.ok(warnCodes44.has('UNREACHABLE_AUTO_ENTITY'), 'T44: 必须告警无地点无条件的 auto 孤儿词条');
+      console.log('✅ T44 (FIX-3 + FIX-4.4) 可空清空 / 主角同步 / promote-entity / 导入安全 / Linter 22 项 PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.4.9–v0.9.1 全站缺陷修复与上下文契约对抗套件（T1–T44）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

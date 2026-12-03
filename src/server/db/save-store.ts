@@ -2822,8 +2822,14 @@ export class SaveStore {
     const preferredRegion = options?.preferredRegion?.trim() || '';
 
     const lineage = this.getLineageTurnIds(targetTurnId);
+    const suppressedRows = this.db
+      .prepare("SELECT turn_id FROM memory_l1 WHERE source = 'user_deleted'")
+      .all() as Array<{ turn_id: string }>;
+    const suppressedTurnIds = new Set(suppressedRows.map((r) => r.turn_id));
     const allowedTurnIds = new Set(
-      lineage.filter((t) => t.turnIndex > 0 && !excludeRecentTurnIds.has(t.id)).map((t) => t.id),
+      lineage
+        .filter((t) => t.turnIndex > 0 && !excludeRecentTurnIds.has(t.id) && !suppressedTurnIds.has(t.id))
+        .map((t) => t.id),
     );
     if (allowedTurnIds.size === 0) return [];
 
@@ -2916,6 +2922,7 @@ export class SaveStore {
        FROM turns_prose_fts
        INNER JOIN lineage l ON l.id = turns_prose_fts.turn_id
        WHERE turns_prose_fts MATCH ? AND l.turn_index > 0${excludeClause}
+         AND NOT EXISTS (SELECT 1 FROM memory_l1 m WHERE m.turn_id = l.id AND m.source = 'user_deleted')
        ORDER BY bm25(turns_prose_fts)
        LIMIT ?`,
     );

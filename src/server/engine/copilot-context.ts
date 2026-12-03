@@ -13,9 +13,11 @@ import type {
   WorldPackMeta,
 } from '../../shared/types.js';
 import { COPILOT_HISTORY_WINDOW } from '../../shared/types.js';
+import { getGlobalTextRules } from '../config.js';
 import type { MemoryL2Volume } from '../db/save-store.js';
 import type { ChatMessageParam, SystemTextBlock } from '../llm/anthropic.js';
 import {
+  escapeXmlAttr,
   estimateTokens,
   formatRecalledMemoriesWithBudget,
   formatWindowBridgeSummary,
@@ -39,7 +41,8 @@ export interface AssembleCopilotPromptParams {
   meta: WorldPackMeta;
   constantEntities: WorldPackEntity[];
   demotedAlwaysEntities?: WorldPackEntity[];
-  preset?: Pick<PresetDocument, 'name'> | null;
+  allEntities?: WorldPackEntity[];
+  preset?: Pick<PresetDocument, 'name' | 'textRules'> | null;
   state: LiveWorldState;
   l2Volumes: MemoryL2Volume[];
   windowTurns: TurnRecord[];
@@ -119,19 +122,20 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
   const caps = resolveWorldCapabilities(meta);
   const effectiveVolumes = filterL2VolumesBeforeWindow(l2Volumes, windowTurns);
   const mergedRules =
-    params.textRules ?? mergeTextRules(undefined, undefined, meta.textRules);
+    params.textRules ?? mergeTextRules(getGlobalTextRules(), preset?.textRules, meta.textRules);
   const sanitize = (text: string): string => applyTextRules(text || '', mergedRules, 'for_prompt');
 
   // ==================== systemBlocks[0]：角色提示词 + Layer 0 静态设定 ====================
+  const effectiveAllEntities = params.allEntities ?? [...constantEntities, ...demotedAlwaysEntities];
   const copilotRegion =
-    compiled?.currentRegion || resolveCurrentRegion(state.world.location, meta, constantEntities);
+    compiled?.currentRegion || resolveCurrentRegion(state.world.location, meta, effectiveAllEntities);
   const constantLoreText = constantEntities
     .filter(
       (e) =>
         evaluateEntityAccess(e, state, copilotRegion, {
           purpose: 'constant',
           meta,
-          allEntities: constantEntities,
+          allEntities: effectiveAllEntities,
           unlockHiddenLore,
         }).allowed,
     )
@@ -140,6 +144,9 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
   const coldSections: string[] = [
     wrapXmlSection('copilot_role', buildCopilotRolePrompt(persona, unlockHiddenLore)),
   ];
+  if (meta.systemRules) {
+    coldSections.push(wrapXmlSection('system_rules', sanitize(meta.systemRules)));
+  }
   if (meta.storyFramework) {
     coldSections.push(wrapXmlSection('story_framework', sanitize(meta.storyFramework)));
   }
@@ -182,7 +189,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
       effectiveVolumes
         .map(
           (v) =>
-            `<volume index="${v.volumeIndex}" turns="${v.fromTurnIndex}-${v.toTurnIndex}">${sanitize(v.summaryText)}</volume>`,
+            `<volume index="${v.volumeIndex}" turns="${v.fromTurnIndex}-${v.toTurnIndex}" title="${escapeXmlAttr(v.title)}">${sanitize(v.summaryText)}</volume>`,
         )
         .join('\n'),
     );
@@ -223,7 +230,8 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
     .slice(-COPILOT_HISTORY_WINDOW);
   for (const m of cleanHistory) {
     const role: 'user' | 'assistant' = m.role === 'assistant' ? 'assistant' : 'user';
-    const clean = m.content.trim();
+    const clean = sanitize(m.content).trim();
+    if (!clean) continue;
     const last = messages[messages.length - 1];
     if (role === 'user' && last?.role === 'user') {
       // 历史上连续中止/报错留下的悬空提问不拼接叠加，避免旧未答问题污染后续问答
@@ -274,7 +282,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
         evaluateEntityAccess(e, state, copilotRegion, {
           purpose: 'constant',
           meta,
-          allEntities: demotedAlwaysEntities,
+          allEntities: effectiveAllEntities,
           unlockHiddenLore,
         }).allowed,
     )

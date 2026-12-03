@@ -260,7 +260,7 @@ export function getEngineConfig(): EngineConfig {
     routerProvider: parseRouterProvider(pick('ROUTER_PROVIDER', 'jev')),
     memoryRerankMode: parseRerankMode(pick('MEMORY_RERANK_MODE', 'tiered_auto')),
     queryRewriteMode: parseRewriteMode(pick('QUERY_REWRITE_MODE', 'adaptive')),
-    smallPoolDirectJevLimit: Number(pick('SMALL_POOL_DIRECT_JEV_LIMIT', '36')) || 36,
+    smallPoolDirectJevLimit: Math.min(60, Math.max(8, Number(pick('SMALL_POOL_DIRECT_JEV_LIMIT', '36')) || 36)),
     wideRerankPoolThreshold: Number(pick('WIDE_RERANK_POOL_THRESHOLD', '160')) || 160,
     wideRerankCandidates: Number(pick('WIDE_RERANK_CANDIDATES', '80')) || 80,
     wideRerankTopN: Math.min(38, Number(pick('WIDE_RERANK_TOP_N', '36')) || 36),
@@ -395,7 +395,7 @@ export function updateRetrievalConfig(
   if (patch.memoryRerankMode) cfg.retrieval.memoryRerankMode = patch.memoryRerankMode;
   if (patch.queryRewriteMode) cfg.retrieval.queryRewriteMode = patch.queryRewriteMode;
   if (typeof patch.smallPoolDirectJevLimit === 'number' && patch.smallPoolDirectJevLimit >= 8) {
-    cfg.retrieval.smallPoolDirectJevLimit = Math.min(100, Math.round(patch.smallPoolDirectJevLimit));
+    cfg.retrieval.smallPoolDirectJevLimit = Math.min(60, Math.round(patch.smallPoolDirectJevLimit));
   }
   if (typeof patch.wideRerankPoolThreshold === 'number' && patch.wideRerankPoolThreshold >= 40) {
     cfg.retrieval.wideRerankPoolThreshold = Math.min(2000, Math.round(patch.wideRerankPoolThreshold));

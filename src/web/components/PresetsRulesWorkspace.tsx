@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   applyTextRules,
+  compileRegexSafe,
   degradeProseToMarkdown,
   mergeTextRules,
 } from '../../shared/text-rules.js';
@@ -489,8 +490,9 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   }, [preferredWorldPackId, worldpacks.length]);
 
   useEffect(() => {
+    setTargetRuleWpMeta(null);
     if (!selectedRuleWpId) {
-      setTargetRuleWpMeta(null);
+      setLoadingRuleWp(false);
       return;
     }
     const seq = ++ruleWpSeqRef.current;
@@ -878,7 +880,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
       setEditingRule(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mainTab, ruleTier, isMobile, activeTierRules.length, targetRuleWpMeta?.id]);
+  }, [mainTab, ruleTier, isMobile, activeTierRules.length, targetRuleWpMeta?.id, currentPreset?.id]);
 
   const persistTierRules = async (nextRules: TextTransformRule[], toastMsg?: string) => {
     if (ruleTier === 'global') {
@@ -889,7 +891,10 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
       await api.patchPresetMeta(currentPreset.id, { textRules: nextRules });
       await onPresetsRefresh();
       showToast(toastMsg || '已保存预设级文本规则');
-    } else if (ruleTier === 'worldpack' && targetRuleWpMeta) {
+    } else if (ruleTier === 'worldpack') {
+      if (!targetRuleWpMeta || targetRuleWpMeta.id !== selectedRuleWpId) {
+        throw new Error('目标作品规则尚未加载完成，请稍后再试');
+      }
       const { meta: savedMeta } = await api.updateWorldPackMeta(targetRuleWpMeta.id, {
         textRules: nextRules,
       });
@@ -919,12 +924,18 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
 
   const regexValidationError = useMemo(() => {
     if (!editingRule?.pattern) return null;
+    if (editingRule.pattern.length > 1000) {
+      return '正则长度超过 1000 字符上限，运行时将被安全拦截';
+    }
     try {
       new RegExp(editingRule.pattern, editingRule.flags || 'gi');
-      return null;
     } catch (err) {
       return err instanceof Error ? err.message : '无效正则表达式';
     }
+    if (!compileRegexSafe(editingRule.pattern, editingRule.flags || 'gi')) {
+      return '存在灾难性回溯（ReDoS）风险（如嵌套量词），运行时将被安全拦截';
+    }
+    return null;
   }, [editingRule?.pattern, editingRule?.flags]);
 
   const ruleDirty = useMemo(() => {
@@ -2474,6 +2485,9 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                   x.id === r.id ? { ...x, enabled: checked } : x,
                                 );
                                 await persistTierRules(next, '已自动保存');
+                                setEditingRule((prev) =>
+                                  prev && prev.id === r.id ? { ...prev, enabled: checked } : prev,
+                                );
                               } catch (err) {
                                 pushError('正文规则', '切换规则开关失败', err);
                               }
@@ -2613,9 +2627,16 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         </span>
                         <DfSelect
                           value={editingRule.scope}
-                          onChange={(val) =>
-                            setEditingRule({ ...editingRule, scope: val as TextRuleScope })
-                          }
+                          onChange={(val) => {
+                            const nextScope = val as TextRuleScope;
+                            setEditingRule({
+                              ...editingRule,
+                              scope: nextScope,
+                              ...(nextScope === 'for_display'
+                                ? { component: editingRule.component || 'info_card' }
+                                : { component: undefined }),
+                            });
+                          }}
                           size="sm"
                           className="w-full"
                           options={[
@@ -2666,9 +2687,14 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         <input
                           type="number"
                           value={editingRule.order ?? 50}
-                          onChange={(e) =>
-                            setEditingRule({ ...editingRule, order: Number(e.target.value) || 50 })
-                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const parsed = Number(raw);
+                            setEditingRule({
+                              ...editingRule,
+                              order: raw !== '' && Number.isFinite(parsed) ? parsed : 50,
+                            });
+                          }}
                           className="df-input df-tabular h-8.5 px-2.5 font-mono text-xs"
                         />
                       </label>
@@ -2758,6 +2784,50 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           </label>
                         </div>
 
+                        {editingRule.component === 'chat_bubble' && (
+                          <label className="flex flex-col gap-1">
+                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              说话人模板（speakerTemplate）
+                            </span>
+                            <input
+                              value={editingRule.componentConfig?.speakerTemplate || ''}
+                              onChange={(e) =>
+                                setEditingRule({
+                                  ...editingRule,
+                                  componentConfig: {
+                                    ...(editingRule.componentConfig || {}),
+                                    speakerTemplate: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="如 $1"
+                              className="df-input h-8.5 px-2.5 font-mono text-xs"
+                            />
+                          </label>
+                        )}
+
+                        {editingRule.component === 'info_card' && (
+                          <label className="flex flex-col gap-1">
+                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              副标题模板（subtitleTemplate）
+                            </span>
+                            <input
+                              value={editingRule.componentConfig?.subtitleTemplate || ''}
+                              onChange={(e) =>
+                                setEditingRule({
+                                  ...editingRule,
+                                  componentConfig: {
+                                    ...(editingRule.componentConfig || {}),
+                                    subtitleTemplate: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="如 $2"
+                              className="df-input h-8.5 px-2.5 font-mono text-xs"
+                            />
+                          </label>
+                        )}
+
                         {editingRule.component === 'sandbox_html' && (
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -2785,7 +2855,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                             导出纯文本时的替代格式
                           </span>
-                          <input
+                          <textarea
+                            rows={3}
                             value={editingRule.componentConfig?.markdownFallback || ''}
                             onChange={(e) =>
                               setEditingRule({
@@ -2797,7 +2868,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                               })
                             }
                             placeholder="如 > **[$1]**\n> $2"
-                            className="df-input h-8.5 w-full px-3 font-mono text-xs"
+                            className="df-input w-full p-2.5 font-mono text-xs"
                           />
                         </label>
                       </div>

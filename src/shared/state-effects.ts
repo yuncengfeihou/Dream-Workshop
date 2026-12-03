@@ -234,18 +234,22 @@ export function summarizeStateEffects(
       case 'module': {
         const mod = (meta.customModules || []).find((m) => m.id === eff.moduleId);
         const modLabel = mod?.label || eff.moduleId;
-        const detailPart =
-          eff.op === 'remove'
-            ? `移除 ${eff.key}`
-            : eff.count !== undefined
+        let detailPart = eff.key;
+        if (eff.op === 'remove') {
+          detailPart = `移除 ${eff.key}`;
+        } else if (eff.op === 'delta') {
+          const d = Number(eff.delta ?? 0);
+          detailPart = `${eff.key} ${d >= 0 ? '+' : ''}${d}`;
+        } else if (eff.op === 'set') {
+          detailPart = `${eff.key}=${String(eff.value ?? '')}`;
+        } else if (eff.op === 'upsert') {
+          detailPart =
+            eff.count !== undefined
               ? `${eff.key} ×${eff.count}`
               : eff.countDelta !== undefined
                 ? `${eff.key} ${eff.countDelta >= 0 ? '+' : ''}${eff.countDelta}`
-                : eff.delta !== undefined
-                  ? `${eff.key} ${eff.delta >= 0 ? '+' : ''}${eff.delta}`
-                  : eff.value !== undefined
-                    ? `${eff.key}=${String(eff.value)}`
-                    : eff.key;
+                : eff.key;
+        }
         lines.push(`模块「${modLabel}」${detailPart}`);
         break;
       }

@@ -39,6 +39,14 @@ export type ActiveSaveMergeAction =
       contentRevision?: number;
     }
   | {
+      type: 'APPLY_TURN_RESYNC';
+      saveId: string;
+      turn: TurnRecord;
+      events: StoredDomainEvent[];
+      state: LiveWorldState;
+      contentRevision?: number;
+    }
+  | {
       type: 'TOGGLE_EVENT';
       saveId: string;
       eventId: string;
@@ -288,6 +296,27 @@ export function reduceActiveSave(
               : current.meta.contentRevision + 1,
         },
         turns: nextTurns,
+      };
+    }
+
+    case 'APPLY_TURN_RESYNC': {
+      if (!current || current.meta.id !== action.saveId) return current;
+      const nextTurns = current.turns.map((t) => (t.id === action.turn.id ? action.turn : t));
+      return {
+        ...current,
+        meta: {
+          ...current.meta,
+          contentRevision:
+            action.contentRevision !== undefined
+              ? Math.max(current.meta.contentRevision, action.contentRevision)
+              : current.meta.contentRevision + 1,
+        },
+        turns: nextTurns,
+        eventsByTurn: {
+          ...current.eventsByTurn,
+          [action.turn.id]: action.events,
+        },
+        state: action.state,
       };
     }
 

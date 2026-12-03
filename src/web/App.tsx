@@ -818,6 +818,9 @@ export const App: React.FC = () => {
       setWorldpacks(wpRes.worldpacks);
       setSaves(svRes.saves);
       const validWpIds = new Set(wpRes.worldpacks.map((w) => w.id));
+      setStudioWorldPackId((prev) =>
+        prev && !validWpIds.has(prev) ? wpRes.worldpacks[0]?.id || null : prev,
+      );
       setShelf((prev) => {
         const changed = prev.groups.some((g) => g.worldPackIds.some((id) => !validWpIds.has(id)));
         if (!changed) return prev;
@@ -1055,6 +1058,7 @@ export const App: React.FC = () => {
       setStreamingProse('');
 
       let streamedTurn: TurnRecord | null = null;
+      let streamReportedError = false;
       try {
         if (mode === 'append' && activeSaveRef.current?.hasMoreAfter) {
           try {
@@ -1210,6 +1214,7 @@ export const App: React.FC = () => {
                 );
               }
             } else if (ev.event === 'error') {
+              streamReportedError = true;
               pushNotice({
                 id: `ntc_sse_err_${Date.now().toString(36)}`,
                 level: 'error',
@@ -1222,10 +1227,25 @@ export const App: React.FC = () => {
                 detail: ev.data.message,
                 createdAt: Date.now(),
               });
+              if (ev.data.code === 'REVISION_CONFLICT' && activeSaveIdRef.current === saveId) {
+                void refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch(
+                  () => undefined,
+                );
+              }
             }
           },
           abortCtrl.signal,
         );
+        if (
+          !abortCtrl.signal.aborted &&
+          !streamedTurn &&
+          !streamReportedError &&
+          activeSaveIdRef.current === saveId
+        ) {
+          await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch(
+            () => undefined,
+          );
+        }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         onErrorBeforeOpen?.(errMsg);
@@ -1438,6 +1458,16 @@ export const App: React.FC = () => {
             title: '该回记忆曾被手动纠错锁定，已保留您的手写记忆（仅更新事件与状态树）',
             turnId,
             createdAt: Date.now(),
+          });
+        }
+        if (activeSaveIdRef.current === saveId) {
+          dispatchActiveSave({
+            type: 'APPLY_TURN_RESYNC',
+            saveId,
+            turn: res.turn,
+            events: res.events,
+            state: res.state,
+            contentRevision: res.contentRevision,
           });
         }
         await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });

@@ -14,7 +14,7 @@ import type {
 } from '../../../shared/types.js';
 import { evaluateConditionSpec } from './condition-evaluator.js';
 
-export type EntityAccessPurpose = 'directory' | 'semantic_pool' | 'presence' | 'constant';
+export type EntityAccessPurpose = 'directory' | 'semantic_pool' | 'auto_channel' | 'presence' | 'constant';
 
 export interface EntityAccessResult {
   allowed: boolean;
@@ -291,7 +291,7 @@ export function isEntityRegionCompatible(
     }
   }
   if (!entity.region || entity.region === '通用') return true;
-  return entity.region === currentRegion;
+  return normalizeRegionName(entity.region, meta) === normalizeRegionName(currentRegion, meta);
 }
 
 /**
@@ -314,7 +314,7 @@ export function evaluateEntityAccess(
   const unlockHiddenLore = Boolean(opts.unlockHiddenLore);
   const phase = state.world.phase;
 
-  if (opts.purpose === 'directory') {
+  if (opts.purpose === 'directory' || opts.purpose === 'auto_channel') {
     if (isSingleEntityDeceased(entity, state)) {
       return { allowed: false, reason: 'deceased' };
     }
@@ -368,6 +368,19 @@ export function evaluateEntityAccess(
     if (isSingleEntityInactive(entity, state)) {
       return { allowed: false, reason: 'entity_inactive', triggersInfo: trigInfo };
     }
+  } else if (opts.purpose === 'auto_channel') {
+    if (charName && state.tombstones.some((t) => matchesTombstone(t, charName))) {
+      return { allowed: false, reason: 'tombstone', triggersInfo: trigInfo };
+    }
+    if (
+      liveChar &&
+      (liveChar.status === '已故' || liveChar.status === '未登场' || liveChar.status === '外放退场')
+    ) {
+      return { allowed: false, reason: 'character_inactive', triggersInfo: trigInfo };
+    }
+    if (isSingleEntityInactive(entity, state)) {
+      return { allowed: false, reason: 'entity_inactive', triggersInfo: trigInfo };
+    }
   } else {
     if (
       liveChar &&
@@ -396,6 +409,79 @@ export function evaluateEntityAccess(
   }
 
   return { allowed: true, triggersInfo: trigInfo };
+}
+
+export interface AutoEntityActivationResult {
+  active: boolean;
+  access: EntityAccessResult;
+  matchedBy?: 'attached_location' | 'triggers';
+  matchedLocation?: string;
+  reason?: string;
+}
+
+/**
+ * 统一计算 activationPolicy === 'auto' 词条的自动激活裁决（Pass 0 通道 2 与 /simulate 共用单一真源）：
+ * - 先经 evaluateEntityAccess(..., purpose='auto_channel') 拦截跨区/未登场/覆灭/已结事件/阶段/触发门槛；
+ * - 命中 attachedLocations，或（非天眼模式下）存在且满足 triggers 时自动激活；
+ * - 绝不在 Copilot 天眼模式（unlockHiddenLore=true）下倾倒全量未解锁 auto 卡。
+ */
+export function evaluateAutoEntityActivation(
+  entity: WorldPackEntity,
+  state: LiveWorldState,
+  currentRegion: string,
+  opts: {
+    meta: WorldPackMeta;
+    allEntities: WorldPackEntity[];
+    unlockHiddenLore?: boolean;
+    actionText?: string;
+  },
+): AutoEntityActivationResult {
+  const access = evaluateEntityAccess(entity, state, currentRegion, {
+    purpose: 'auto_channel',
+    meta: opts.meta,
+    allEntities: opts.allEntities,
+    unlockHiddenLore: opts.unlockHiddenLore,
+  });
+  if (!access.allowed) {
+    return { active: false, access, reason: access.reason };
+  }
+
+  const locations = (entity.attachedLocations || []).filter(Boolean);
+  const surface = opts.actionText ? `${state.world.location} ${opts.actionText}` : state.world.location;
+  const matchedLoc = locations.find((loc) => surface.includes(loc));
+  const hasTriggers = Boolean(access.triggersInfo?.hasTriggers);
+  const triggersMatched = Boolean(access.triggersInfo?.matched);
+
+  if (matchedLoc) {
+    return {
+      active: true,
+      access,
+      matchedBy: 'attached_location',
+      matchedLocation: matchedLoc,
+      reason: `attached_location:${matchedLoc}`,
+    };
+  }
+
+  if (!opts.unlockHiddenLore && hasTriggers && triggersMatched) {
+    return {
+      active: true,
+      access,
+      matchedBy: 'triggers',
+      reason: 'auto_trigger_matched',
+    };
+  }
+
+  if (locations.length === 0 && !hasTriggers) {
+    return { active: false, access, reason: 'auto_missing_trigger_or_location' };
+  }
+  if (locations.length > 0 && !hasTriggers) {
+    return { active: false, access, reason: 'attached_location_not_matched' };
+  }
+  return {
+    active: false,
+    access,
+    reason: opts.unlockHiddenLore ? 'triggers_bypassed_in_eye_mode' : 'triggers_not_matched',
+  };
 }
 
 /**

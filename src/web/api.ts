@@ -10,6 +10,7 @@ import type {
   DirectoryVisibility,
   DirectorMode,
   DomainEventPayload,
+  EntityTriggers,
   FloorMemoryRecord,
   LifeStatus,
   LiveWorldState,
@@ -416,7 +417,11 @@ export const api = {
     id: string,
     draft?: {
       meta?: Partial<WorldPackMeta>;
-      entity?: WorldPackEntity;
+      entity?: Omit<Partial<WorldPackEntity>, 'region' | 'physiologyAnchor' | 'triggers'> & {
+        region?: string | null;
+        physiologyAnchor?: string | null;
+        triggers?: EntityTriggers | null;
+      };
       opening?: WorldPackOpening;
       relation?: WorldPackRelation;
     },
@@ -442,12 +447,27 @@ export const api = {
       `/api/worldpacks/${encodeURIComponent(id)}/entities${suffix}`,
     );
   },
-  createWorldPackEntity: (id: string, entity: Partial<WorldPackEntity>) =>
+  createWorldPackEntity: (
+    id: string,
+    entity: Omit<Partial<WorldPackEntity>, 'region' | 'physiologyAnchor' | 'triggers'> & {
+      region?: string | null;
+      physiologyAnchor?: string | null;
+      triggers?: EntityTriggers | null;
+    },
+  ) =>
     req<{ entity: WorldPackEntity }>(`/api/worldpacks/${encodeURIComponent(id)}/entities`, {
       method: 'POST',
       body: JSON.stringify(entity),
     }),
-  updateWorldPackEntity: (id: string, entityId: string, entity: Partial<WorldPackEntity>) =>
+  updateWorldPackEntity: (
+    id: string,
+    entityId: string,
+    entity: Omit<Partial<WorldPackEntity>, 'region' | 'physiologyAnchor' | 'triggers'> & {
+      region?: string | null;
+      physiologyAnchor?: string | null;
+      triggers?: EntityTriggers | null;
+    },
+  ) =>
     req<{ entity: WorldPackEntity }>(
       `/api/worldpacks/${encodeURIComponent(id)}/entities/${encodeURIComponent(entityId)}`,
       {
@@ -821,6 +841,7 @@ export const api = {
       turn: TurnRecord;
       events: StoredDomainEvent[];
       state: LiveWorldState;
+      contentRevision?: number;
       floorMemorySummary: string;
       l2VolumeCreated: boolean;
       preservedUserMemory?: boolean;

@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
 > **引擎版本**：`DreamForge v0.9.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 3`，服务端口 `127.0.0.1:3789`）  
-> **当前状态**：**v0.9.0 上下文协议净化、场记流控与三段式写作预设升级（Batch 9A / 9B / 9C / 9D / 9V）已全量落地验收**——全 XML 协议与透视镜真实 `user/assistant` 分段、场记结算期禁发不禁写/刷新自愈/`hasPendingAncestors` 与导演纸条 5 颗风味芯片、`PresetDocument v3` 彻底去固化三段调音台/跨 Agent 自检聚合/跨预设缝合/原生 JSON 严格导入导出与流式 `<Thoughtchain>` 混合思考分流全部生效；`T1–T38` 等 9 项离线门禁、隔离桌面/移动端 E2E 与隔离 `step-5` 双轨真模型冒烟全绿；正式服务已重启，`/api/health` 返回 `v0.9.0` HTTP 200（详见第十三节）。
+> **当前状态**：**`DreamForge v0.9.0` 全站缺陷修复（FIX-1–FIX-5）与 v0.9.0 升级均已全量落地验收**——v0.9.0 全 XML 协议、场记防误锁流控与 `PresetDocument v3` 三段调音台，叠加强化 `auto_channel` 统一门控与 `/simulate` SSOT、Copilot 同源净化与并发竞态守卫、短回合 `repair` 非空校验、流式控制标签边界、内嵌微件自闭合/回调、预设篇幅/单选互斥与世界包工坊持久化/导出安全等 **17 项 P1 + 17 项 P2** 全部根治；`T1–T44` 与 **22 项 Linter** 等 10 项构建/自动化门禁全绿，隔离浏览器 5 项交互冒烟通过；正式服务已重启，`/api/health` 返回 `v0.9.0` HTTP 200。
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -31,7 +31,9 @@
     │   ├── 造梦工坊v0.7统一世界引擎与状态记忆演进方案.md # 【三审定稿 v0.7-rev4 · Batch A–D 与复审收口全部完成】7 项能力插拔 + 动态实体/野生 NPC 大区隔离 + memory_l1.region + 动态 rule 展开 + layer=0/1 核销分界 + 无限流边界 + Batch A–D 路线图
     │   ├── 造梦工坊v0.8创作扩展接口与确定性结算演进方案.md # 【v0.8-lite · 已落地验收 · 浏览器与真模型验收见第十一节】彻底砍掉内置骰子/onResolveEffects/伪 FTS，并移除旧微件模板 `widget-templates.ts` 与历史导入器 `import-jiangdaren.ts / jiangdaren-decomposed.ts`（保留通用开局样板 `worldpack-templates.ts`）；聚焦三块独立轻量体验升级：Batch 8A 自定义 UI 面板 SDK 底座 + 清理历史包袱 + SDK 开发文档、Batch 8C 纯确定性规则试演台（`/simulate` 取代 `/directory-preview` 并同步迁移 `verify-phase3`）、Batch 8B-lite（可选：仅单点 `layer=0` 的 `onFireEffects`）
     │   ├── 造梦工坊UI布局与创作工坊信息架构改造方案.md # 【全部 [√] · 已验收】聊天顶栏专属化与悬浮胶囊收编、移动端混合导航、聊天主战场减负、创作工坊两行壳 5+2 无套娃重组、作品外观合流、系统设置主次折叠与 BUG-1~BUG-5 根治
-    │   └── 造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md # 【全部 [√] · 已验收 · 零 SQLite Schema 变更】Batch 9A（去【】全 XML 化与透视镜保真）、Batch 9B（场记结算期禁发不禁写、刷新自愈、重续精准等待与导演纸条速填芯片）、Batch 9C（PresetDocument v3 仅留字数硬规格、删 layer/cotMode 与 st-importer、三段注入位、{{thinking_checklist}} 聚合、底层流式思考分流、跨预设缝合与原生 JSON 导入导出）、Batch 9D（预设工坊二级分组折叠、单选全关、缝合弹窗与 5 格三明治拓扑预览）
+    │   ├── 造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md # 【全部 [√] · 已验收 · 零 SQLite Schema 变更】Batch 9A（去【】全 XML 化与透视镜保真）、Batch 9B（场记结算期禁发不禁写、刷新自愈、重续精准等待与导演纸条速填芯片）、Batch 9C（PresetDocument v3 仅留字数硬规格、删 layer/cotMode 与 st-importer、三段注入位、{{thinking_checklist}} 聚合、底层流式思考分流、跨预设缝合与原生 JSON 导入导出）、Batch 9D（预设工坊二级分组折叠、单选全关、缝合弹窗与 5 格三明治拓扑预览）
+    │   ├── 造梦工坊世界包工坊减负、隐形上下文补全与交互升级方案.md # 【设计定稿待施工 · 零 Schema 变更】Batch WP-1~WP-5：三色触发灯（蓝/紫/绿）与按能力隐藏无关项、双栏人物索引+纯 SVG 1-hop 关系星图、补齐隐形注入上下文（主角/同伴底稿、systemRules、开局初始状态与改名联动同步等）、移除与全局冲突的字体/明暗/大块皮肤、护栏卡降级并拆出可编辑显式技能、机制页全面去黑话与分层递进、体检一键跳转及清空不落盘 Bug 修复
+    │   └── 造梦工坊全站缺陷修复精确方案（创作工坊、正则预设与上下文生命周期）.md # 【全部 [√] · 已全量实施并验收 · 零 Schema 变更】Batch FIX-1~FIX-5：17 项 P1 与 17 项 P2 全栈精准修复（auto_channel 统一门控与 /simulate 对齐、常驻卡别名透传、worldEntityChecks 排覆灭、短回合 repair 非空 502、Copilot 清洗与竞态守卫、SSE 断流校准、内嵌微件自闭合与命名捕获组防崩溃、流式控制标签边界、预设 v3 篇幅覆盖与单选互斥、世界包可空清空与导入安全、promote-entity 完整保留等）+ T39–T44 回归门禁
     └── reports/
         ├── v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md # 【v0.9.0 主报告】Batch 9A–9D/9V 验收（9 项离线门禁含 T35–T38 + 隔离桌面/移动端 E2E + 隔离 step-5 真模型双轨冒烟与分级清单）
         ├── v0.8.0UI布局与创作工坊改造验收报告.md # 【v0.8.0 UI 改造主报告】Batch UI-1/2/3 与 BUG-1~BUG-5 验收（自动化门禁 + 隔离实机浏览器 46/46 E2E + 视觉截图目检）
@@ -61,9 +63,9 @@
 | `pnpm run test:v2` | [verify-memory-v2.ts](../scripts/suites/verify-memory-v2.ts) | ~5s / 无模型费 | 当前 Schema v8 守卫、`#1–#9`、隐患 `A–E`、Batch 6A/6B/6C + Batch 7 + v0.4.7 审查修复 + 互斥锁 **19/19** |
 | `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
 | `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
-| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~4s / 无主笔费 | **核心契约对抗测试 T1–T38**（v0.8 新增 T32–T34；v0.9 新增 T35–T38：全 XML 协议与透视镜真实拆分、v3 三段预设编译与跨 Agent 自检聚合、流式思考标签分流防脏库、原生 JSON 校验/跨预设缝合/`hasPendingAncestors`） |
+| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~5s / 无主笔费 | **核心契约对抗测试 T1–T44**（v0.8 新增 T32–T34；v0.9 新增 T35–T38；全站缺陷修复新增 T39–T44：覆盖 `auto_channel`/Copilot 竞态与清洗/短回合 `repair`/小池与软删 FTS/内嵌微件自闭合与命名捕获组/流式控制标签边界/预设 v3 覆盖/世界包清空与导入安全/22 项 Linter） |
 | `pnpm run test:batch-d` | [verify-batch-d.ts](../scripts/suites/verify-batch-d.ts) | ~4s / 无模型费 | **v0.7 Batch D 全栈体验闭环验收**：5 套开局模板创建与 0 error/warn 体检、确定性 `state-events` 微调与模块休眠/指令核销、实体/NPC 固化升格与 409 重名防线/显式 `merge`、`POST /api/worldpacks/:id/lint` 无副作用草稿预检 |
-| `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **21 项**静态契约体检门禁（原有 8 项 + Batch C 新增 10 项 + v0.8 新增 3 项 `EFFECT_*`；含能力配置矛盾、悬空指标/模块/指令、`always` 易变条件 error、`DIRECTIVE_CYCLE` DFS 检环；`error=0` 方可通过） |
+| `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **22 项**静态契约体检门禁（原有 8 项 + Batch C 新增 10 项 + v0.8 新增 3 项 `EFFECT_*` + FIX-1.1 新增 1 项 `UNREACHABLE_AUTO_ENTITY`；含能力配置矛盾、悬空指标/模块/指令、`always` 易变条件 error、`DIRECTIVE_CYCLE` DFS 检环；`error=0` 方可通过） |
 
 ### 2. 分阶段全量套件（含真实 LLM 主笔/场记调用）
 
