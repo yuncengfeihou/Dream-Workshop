@@ -644,6 +644,7 @@ export async function runPass2WriterStream(
     system: systemBlocks,
     messages,
     timeoutMs: cfg.writer.timeoutMs || 300_000,
+    effort: cfg.writer.effort,
     signal: params.signal,
     onThinkingStart: () => emitThinkingStartOnce(),
     onThinkingDelta: (delta) => emitThinkingChunk(delta, 'native'),

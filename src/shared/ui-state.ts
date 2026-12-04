@@ -19,8 +19,6 @@ export interface UiAmbienceSettings {
   globalBackground: string | null;
   /** 聊天会话页全屏沉浸背景与毛玻璃外框 */
   immersiveChrome: boolean;
-  /** 正文引用文本柔和双色区分 */
-  quoteHighlight: boolean;
 }
 
 export interface SaveUiStateRecord {
@@ -53,15 +51,6 @@ export interface UiInputSettings {
   showActionOptions: boolean;
 }
 
-export interface UiFeatureSettings {
-  /** 游玩台聊天全文检索入口 */
-  search: boolean;
-  /** 游玩台档内整回收藏入口 */
-  bookmarks: boolean;
-  /** 外置大脑 OOC 研讨室入口（Batch 6C） */
-  copilot: boolean;
-}
-
 export type UiShelfViewMode = 'grid' | 'list';
 export type UiShelfSortBy = 'recent' | 'created' | 'title' | 'turns';
 
@@ -81,13 +70,12 @@ export interface UiShelfSettings {
 }
 
 export interface UiStateDocument {
-  version: 1;
+  version: 2;
   /** 上次打开的存档；启动时优先恢复，失效时回退到最近存档 */
   activeSaveId: string | null;
   theme: UiThemePref;
   ambience: UiAmbienceSettings;
   input: UiInputSettings;
-  features: UiFeatureSettings;
   shelf: UiShelfSettings;
   updatedAt: number;
 }
@@ -102,7 +90,6 @@ export interface UiStatePatch {
   }>;
   ambience?: Partial<UiAmbienceSettings>;
   input?: Partial<UiInputSettings>;
-  features?: Partial<UiFeatureSettings>;
   shelf?: Partial<UiShelfSettings>;
 }
 
@@ -155,19 +142,12 @@ export const DEFAULT_UI_AMBIENCE: UiAmbienceSettings = {
   cardOpacity: 92,
   globalBackground: null,
   immersiveChrome: true,
-  quoteHighlight: true,
 };
 
 export const DEFAULT_UI_INPUT: UiInputSettings = {
   enterToSend: false,
   scrollMode: 'lock_turn_start',
   showActionOptions: true,
-};
-
-export const DEFAULT_UI_FEATURES: UiFeatureSettings = {
-  search: true,
-  bookmarks: true,
-  copilot: true,
 };
 
 export const DEFAULT_UI_SHELF: UiShelfSettings = {
@@ -180,12 +160,11 @@ export const DEFAULT_UI_SHELF: UiShelfSettings = {
 
 export function createDefaultUiState(): UiStateDocument {
   return {
-    version: 1,
+    version: 2,
     activeSaveId: null,
     theme: { ...DEFAULT_UI_THEME_PREF },
     ambience: { ...DEFAULT_UI_AMBIENCE },
     input: { ...DEFAULT_UI_INPUT },
-    features: { ...DEFAULT_UI_FEATURES },
     shelf: { ...DEFAULT_UI_SHELF, pinnedWorldPackIds: [], groups: [] },
     updatedAt: Date.now(),
   };
@@ -267,7 +246,6 @@ function sanitizeAmbience(raw: unknown): UiAmbienceSettings {
     cardOpacity: clampInt(src.cardOpacity, 60, 100, DEFAULT_UI_AMBIENCE.cardOpacity),
     globalBackground: sanitizeAssetId(src.globalBackground),
     immersiveChrome: src.immersiveChrome !== false,
-    quoteHighlight: src.quoteHighlight !== false,
   };
 }
 
@@ -280,15 +258,6 @@ function sanitizeInput(raw: unknown): UiInputSettings {
     enterToSend: src.enterToSend === true,
     scrollMode,
     showActionOptions: src.showActionOptions !== false,
-  };
-}
-
-function sanitizeFeatures(raw: unknown): UiFeatureSettings {
-  const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return {
-    search: src.search !== false,
-    bookmarks: src.bookmarks !== false,
-    copilot: src.copilot !== false,
   };
 }
 
@@ -344,12 +313,11 @@ function sanitizeShelf(raw: unknown): UiShelfSettings {
 export function sanitizeUiState(raw: unknown): UiStateDocument {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
-    version: 1,
+    version: 2,
     activeSaveId: sanitizeActiveSaveId(src.activeSaveId),
     theme: sanitizeTheme(src.theme),
     ambience: sanitizeAmbience(src.ambience),
     input: sanitizeInput(src.input),
-    features: sanitizeFeatures(src.features),
     shelf: sanitizeShelf(src.shelf),
     updatedAt: clampInt(src.updatedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
   };
@@ -364,7 +332,6 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
     theme: { ...current.theme },
     ambience: { ...current.ambience },
     input: { ...current.input },
-    features: { ...current.features },
     shelf: {
       mobileViewMode: current.shelf.mobileViewMode,
       desktopViewMode: current.shelf.desktopViewMode,
@@ -414,9 +381,6 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
     if (a.immersiveChrome !== undefined) {
       next.ambience.immersiveChrome = a.immersiveChrome !== false;
     }
-    if (a.quoteHighlight !== undefined) {
-      next.ambience.quoteHighlight = a.quoteHighlight !== false;
-    }
   }
 
   if (src.input && typeof src.input === 'object') {
@@ -429,12 +393,6 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
     if (src.input.showActionOptions !== undefined) {
       next.input.showActionOptions = src.input.showActionOptions !== false;
     }
-  }
-
-  if (src.features && typeof src.features === 'object') {
-    if (src.features.search !== undefined) next.features.search = src.features.search !== false;
-    if (src.features.bookmarks !== undefined) next.features.bookmarks = src.features.bookmarks !== false;
-    if (src.features.copilot !== undefined) next.features.copilot = src.features.copilot !== false;
   }
 
   if (src.shelf && typeof src.shelf === 'object') {

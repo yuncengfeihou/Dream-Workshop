@@ -19,3 +19,4 @@ data/presets/*.preset.json
 !data/presets/dreamforge-native-v2.preset.json
 *.log
 logs/
+browser_evidence/

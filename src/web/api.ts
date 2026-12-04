@@ -213,7 +213,6 @@ export interface RetrievalSettingsState {
   proseDrillMode: ProseDrillMode;
   windowMinTurns: number;
   windowBatchSize: number;
-  enableOptions: boolean;
   enableProseDrill: boolean;
 }
 
@@ -244,6 +243,7 @@ export interface ModelEndpointPatchPayload {
   reuseSiliconFlowKey?: boolean;
   copyKeyFrom?: ModelEndpointKey;
   clearApiKey?: boolean;
+  clearEffort?: boolean;
 }
 
 export interface EngineSettingsPayload {
@@ -384,7 +384,7 @@ export const api = {
       defaultPipeline: string;
       runtimeCanonRag: boolean;
       retrieval: RetrievalSettingsState;
-      models: Record<string, { model: string; configured: boolean }>;
+      models: Record<string, { model: string; configured: boolean; effort?: ReasoningEffort }>;
     }>('/api/health'),
   getSettings: () => req<EngineSettingsPayload>('/api/settings'),
   updateSettings: (patch: {

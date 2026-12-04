@@ -73,7 +73,6 @@ function hasPending(patch: UiStatePatch): boolean {
       patch.theme ||
       patch.ambience ||
       patch.input ||
-      patch.features ||
       patch.shelf,
   );
 }
@@ -84,14 +83,12 @@ function mergePending(older: UiStatePatch, newer: UiStatePatch): UiStatePatch {
     ...(older.theme ? { theme: { ...older.theme } } : {}),
     ...(older.ambience ? { ambience: { ...older.ambience } } : {}),
     ...(older.input ? { input: { ...older.input } } : {}),
-    ...(older.features ? { features: { ...older.features } } : {}),
     ...(older.shelf ? { shelf: { ...older.shelf } } : {}),
   };
   if (newer.activeSaveId !== undefined) next.activeSaveId = newer.activeSaveId;
   if (newer.theme) next.theme = { ...(next.theme || {}), ...newer.theme };
   if (newer.ambience) next.ambience = { ...(next.ambience || {}), ...newer.ambience };
   if (newer.input) next.input = { ...(next.input || {}), ...newer.input };
-  if (newer.features) next.features = { ...(next.features || {}), ...newer.features };
   if (newer.shelf) next.shelf = { ...(next.shelf || {}), ...newer.shelf };
   return next;
 }

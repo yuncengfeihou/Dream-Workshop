@@ -31,7 +31,7 @@ import type {
   UiColorMode,
   UiTerminology,
 } from '../../shared/types.js';
-import type { UiAmbienceSettings, UiFeatureSettings, UiScrollMode } from '../../shared/ui-state.js';
+import type { UiAmbienceSettings, UiScrollMode } from '../../shared/ui-state.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
 import { api, type PromoteEntityPayload, type SaveDetailPayload } from '../api.js';
 import {
@@ -63,7 +63,6 @@ export type PlaySidePanel = 'toc' | 'bookmarks' | 'search' | null;
 interface Props {
   activeSave: SaveDetailPayload;
   active: boolean;
-  features: UiFeatureSettings;
   bookmarks: BookmarkListEntry[];
   bookmarkedTurnIds: Set<string>;
   onToggleBookmark: (turnId: string) => void;
@@ -160,14 +159,12 @@ interface Props {
   ambience: UiAmbienceSettings;
   ambientUrl: string | null;
   immersiveChrome: boolean;
-  quoteHighlight: boolean;
   mobileBottomNavVisible?: boolean;
 }
 
 export const PlayWorkspace: React.FC<Props> = React.memo(({
   activeSave,
   active,
-  features,
   bookmarks,
   bookmarkedTurnIds,
   onToggleBookmark,
@@ -245,7 +242,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   ambience,
   ambientUrl,
   immersiveChrome,
-  quoteHighlight,
   mobileBottomNavVisible = false,
 }) => {
   const [externalDraft, setExternalDraft] = useState<ExternalActionDraft | null>(null);
@@ -296,9 +292,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   }, [externalDraftOverride]);
 
   const openSearchPanel = useCallback(() => {
-    if (!features.search) return;
     onSidePanelChange('search');
-  }, [features.search, onSidePanelChange]);
+  }, [onSidePanelChange]);
 
   const flashTurn = useCallback((turnId: string) => {
     if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
@@ -315,7 +310,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   }, [activeSave.meta.id]);
 
   useEffect(() => {
-    if (!active || !features.search) return;
+    if (!active) return;
     const onKey = (ev: KeyboardEvent) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'f') {
         ev.preventDefault();
@@ -324,10 +319,10 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [active, features.search, openSearchPanel]);
+  }, [active, openSearchPanel]);
 
   useEffect(() => {
-    if (!active || !features.copilot) return;
+    if (!active) return;
     const onKey = (ev: KeyboardEvent) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'b') {
         ev.preventDefault();
@@ -336,7 +331,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [active, features.copilot, onToggleCopilot]);
+  }, [active, onToggleCopilot]);
 
   const handleCopilotFillNote = useCallback((note: string) => {
     draftNonceRef.current += 1;
@@ -1048,21 +1043,19 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
             >
               目录
             </button>
-            {features.bookmarks && (
-              <button
-                type="button"
-                data-active={sidePanel === 'bookmarks'}
-                onClick={() => onSidePanelChange('bookmarks')}
-                className="df-segmented-item h-7 px-3 text-[11.5px]"
-                style={{
-                  color: sidePanel === 'bookmarks' ? 'var(--text-main)' : 'var(--text-muted)',
-                  fontWeight: sidePanel === 'bookmarks' ? 600 : 400,
-                }}
-              >
-                收藏{bookmarks.length > 0 ? ` ${bookmarks.length}` : ''}
-              </button>
-            )}
-            {isMobile && features.search && (
+            <button
+              type="button"
+              data-active={sidePanel === 'bookmarks'}
+              onClick={() => onSidePanelChange('bookmarks')}
+              className="df-segmented-item h-7 px-3 text-[11.5px]"
+              style={{
+                color: sidePanel === 'bookmarks' ? 'var(--text-main)' : 'var(--text-muted)',
+                fontWeight: sidePanel === 'bookmarks' ? 600 : 400,
+              }}
+            >
+              收藏{bookmarks.length > 0 ? ` ${bookmarks.length}` : ''}
+            </button>
+            {isMobile && (
               <button
                 type="button"
                 data-active={false}
@@ -1097,17 +1090,15 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
             >
               目录
             </button>
-            {features.bookmarks && (
-              <button
-                type="button"
-                data-active={false}
-                onClick={() => onSidePanelChange('bookmarks')}
-                className="df-segmented-item h-7 px-3 text-[11.5px]"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                收藏{bookmarks.length > 0 ? ` ${bookmarks.length}` : ''}
-              </button>
-            )}
+            <button
+              type="button"
+              data-active={false}
+              onClick={() => onSidePanelChange('bookmarks')}
+              className="df-segmented-item h-7 px-3 text-[11.5px]"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              收藏{bookmarks.length > 0 ? ` ${bookmarks.length}` : ''}
+            </button>
             <button
               type="button"
               data-active
@@ -1230,7 +1221,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         </div>
       )}
 
-      {sidePanel === 'bookmarks' && features.bookmarks && (
+      {sidePanel === 'bookmarks' && (
         <BookmarkPanel
           saveId={activeSave.meta.id}
           bookmarks={bookmarks}
@@ -1244,7 +1235,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         />
       )}
 
-      {sidePanel === 'search' && features.search && (
+      {sidePanel === 'search' && (
         <SearchPanel
           saveId={activeSave.meta.id}
           onOpenHit={(hit) => {
@@ -1438,7 +1429,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   widgetSnapshot={widgetSnapshot}
                   widgetHostActions={widgetHostActions}
                   colorMode={colorMode}
-                  quoteHighlight={quoteHighlight}
                   streaming={streaming}
                   isResyncing={resyncingTurnId === turn.id}
                   isRepairing={repairingTurnId === turn.id}
@@ -1449,7 +1439,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   activeOpeningId={activeSave.meta.openingId}
                   switchingOpening={switchingOpening}
                   onSwitchOpening={(openingId) => void onSwitchOpening(openingId)}
-                  onToggleBookmark={features.bookmarks ? onToggleBookmark : undefined}
+                  onToggleBookmark={onToggleBookmark}
                   onDeleteTurn={(t) => setDeleteTarget(t)}
                   onResyncAftermath={onResyncAftermath}
                   onRegenerateTurn={handleRegenerateAndScroll}
@@ -1531,7 +1521,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                         widgetHostActions={widgetHostActions}
                         isStreaming
                         colorMode={colorMode}
-                        quoteHighlight={quoteHighlight}
                       />
                     )}
                   </article>
@@ -1689,8 +1678,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         />
       )}
 
-      {features.copilot &&
-        copilotOpen &&
+      {copilotOpen &&
         (isMobile
           ? createPortal(
               <CopilotDrawer

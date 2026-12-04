@@ -493,7 +493,6 @@ export async function runChroniclerAndOptions(params: {
   presentHints: string[];
   recalledMemoryEntities?: string[];
   recentArcTags: string[];
-  enableOptions: boolean;
   textRules?: TextTransformRule[];
   currentMeters?: Record<string, number>;
   stateRelevanceTerms?: StateRelevanceTerms;
@@ -535,7 +534,6 @@ export async function runChroniclerAndOptions(params: {
     presentHints,
     recalledMemoryEntities = [],
     recentArcTags,
-    enableOptions,
     textRules,
     currentMeters,
     stateRelevanceTerms,
@@ -547,7 +545,7 @@ export async function runChroniclerAndOptions(params: {
   const weCanonicalizer = new WorldEntityCanonicalizer({ entities: allEntities, state });
   const cleanProseText = sanitizeProseForPrompt(proseText, textRules ?? getGlobalTextRules());
   const presetVars = { protagonist: meta.protagonistName, companion: meta.companionName };
-  const optionsPreset = enableOptions ? presetEngine.compileForAgent(preset, 'options', presetVars) : null;
+  const optionsPreset = presetEngine.compileForAgent(preset, 'options', presetVars);
   const dims =
     meta.narrativeGuidance.optionDimensions.length > 0
       ? meta.narrativeGuidance.optionDimensions
@@ -583,15 +581,9 @@ export async function runChroniclerAndOptions(params: {
     stateRelevanceTerms,
   });
 
-  const optionsIntro = enableOptions
-    ? `\n三、**5 个差异化行动选项 nextOptions**（供玩家下一轮点选，参考维度：${dims.join('、')}）。`
-    : '';
-  const optionsSchemaBlock = enableOptions
-    ? `,\n  "nextOptions": [\n    { "dimension": "${dims[0]}", "label": "8-15字标题", "actionText": "25-55字第一人称行动(不擅自触发扣分付费技能)" }\n  ]`
-    : '';
-  const optionsTailHint = enableOptions
-    ? '，nextOptions 输出 5 个不同维度的精选行动选项。'
-    : '（本档已关闭策略选项，切勿输出 nextOptions 字段）。';
+  const optionsIntro = `\n三、**5 个差异化行动选项 nextOptions**（供玩家下一轮点选，参考维度：${dims.join('、')}）。`;
+  const optionsSchemaBlock = `,\n  "nextOptions": [\n    { "dimension": "${dims[0]}", "label": "8-15字标题", "actionText": "25-55字第一人称行动(不擅自触发扣分付费技能)" }\n  ]`;
+  const optionsTailHint = '，nextOptions 输出 5 个不同维度的精选行动选项。';
 
   const meterRulesSummary = [
     meterSchemaDoc ? `主角指标:[${meterSchemaDoc}]` : '',
@@ -664,7 +656,7 @@ export async function runChroniclerAndOptions(params: {
         .join('\n\n')
     : '';
 
-  const system = `你是「造梦工坊」的【精密场记、证据化记忆编修官${enableOptions ? '与下一步选项策划师' : ''}（Pass 3 Chronicler）】。
+  const system = `你是「造梦工坊」的【精密场记、证据化记忆编修官与下一步选项策划师（Pass 3 Chronicler）】。
 请从刚刚生成的本轮小说正文中，一次输出合法严格的纯 JSON，包含以下部分：
 一、**完整证据化 FloorMemory 档案卡**（含可选 \`arcTag\` 跨轮事件弧短标签，供千轮后精准回溯原话、行动、承诺与事件因果链）；
 二、**严格符合 Schema 的 DomainEvent 数组**（供状态树、CSE 三层人物状态与未决事项表确定性重放）；${optionsIntro}
@@ -976,7 +968,7 @@ ${cleanProseText.slice(0, 16000)}
       : [];
 
     const options: TurnOptionsItem[] =
-      enableOptions && Array.isArray(res.data.nextOptions)
+      Array.isArray(res.data.nextOptions)
         ? res.data.nextOptions
             .filter((o) => o && (o.actionText || o.label))
             .slice(0, 6)
@@ -1292,7 +1284,6 @@ export async function runPass3Aftermath(params: {
   } = params;
 
   const expectedVersion = params.expectedProseVersion ?? turn.proseVersion ?? 1;
-  const retrievalCfg = getEngineConfig().retrieval;
   const textRules = mergeTextRules(getGlobalTextRules(), preset.textRules, meta.textRules);
   const embedFn = params.deps?.embedSingle ?? embedSingle;
   const callJsonFn = params.deps?.callAnthropicJson;
@@ -1394,7 +1385,6 @@ export async function runPass3Aftermath(params: {
       presentHints,
       recalledMemoryEntities,
       recentArcTags,
-      enableOptions: retrievalCfg.enableOptions,
       textRules,
       currentMeters: stateAfterLayer0.protagonist.meters,
       stateRelevanceTerms: compiled?.stateRelevanceTerms,

@@ -14,7 +14,8 @@ import {
   Sun,
 } from 'lucide-react';
 import type { ProseScalePreset, ReadingFontOverride, ResolvedUiTheme } from '../../shared/themes.js';
-import type { ThemePresetId, UiColorMode } from '../../shared/types.js';
+import type { PipelineNotice, ThemePresetId, UiColorMode } from '../../shared/types.js';
+import type { UiAmbienceSettings, UiInputSettings } from '../../shared/ui-state.js';
 import type { ThemeTransitionOrigin } from '../theme.js';
 import { AppearancePanel } from './AppearancePanel.js';
 
@@ -30,11 +31,16 @@ interface Props {
   themeOverride: ThemePresetId | 'auto';
   readingFont: ReadingFontOverride;
   proseScale: ProseScalePreset;
+  ambience: UiAmbienceSettings;
+  inputSettings: UiInputSettings;
   onThemeOverrideChange: (val: ThemePresetId | 'auto', origin?: ThemeTransitionOrigin) => void;
   onColorModeToggle: (mode: UiColorMode, origin?: ThemeTransitionOrigin) => void;
   onReadingFontChange: (font: ReadingFontOverride) => void;
   onProseScaleChange: (scale: ProseScalePreset) => void;
-  onOpenFullAppearance: () => void;
+  onAmbienceChange: (patch: Partial<UiAmbienceSettings>) => void;
+  onInputSettingsChange: (patch: Partial<UiInputSettings>) => void;
+  onToast?: (msg: string) => void;
+  onNotice?: (notice: PipelineNotice) => void;
   badges?: {
     entities?: number;
     openLoops?: number;
@@ -65,11 +71,16 @@ export const NavRail: React.FC<Props> = ({
   themeOverride,
   readingFont,
   proseScale,
+  ambience,
+  inputSettings,
   onThemeOverrideChange,
   onColorModeToggle,
   onReadingFontChange,
   onProseScaleChange,
-  onOpenFullAppearance,
+  onAmbienceChange,
+  onInputSettingsChange,
+  onToast,
+  onNotice,
   badges,
   aftermathSyncing = false,
   aftermathStage = '',
@@ -129,7 +140,7 @@ export const NavRail: React.FC<Props> = ({
       id: 'settings',
       group: 'system',
       label: '系统设置',
-      shortDesc: '模型接口、阅读外观与系统诊断',
+      shortDesc: '模型接口、记忆策略与系统诊断',
       mobileLabel: '设置',
       icon: Settings,
     },
@@ -378,11 +389,16 @@ export const NavRail: React.FC<Props> = ({
           themeOverride={themeOverride}
           readingFont={readingFont}
           proseScale={proseScale}
+          ambience={ambience}
+          inputSettings={inputSettings}
           onThemeOverrideChange={onThemeOverrideChange}
           onColorModeToggle={onColorModeToggle}
           onReadingFontChange={onReadingFontChange}
           onProseScaleChange={onProseScaleChange}
-          onOpenFullAppearance={onOpenFullAppearance}
+          onAmbienceChange={onAmbienceChange}
+          onInputSettingsChange={onInputSettingsChange}
+          onToast={onToast}
+          onNotice={onNotice}
           anchorRef={triggerRef}
         />
 
@@ -390,8 +406,8 @@ export const NavRail: React.FC<Props> = ({
           ref={triggerRef}
           type="button"
           onClick={() => setThemeMenuOpen((v) => !v)}
-          title="阅读外观、主题风格与字体设置"
-          aria-label="阅读外观、主题风格与字体设置"
+          title="阅读与行为设置"
+          aria-label="阅读与行为设置"
           className={`flex h-8 w-full items-center rounded-lg px-2.5 text-xs transition-colors ${
             collapsed ? 'justify-center px-0' : 'justify-between'
           }`}

@@ -23,13 +23,11 @@ import { DEFAULT_GLOBAL_TEXT_RULES, mergeTextRules } from '../shared/text-rules.
 import { THEME_PRESETS } from '../shared/themes.js';
 import {
   DEFAULT_UI_AMBIENCE,
-  DEFAULT_UI_FEATURES,
   DEFAULT_UI_INPUT,
   DEFAULT_UI_SHELF,
   DEFAULT_UI_THEME_PREF,
   type SaveUiStateRecord,
   type UiAmbienceSettings,
-  type UiFeatureSettings,
   type UiInputSettings,
   type UiShelfSettings,
   type UiStatePatch,
@@ -171,7 +169,6 @@ export const App: React.FC = () => {
   const [proseScale, setProseScale] = useState<ProseScalePreset>(initialPref.proseScale);
   const [ambience, setAmbience] = useState<UiAmbienceSettings>({ ...DEFAULT_UI_AMBIENCE });
   const [inputSettings, setInputSettings] = useState<UiInputSettings>({ ...DEFAULT_UI_INPUT });
-  const [features, setFeatures] = useState<UiFeatureSettings>({ ...DEFAULT_UI_FEATURES });
   const [shelf, setShelf] = useState<UiShelfSettings>({ ...DEFAULT_UI_SHELF });
   const shelfRef = useRef(shelf);
   shelfRef.current = shelf;
@@ -976,7 +973,6 @@ export const App: React.FC = () => {
       setProseScale(uiDoc.theme.proseScale);
       setAmbience(uiDoc.ambience);
       setInputSettings(uiDoc.input);
-      setFeatures(uiDoc.features);
       setShelf(uiDoc.shelf);
       setUiStateCache(uiDoc);
     }
@@ -1907,11 +1903,6 @@ export const App: React.FC = () => {
     queueUiStatePatch({ input: patch });
   }, []);
 
-  const handleFeaturesChange = useCallback((patch: Partial<UiFeatureSettings>) => {
-    setFeatures((prev) => ({ ...prev, ...patch }));
-    queueUiStatePatch({ features: patch });
-  }, []);
-
   const handleShelfChange = useCallback((patch: Partial<UiShelfSettings>) => {
     setShelf((prev) => ({ ...prev, ...patch }));
     queueUiStatePatch({ shelf: patch });
@@ -2081,25 +2072,6 @@ export const App: React.FC = () => {
     });
     setWorkspace('settings');
   }, []);
-
-  const handleOpenFullAppearance = useCallback(async () => {
-    setMobileAppearanceOpen(false);
-    const studioDirtyLabel = workspace === 'studio' ? studioDirtyGuardRef.current?.() : null;
-    if (studioDirtyLabel) {
-      const confirmed = await confirm({
-        title: '放弃未保存修改？',
-        description: `当前「${studioDirtyLabel}」有未保存修改，确认放弃并切换到系统设置？`,
-        confirmText: '放弃并切换',
-        tone: 'danger',
-      });
-      if (!confirmed) return;
-    }
-    setSettingsJump({
-      tab: 'appearance',
-      nonce: Date.now(),
-    });
-    setWorkspace('settings');
-  }, [workspace, confirm]);
 
   const handleSubmitTurnAction = useCallback(
     (intent: ActionIntent) => handleSubmitTurn(intent),
@@ -2306,11 +2278,16 @@ export const App: React.FC = () => {
             themeOverride={themeOverride}
             readingFont={readingFont}
             proseScale={proseScale}
+            ambience={ambience}
+            inputSettings={inputSettings}
             onThemeOverrideChange={handleThemeOverrideChange}
             onColorModeToggle={handleColorModeChange}
             onReadingFontChange={handleReadingFontChange}
             onProseScaleChange={handleProseScaleChange}
-            onOpenFullAppearance={handleOpenFullAppearance}
+            onAmbienceChange={handleAmbienceChange}
+            onInputSettingsChange={handleInputSettingsChange}
+            onToast={pushToast}
+            onNotice={pushNotice}
             badges={{
               turns: activeSave ? activeSave.totalTurns : 0,
               entities: activeWpSummary?.entityCount,
@@ -2707,76 +2684,70 @@ export const App: React.FC = () => {
                   <span className="hidden lg:inline">目录</span>
                 </button>
 
-                {features.bookmarks && (
-                  <button
-                    type="button"
-                    disabled={streaming}
-                    onClick={() => handleSidePanelChange(playAuxPanel === 'bookmarks' ? null : 'bookmarks')}
-                    className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
-                    style={playAuxPanel === 'bookmarks' ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' } : undefined}
-                    title="整回收藏"
-                    aria-label="整回收藏"
-                    aria-pressed={playAuxPanel === 'bookmarks'}
-                  >
-                    <Star className="h-3.5 w-3.5 shrink-0" />
-                    <span className="hidden lg:inline">收藏</span>
-                    {bookmarks.length > 0 && <span className="df-tabular text-[10.5px]">{bookmarks.length > 99 ? '99+' : bookmarks.length}</span>}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={streaming}
+                  onClick={() => handleSidePanelChange(playAuxPanel === 'bookmarks' ? null : 'bookmarks')}
+                  className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
+                  style={playAuxPanel === 'bookmarks' ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' } : undefined}
+                  title="整回收藏"
+                  aria-label="整回收藏"
+                  aria-pressed={playAuxPanel === 'bookmarks'}
+                >
+                  <Star className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden lg:inline">收藏</span>
+                  {bookmarks.length > 0 && <span className="df-tabular text-[10.5px]">{bookmarks.length > 99 ? '99+' : bookmarks.length}</span>}
+                </button>
 
-                {features.search && (
-                  <button
-                    type="button"
-                    disabled={streaming}
-                    onClick={() =>
-                      handleSidePanelChange(playAuxPanel === 'search' ? null : 'search')
-                    }
-                    className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
-                    style={
-                      playAuxPanel === 'search'
-                        ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
-                        : undefined
-                    }
-                    title={
-                      streaming
-                        ? '回合推演中暂不可打开检索'
-                        : '聊天全文检索与跳转（Ctrl+Shift+F，不占用浏览器原生 Ctrl+F）'
-                    }
-                    aria-label="聊天全文检索"
-                    aria-pressed={playAuxPanel === 'search'}
-                  >
-                    <Search className="h-3.5 w-3.5 shrink-0" />
-                    <span className="hidden lg:inline">检索</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={streaming}
+                  onClick={() =>
+                    handleSidePanelChange(playAuxPanel === 'search' ? null : 'search')
+                  }
+                  className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
+                  style={
+                    playAuxPanel === 'search'
+                      ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
+                      : undefined
+                  }
+                  title={
+                    streaming
+                      ? '回合推演中暂不可打开检索'
+                      : '聊天全文检索与跳转（Ctrl+Shift+F，不占用浏览器原生 Ctrl+F）'
+                  }
+                  aria-label="聊天全文检索"
+                  aria-pressed={playAuxPanel === 'search'}
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden lg:inline">检索</span>
+                </button>
 
-                {features.copilot && (
-                  <button
-                    type="button"
-                    disabled={streaming}
-                    onClick={() => handleToggleCopilot()}
-                    className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
-                    style={
-                      copilotOpen
-                        ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
-                        : undefined
-                    }
-                    title={
-                      streaming
-                        ? '回合推演中暂不可切换灵感助手'
-                        : '灵感助手：戏外陪聊搭子与剧情参谋（Ctrl+Shift+B，只读主线）'
-                    }
-                    aria-label="灵感助手"
-                    aria-pressed={copilotOpen}
-                  >
-                    <Brain className="h-3.5 w-3.5 shrink-0" />
-                    <span className="hidden lg:inline">灵感助手</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={streaming}
+                  onClick={() => handleToggleCopilot()}
+                  className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
+                  style={
+                    copilotOpen
+                      ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
+                      : undefined
+                  }
+                  title={
+                    streaming
+                      ? '回合推演中暂不可切换灵感助手'
+                      : '灵感助手：戏外陪聊搭子与剧情参谋（Ctrl+Shift+B，只读主线）'
+                  }
+                  aria-label="灵感助手"
+                  aria-pressed={copilotOpen}
+                >
+                  <Brain className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden lg:inline">灵感助手</span>
+                </button>
               </>
             )}
 
-            {isMobile && activeSave && features.copilot && (
+            {isMobile && activeSave && (
               <button
                 type="button"
                 disabled={streaming}
@@ -2807,7 +2778,7 @@ export const App: React.FC = () => {
                 aria-label="目录、收藏与全文检索"
               >
                 <List className="h-4 w-4" />
-                {features.bookmarks && bookmarks.length > 0 && !playAuxPanel && (
+                {bookmarks.length > 0 && !playAuxPanel && (
                   <span
                     className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full"
                     style={{ background: 'var(--accent-primary)' }}
@@ -2828,8 +2799,8 @@ export const App: React.FC = () => {
                   color: mobileAppearanceOpen ? 'var(--accent-primary)' : 'var(--text-muted)',
                   background: mobileAppearanceOpen ? 'var(--accent-primary-soft)' : undefined,
                 }}
-                title="阅读外观与主题"
-                aria-label="阅读外观与主题"
+                title="阅读与行为设置"
+                aria-label="阅读与行为设置"
               >
                 <Palette className="h-4 w-4" />
               </button>
@@ -2859,7 +2830,6 @@ export const App: React.FC = () => {
           <PlayWorkspace
             activeSave={activeSave}
             active={workspace === 'play'}
-            features={features}
             bookmarks={bookmarks}
             bookmarkedTurnIds={bookmarkedTurnIds}
             onToggleBookmark={handleToggleBookmark}
@@ -2941,7 +2911,6 @@ export const App: React.FC = () => {
             ambience={ambience}
             ambientUrl={ambientUrl}
             immersiveChrome={immersiveActive}
-            quoteHighlight={ambience.quoteHighlight}
             mobileBottomNavVisible={isMobile && mobileNavOpen}
           />
           </div>
@@ -3128,21 +3097,6 @@ export const App: React.FC = () => {
             jumpRequest={settingsJump}
             settings={settings}
             terminology={terminology}
-            themeOverride={themeOverride}
-            resolvedPresetId={resolvedTheme.presetId}
-            colorMode={resolvedTheme.colorMode}
-            readingFont={readingFont}
-            proseScale={proseScale}
-            ambience={ambience}
-            inputSettings={inputSettings}
-            features={features}
-            onThemeOverrideChange={handleThemeOverrideChange}
-            onColorModeChange={handleColorModeChange}
-            onReadingFontChange={handleReadingFontChange}
-            onProseScaleChange={handleProseScaleChange}
-            onAmbienceChange={handleAmbienceChange}
-            onInputSettingsChange={handleInputSettingsChange}
-            onFeaturesChange={handleFeaturesChange}
             onSettingsUpdated={(next) => {
               setSettings(next);
               setGlobalTextRules(next.globalTextRules);
@@ -3163,11 +3117,16 @@ export const App: React.FC = () => {
         themeOverride={themeOverride}
         readingFont={readingFont}
         proseScale={proseScale}
+        ambience={ambience}
+        inputSettings={inputSettings}
         onThemeOverrideChange={handleThemeOverrideChange}
         onColorModeToggle={handleColorModeChange}
         onReadingFontChange={handleReadingFontChange}
         onProseScaleChange={handleProseScaleChange}
-        onOpenFullAppearance={handleOpenFullAppearance}
+        onAmbienceChange={handleAmbienceChange}
+        onInputSettingsChange={handleInputSettingsChange}
+        onToast={pushToast}
+        onNotice={pushNotice}
       />
 
       {/* 全局统一轻量底部 Toast（收口 6 个子工作区局部提示） */}

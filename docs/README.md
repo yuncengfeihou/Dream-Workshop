@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
 > **引擎版本**：`DreamForge v0.9.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 3`，服务端口 `127.0.0.1:3789`）  
-> **当前状态**：**`DreamForge v0.9.0` 全站前端 UI 重构（UX-1–UX-6）已完成全量施工、主审 10 项 P1 修复、移动端书架搜索、封面/列表点击遮挡与刷新后作品选择持久化补修，并重新封板归档**——系统设置四分区与实时外观预览、剧情档案五 Tab 重构、聊天会话降噪与护手、作品书架存档闭环、创作工坊控件/保存心智收口均已落地；补修后 `verify:all` 全绿，服务运行于 `127.0.0.1:3789`，`/api/health` 返回 HTTP 200 `DreamForge v0.9.0`。
+> **当前状态**：**`DreamForge v0.9.0` 全站前端 UI 重构（UX-1–UX-6）与系统设置减负重构（Batch 1–5）均已完成并封板归档**——系统设置两页、阅读/行为快捷面板、默认启用项收口、writer effort 与检索档位真实高亮均已落地；最终 `verify:all` 全绿，服务运行于 `127.0.0.1:3789`，`/api/health` 返回 HTTP 200 `DreamForge v0.9.0`。
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -20,7 +20,7 @@
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
     │   ├── [未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md # 【规划草案】前后端 6 个超大文件低风险渐进拆分蓝图（待下会话拍板）
-    │   └── archive/                           # 【已完成方案历史归档（10 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │   └── archive/                           # 【已完成方案历史归档（11 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
     │       ├── [已完成]上下文与记忆架构优化方案与反过度设计审计.md
     │       ├── [已完成]造梦工坊v0.5线性时间线与回合聚合重构方案.md
     │       ├── [已完成]造梦工坊v0.6上下文生命周期原子化工程加固方案.md
@@ -30,7 +30,8 @@
     │       ├── [已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md
     │       ├── [已完成]造梦工坊全站缺陷修复精确方案（创作工坊、正则预设与上下文生命周期）.md
     │       ├── [已完成]造梦工坊世界包工坊减负、隐形上下文补全与交互升级方案.md
-    │       └── [已完成]造梦工坊全站前端UI美学、交互减负与系统设置剧情档案重构方案.md
+    │       ├── [已完成]造梦工坊全站前端UI美学、交互减负与系统设置剧情档案重构方案.md
+    │       └── [已完成]造梦工坊系统设置减负、外观行为快捷面板与模型设置重构方案.md
     └── reports/
         └── archive/                           # 【阶段主验收与基准报告归档（5 份）】（早期 v0.4.x / v0.5.0 中间报告已入 Git 历史清理）
             ├── Phase5首轮压测报告与二轮记忆架构升维方案.md
@@ -228,3 +229,14 @@
 - **后端/共享补齐**：`PATCH /api/saves/:id/volumes/:volumeId`、OpenLoop 可空清空、`FACT_LEARNED.replaceKnowers`、`GET /api/worldpacks.tagsExplicit`、`UiShelfSettings` 三个书架字段、同批次 `copyKeyFrom` 新密钥继承；契约正文已同步，本轮主审修复无新增上下文/Schema 契约。
 - **验证证据**：补修后 `pnpm run verify:all` 退出码 0（`T1–T44`、Batch D 4/4、H-1–H-12、R-T1–R-T9、19/19、Phase 3 4/4、Phase 4 5/5、Vite build 8.71s）；全仓红线递归扫描零违规，`git diff --check` 退出码 0。严格只读浏览器复验覆盖桌面 `1440×900` 与移动 `390×844`，可测场景全部通过，0 原生 `<select>`、50 条网络请求无 `>=400`；书架真实点击 A/B/C/D 场景全部 PASS。常驻服务 PID `23428`，`/api/health` HTTP 200 `DreamForge v0.9.0`。
 - **未覆盖与验证限制**：内置浏览器工具不支持严格 `console` / `pageerror` / `requestfailed` 监听与直接读取精确 `scrollWidth`，相关结论仅为「0 observed + 根布局盒/控件边界代理通过」；当前存档缺少野生 NPC/动态实体、态度目标与现成关系节点，升格弹窗完整流程、不存在态度目标防误点、聚焦人物「为 X 新增关系」3 项未覆盖；未跑真模型 Live 与多标签并发。
+
+---
+
+## 十六、系统设置减负、外观行为快捷面板与模型设置重构（Batch 1–5 · 已全量落地验收）
+
+- **方案**：[[已完成]造梦工坊系统设置减负、外观行为快捷面板与模型设置重构方案.md](./design/archive/[已完成]造梦工坊系统设置减负、外观行为快捷面板与模型设置重构方案.md)（全部子项 `[√]`，已封板归档）。
+- **核心交付**：系统设置仅保留「模型与记忆」「系统诊断」且默认模型页；左下角升级为桌面 `272px` Popover / 移动 Bottom Sheet 共用的「阅读与行为」两级面板（一级统一行式布局收口明暗/主题/字体/字号/滚动/快捷键，二级菜单「背景与氛围」集中背景上传/清除、`.df-range` 细滑块与「全屏沉浸毛玻璃」开关）；删除 `features`、`quoteHighlight`、`retrieval.enableOptions` 持久化与分支，检索/收藏/Copilot/引用双色/后台行动建议固定开启；`UiStateDocument` 升为 v2；删除服务商快填，新增 writer 可选 effort 与 `clearEffort` 清除语义；检索三档覆盖全部 14 字段并按草稿真实匹配高亮，无匹配显示「自定义」。
+- **契约与架构同步**：`CONTEXT_AND_WORLDPACK_CONTRACT.md` 第 5.3 节已补充 writer effort 边界与行动建议固定开启并补齐演进规划指针；`ARCHITECTURE.md` 已同步两页系统设置、`UiStateDocument v2` 与固定入口说明。SQLite Schema 版本保持 `SAVE=8 / WP=2 / CANON=1 / PRESET=3`，未新增依赖或自动化脚本门禁。
+- **验证证据**：Batch 1–4 与两级面板重构后 `pnpm run verify:all` 均退出码 0（`T1–T44`、Batch D 4/4、H-1–H-12、R-T1–R-T9、19/19、Phase 3 4/4、Phase 4 5/5、Vite 7.90s）；真实 `step-5` 主笔分别以 `default` 与 `high` effort 流式返回非空正文（2 字，968ms / 571ms）；桌面 `1440×900` 与移动 `390×844` 一二级面板、下拉 Portal/Escape 返回、模型页 effort 脏态/放弃、检索高亮/自定义均实测通过，精确 `scrollWidth` 分别为 1440 / 390。
+- **运行证据**：已清理仓库内临时截图目录并加入 `.gitignore`（截图不入库）；当前服务 PID `11980`，`GET /api/health` HTTP 200 `DreamForge v0.9.0`，日志位于 `logs/server-console*.log`。
+- **未覆盖项**：为避免写入真实资产与偏好，未执行背景二进制文件的实际上传/落盘（已核验隐藏 file input、上传按钮与 API 合同）；未跑真实模型「保存并测连通」全链路、Copilot 流式与多标签并发；内置浏览器未做严格 `console/pageerror/requestfailed` 全量监听。

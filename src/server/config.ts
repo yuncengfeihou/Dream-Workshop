@@ -74,6 +74,7 @@ export interface ModelEndpointPatch extends PersistedModelOverride {
   reuseSiliconFlowKey?: boolean;
   copyKeyFrom?: ModelEndpointKey;
   clearApiKey?: boolean;
+  clearEffort?: boolean;
 }
 
 interface PersistedEngineSettings {
@@ -104,7 +105,6 @@ export interface EngineRetrievalConfig {
   proseDrillMode: ProseDrillMode;
   windowMinTurns: number;
   windowBatchSize: number;
-  enableOptions: boolean;
   enableProseDrill: boolean;
 }
 
@@ -115,6 +115,7 @@ export interface EngineConfig {
     apiKey: string;
     model: string;
     timeoutMs: number;
+    effort?: ReasoningEffort;
   };
   logic: {
     baseUrl: string;
@@ -270,7 +271,6 @@ export function getEngineConfig(): EngineConfig {
     proseDrillMode: parseProseDrillMode(pick('PROSE_DRILL_MODE', 'rich_900')),
     windowMinTurns: Math.max(2, Number(pick('WINDOW_MIN_TURNS', '6')) || 6),
     windowBatchSize: Math.max(2, Number(pick('WINDOW_BATCH_SIZE', '6')) || 6),
-    enableOptions: pick('ENABLE_OPTIONS', 'true').toLowerCase() !== 'false',
     enableProseDrill: pick('ENABLE_PROSE_DRILL', 'true').toLowerCase() !== 'false',
   };
 
@@ -278,6 +278,9 @@ export function getEngineConfig(): EngineConfig {
   const writerApiKey = pm.writer?.apiKey?.trim() || pick('WRITER_API_KEY', '');
   const writerModel = pm.writer?.model?.trim() || pick('WRITER_MODEL', 'spark-x2.6');
   const writerTimeoutMs = clampTimeout(pm.writer?.timeoutMs ?? pick('WRITER_TIMEOUT_MS', '300000'), 300_000, 15_000, 600_000);
+  const writerEffort = pm.writer?.effort && ['low', 'medium', 'high', 'max'].includes(pm.writer.effort)
+    ? pm.writer.effort
+    : undefined;
 
   const logicBaseUrl = pm.logic?.baseUrl?.trim() || pick('LOGIC_BASE_URL', 'https://api.stepfun.com/step_plan/v1/messages');
   const logicApiKey = pm.logic?.apiKey?.trim() || pick('LOGIC_API_KEY', '');
@@ -314,6 +317,7 @@ export function getEngineConfig(): EngineConfig {
   const jevApiKey = pm.jev?.apiKey?.trim() || pick('JEV_API_KEY', '');
   const jevModel = pm.jev?.model?.trim() || pick('JEV_MODEL', 'jev-1.14.0');
   const jevTimeoutMs = clampTimeout(pm.jev?.timeoutMs ?? pick('JEV_TIMEOUT_MS', '20000'), 20_000, 3_000, 120_000);
+  const persistedRetrieval = persisted.retrieval || {};
 
   cachedConfig = {
     port: Number(pick('PORT', '3789')) || 3789,
@@ -322,6 +326,7 @@ export function getEngineConfig(): EngineConfig {
       apiKey: writerApiKey,
       model: writerModel,
       timeoutMs: writerTimeoutMs,
+      effort: writerEffort,
     },
     logic: {
       baseUrl: logicBaseUrl,
@@ -358,8 +363,20 @@ export function getEngineConfig(): EngineConfig {
       timeoutMs: rerankTimeoutMs,
     },
     retrieval: {
-      ...baseRetrieval,
-      ...(persisted.retrieval || {}),
+      routerProvider: persistedRetrieval.routerProvider ?? baseRetrieval.routerProvider,
+      memoryRerankMode: persistedRetrieval.memoryRerankMode ?? baseRetrieval.memoryRerankMode,
+      queryRewriteMode: persistedRetrieval.queryRewriteMode ?? baseRetrieval.queryRewriteMode,
+      smallPoolDirectJevLimit: persistedRetrieval.smallPoolDirectJevLimit ?? baseRetrieval.smallPoolDirectJevLimit,
+      wideRerankPoolThreshold: persistedRetrieval.wideRerankPoolThreshold ?? baseRetrieval.wideRerankPoolThreshold,
+      wideRerankCandidates: persistedRetrieval.wideRerankCandidates ?? baseRetrieval.wideRerankCandidates,
+      wideRerankTopN: persistedRetrieval.wideRerankTopN ?? baseRetrieval.wideRerankTopN,
+      rerankDocMaxChars: persistedRetrieval.rerankDocMaxChars ?? baseRetrieval.rerankDocMaxChars,
+      jevCardMaxChars: persistedRetrieval.jevCardMaxChars ?? baseRetrieval.jevCardMaxChars,
+      fullProseTopK: persistedRetrieval.fullProseTopK ?? baseRetrieval.fullProseTopK,
+      proseDrillMode: persistedRetrieval.proseDrillMode ?? baseRetrieval.proseDrillMode,
+      windowMinTurns: persistedRetrieval.windowMinTurns ?? baseRetrieval.windowMinTurns,
+      windowBatchSize: persistedRetrieval.windowBatchSize ?? baseRetrieval.windowBatchSize,
+      enableProseDrill: persistedRetrieval.enableProseDrill ?? baseRetrieval.enableProseDrill,
     },
   };
 
@@ -423,9 +440,6 @@ export function updateRetrievalConfig(
   }
   if (typeof patch.windowBatchSize === 'number' && patch.windowBatchSize >= 2 && patch.windowBatchSize <= 16) {
     cfg.retrieval.windowBatchSize = Math.round(patch.windowBatchSize);
-  }
-  if (typeof patch.enableOptions === 'boolean') {
-    cfg.retrieval.enableOptions = patch.enableOptions;
   }
   if (typeof patch.enableProseDrill === 'boolean') {
     cfg.retrieval.enableProseDrill = patch.enableProseDrill;
@@ -494,6 +508,10 @@ export function updateEngineSettings(
         if (resolvedSourceKey) existing.apiKey = resolvedSourceKey;
       }
 
+      if (k === 'writer') {
+        if (mp.clearEffort) delete existing.effort;
+        else if (mp.effort && ['low', 'medium', 'high', 'max'].includes(mp.effort)) existing.effort = mp.effort;
+      }
       if (k === 'logic') {
         if (mp.effort && ['low', 'medium', 'high', 'max'].includes(mp.effort)) existing.effort = mp.effort;
         if (mp.fastEffort && ['low', 'medium', 'high', 'max'].includes(mp.fastEffort)) existing.fastEffort = mp.fastEffort;
@@ -559,6 +577,7 @@ export function getMaskedModelsSummary() {
       model: cfg.writer.model,
       baseUrl: cfg.writer.baseUrl,
       timeoutMs: cfg.writer.timeoutMs,
+      ...(cfg.writer.effort ? { effort: cfg.writer.effort } : {}),
       configured: Boolean(cfg.writer.apiKey),
       maskedKey: maskSecret(cfg.writer.apiKey),
     },

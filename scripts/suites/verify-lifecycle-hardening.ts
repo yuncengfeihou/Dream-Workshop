@@ -760,7 +760,6 @@ async function main() {
         proseText: '沈砚在东街铺面查看账目，未耗费任何积分。',
         presentHints: ['沈砚'],
         recentArcTags: [],
-        enableOptions: false,
         currentMeters: { points: 10, focus: 80 },
         deps: {
           callAnthropicJson: (async () => ({

@@ -289,6 +289,7 @@ export const DfSelect: React.FC<DfSelectProps> = ({
         createPortal(
           <div
             ref={menuRef}
+            data-df-select-menu
             style={menuStyle}
             className={`df-popover df-popover-in flex flex-col overflow-hidden p-1.5 ${menuClassName}`}
           >

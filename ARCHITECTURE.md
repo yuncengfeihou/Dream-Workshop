@@ -21,7 +21,7 @@ flowchart TB
     subgraph Runtime["2. 运行时编排层（Pass 0–3 管线 · 唯一准入渲染核 · 后台串行队列）"]
         P0["Pass 0 + context-frame 同源编译核\n7项能力动态裁剪 + ConditionSpec求值 + 4路记忆召回与精排 + 唯一实体准入/渲染"]
         P1["Pass 1 确定性裁决 / 可选深谋导演\n默认 turbo 0ms 直通；高潮一键 deep 三幕分镜 + Deep Cast 同步"]
-        P2["Pass 2 纯文学流式主笔\n6层无重复上下文 Harness（6→12黄金滑窗 + L2分域活体目录 + 无损原稿记忆）"]
+        P2["Pass 2 纯文学流式主笔\n6层无重复上下文 Harness（6→12黄金滑窗 + L2分域活体目录 + 无损原稿记忆 + 可选 writer effort）"]
         P3["Pass 3 独立后台串行任务队列（AftermathQueueManager + 乐观锁 + AbortController）\n规范名归一化 + FloorMemory(含arcTag/region) + 动态实体/模块/指令 + layer(0/1/2)分层"]
     end
 
@@ -80,7 +80,7 @@ flowchart TB
 ### 3. 后台管线与状态树工程加固（拒绝过度复杂）
 * **真·非阻塞 Pass 3 后台串行队列与场记期流控（v0.9 补齐）**：`prose_done` 交付正文后，后端 Pass 3 进入带 **`turnId + proseVersion` 乐观锁与 `AbortController`** 的串行队列；前端采用「**禁发不禁写**」流控——结算期允许继续打字起草、编辑导演纸条（附 5 颗一次性风味速填芯片）与暂存微件载荷，同时隐藏过时旧选项、展示轻占位条、禁用发送与微件一键直发，且刷新/切档自动按 `aftermathStatus.busy` 接续锁定与自动刷新；后端 `hasPendingAncestors(saveId, N)` 保障重续第 `N` 回绝不因自身场记在跑误报等待步骤；
 * **规范名归一化（`EntityCanonicalizer`）与场记视力补齐**：写入/投影前按 WorldPack `mvuNames / aliases` 统一人物主键；场记输入补喂在场人物当前 CSE 与近期相关 `epistemicFacts`；润色正文后支持一键「按新正文重同步本回场记」；
-* **策略选项按开关合并**：无独立轻量快模型时不强拆为两次重模型调用（规避 `step-5` 并发争抢与翻倍成本），开启则随场记单次合并产出，关闭则从 JSON Schema 省略；
+* **行动建议固定随场记合并**：无独立轻量快模型时不强拆为两次重模型调用（规避 `step-5` 并发争抢与翻倍成本），Pass 3 始终单次合并产出并归一化 `nextOptions`，不再提供关闭开关；
 * **克制的通用状态与条件模型**：`ConditionSpec` 统一承载时间、阶段、大区、账本、四作用域指标、模块键值/列表、角色状态、动态实体与前置指令条件，`anyOf` 深度仅 1；题材扩展状态收敛为 `worldEntities`（具名持久实体）、`customModules`（`kv_map / metric_map / item_list` 三种扁平原子容器）与宏观 `buckets`，全部经 Pass 3 后台场记或确定性系统规则写入，兼顾通用性与场记 99%+ 合法 JSON 落库率。
 
 * **唯一生命周期写内核与线性时间线（v0.5/v0.6/v0.7）**：单个 `.sqlite` 仅维护一条单根单链线性时间线（`turns.parent_id UNIQUE` + `uq_turns_single_root`），全部派生表通过外键 `ON DELETE CASCADE` 与删除触发器级联清理；`SaveLifecycleService` 统一收口 4 类封闭写策略（`appendOrReplaceTimeline` / `truncateTimeline` / `snapshotClone` / `mutateContentInPlace` + `deleteSaveCompletely`），支撑物理回滚、原子覆盖重续、`VACUUM INTO` 物理分叉与第 0 回原地切换开场白；`domain_events.layer (0/1/2)` 中，回合诞生确定性事件原子落 `layer = 0`，正常后场只写 `layer = 1`，重同步仅替换 `layer = 1` 并保留 `layer = 0` 与用户禁用开关，`layer = 2` 的 `user_edit` 永不覆盖；`context-frame.ts` + `entity-gate.ts` + `entity-renderer.ts` 统一 Pass 0/1/2 与 Copilot 准入及渲染。
@@ -97,8 +97,8 @@ flowchart TB
 * **`for_display`**：流式安全地将特定标签/正则映射为内置语义组件（`scene_banner` / `system_callout` / `info_card` / `chat_bubble` / `letter` / `collapsible`）或样式隔离的 `sandbox_html` 模板；导出 Markdown 自动优雅降级。
 
 ### 5. 全透视 6 工作区前端 ＋ 双层通用/专属 GUI
-* **6 大工作区（左侧极窄可收起 Rail）**：作品书架（封面/存档/新建·克隆·导入·导出·删除，第 6 区） / 游玩台 / 世界百科工坊（实体/关系/开场白/规则在线查看与编辑） / 预设与规则台 / 记忆与分支档案室（全量 `FloorMemory` 搜索编辑、手动勾销 `Open Loops`） / 透视镜与引擎设置（任意回合完整 L0/L1/L2 Prompt、路由打分与处理流程透视、存档删改、模型与检索策略配置）；**`TurnTrace` 实时管线面板**在推演中逐项推送「输入改写 → 多路召回 → 精排终审 → 档案路由 → Prompt 组装 → 主笔写作」耗时与明细，并在 `context_ready` 到达后（主笔仍在出字时）即可实时弹窗查看完整组装 Prompt 与召回详情；
-* **服务端与存档级 UI 状态 + 前端单调状态机**：全局主题/氛围滑块/发送键偏好与上次打开的存档 ID 存 `data/ui-state.json`（`/api/ui-state`，无损单飞 `uiState.ts` 队列；启动优先恢复有效 `activeSaveId`，失效时回退最近存档），存档级阅读锚点与输入草稿落盘 SQLite `save_ui_state` 并受 `baseTimelineRevision` CAS 保护；前端经 `saveStateReducer.ts` 强校验 `saveId` 与 `timelineRevision`/`contentRevision` 单调合入；游玩台挂载一次并在切工作区时保活；阅读位置用「回合锚点 + 卡片内偏移」记录，锚点落在窗口外时经 `?aroundTurnIndex=` 预载恢复；章节目录复用同一跳转链路并补齐 `?afterTurnIndex=` 向下分页。
+* **6 大工作区（左侧极窄可收起 Rail）**：作品书架（封面/存档/新建·克隆·导入·导出·删除，第 6 区） / 游玩台 / 世界百科工坊（实体/关系/开场白/规则在线查看与编辑） / 预设与规则台 / 记忆与分支档案室（全量 `FloorMemory` 搜索编辑、手动勾销 `Open Loops`） / 系统设置（仅「模型与记忆」「系统诊断」两页：任意回合完整 L0/L1/L2 Prompt、路由打分与处理流程透视、运行日志、模型与检索策略配置）；**`TurnTrace` 实时管线面板**在推演中逐项推送「输入改写 → 多路召回 → 精排终审 → 档案路由 → Prompt 组装 → 主笔写作」耗时与明细，并在 `context_ready` 到达后（主笔仍在出字时）即可实时弹窗查看完整组装 Prompt 与召回详情；
+* **服务端与存档级 UI 状态 + 前端单调状态机**：`UiStateDocument v2` 的全局主题、氛围、输入偏好、书架状态与上次打开的存档 ID 存 `data/ui-state.json`（`/api/ui-state`，无损单飞 `uiState.ts` 队列；启动优先恢复有效 `activeSaveId`，失效时回退最近存档），已删除 `features` 与 `ambience.quoteHighlight` 旧字段；全文检索、整回收藏、灵感助手、引用双色与后台行动建议固定开启，ActionDock「灵感」仅临时折叠建议展示。存档级阅读锚点与输入草稿落盘 SQLite `save_ui_state` 并受 `baseTimelineRevision` CAS 保护；前端经 `saveStateReducer.ts` 强校验 `saveId` 与 `timelineRevision`/`contentRevision` 单调合入；游玩台挂载一次并在切工作区时保活；阅读位置用「回合锚点 + 卡片内偏移」记录，锚点落在窗口外时经 `?aroundTurnIndex=` 预载恢复；章节目录复用同一跳转链路并补齐 `?afterTurnIndex=` 向下分页。
 * **本地视觉资产**：封面、作品默认背景与分大区背景存 `data/assets/<scope>/`（拒 SVG、≤10MB、白名单防穿越、`nosniff`）；`WorldPackMeta.uiConfig` 仅存资产 id，绝不把大图 base64 塞进 SQLite。
 * **90% 声明式题材皮肤/术语/组件布局**（引擎默认中性现代风，`modern_neutral / classic_ink / cyber_terminal / parchment_fantasy` 随卡切换）＋ **10% 受控沙盒微件槽 `uiExtensions`**（`sidebar_tab` & `inline_widget` 跑在 `sandbox="allow-scripts"` iframe + `DreamForgeUI` `postMessage` SDK）。
 

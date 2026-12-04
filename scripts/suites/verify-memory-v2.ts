@@ -2005,9 +2005,21 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.ok(!cpJoined.includes(copilotCotMarker), 'B7: 外置大脑思维链绝对不可作为上下文发送');
     assert.ok(!cpJoined.includes(mainThinkingMarker), 'B7: 主笔思维链绝对不可混入外置大脑上下文');
 
-    const uiDefault = sanitizeUiState({});
+    const uiDefault = sanitizeUiState({
+      features: { search: false, bookmarks: false, copilot: false },
+      ambience: { quoteHighlight: false },
+    });
+    assert.equal(uiDefault.version, 2, 'B7: UiState 文档版本必须为 v2');
+    assert.equal('features' in uiDefault, false, 'B7: 旧 features 字段必须被丢弃');
+    assert.equal('quoteHighlight' in uiDefault.ambience, false, 'B7: 旧 quoteHighlight 字段必须被丢弃');
     assert.equal(uiDefault.input.scrollMode, 'lock_turn_start', 'B7: 默认滚动模式必须为 lock_turn_start');
     assert.equal(uiDefault.activeSaveId, null, 'B7: 未选择过存档时 activeSaveId 必须为空');
+    const uiLegacyPatch = mergeUiStatePatch(uiDefault, {
+      features: { search: false },
+      ambience: { quoteHighlight: false },
+    });
+    assert.equal('features' in uiLegacyPatch, false, 'B7: 旧 features 补丁必须被忽略');
+    assert.equal('quoteHighlight' in uiLegacyPatch.ambience, false, 'B7: 旧 quoteHighlight 补丁必须被忽略');
     const uiSelectedSave = mergeUiStatePatch(uiDefault, { activeSaveId: 'save_test_123abc' });
     assert.equal(uiSelectedSave.activeSaveId, 'save_test_123abc', 'B7: 上次打开的存档必须可持久化');
     assert.equal(

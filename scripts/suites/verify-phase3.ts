@@ -257,7 +257,8 @@ async function main() {
     for (const m of Object.values(initSettings.models)) {
       if (m.configured) assert.ok(m.maskedKey.includes('••••'), 'API Key 必须脱敏展示');
     }
-    const patchedSettings = await reqJson<{ retrieval: { windowMinTurns: number; enableOptions: boolean } }>(
+    assert.equal('enableOptions' in initSettings.retrieval, false, '旧 enableOptions 不得出现在设置响应中');
+    const patchedSettings = await reqJson<{ retrieval: { windowMinTurns: number } }>(
       `${baseUrl}/api/settings`,
       {
         method: 'PATCH',
@@ -265,7 +266,58 @@ async function main() {
       },
     );
     assert.equal(patchedSettings.retrieval.windowMinTurns, 6);
-    assert.equal(patchedSettings.retrieval.enableOptions, false);
+    assert.equal('enableOptions' in patchedSettings.retrieval, false, '旧 enableOptions 必须被忽略');
+    await reqJson(`${baseUrl}/api/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify({ retrieval: { enableOptions: false } }),
+    });
+    const persistedAfterLegacyRetrieval = JSON.parse(fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')) as {
+      retrieval?: Record<string, unknown>;
+    };
+    assert.equal(
+      'enableOptions' in (persistedAfterLegacyRetrieval.retrieval || {}),
+      false,
+      '旧 enableOptions 不得落盘',
+    );
+
+    const writerEffortSettings = await reqJson<{ models: { writer: { effort?: string } } }>(
+      `${baseUrl}/api/settings`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ models: { writer: { effort: 'high' } } }),
+      },
+    );
+    assert.equal(writerEffortSettings.models.writer.effort, 'high', 'writer effort 必须可设置');
+    const writerEffortHealth = await reqJson<{ models: { writer: { effort?: string } } }>(`${baseUrl}/api/health`);
+    assert.equal(writerEffortHealth.models.writer.effort, 'high', 'health 必须暴露已设置的 writer effort');
+    const persistedWriterEffort = JSON.parse(fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')) as {
+      models?: { writer?: { effort?: string } };
+    };
+    assert.equal(persistedWriterEffort.models?.writer?.effort, 'high', 'writer effort 必须持久化');
+
+    const invalidWriterEffort = await reqJson<{ models: { writer: { effort?: string } } }>(
+      `${baseUrl}/api/settings`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ models: { writer: { effort: 'ultra' } } }),
+      },
+    );
+    assert.equal(invalidWriterEffort.models.writer.effort, 'high', '非法 writer effort 不得覆盖旧值');
+
+    const clearedWriterEffort = await reqJson<{ models: { writer: { effort?: string } } }>(
+      `${baseUrl}/api/settings`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ models: { writer: { clearEffort: true } } }),
+      },
+    );
+    assert.equal('effort' in clearedWriterEffort.models.writer, false, 'clearEffort 后响应不得包含 effort');
+    const clearedWriterEffortHealth = await reqJson<{ models: { writer: { effort?: string } } }>(`${baseUrl}/api/health`);
+    assert.equal('effort' in clearedWriterEffortHealth.models.writer, false, 'clearEffort 后 health 不得包含 effort');
+    const persistedClearedWriterEffort = JSON.parse(fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')) as {
+      models?: { writer?: { effort?: string } };
+    };
+    assert.equal('effort' in (persistedClearedWriterEffort.models?.writer || {}), false, 'clearEffort 必须删除持久化字段');
 
     await reqJson(`${baseUrl}/api/settings`, {
       method: 'PATCH',

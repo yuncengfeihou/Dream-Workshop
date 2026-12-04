@@ -937,7 +937,11 @@ app.get('/api/health', (c) => {
     runtimeCanonRag: false,
     retrieval: cfg.retrieval,
     models: {
-      writer: { model: cfg.writer.model, configured: Boolean(cfg.writer.apiKey) },
+      writer: {
+        model: cfg.writer.model,
+        ...(cfg.writer.effort ? { effort: cfg.writer.effort } : {}),
+        configured: Boolean(cfg.writer.apiKey),
+      },
       logic: { model: cfg.logic.model, effort: cfg.logic.effort, fastEffort: cfg.logic.fastEffort, configured: Boolean(cfg.logic.apiKey) },
       fastRewrite: { model: cfg.fastRewrite.model, configured: Boolean(cfg.fastRewrite.apiKey) },
       jev: { model: cfg.jev.model, configured: Boolean(cfg.jev.apiKey) },

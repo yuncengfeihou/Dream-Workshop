@@ -1857,7 +1857,6 @@ async function runTests() {
           proseText: '阿禾生火做饭，炊烟袅袅。',
           presentHints: ['阿禾'],
           recentArcTags: [],
-          enableOptions: false,
           deps: {
             callAnthropicJson: (async (req: { system: Array<{ text: string }>; messages: Array<{ content: string }> }) => {
               capturedSystem = req.system.map((b) => b.text).join('\n');
@@ -1875,6 +1874,9 @@ async function runTests() {
           },
         });
         const chroniclerText = `${capturedSystem}\n${capturedUser}`;
+        assert.equal(capturedSystem.includes('nextOptions'), true, 'R4: Pass 3 system 必须始终要求 nextOptions');
+        assert.equal(capturedSystem.includes('下一步选项策划师'), true, 'R4: Pass 3 必须始终包含选项策划说明');
+        assert.equal(capturedUser.includes('本档已关闭策略选项'), false, 'R4: Pass 3 不得再出现关闭选项分支');
         for (const banned of [
           'WORLD_ENTITY_UPSERTED',
           'MODULE_UPDATED',
@@ -2330,14 +2332,14 @@ async function runTests() {
           meta: t24Meta, allEntities: t24Entities, currentRegion: '', preset, presetEngine,
           state: { ...t24State, modules: { mod_core: { kind: 'metric_map', values: { heat: 20, charge: 0 } } } },
           actionIntent: { text: '查看丹炉' }, directorSheet: chroniclerSheet,
-          proseText: '阿禾查看丹炉。', presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+          proseText: '阿禾查看丹炉。', presentHints: ['阿禾'], recentArcTags: [],
           deps: { callAnthropicJson: captureCall(sinkA) },
         });
         await runChroniclerAndOptions({
           meta: t24Meta, allEntities: t24Entities, currentRegion: '', preset, presetEngine,
           state: { ...t24State, modules: { mod_core: { kind: 'metric_map', values: { heat: 88, charge: 3 } } } },
           actionIntent: { text: '查看丹炉' }, directorSheet: chroniclerSheet,
-          proseText: '阿禾查看丹炉。', presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+          proseText: '阿禾查看丹炉。', presentHints: ['阿禾'], recentArcTags: [],
           deps: { callAnthropicJson: captureCall(sinkB) },
         });
         assert.equal(sinkA.system, sinkB.system, 'T24: Pass 3 system 必须随模块状态变化保持字节稳定（前缀缓存不被击穿）');
@@ -3904,7 +3906,7 @@ async function runTests() {
         meta: t31Meta, allEntities: [], currentRegion: '中转大厅', preset, presetEngine,
         state: makeMinimalKernelState('中转大厅·广场'),
         actionIntent: { text: '休整' }, directorSheet: sheet31, proseText: '阿禾在大厅休整。',
-        presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+        presentHints: ['阿禾'], recentArcTags: [],
         deps: { callAnthropicJson: capture31(sinkDormant) },
       });
       assert.equal(sinkDormant.system.includes('"eraDate"?'), true, 'T31: 关闭 calendarAging 时 CLOCK_ADVANCED 仍须保留 eraDate 表达倒计时/日期');
@@ -3917,7 +3919,7 @@ async function runTests() {
         meta: t31Meta, allEntities: [], currentRegion: '零号病房', preset, presetEngine,
         state: st31,
         actionIntent: { text: '查看线索' }, directorSheet: sheet31, proseText: '阿禾在零号病房翻找病历。',
-        presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+        presentHints: ['阿禾'], recentArcTags: [],
         deps: { callAnthropicJson: capture31(sinkActive) },
       });
       assert.equal(sinkDormant.system, sinkActive.system, 'T31: 模块与指令启停切换时 Pass 3 system 必须保持字节完全一致');
@@ -3930,7 +3932,7 @@ async function runTests() {
         allEntities: [], currentRegion: '中转大厅', preset, presetEngine,
         state: makeMinimalKernelState('中转大厅·广场'),
         actionIntent: { text: '问候' }, directorSheet: sheet31, proseText: '阿禾问候众人。',
-        presentHints: ['阿禾'], recentArcTags: [], enableOptions: false,
+        presentHints: ['阿禾'], recentArcTags: [],
         deps: { callAnthropicJson: capture31(sinkAging) },
       });
       assert.equal(sinkAging.system.includes('"title"?, "children"?'), true, 'T31: 开启 calendarAging 时 ENTITY_UPDATED 必须暴露 title 与 children');
@@ -4342,7 +4344,7 @@ async function runTests() {
           latencyMs: 5,
           usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 },
         };
-      }) as any;
+      }) as never;
       const p3First = await runPass3Aftermath({
         meta: t32Meta, worldPackEntities: [], preset, presetEngine, saveStore: t32Store,
         stateBeforeTurn: t32Init, turn: t32Turn1,
@@ -4485,11 +4487,17 @@ async function runTests() {
           body: JSON.stringify({}),
         });
         assert.equal(simInitRes.status, 200);
-        const simInit = (await simInitRes.json()) as any;
+        const simInit = (await simInitRes.json()) as {
+          currentRegion: string;
+          customModules: Array<{ id: string; active: boolean }>;
+          storyDirectives: Array<{ id: string; status: string }>;
+          entities: { semantic: Array<{ id: string; status: string }> };
+          directoryText: string;
+        };
         assert.equal(simInit.currentRegion, '王城');
-        assert.equal(simInit.customModules.find((m: any) => m.id === 'mod_p2')?.active, false, 'T33: 阶段 1 时 mod_p2 休眠');
-        assert.equal(simInit.storyDirectives.find((d: any) => d.id === 'dir_fame50')?.status, 'unmet');
-        assert.equal(simInit.entities.semantic.find((e: any) => e.id === 'ent_a_p2')?.status, 'blocked_by_gate');
+        assert.equal(simInit.customModules.find((m) => m.id === 'mod_p2')?.active, false, 'T33: 阶段 1 时 mod_p2 休眠');
+        assert.equal(simInit.storyDirectives.find((d) => d.id === 'dir_fame50')?.status, 'unmet');
+        assert.equal(simInit.entities.semantic.find((e) => e.id === 'ent_a_p2')?.status, 'blocked_by_gate');
         assert.ok(simInit.directoryText.includes('沈砚'));
 
         // 2. 覆写 phase=2 + currentRegion=边关 + fame=60 -> 模块激活、指令激活、语义词条放行
@@ -4500,10 +4508,14 @@ async function runTests() {
           }),
         });
         assert.equal(simOvRes.status, 200);
-        const simOv = (await simOvRes.json()) as any;
-        assert.equal(simOv.customModules.find((m: any) => m.id === 'mod_p2')?.active, true);
-        assert.equal(simOv.storyDirectives.find((d: any) => d.id === 'dir_fame50')?.status, 'active');
-        assert.equal(simOv.entities.semantic.find((e: any) => e.id === 'ent_a_p2')?.status, 'eligible');
+        const simOv = (await simOvRes.json()) as {
+          customModules: Array<{ id: string; active: boolean }>;
+          storyDirectives: Array<{ id: string; status: string }>;
+          entities: { semantic: Array<{ id: string; status: string }> };
+        };
+        assert.equal(simOv.customModules.find((m) => m.id === 'mod_p2')?.active, true);
+        assert.equal(simOv.storyDirectives.find((d) => d.id === 'dir_fame50')?.status, 'active');
+        assert.equal(simOv.entities.semantic.find((e) => e.id === 'ent_a_p2')?.status, 'eligible');
 
         // 3. 创建作品 A 存档与作品 B 存档：跨作品 baseSaveId 拦 400；同作品 baseSaveId + draftMeta 用 effectiveMeta 重放联动
         const saveARes = await t33Ctx.app.request('/api/saves', {
@@ -4550,9 +4562,12 @@ async function runTests() {
           }),
         });
         assert.equal(draftSimRes.status, 200);
-        const draftSim = (await draftSimRes.json()) as any;
+        const draftSim = (await draftSimRes.json()) as {
+          source: string;
+          storyDirectives: Array<{ id: string; status: string }>;
+        };
         assert.equal(draftSim.source, 'save_live');
-        assert.equal(draftSim.storyDirectives.find((d: any) => d.id === 'dir_draft_only')?.status, 'active', 'T33: baseSaveId + draftMeta 必须联动生效');
+        assert.equal(draftSim.storyDirectives.find((d) => d.id === 'dir_draft_only')?.status, 'active', 'T33: baseSaveId + draftMeta 必须联动生效');
 
         // 4. 畸形覆写返 400
         const badOv1 = await t33Ctx.app.request('/api/worldpacks/wp_t33_a/simulate', {

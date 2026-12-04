@@ -254,7 +254,6 @@ async function testFull21TurnPhase1Acceptance(): Promise<void> {
     queryRewriteMode: 'rule_0ms',
     windowMinTurns: 4,
     windowBatchSize: 4,
-    enableOptions: true,
     enableProseDrill: true,
   });
 
