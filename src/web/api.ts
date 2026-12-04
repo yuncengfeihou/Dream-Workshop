@@ -56,6 +56,7 @@ export interface WorldPackListItem {
   author: string;
   genre: string;
   tags: string[];
+  tagsExplicit?: boolean;
   createdAt: number;
   workKind: 'adaptation' | 'original';
   protagonistName: string;
@@ -817,7 +818,17 @@ export const api = {
         body: JSON.stringify(loop),
       },
     ),
-  patchOpenLoop: (saveId: string, loopId: string, patch: Partial<OpenLoopItem>) =>
+  patchOpenLoop: (
+    saveId: string,
+    loopId: string,
+    patch: Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay'>> & {
+      owner?: string | null;
+      counterparty?: string | null;
+      dueHint?: string | null;
+      resolutionNote?: string | null;
+      triggerAfterDay?: number | null;
+    },
+  ) =>
     req<{ event: StoredDomainEvent; openLoops: OpenLoopItem[]; state: LiveWorldState }>(
       `/api/saves/${encodeURIComponent(saveId)}/open-loops/${encodeURIComponent(loopId)}`,
       {
@@ -865,6 +876,21 @@ export const api = {
     }>(`/api/saves/${encodeURIComponent(saveId)}/turns/${encodeURIComponent(turnId)}/resync-aftermath`, {
       method: 'POST',
       body: JSON.stringify(options || {}),
+    }),
+  patchL2Volume: (saveId: string, volumeId: string, patch: { title: string; summaryText: string }) =>
+    req<{
+      ok: boolean;
+      volume: {
+        id: string;
+        volumeIndex: number;
+        fromTurnIndex: number;
+        toTurnIndex: number;
+        title: string;
+        summaryText: string;
+      };
+    }>(`/api/saves/${encodeURIComponent(saveId)}/volumes/${encodeURIComponent(volumeId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
     }),
   rebuildL2Volume: (saveId: string, volumeId: string) =>
     req<{
@@ -1183,7 +1209,7 @@ export async function streamCopilotChat(
     `/api/saves/${encodeURIComponent(saveId)}/copilot/chat`,
     body,
     signal,
-    '外置大脑请求失败',
+    '灵感助手请求失败',
   );
   await readSseStream(res, (event, data) => onEvent({ event, data } as CopilotSSEEvent));
 }
@@ -1200,7 +1226,7 @@ export async function retryCopilotMessage(
     `/api/saves/${encodeURIComponent(saveId)}/copilot/messages/${encodeURIComponent(messageId)}/retry`,
     body,
     signal,
-    '外置大脑重试失败',
+    '灵感助手重试失败',
   );
   await readSseStream(res, (event, data) => onEvent({ event, data } as CopilotSSEEvent));
 }
@@ -1217,7 +1243,7 @@ export async function editResendCopilotMessage(
     `/api/saves/${encodeURIComponent(saveId)}/copilot/messages/${encodeURIComponent(messageId)}/edit-resend`,
     body,
     signal,
-    '外置大脑编辑重发失败',
+    '灵感助手编辑重发失败',
   );
   await readSseStream(res, (event, data) => onEvent({ event, data } as CopilotSSEEvent));
 }

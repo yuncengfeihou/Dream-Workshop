@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_NEUTRAL_TERMINOLOGY, resolveUiTheme, THEME_PRESETS } from '../../src/shared/themes.js';
 import type { LiveWorldState, WorldPackEntity, WorldPackMeta, WorldPackOpening } from '../../src/shared/types.js';
-import { ENGINE_SETTINGS_PATH, PRESETS_DIR, PROJECT_ROOT, SAVES_DIR, WORLDPACKS_DIR } from '../../src/server/config.js';
+import { ENGINE_SETTINGS_PATH, PRESETS_DIR, PROJECT_ROOT, SAVES_DIR, UI_STATE_PATH, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 
@@ -113,6 +113,9 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${testPort}`;
   const settingsBackup = fs.existsSync(ENGINE_SETTINGS_PATH)
     ? fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')
+    : null;
+  const uiStateBackup = fs.existsSync(UI_STATE_PATH)
+    ? fs.readFileSync(UI_STATE_PATH, 'utf8')
     : null;
 
   // 创建临时赛博 WorldPack（验证多题材皮肤 + 全套 WorldPack CRUD）
@@ -264,6 +267,32 @@ async function main() {
     assert.equal(patchedSettings.retrieval.windowMinTurns, 6);
     assert.equal(patchedSettings.retrieval.enableOptions, false);
 
+    await reqJson(`${baseUrl}/api/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify({ models: { writer: { apiKey: 'sk-test-new' }, logic: { copyKeyFrom: 'writer' } } }),
+    });
+    const persistedAfterCopy = JSON.parse(fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')) as {
+      models?: { logic?: { apiKey?: string } };
+    };
+    assert.equal(persistedAfterCopy.models?.logic?.apiKey, 'sk-test-new', '同批次 copyKeyFrom 必须继承刚写入的新密钥');
+
+    const sanitizedUiState = await reqJson<{
+      shelf: { desktopViewMode: string; sortBy: string; pinnedWorldPackIds: string[] };
+    }>(`${baseUrl}/api/ui-state`, {
+      method: 'PUT',
+      body: JSON.stringify({ shelf: { desktopViewMode: 'list', sortBy: 'title', pinnedWorldPackIds: [tempWpId, tempWpId, 'invalid id'] } }),
+    });
+    assert.equal(sanitizedUiState.shelf.desktopViewMode, 'list');
+    assert.equal(sanitizedUiState.shelf.sortBy, 'title');
+    assert.deepEqual(sanitizedUiState.shelf.pinnedWorldPackIds, [tempWpId], '置顶 ID 必须去重并过滤非法值');
+    const invalidUiState = await reqJson<{ shelf: { desktopViewMode: string; sortBy: string; pinnedWorldPackIds: string[] } }>(
+      `${baseUrl}/api/ui-state`,
+      { method: 'PUT', body: JSON.stringify({ shelf: { desktopViewMode: 'invalid', sortBy: 'invalid', pinnedWorldPackIds: Array.from({ length: 65 }, (_, index) => `wp_${index}`) } }) },
+    );
+    assert.equal(invalidUiState.shelf.desktopViewMode, 'grid');
+    assert.equal(invalidUiState.shelf.sortBy, 'recent');
+    assert.equal(invalidUiState.shelf.pinnedWorldPackIds.length, 60);
+
     // 3.2 WorldPack CRUD (meta, entities, relations, openings, directory-preview)
     const wpDetail = await reqJson<{ meta: WorldPackMeta; entities: WorldPackEntity[] }>(
       `${baseUrl}/api/worldpacks/${tempWpId}`,
@@ -275,6 +304,16 @@ async function main() {
       body: JSON.stringify({ subtitle: '已通过 P3.1 API 修改' }),
     });
     assert.equal(updatedMeta.meta.subtitle, '已通过 P3.1 API 修改');
+
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
+      method: 'PATCH',
+      body: JSON.stringify({ tags: [] }),
+    });
+    const worldPackList = await reqJson<{ worldpacks: Array<{ id: string; tags: string[]; tagsExplicit?: boolean }> }>(`${baseUrl}/api/worldpacks`);
+    const clearedTagsItem = worldPackList.worldpacks.find((item) => item.id === tempWpId);
+    assert.ok(clearedTagsItem);
+    assert.deepEqual(clearedTagsItem.tags, []);
+    assert.equal(clearedTagsItem.tagsExplicit, true, '显式清空标签后必须保持 tagsExplicit=true');
 
     const newEnt = await reqJson<{ entity: WorldPackEntity }>(`${baseUrl}/api/worldpacks/${tempWpId}/entities`, {
       method: 'POST',
@@ -545,6 +584,31 @@ async function main() {
     );
     assert.equal(resolvedLoop.openLoops.find((l) => l.loopId === loopId)?.status, 'resolved');
 
+    const clearedLoop = await reqJson<{ state: LiveWorldState }>(
+      `${baseUrl}/api/saves/${createdSaveId}/open-loops/${loopId}`,
+      { method: 'PATCH', body: JSON.stringify({ counterparty: null, dueHint: '', triggerAfterDay: null }) },
+    );
+    const clearedLoopItem = clearedLoop.state.openLoops.find((item) => item.loopId === loopId);
+    assert.equal(clearedLoopItem?.counterparty, undefined);
+    assert.equal(clearedLoopItem?.dueHint, undefined);
+    assert.equal(clearedLoopItem?.triggerAfterDay, undefined);
+
+    const factState = await reqJson<{ state: LiveWorldState }>(`${baseUrl}/api/saves/${createdSaveId}/state-events`, {
+      method: 'POST',
+      body: JSON.stringify({ events: [{ type: 'FACT_LEARNED', factId: 'fact_p3', summary: '零号持有神经芯片钥匙', visibility: 'local', knownBy: ['林栖', '零号', '阿凯'], replaceKnowers: true }] }),
+    });
+    assert.deepEqual(factState.state.epistemicFacts.find((fact) => fact.factId === 'fact_p3')?.knownBy, ['林栖', '零号', '阿凯']);
+    const replacedFactState = await reqJson<{ state: LiveWorldState }>(`${baseUrl}/api/saves/${createdSaveId}/state-events`, {
+      method: 'POST',
+      body: JSON.stringify({ events: [{ type: 'FACT_LEARNED', factId: 'fact_p3', summary: '零号持有神经芯片钥匙', visibility: 'local', knownBy: ['林栖', '零号'], replaceKnowers: true }] }),
+    });
+    assert.deepEqual(replacedFactState.state.epistemicFacts.find((fact) => fact.factId === 'fact_p3')?.knownBy, ['林栖', '零号']);
+    const privateFactState = await reqJson<{ state: LiveWorldState }>(`${baseUrl}/api/saves/${createdSaveId}/state-events`, {
+      method: 'POST',
+      body: JSON.stringify({ events: [{ type: 'FACT_LEARNED', factId: 'fact_p3', summary: '零号持有神经芯片钥匙', visibility: 'private', knownBy: ['林栖', '零号'], replaceKnowers: true }] }),
+    });
+    assert.deepEqual(privateFactState.state.epistemicFacts.find((fact) => fact.factId === 'fact_p3')?.knownBy, ['林栖']);
+
     // Seed a synthetic turn + FloorMemory directly in sqlite to verify Memory GET/PATCH/DELETE APIs
     const directStore = new SaveStore(path.join(SAVES_DIR, `${createdSaveId}.sqlite`));
     const t1 = directStore.appendTurn({
@@ -571,7 +635,34 @@ async function main() {
       commitments: ['明晚结清尾款'],
       infoTransfers: [],
     });
+    const seededVolume = directStore.appendL2Volume({
+      volumeIndex: 1,
+      fromTurnIndex: 0,
+      toTurnIndex: 1,
+      toTurnId: t1.id,
+      title: '旧港开局卷',
+      summaryText: '林栖在旧港酒馆取得加密账本，并准备与零号交接神经芯片。',
+    });
     directStore.close();
+
+    const patchedVolume = await reqJson<{ ok: boolean; volume: { id: string; title: string; summaryText: string } }>(
+      `${baseUrl}/api/saves/${createdSaveId}/volumes/${seededVolume.id}`,
+      { method: 'PATCH', body: JSON.stringify({ title: '旧港开局卷（修订）', summaryText: '林栖在旧港酒馆取得加密账本，确认账本遭到篡改，并准备与零号交接神经芯片。' }) },
+    );
+    assert.equal(patchedVolume.ok, true);
+    assert.equal(patchedVolume.volume.title, '旧港开局卷（修订）');
+    const invalidVolumeTitle = await fetch(`${baseUrl}/api/saves/${createdSaveId}/volumes/${seededVolume.id}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: '', summaryText: '这是一段足够长的卷宗摘要内容用于校验空标题场景。' }),
+    });
+    assert.equal(invalidVolumeTitle.status, 400);
+    const invalidVolumeSummary = await fetch(`${baseUrl}/api/saves/${createdSaveId}/volumes/${seededVolume.id}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: '短摘要', summaryText: '太短' }),
+    });
+    assert.equal(invalidVolumeSummary.status, 400);
+    const missingVolume = await fetch(`${baseUrl}/api/saves/${createdSaveId}/volumes/vol_missing`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: '不存在', summaryText: '这是一段足够长的卷宗摘要内容用于校验不存在场景。' }),
+    });
+    assert.equal(missingVolume.status, 404);
 
     const memList = await reqJson<{ memories: Array<{ id: string; summary: string }>; arcTags: string[] }>(
       `${baseUrl}/api/saves/${createdSaveId}/memories?arcTag=${encodeURIComponent('芯片失窃案')}`,
@@ -662,6 +753,11 @@ async function main() {
       fs.writeFileSync(ENGINE_SETTINGS_PATH, settingsBackup, 'utf8');
     } else if (fs.existsSync(ENGINE_SETTINGS_PATH)) {
       fs.unlinkSync(ENGINE_SETTINGS_PATH);
+    }
+    if (uiStateBackup !== null) {
+      fs.writeFileSync(UI_STATE_PATH, uiStateBackup, 'utf8');
+    } else if (fs.existsSync(UI_STATE_PATH)) {
+      fs.unlinkSync(UI_STATE_PATH);
     }
 
     for (const ext of ['', '-wal', '-shm']) {

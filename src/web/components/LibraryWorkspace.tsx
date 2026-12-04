@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Archive,
+  BookOpen,
   Check,
   ChevronRight,
   Download,
+  FileText,
   FileUp,
   Folder,
   FolderPlus,
@@ -13,6 +16,7 @@ import {
   MoreHorizontal,
   Palette,
   Pencil,
+  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -31,11 +35,16 @@ import {
   type WorldPackListItem,
 } from '../api.js';
 import { WorldPackVisualAssetsSection } from './WorldPackVisualAssetsSection.js';
+import { DfSelect } from './DfSelect.js';
+import { ConfirmDialog, DialogModal, PromptDialog, useEscapeKey } from './DialogModal.js';
 
 interface Props {
   worldpacks: WorldPackListItem[];
   saves: SaveListItem[];
   activeWorldPackId?: string;
+  activeSaveId?: string;
+  streaming?: boolean;
+  onSwitchSave?: (saveId: string) => void;
   isMobile: boolean;
   theme: ResolvedUiTheme;
   shelf: UiShelfSettings;
@@ -63,7 +72,7 @@ interface EnrichedGroup {
 }
 
 function deriveWorkTags(wp: WorldPackListItem): string[] {
-  if (Array.isArray(wp.tags) && wp.tags.length > 0) {
+  if (Array.isArray(wp.tags) && (wp.tags.length > 0 || wp.tagsExplicit)) {
     return wp.tags;
   }
   const out: string[] = [];
@@ -84,6 +93,9 @@ export const LibraryWorkspace: React.FC<Props> = ({
   worldpacks,
   saves,
   activeWorldPackId,
+  activeSaveId,
+  streaming = false,
+  onSwitchSave,
   isMobile,
   theme,
   shelf,
@@ -147,8 +159,14 @@ export const LibraryWorkspace: React.FC<Props> = ({
   const [appearanceFor, setAppearanceFor] = useState<WorldPackListItem | null>(null);
   const [appearanceDetail, setAppearanceDetail] = useState<WorldPackDetailPayload | null>(null);
   const [loadingAppearance, setLoadingAppearance] = useState(false);
+  const [saveManagerWp, setSaveManagerWp] = useState<WorldPackListItem | null>(null);
+  const [renameSaveTarget, setRenameSaveTarget] = useState<SaveListItem | null>(null);
+  const [renameSaveDraft, setRenameSaveDraft] = useState('');
+  const [deleteSaveTarget, setDeleteSaveTarget] = useState<SaveListItem | null>(null);
+  const [failedCovers, setFailedCovers] = useState<Set<string>>(new Set());
 
   const wpImportRef = useRef<HTMLInputElement>(null);
+  const saveImportRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const pushSuccess = useCallback(
@@ -166,16 +184,11 @@ export const LibraryWorkspace: React.FC<Props> = ({
       if (target && menuRef.current?.contains(target)) return;
       setActionMenu(null);
     };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setActionMenu(null);
-    };
     document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => document.removeEventListener('mousedown', onPointerDown);
   }, [actionMenu]);
+
+  useEscapeKey(() => setActionMenu(null), Boolean(actionMenu));
 
   // 统计每部作品的活跃度与标签
   const wpById = useMemo(() => {
@@ -207,6 +220,11 @@ export const LibraryWorkspace: React.FC<Props> = ({
     return map;
   }, [worldpacks, saves]);
 
+  const managedSaves = useMemo(
+    () => saves.filter((save) => save.worldPackId === saveManagerWp?.id).sort((a, b) => b.updatedAt - a.updatedAt),
+    [saves, saveManagerWp?.id],
+  );
+
   const workTagsMap = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const wp of worldpacks) {
@@ -217,15 +235,20 @@ export const LibraryWorkspace: React.FC<Props> = ({
 
   const compareWorks = useCallback(
     (a: WorldPackListItem, b: WorldPackListItem): number => {
+      const pinnedDiff = Number(shelf.pinnedWorldPackIds.includes(b.id)) - Number(shelf.pinnedWorldPackIds.includes(a.id));
+      if (pinnedDiff !== 0) return pinnedDiff;
       const sa = workStatsMap.get(a.id);
       const sb = workStatsMap.get(b.id);
+      if (shelf.sortBy === 'title') return a.title.localeCompare(b.title, 'zh-CN');
+      if (shelf.sortBy === 'created') return (sb?.createdAt ?? 0) - (sa?.createdAt ?? 0);
+      if (shelf.sortBy === 'turns') return (sb?.latestTurnCount ?? -1) - (sa?.latestTurnCount ?? -1);
       const activeDiff = (sb?.lastActiveAt ?? 0) - (sa?.lastActiveAt ?? 0);
       if (activeDiff !== 0) return activeDiff;
       const createDiff = (sb?.createdAt ?? 0) - (sa?.createdAt ?? 0);
       if (createDiff !== 0) return createDiff;
       return a.title.localeCompare(b.title, 'zh-CN');
     },
-    [workStatsMap],
+    [shelf.pinnedWorldPackIds, shelf.sortBy, workStatsMap],
   );
 
   // 分组映射（互斥）
@@ -329,7 +352,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
     }
   };
 
-  const handleCreateWork = async () => {
+  const handleCreateWork = async (startAfterCreate = false) => {
     if (!createTitle.trim()) return;
     setBusy('create');
     try {
@@ -361,8 +384,9 @@ export const LibraryWorkspace: React.FC<Props> = ({
       setCreateCompanion('');
       setCreateTagsText('');
       await onRefresh();
-      pushSuccess(`已按「${selectedTpl.name}」创建作品，可继续微调设定或直接开局`);
-      onEnterStudio(id);
+      pushSuccess(`已按「${selectedTpl.name}」创建作品`);
+      if (startAfterCreate) await onOpenWork(id);
+      else onEnterStudio(id);
     } catch (err) {
       onError('新建作品', '创建作品失败', err);
     } finally {
@@ -384,15 +408,40 @@ export const LibraryWorkspace: React.FC<Props> = ({
     }
   };
 
+  const handleImportSave = async (file: File) => {
+    setBusy('import-save');
+    try {
+      const result = await api.importSave(file);
+      await onRefresh();
+      pushSuccess(`已导入存档《${result.meta.title}》`);
+    } catch (err) {
+      onError('导入存档', '导入存档备份失败', err);
+    } finally {
+      setBusy(null);
+      if (saveImportRef.current) saveImportRef.current.value = '';
+    }
+  };
+
   const handleCascadeDeleteWork = async (wp: WorldPackListItem) => {
+    if (streaming && wp.id === activeWorldPackId) {
+      pushSuccess('正在推演当前作品，暂时不能删除');
+      return;
+    }
     setBusy(`delete:${wp.id}`);
     try {
       const res = await api.deleteWorldPack(wp.id);
       setDeleteTargetWp(null);
       await onRefresh();
+      onShelfChange({
+        groups: shelf.groups.map((group) => ({
+          ...group,
+          worldPackIds: group.worldPackIds.filter((id) => id !== wp.id),
+        })),
+        pinnedWorldPackIds: shelf.pinnedWorldPackIds.filter((id) => id !== wp.id),
+      });
       const count = res.deletedSaveIds?.length || 0;
       pushSuccess(
-        count > 0 ? `已删除《${wp.title}》及其 ${count} 个关联会话` : `已删除《${wp.title}》`,
+        count > 0 ? `已删除《${wp.title}》及其 ${count} 个关联存档` : `已删除《${wp.title}》`,
       );
     } catch (err) {
       onError('删除作品', '删除作品失败', err);
@@ -574,22 +623,30 @@ export const LibraryWorkspace: React.FC<Props> = ({
 
   const renderCoverSurface = (wp: WorldPackListItem, compact = false) => {
     const cover = wp.uiConfig?.coverAsset;
-    if (cover) {
+    const coverKey = `${wp.id}:${cover}`;
+    if (cover && !failedCovers.has(coverKey)) {
       return (
         <img
           src={assetUrl(cover)}
           alt={wp.title}
-          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          onError={() =>
+            setFailedCovers((previous) => {
+              if (previous.has(coverKey)) return previous;
+              return new Set(previous).add(coverKey);
+            })
+          }
+          className="pointer-events-none h-full w-full select-none object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           loading="lazy"
         />
       );
     }
+    const hash = Array.from(wp.id).reduce((total, character) => total + character.charCodeAt(0), 0);
+    const hue = hash % 360;
     return (
       <div
-        className="flex h-full w-full flex-col items-center justify-center p-2 text-center"
+        className="pointer-events-none flex h-full w-full select-none flex-col items-center justify-center p-2 text-center"
         style={{
-          background:
-            'linear-gradient(155deg, color-mix(in srgb, var(--accent-primary) 20%, var(--bg-elevated)) 0%, var(--bg-page) 100%)',
+          background: `linear-gradient(155deg, hsl(${hue} 42% 28% / 0.72), var(--bg-page))`,
         }}
       >
         <span
@@ -615,22 +672,15 @@ export const LibraryWorkspace: React.FC<Props> = ({
     const isCurrent = wp.id === activeWorldPackId;
     const isOpening = busy === `open:${wp.id}`;
     const grp = opts?.showGroupBadge ? groupByWpId.get(wp.id) : undefined;
+    const saveCount = stats?.saveCount ?? 0;
     const progressText =
       stats && stats.latestTurnCount !== null ? `${stats.latestTurnCount}${terminology.turnUnit}` : '新';
+    const lastActiveText = stats?.lastActiveAt ? new Date(stats.lastActiveAt).toLocaleDateString('zh-CN') : '尚未游玩';
 
     return (
       <div key={wp.id} className="group flex flex-col">
         <div
-          role="button"
-          tabIndex={0}
-          onClick={() => void handleOpenWorkClick(wp)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              void handleOpenWorkClick(wp);
-            }
-          }}
-          className="relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-xl border transition-all duration-150 active:scale-[0.98]"
+          className="relative aspect-[3/4] w-full overflow-hidden rounded-xl border transition-all duration-150 active:scale-[0.98]"
           style={{
             background: 'var(--bg-elevated)',
             borderColor: isCurrent ? 'var(--accent-primary)' : 'var(--border-subtle)',
@@ -642,21 +692,28 @@ export const LibraryWorkspace: React.FC<Props> = ({
         >
           {renderCoverSurface(wp)}
 
+          <button
+            type="button"
+            onClick={() => void handleOpenWorkClick(wp)}
+            className="absolute inset-0 z-[1] h-full w-full cursor-pointer rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)]"
+            aria-label={`打开《${wp.title}》`}
+          />
+
           {/* 右下角极简进度角标 */}
           <span
-            className="df-tabular pointer-events-none absolute bottom-1.5 right-1.5 rounded-md px-1.5 py-0.5 text-[9.5px] font-medium leading-none backdrop-blur-xs"
+            className="df-tabular pointer-events-none absolute bottom-1.5 right-1.5 z-[2] rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-none backdrop-blur-xs"
             style={{
               background: isCurrent ? 'var(--accent-primary)' : 'rgba(0, 0, 0, 0.56)',
               color: isCurrent ? 'var(--accent-primary-contrast)' : '#ffffff',
             }}
           >
-            {progressText}
+            {saveCount} 档 · {progressText}
           </span>
 
           {/* 搜索态命中分组内的归属轻标识 */}
           {grp && (
             <span
-              className="pointer-events-none absolute left-1.5 top-1.5 max-w-[68%] truncate rounded-md px-1.5 py-0.5 text-[9.5px] font-medium leading-none backdrop-blur-xs"
+              className="pointer-events-none absolute left-1.5 top-1.5 z-[2] max-w-[68%] truncate rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-none backdrop-blur-xs"
               style={{ background: 'rgba(0, 0, 0, 0.56)', color: '#ffffff' }}
             >
               {grp.name}
@@ -673,7 +730,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
             }}
             aria-label={`更多操作 ${wp.title}`}
             title="作品操作菜单"
-            className={`absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full backdrop-blur-xs transition-opacity ${
+            className={`absolute right-1.5 top-1.5 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full backdrop-blur-xs transition-opacity ${
               isMobile
                 ? 'opacity-85'
                 : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
@@ -687,7 +744,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
           </button>
 
           {isOpening && (
-            <div className="absolute inset-0 flex items-center justify-center bg-black/45 backdrop-blur-[1px]">
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/45 backdrop-blur-[1px]">
               <RefreshCw className="h-5 w-5 animate-spin text-white" />
             </div>
           )}
@@ -702,12 +759,26 @@ export const LibraryWorkspace: React.FC<Props> = ({
         >
           {wp.title}
         </button>
+        <div className="mt-0.5 truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }} title={`最近游玩：${lastActiveText}`}>
+          {saveCount} 个存档 · {lastActiveText}
+        </div>
       </div>
     );
   };
 
   const renderGroupCard = (entry: EnrichedGroup) => {
     const { group, members } = entry;
+    if (members.length === 0) {
+      return (
+        <div key={group.id} className="flex flex-col">
+          <button type="button" onClick={() => setOpenGroupId(group.id)} className="flex aspect-[3/4] w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-3 text-center" style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-page)' }}>
+            <Folder className="h-7 w-7" style={{ color: 'var(--accent-primary)' }} />
+            <span className="text-xs font-medium" style={{ color: 'var(--text-main)' }}>{group.name}</span>
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>空分组 · 点击添加作品</span>
+          </button>
+        </div>
+      );
+    }
     const thumbs = members.slice(0, 4);
     const slots = [0, 1, 2, 3];
     return (
@@ -765,7 +836,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
           </div>
 
           <span
-            className="df-tabular pointer-events-none absolute bottom-1.5 right-1.5 rounded-md px-1.5 py-0.5 text-[9.5px] font-medium leading-none backdrop-blur-xs"
+            className="df-tabular pointer-events-none absolute bottom-1.5 right-1.5 z-[2] rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-none backdrop-blur-xs"
             style={{ background: 'rgba(0, 0, 0, 0.56)', color: '#ffffff' }}
           >
             {members.length}
@@ -800,33 +871,26 @@ export const LibraryWorkspace: React.FC<Props> = ({
       stats && stats.latestTurnCount !== null
         ? `第 ${stats.latestTurnCount} ${terminology.turnUnit}`
         : '尚未开篇';
+    const lastActiveText = stats?.lastActiveAt ? new Date(stats.lastActiveAt).toLocaleDateString('zh-CN') : '尚未游玩';
 
     return (
       <div
         key={wp.id}
-        role="button"
-        tabIndex={0}
-        onClick={() => void handleOpenWorkClick(wp)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            void handleOpenWorkClick(wp);
-          }
-        }}
-        className="flex cursor-pointer items-center gap-3 rounded-xl border p-2.5 transition-colors active:scale-[0.99]"
+        className="relative flex cursor-pointer items-center gap-3 rounded-xl border p-2.5 transition-colors active:scale-[0.99]"
         style={{
           background: 'var(--bg-page)',
           borderColor: isCurrent ? 'var(--accent-primary)' : 'var(--border-subtle)',
           boxShadow: 'var(--page-shadow)',
         }}
       >
+        <button type="button" onClick={() => void handleOpenWorkClick(wp)} className="absolute inset-0 z-[1] cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)]" aria-label={`打开《${wp.title}》`} />
         <div
-          className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-lg border"
+          className="pointer-events-none relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-lg border"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}
         >
           {renderCoverSurface(wp, true)}
         </div>
-        <div className="min-w-0 flex-1 space-y-1">
+        <div className="pointer-events-none min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-1.5">
             <span
               className="truncate text-[13px] font-semibold"
@@ -836,7 +900,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
             </span>
             {grp && (
               <span
-                className="df-pill h-4 shrink-0 px-1.5 text-[9.5px]"
+                className="df-pill h-4 shrink-0 px-1.5 text-[11px]"
                 style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
               >
                 {grp.name}
@@ -848,7 +912,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
               {tags.map((t) => (
                 <span
                   key={t}
-                  className="df-pill h-4 px-1.5 text-[9.5px]"
+                  className="df-pill h-4 px-1.5 text-[11px]"
                   style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
                 >
                   {t}
@@ -860,15 +924,19 @@ export const LibraryWorkspace: React.FC<Props> = ({
             {wp.protagonistName}
             {wp.companionName ? ` × ${wp.companionName}` : ''} · {progressText}
           </div>
+          <div className="truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+            {stats?.saveCount ?? 0} 个存档 · {lastActiveText}
+          </div>
         </div>
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            setActionMenu({ wp });
+            const rect = e.currentTarget.getBoundingClientRect();
+            setActionMenu({ wp, rect });
           }}
           aria-label={`更多操作 ${wp.title}`}
-          className="df-btn-ghost h-8 w-8 shrink-0 p-0"
+          className="df-btn-ghost relative z-10 h-9 w-9 shrink-0 p-0"
           style={{ color: 'var(--text-muted)' }}
         >
           <MoreHorizontal className="h-4 w-4" />
@@ -879,6 +947,18 @@ export const LibraryWorkspace: React.FC<Props> = ({
 
   const renderMobileGroupRow = (entry: EnrichedGroup) => {
     const { group, members } = entry;
+    if (members.length === 0) {
+      return (
+        <button key={group.id} type="button" onClick={() => setOpenGroupId(group.id)} className="flex w-full items-center gap-3 rounded-xl border border-dashed p-3 text-left" style={{ borderColor: 'var(--border-strong)' }}>
+          <Folder className="h-6 w-6" style={{ color: 'var(--accent-primary)' }} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-semibold" style={{ color: 'var(--text-main)' }}>{group.name}</span>
+            <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>空分组 · 点击添加作品</span>
+          </span>
+          <ChevronRight className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
+        </button>
+      );
+    }
     const thumbs = members.slice(0, 4);
     const previewNames = members
       .slice(0, 3)
@@ -943,7 +1023,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
               {group.name}
             </span>
             <span
-              className="df-pill df-tabular h-4 shrink-0 px-1.5 text-[9.5px]"
+              className="df-pill df-tabular h-4 shrink-0 px-1.5 text-[11px]"
               style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
             >
               {members.length} 本
@@ -975,6 +1055,33 @@ export const LibraryWorkspace: React.FC<Props> = ({
         >
           <Layers className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
           <span>编辑设定</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActionMenu(null);
+            setSaveManagerWp(wp);
+          }}
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+          style={{ color: 'var(--text-main)' }}
+        >
+          <Archive className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+          <span>管理存档 ({workStatsMap.get(wp.id)?.saveCount ?? 0})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActionMenu(null);
+            const pinned = shelf.pinnedWorldPackIds.includes(wp.id);
+            onShelfChange({ pinnedWorldPackIds: pinned ? shelf.pinnedWorldPackIds.filter((id) => id !== wp.id) : [...shelf.pinnedWorldPackIds, wp.id].slice(0, 60) });
+          }}
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+          style={{ color: 'var(--text-main)' }}
+        >
+          <Pin className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+          <span>{shelf.pinnedWorldPackIds.includes(wp.id) ? '取消置顶' : '置顶作品'}</span>
         </button>
 
         <button
@@ -1050,7 +1157,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
           style={{ color: 'var(--text-main)' }}
         >
           <Plus className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
-          <span>新开独立会话</span>
+          <span>新建存档</span>
         </button>
 
         <a
@@ -1094,13 +1201,14 @@ export const LibraryWorkspace: React.FC<Props> = ({
     if (left + width > vw - 12) left = vw - width - 12;
     const openUpward = vh - rect.bottom < estHeight && rect.top > vh - rect.bottom;
     return openUpward
-      ? { position: 'fixed', left, bottom: vh - rect.top + 6, width, zIndex: 80 }
-      : { position: 'fixed', left, top: rect.bottom + 6, width, zIndex: 80 };
+      ? { position: 'fixed', left, bottom: vh - rect.top + 6, width, zIndex: 10050 }
+      : { position: 'fixed', left, top: rect.bottom + 6, width, zIndex: 10050 };
   }, [actionMenu]);
 
   // ==================== 主渲染 ====================
 
   const deleteSaveCount = deleteTargetWp ? (workStatsMap.get(deleteTargetWp.id)?.saveCount ?? 0) : 0;
+  const shelfViewMode = isMobile ? shelf.mobileViewMode : shelf.desktopViewMode;
 
   return (
     <div className="df-canvas flex-1 overflow-y-auto">
@@ -1206,6 +1314,16 @@ export const LibraryWorkspace: React.FC<Props> = ({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              disabled={busy === 'import-save'}
+              onClick={() => saveImportRef.current?.click()}
+              className="df-btn h-8 gap-1.5 px-3 text-xs"
+              title="导入存档备份（.sqlite），与作品包导入区分"
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              <span>{busy === 'import-save' ? '导入中…' : '导入存档'}</span>
+            </button>
             <input
               ref={wpImportRef}
               type="file"
@@ -1216,14 +1334,24 @@ export const LibraryWorkspace: React.FC<Props> = ({
                 if (f) void handleImportWorldPack(f);
               }}
             />
+            <input
+              ref={saveImportRef}
+              type="file"
+              accept=".sqlite"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleImportSave(f);
+              }}
+            />
           </div>
         </header>
 
         {/* 搜索 + 移动端视图切换 + 标签筛选条 */}
         {worldpacks.length > 0 && (
           <div className="space-y-2.5">
-            <div className="flex items-center gap-2">
-              <div className="relative min-w-0 flex-1 sm:max-w-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-0 w-full flex-none sm:w-auto sm:flex-1 sm:max-w-sm">
                 <Search
                   className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
                   style={{ color: 'var(--text-muted)' }}
@@ -1232,7 +1360,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索作品名称、标签或主角…"
+                  placeholder="搜索作品、标签或主角…"
                   className="df-input h-8 w-full pl-8 pr-7 text-xs"
                 />
                 {searchQuery && (
@@ -1248,38 +1376,28 @@ export const LibraryWorkspace: React.FC<Props> = ({
                 )}
               </div>
 
-              {isMobile && (
-                <div className="df-segmented shrink-0" aria-label="切换书架视图">
-                  <button
-                    type="button"
-                    data-active={shelf.mobileViewMode === 'grid'}
-                    onClick={() => onShelfChange({ mobileViewMode: 'grid' })}
-                    className="df-segmented-item h-7 w-8 p-0"
-                    style={{
-                      color:
-                        shelf.mobileViewMode === 'grid' ? 'var(--accent-primary)' : 'var(--text-muted)',
-                    }}
-                    title="三列封面网格"
-                    aria-label="三列封面网格"
-                  >
-                    <LayoutGrid className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    data-active={shelf.mobileViewMode === 'list'}
-                    onClick={() => onShelfChange({ mobileViewMode: 'list' })}
-                    className="df-segmented-item h-7 w-8 p-0"
-                    style={{
-                      color:
-                        shelf.mobileViewMode === 'list' ? 'var(--accent-primary)' : 'var(--text-muted)',
-                    }}
-                    title="左图右文列表"
-                    aria-label="左图右文列表"
-                  >
-                    <List className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
+              <div className="df-segmented shrink-0" aria-label="切换书架视图">
+                <button type="button" data-active={shelfViewMode === 'grid'} onClick={() => onShelfChange(isMobile ? { mobileViewMode: 'grid' } : { desktopViewMode: 'grid' })} className="df-segmented-item h-7 w-8 p-0" style={{ color: shelfViewMode === 'grid' ? 'var(--accent-primary)' : 'var(--text-muted)' }} title="封面网格" aria-label="封面网格">
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" data-active={shelfViewMode === 'list'} onClick={() => onShelfChange(isMobile ? { mobileViewMode: 'list' } : { desktopViewMode: 'list' })} className="df-segmented-item h-7 w-8 p-0" style={{ color: shelfViewMode === 'list' ? 'var(--accent-primary)' : 'var(--text-muted)' }} title="详情列表" aria-label="详情列表">
+                  <List className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <DfSelect
+                value={shelf.sortBy}
+                onChange={(value) => onShelfChange({ sortBy: value as UiShelfSettings['sortBy'] })}
+                size="sm"
+                variant="subtle"
+                className="w-36 shrink-0"
+                title="作品排序"
+                options={[
+                  { value: 'recent', label: '最近活跃' },
+                  { value: 'created', label: '最新创建' },
+                  { value: 'title', label: '按名称' },
+                  { value: 'turns', label: '按章节数' },
+                ]}
+              />
             </div>
 
             {allTags.length > 0 && (
@@ -1319,8 +1437,13 @@ export const LibraryWorkspace: React.FC<Props> = ({
 
         {/* 主书架内容区 */}
         {worldpacks.length === 0 ? (
-          <div className="df-surface p-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-            书架空空如也。点击「新建作品」从空白世界启幕，或导入原生作品包。
+          <div className="df-surface flex flex-col items-center gap-3 p-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+            <Folder className="h-9 w-9" style={{ color: 'var(--accent-primary)' }} />
+            <span>书架空空如也。新建一部作品，或导入已有作品包。</span>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button type="button" onClick={() => setCreateOpen(true)} className="df-btn-primary h-8 px-3.5 text-xs"><Plus className="h-3.5 w-3.5" />新建作品</button>
+              <button type="button" onClick={() => wpImportRef.current?.click()} className="df-btn h-8 px-3.5 text-xs"><FileUp className="h-3.5 w-3.5" />导入作品包</button>
+            </div>
           </div>
         ) : isFiltering ? (
           filteredWorks.length === 0 ? (
@@ -1338,7 +1461,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                 清除筛选条件
               </button>
             </div>
-          ) : isMobile && shelf.mobileViewMode === 'list' ? (
+          ) : shelfViewMode === 'list' ? (
             <div className="space-y-2.5">
               {filteredWorks.map((wp) => renderMobileWorkRow(wp, true))}
             </div>
@@ -1347,7 +1470,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
               {filteredWorks.map((wp) => renderWorkCard(wp, { showGroupBadge: true }))}
             </div>
           )
-        ) : isMobile && shelf.mobileViewMode === 'list' ? (
+        ) : shelfViewMode === 'list' ? (
           <div className="space-y-2.5">
             {sortedGroups.map((entry) => renderMobileGroupRow(entry))}
             {sortedUngrouped.map((wp) => renderMobileWorkRow(wp))}
@@ -1365,7 +1488,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
         createPortal(
           isMobile ? (
             <div
-              className="fixed inset-0 z-[70] flex flex-col justify-end bg-black/50 backdrop-blur-[1px]"
+              className="fixed inset-0 z-[10050] flex flex-col justify-end bg-black/50 backdrop-blur-[1px]"
               onClick={() => setActionMenu(null)}
             >
               <div
@@ -1415,321 +1538,279 @@ export const LibraryWorkspace: React.FC<Props> = ({
           document.body,
         )}
 
-      {/* 分组弹层：桌面端居中毛玻璃 / 移动端底部大抽屉 */}
-      {openGroup &&
-        createPortal(
-          <div
-            className={`fixed inset-0 z-[60] flex bg-black/55 backdrop-blur-[2px] ${
-              isMobile ? 'flex-col justify-end' : 'items-center justify-center p-4'
-            }`}
-            onClick={() => {
-              setOpenGroupId(null);
-              setAddingToGroup(false);
-              setConfirmDissolveGroup(false);
-            }}
-          >
-            <div
-              className={`df-popover flex flex-col overflow-hidden ${
-                isMobile
-                  ? 'df-sheet-in max-h-[84dvh] w-full rounded-b-none rounded-t-2xl'
-                  : 'df-fade-in max-h-[82vh] w-full max-w-2xl'
-              }`}
-              onClick={(e) => e.stopPropagation()}
-            >
-              {isMobile && (
-                <div className="flex shrink-0 items-center justify-center pb-1 pt-2.5">
-                  <span
-                    className="h-1 w-9 rounded-full"
-                    style={{ background: 'var(--border-strong)', opacity: 0.5 }}
-                  />
-                </div>
-              )}
-
-              <div
-                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                {renamingGroup ? (
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={groupRenameDraft}
-                      onChange={(e) => setGroupRenameDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleCommitRenameGroup();
-                        if (e.key === 'Escape') setRenamingGroup(false);
-                      }}
-                      maxLength={32}
-                      autoFocus
-                      className="df-input h-8 min-w-0 flex-1 px-2.5 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCommitRenameGroup}
-                      className="df-btn-primary h-8 px-2.5 text-xs"
-                    >
-                      保存
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRenamingGroup(false)}
-                      className="df-btn-ghost h-8 px-2 text-xs"
-                    >
-                      取消
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Folder className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-                    <h3 className="truncate text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                      {openGroup.group.name}
-                    </h3>
-                    <span className="df-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      {openGroup.members.length} 部
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGroupRenameDraft(openGroup.group.name);
-                        setRenamingGroup(true);
-                      }}
-                      className="df-btn-ghost h-6 w-6 p-0"
-                      title="重命名分组"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setAddingToGroup((v) => !v)}
-                    className={addingToGroup ? 'df-btn-primary h-7 px-2.5 text-[11px]' : 'df-btn h-7 px-2.5 text-[11px]'}
-                  >
-                    {addingToGroup ? '完成调整' : '+ 添加/调整作品'}
-                  </button>
-                  {confirmDissolveGroup ? (
-                    <button
-                      type="button"
-                      onClick={handleDissolveGroup}
-                      className="df-btn h-7 px-2.5 text-[11px] font-semibold"
-                      style={{ background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }}
-                    >
-                      确认解散
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDissolveGroup(true)}
-                      className="df-btn-ghost h-7 px-2 text-[11px]"
-                      style={{ color: 'var(--text-muted)' }}
-                      title="解散分组（仅移出作品，不会删除作品）"
-                    >
-                      解散分组
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenGroupId(null);
-                      setAddingToGroup(false);
-                      setConfirmDissolveGroup(false);
-                    }}
-                    className="df-btn-ghost h-7 w-7 p-0"
-                    aria-label="关闭分组弹窗"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div
-                className="min-h-0 flex-1 overflow-y-auto p-4"
-                style={isMobile ? { paddingBottom: 'max(18px, env(safe-area-inset-bottom))' } : undefined}
-              >
-                {addingToGroup ? (
-                  <div className="space-y-2">
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      每部作品至多属于 1 个分组；勾选其他分组的作品会自动将其调入本组。
-                    </div>
-                    <div className="space-y-1.5">
-                      {worldpacks.map((wp) => {
-                        const inThis = openGroup.group.worldPackIds.includes(wp.id);
-                        const otherGrp = !inThis ? groupByWpId.get(wp.id) : undefined;
-                        return (
-                          <button
-                            key={wp.id}
-                            type="button"
-                            onClick={() => toggleWorkInOpenGroup(wp.id)}
-                            className="flex w-full items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition-colors"
-                            style={{
-                              background: inThis ? 'var(--accent-primary-soft)' : 'var(--bg-page)',
-                              borderColor: inThis ? 'var(--border-strong)' : 'var(--border-subtle)',
-                            }}
-                          >
-                            <div className="h-10 w-[30px] shrink-0 overflow-hidden rounded">
-                              {renderCoverSurface(wp, true)}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate font-medium" style={{ color: 'var(--text-main)' }}>
-                                {wp.title}
-                              </div>
-                              {otherGrp && (
-                                <div className="truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                                  当前在「{otherGrp.name}」
-                                </div>
-                              )}
-                            </div>
-                            <span
-                              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border"
-                              style={{
-                                borderColor: inThis ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                                background: inThis ? 'var(--accent-primary)' : 'transparent',
-                                color: 'var(--accent-primary-contrast)',
-                              }}
-                            >
-                              {inThis && <Check className="h-3.5 w-3.5" />}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : openGroup.members.length === 0 ? (
-                  <div className="df-surface space-y-2.5 p-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                    <div>该分组还没有放入作品</div>
-                    <button
-                      type="button"
-                      onClick={() => setAddingToGroup(true)}
-                      className="df-btn-primary h-8 px-3.5 text-xs"
-                    >
-                      + 添加作品
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-3 gap-x-2.5 gap-y-4 sm:grid-cols-4 sm:gap-x-4 sm:gap-y-5">
-                    {openGroup.members.map((wp) =>
-                      renderWorkCard(wp, { fromGroupId: openGroup.group.id }),
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
-
-      {/* 新建分组弹窗 */}
-      {createGroupOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-          onClick={() => setCreateGroupOpen(false)}
+      {/* 作品存档管理面板 */}
+      {saveManagerWp && (
+        <DialogModal
+          open
+          onClose={() => setSaveManagerWp(null)}
+          title={`${saveManagerWp.title} · 存档管理`}
+          description="切换续玩、新建、重命名、导出正文、备份或删除存档。"
+          size="lg"
+          footer={
+            <>
+              <button type="button" className="df-btn h-9 px-4 text-xs" onClick={() => setSaveManagerWp(null)}>关闭</button>
+              <button type="button" className="df-btn-primary h-9 px-4 text-xs" onClick={() => { setSaveManagerWp(null); onOpenNewSaveModal(saveManagerWp.id); }}>
+                <Plus className="h-3.5 w-3.5" />
+                新建存档
+              </button>
+            </>
+          }
         >
-          <div className="df-popover flex max-h-[82vh] w-full max-w-md flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            <div className="flex shrink-0 items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--border-subtle)' }}>
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                新建书架分组
-              </h3>
-              <button type="button" onClick={() => setCreateGroupOpen(false)} className="df-btn-ghost h-7 w-7 p-0">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-              <input
-                value={createGroupName}
-                onChange={(e) => setCreateGroupName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && createGroupName.trim()) handleCreateGroup();
-                }}
-                maxLength={32}
-                placeholder="分组名称，如：在追 / 待品鉴 / 完结篇"
-                className="df-input h-9 w-full px-3 text-xs"
-                autoFocus
-              />
-              {worldpacks.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    可选立即收入分组的作品：
+          <div className="space-y-2.5">
+            {managedSaves.length === 0 ? (
+              <div className="df-surface space-y-3 py-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                <Archive className="mx-auto h-8 w-8" style={{ color: 'var(--accent-primary)' }} />
+                <div>这部作品还没有存档。</div>
+                <button type="button" className="df-btn-primary h-8 px-3.5 text-xs" onClick={() => { setSaveManagerWp(null); onOpenNewSaveModal(saveManagerWp.id); }}>创建第一个存档</button>
+              </div>
+            ) : managedSaves.map((save) => {
+              const active = save.id === activeSaveId;
+              return (
+                <div key={save.id} className="df-surface flex flex-wrap items-center justify-between gap-3 p-3.5" style={{ borderColor: active ? 'var(--accent-primary)' : 'transparent' }}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold" style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}>{save.title}</span>
+                      {active && <span className="df-badge h-5 px-1.5 text-[10px]" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>当前存档</span>}
+                      {save.forkedFromTitle && <span className="df-badge h-5 px-1.5 text-[10px]" style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}>分叉自 {save.forkedFromTitle}</span>}
+                    </div>
+                    <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {save.turnCount} 回 · {save.eraDate} · {save.location} · 更新于 {new Date(save.updatedAt).toLocaleString('zh-CN')}
+                    </div>
                   </div>
-                  <div className="max-h-56 space-y-1 overflow-y-auto pr-0.5">
-                    {worldpacks.map((wp) => {
-                      const checked = createGroupSelectedWps.includes(wp.id);
-                      const curGrp = groupByWpId.get(wp.id);
-                      return (
-                        <button
-                          key={wp.id}
-                          type="button"
-                          onClick={() =>
-                            setCreateGroupSelectedWps((prev) =>
-                              checked ? prev.filter((id) => id !== wp.id) : [...prev, wp.id],
-                            )
-                          }
-                          className="flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs"
-                          style={{
-                            background: checked ? 'var(--accent-primary-soft)' : 'var(--bg-page)',
-                            borderColor: checked ? 'var(--border-strong)' : 'var(--border-subtle)',
-                          }}
-                        >
-                          <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--text-main)' }}>
-                            {wp.title}
-                          </span>
-                          {curGrp && (
-                            <span className="shrink-0 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                              原属「{curGrp.name}」
-                            </span>
-                          )}
-                          <span
-                            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border"
-                            style={{
-                              borderColor: checked ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                              background: checked ? 'var(--accent-primary)' : 'transparent',
-                              color: 'var(--accent-primary-contrast)',
-                            }}
-                          >
-                            {checked && <Check className="h-3 w-3" />}
-                          </span>
-                        </button>
-                      );
-                    })}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={streaming || active}
+                      onClick={() => { setSaveManagerWp(null); onSwitchSave?.(save.id); }}
+                      className="df-btn h-8 px-2.5 text-[11px]"
+                      style={{ color: 'var(--accent-primary)' }}
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      {active ? '正在游玩' : '切换续玩'}
+                    </button>
+                    <button type="button" onClick={() => { setRenameSaveTarget(save); setRenameSaveDraft(save.title); }} className="df-btn h-8 px-2.5 text-[11px]"><Pencil className="h-3.5 w-3.5" />重命名</button>
+                    <a href={api.exportSaveUrl(save.id)} download className="df-btn h-8 px-2.5 text-[11px]" title="导出正文 Markdown"><FileText className="h-3.5 w-3.5" />正文</a>
+                    <a href={api.backupSaveUrl(save.id)} download className="df-btn h-8 px-2.5 text-[11px]" title="备份完整 SQLite 存档"><Archive className="h-3.5 w-3.5" />备份</a>
+                    <button type="button" disabled={streaming} onClick={() => setDeleteSaveTarget(save)} className="df-btn h-8 px-2.5 text-[11px]" style={{ color: 'var(--accent-danger)' }}><Trash2 className="h-3.5 w-3.5" />删除</button>
                   </div>
                 </div>
-              )}
-            </div>
-            <div className="flex shrink-0 justify-end gap-2 border-t px-4 py-3" style={{ borderColor: 'var(--border-subtle)' }}>
-              <button type="button" onClick={() => setCreateGroupOpen(false)} className="df-btn-ghost h-8 px-3 text-xs">
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={!createGroupName.trim()}
-                onClick={handleCreateGroup}
-                className="df-btn-primary h-8 px-4 text-xs disabled:opacity-50"
-              >
-                创建分组
-              </button>
-            </div>
+              );
+            })}
           </div>
-        </div>
+        </DialogModal>
       )}
 
-      {/* 作品移入/调整分组弹窗 */}
-      {assignGroupWp &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[75] flex items-center justify-center bg-black/55 p-4"
-            onClick={() => setAssignGroupWp(null)}
-          >
-          <div className="df-popover w-full max-w-sm space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="truncate text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                调整分组 · {assignGroupWp.title}
-              </h3>
-              <button type="button" onClick={() => setAssignGroupWp(null)} className="df-btn-ghost h-7 w-7 shrink-0 p-0">
-                <X className="h-3.5 w-3.5" />
+      <PromptDialog
+        open={Boolean(renameSaveTarget)}
+        title="重命名存档"
+        label="存档名称"
+        defaultValue={renameSaveDraft}
+        onClose={() => setRenameSaveTarget(null)}
+        onConfirm={(value) => {
+          if (!renameSaveTarget || !value.trim()) return;
+          const target = renameSaveTarget;
+          setBusy(`rename-save:${target.id}`);
+          void api.renameSave(target.id, value.trim()).then(async () => {
+            await onRefresh();
+            pushSuccess('存档已重命名');
+            setRenameSaveTarget(null);
+          }).catch((err) => onError('重命名存档', '重命名存档失败', err)).finally(() => setBusy(null));
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(deleteSaveTarget)}
+        title="删除存档"
+        description={deleteSaveTarget ? `确认永久删除《${deleteSaveTarget.title}》及其全部剧情、记忆与状态记录？此操作不可撤销。` : ''}
+        confirmText="确认删除"
+        tone="danger"
+        onClose={() => setDeleteSaveTarget(null)}
+        onConfirm={() => {
+          if (!deleteSaveTarget) return;
+          const target = deleteSaveTarget;
+          setBusy(`delete-save:${target.id}`);
+          void api.deleteSave(target.id).then(async () => {
+            await onRefresh();
+            pushSuccess('存档已删除');
+            setDeleteSaveTarget(null);
+          }).catch((err) => onError('删除存档', '删除存档失败', err)).finally(() => setBusy(null));
+        }}
+      />
+
+      {/* 分组弹层 */}
+      <DialogModal
+        open={Boolean(openGroup)}
+        onClose={() => {
+          setOpenGroupId(null);
+          setAddingToGroup(false);
+          setConfirmDissolveGroup(false);
+        }}
+        title={openGroup ? openGroup.group.name : '作品分组'}
+        description={openGroup ? openGroup.members.length + ' 部作品 · 分组仅用于整理书架' : ''}
+        size="lg"
+        footer={
+          <>
+            {openGroup && !renamingGroup && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupRenameDraft(openGroup.group.name);
+                  setRenamingGroup(true);
+                }}
+                className="df-btn-ghost h-8 px-2.5 text-xs"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                重命名
               </button>
+            )}
+            {openGroup && (
+              <button
+                type="button"
+                onClick={() => setAddingToGroup((value) => !value)}
+                className={addingToGroup ? 'df-btn-primary h-8 px-2.5 text-xs' : 'df-btn h-8 px-2.5 text-xs'}
+              >
+                {addingToGroup ? '完成调整' : '添加/调整作品'}
+              </button>
+            )}
+            {openGroup && (confirmDissolveGroup ? (
+              <>
+                <button type="button" onClick={() => setConfirmDissolveGroup(false)} className="df-btn-ghost h-8 px-2.5 text-xs">取消</button>
+                <button type="button" onClick={handleDissolveGroup} className="df-btn h-8 px-2.5 text-xs font-semibold" style={{ background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }}>确认解散</button>
+              </>
+            ) : (
+              <button type="button" onClick={() => setConfirmDissolveGroup(true)} className="df-btn-ghost h-8 px-2.5 text-xs" style={{ color: 'var(--text-muted)' }}>解散分组</button>
+            ))}
+            <button type="button" onClick={() => { setOpenGroupId(null); setAddingToGroup(false); setConfirmDissolveGroup(false); }} className="df-btn h-8 px-3 text-xs">关闭</button>
+          </>
+        }
+      >
+        {openGroup && (
+          <div className="space-y-3">
+            {renamingGroup && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="text"
+                  value={groupRenameDraft}
+                  onChange={(event) => setGroupRenameDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') handleCommitRenameGroup();
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setRenamingGroup(false);
+                    }
+                  }}
+                  maxLength={32}
+                  className="df-input h-8 min-w-0 flex-1 px-2.5 text-xs"
+                />
+                <button type="button" onClick={handleCommitRenameGroup} className="df-btn-primary h-8 px-2.5 text-xs">保存</button>
+                <button type="button" onClick={() => setRenamingGroup(false)} className="df-btn-ghost h-8 px-2 text-xs">取消</button>
+              </div>
+            )}
+            {addingToGroup ? (
+              <div className="space-y-2">
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>每部作品至多属于 1 个分组；勾选其他分组的作品会自动将其调入本组。</div>
+                <div className="space-y-1.5">
+                  {worldpacks.map((wp) => {
+                    const inThis = openGroup.group.worldPackIds.includes(wp.id);
+                    const otherGroup = !inThis ? groupByWpId.get(wp.id) : undefined;
+                    return (
+                      <button
+                        key={wp.id}
+                        type="button"
+                        onClick={() => toggleWorkInOpenGroup(wp.id)}
+                        className="flex w-full items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition-colors"
+                        style={{ background: inThis ? 'var(--accent-primary-soft)' : 'var(--bg-page)', borderColor: inThis ? 'var(--border-strong)' : 'var(--border-subtle)' }}
+                      >
+                        <div className="h-10 w-[30px] shrink-0 overflow-hidden rounded">{renderCoverSurface(wp, true)}</div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium" style={{ color: 'var(--text-main)' }}>{wp.title}</div>
+                          {otherGroup && <div className="truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>当前在「{otherGroup.name}」</div>}
+                        </div>
+                        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border" style={{ borderColor: inThis ? 'var(--accent-primary)' : 'var(--border-subtle)', background: inThis ? 'var(--accent-primary)' : 'transparent', color: 'var(--accent-primary-contrast)' }}>
+                          {inThis && <Check className="h-3.5 w-3.5" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : openGroup.members.length === 0 ? (
+              <div className="df-surface space-y-2.5 p-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                <div>该分组还没有放入作品</div>
+                <button type="button" onClick={() => setAddingToGroup(true)} className="df-btn-primary h-8 px-3.5 text-xs">添加作品</button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-x-2.5 gap-y-4 sm:grid-cols-4 sm:gap-x-4 sm:gap-y-5">
+                {openGroup.members.map((wp) => renderWorkCard(wp, { fromGroupId: openGroup.group.id }))}
+              </div>
+            )}
+          </div>
+        )}
+      </DialogModal>
+
+      {/* 新建分组弹窗 */}
+      <DialogModal
+        open={createGroupOpen}
+        onClose={() => setCreateGroupOpen(false)}
+        title="新建书架分组"
+        description="分组仅用于整理书架，不会修改作品或存档。"
+        size="md"
+        footer={
+          <>
+            <button type="button" onClick={() => setCreateGroupOpen(false)} className="df-btn-ghost h-8 px-3 text-xs">取消</button>
+            <button type="button" disabled={!createGroupName.trim()} onClick={handleCreateGroup} className="df-btn-primary h-8 px-4 text-xs disabled:opacity-50">创建分组</button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <input
+            value={createGroupName}
+            onChange={(event) => setCreateGroupName(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter' && createGroupName.trim()) handleCreateGroup(); }}
+            maxLength={32}
+            placeholder="分组名称，如：在追 / 待品鉴 / 完结篇"
+            className="df-input h-9 w-full px-3 text-xs"
+          />
+          {worldpacks.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>可选立即收入分组的作品：</div>
+              <div className="max-h-56 space-y-1 overflow-y-auto pr-0.5">
+                {worldpacks.map((wp) => {
+                  const checked = createGroupSelectedWps.includes(wp.id);
+                  const currentGroup = groupByWpId.get(wp.id);
+                  return (
+                    <button
+                      key={wp.id}
+                      type="button"
+                      onClick={() => setCreateGroupSelectedWps((previous) => checked ? previous.filter((id) => id !== wp.id) : [...previous, wp.id])}
+                      className="flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs"
+                      style={{ background: checked ? 'var(--accent-primary-soft)' : 'var(--bg-page)', borderColor: checked ? 'var(--border-strong)' : 'var(--border-subtle)' }}
+                    >
+                      <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--text-main)' }}>{wp.title}</span>
+                      {currentGroup && <span className="shrink-0 text-[10px]" style={{ color: 'var(--text-muted)' }}>原属「{currentGroup.name}」</span>}
+                      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border" style={{ borderColor: checked ? 'var(--accent-primary)' : 'var(--border-subtle)', background: checked ? 'var(--accent-primary)' : 'transparent', color: 'var(--accent-primary-contrast)' }}>
+                        {checked && <Check className="h-3 w-3" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+          )}
+        </div>
+      </DialogModal>
+
+      {/* 作品移入/调整分组弹窗 */}
+      <DialogModal
+        open={Boolean(assignGroupWp)}
+        onClose={() => setAssignGroupWp(null)}
+        title={assignGroupWp ? '调整分组 · ' + assignGroupWp.title : '调整分组'}
+        size="sm"
+        footer={<button type="button" onClick={() => setAssignGroupWp(null)} className="df-btn h-8 px-3 text-xs">关闭</button>}
+      >
+        {assignGroupWp && (
+          <div className="space-y-3">
             <div className="max-h-56 space-y-1 overflow-y-auto">
               {groupByWpId.has(assignGroupWp.id) && (
                 <button
@@ -1737,7 +1818,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   onClick={() => {
                     assignWorkToGroup(assignGroupWp.id, null);
                     setAssignGroupWp(null);
-                    pushSuccess(`已将《${assignGroupWp.title}》设为未分组`);
+                    pushSuccess('已将《' + assignGroupWp.title + '》设为未分组');
                   }}
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-[var(--bg-hover)]"
                   style={{ color: 'var(--text-secondary)' }}
@@ -1754,21 +1835,13 @@ export const LibraryWorkspace: React.FC<Props> = ({
                     onClick={() => {
                       assignWorkToGroup(assignGroupWp.id, group.id);
                       setAssignGroupWp(null);
-                      pushSuccess(`已移入分组「${group.name}」`);
+                      pushSuccess('已移入分组「' + group.name + '」');
                     }}
                     className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-[var(--bg-hover)]"
-                    style={{
-                      background: current ? 'var(--accent-primary-soft)' : 'transparent',
-                      color: current ? 'var(--accent-primary)' : 'var(--text-main)',
-                    }}
+                    style={{ background: current ? 'var(--accent-primary-soft)' : 'transparent', color: current ? 'var(--accent-primary)' : 'var(--text-main)' }}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Folder className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{group.name}</span>
-                    </span>
-                    <span className="df-tabular shrink-0 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                      {current ? '当前' : `${members.length} 部`}
-                    </span>
+                    <span className="flex min-w-0 items-center gap-2"><Folder className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{group.name}</span></span>
+                    <span className="df-tabular shrink-0 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{current ? '当前' : members.length + ' 部'}</span>
                   </button>
                 );
               })}
@@ -1776,220 +1849,117 @@ export const LibraryWorkspace: React.FC<Props> = ({
             <div className="flex items-center gap-1.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <input
                 value={inlineNewGroupName}
-                onChange={(e) => setInlineNewGroupName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && inlineNewGroupName.trim()) {
-                    handleCreateGroupAndAssign(assignGroupWp.id);
-                  }
-                }}
+                onChange={(event) => setInlineNewGroupName(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter' && inlineNewGroupName.trim()) handleCreateGroupAndAssign(assignGroupWp.id); }}
                 maxLength={32}
                 placeholder="或输入新分组名并移入…"
                 className="df-input h-8 min-w-0 flex-1 px-2.5 text-xs"
               />
-              <button
-                type="button"
-                disabled={!inlineNewGroupName.trim()}
-                onClick={() => handleCreateGroupAndAssign(assignGroupWp.id)}
-                className="df-btn-primary h-8 shrink-0 px-3 text-xs disabled:opacity-45"
-              >
-                新建并移入
-              </button>
+              <button type="button" disabled={!inlineNewGroupName.trim()} onClick={() => handleCreateGroupAndAssign(assignGroupWp.id)} className="df-btn-primary h-8 shrink-0 px-3 text-xs disabled:opacity-45">新建并移入</button>
             </div>
           </div>
-        </div>,
-        document.body,
-      )}
+        )}
+      </DialogModal>
 
       {/* 编辑标签弹窗 */}
-      {tagEditorWp &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[75] flex items-center justify-center bg-black/55 p-4"
-            onClick={() => setTagEditorWp(null)}
-          >
-          <div className="df-popover w-full max-w-md space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="truncate text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                编辑标签 · {tagEditorWp.title}
-              </h3>
-              <button type="button" onClick={() => setTagEditorWp(null)} className="df-btn-ghost h-7 w-7 shrink-0 p-0">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {tagDraftList.length === 0 ? (
-                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  暂无标签，可在下方输入添加
-                </span>
-              ) : (
-                tagDraftList.map((tag) => (
-                  <span
-                    key={tag}
-                    className="df-pill h-6 gap-1 px-2.5 text-[11px]"
-                    style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                  >
-                    <span>{tag}</span>
-                    <button
-                      type="button"
-                      onClick={() => setTagDraftList((prev) => prev.filter((t) => t !== tag))}
-                      aria-label={`移除标签 ${tag}`}
-                      className="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-black/15"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </span>
-                ))
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <input
-                value={tagInput}
-                onChange={(e) => setTagInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    appendDraftTag(tagInput);
-                  }
-                }}
-                placeholder="输入标签后按回车（支持逗号或空格分隔）"
-                className="df-input h-8 min-w-0 flex-1 px-2.5 text-xs"
-                autoFocus
-              />
-              <button
-                type="button"
-                disabled={!tagInput.trim()}
-                onClick={() => appendDraftTag(tagInput)}
-                className="df-btn h-8 shrink-0 px-2.5 text-xs"
-              >
-                添加
-              </button>
-            </div>
-
-            {allTags.some(({ tag }) => !tagDraftList.includes(tag)) && (
-              <div className="space-y-1.5">
-                <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                  快捷选用已有标签：
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {allTags
-                    .filter(({ tag }) => !tagDraftList.includes(tag))
-                    .slice(0, 12)
-                    .map(({ tag }) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => appendDraftTag(tag)}
-                        className="df-pill h-5 px-2 text-[10.5px] transition-colors hover:bg-[var(--bg-hover)]"
-                        style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
-                      >
-                        + {tag}
-                      </button>
-                    ))}
-                </div>
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
-              <button type="button" onClick={() => setTagEditorWp(null)} className="df-btn-ghost h-8 px-3 text-xs">
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={busy === `tags:${tagEditorWp.id}`}
-                onClick={() => void handleSaveTags()}
-                className="df-btn-primary h-8 px-4 text-xs"
-              >
-                {busy === `tags:${tagEditorWp.id}` ? '保存中…' : '保存标签'}
-              </button>
-            </div>
+      <DialogModal
+        open={Boolean(tagEditorWp)}
+        onClose={() => setTagEditorWp(null)}
+        title={tagEditorWp ? '编辑标签 · ' + tagEditorWp.title : '编辑标签'}
+        size="md"
+        footer={
+          <>
+            <button type="button" onClick={() => setTagEditorWp(null)} className="df-btn-ghost h-8 px-3 text-xs">取消</button>
+            <button type="button" disabled={Boolean(tagEditorWp && busy === 'tags:' + tagEditorWp.id)} onClick={() => void handleSaveTags()} className="df-btn-primary h-8 px-4 text-xs">
+              {tagEditorWp && busy === 'tags:' + tagEditorWp.id ? '保存中…' : '保存标签'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-1.5">
+            {tagDraftList.length === 0 ? (
+              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>暂无标签，可在下方输入添加</span>
+            ) : tagDraftList.map((tag) => (
+              <span key={tag} className="df-pill h-6 gap-1 px-2.5 text-[11px]" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>
+                <span>{tag}</span>
+                <button type="button" onClick={() => setTagDraftList((previous) => previous.filter((item) => item !== tag))} aria-label={'移除标签 ' + tag} className="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-black/15"><X className="h-2.5 w-2.5" /></button>
+              </span>
+            ))}
           </div>
-        </div>,
-        document.body,
-      )}
+          <div className="flex items-center gap-1.5">
+            <input
+              value={tagInput}
+              onChange={(event) => setTagInput(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); appendDraftTag(tagInput); } }}
+              placeholder="输入标签后按回车（支持逗号或空格分隔）"
+              className="df-input h-8 min-w-0 flex-1 px-2.5 text-xs"
+            />
+            <button type="button" disabled={!tagInput.trim()} onClick={() => appendDraftTag(tagInput)} className="df-btn h-8 shrink-0 px-2.5 text-xs">添加</button>
+          </div>
+          {allTags.some(({ tag }) => !tagDraftList.includes(tag)) && (
+            <div className="space-y-1.5">
+              <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>快捷选用已有标签：</div>
+              <div className="flex flex-wrap gap-1">
+                {allTags.filter(({ tag }) => !tagDraftList.includes(tag)).slice(0, 12).map(({ tag }) => (
+                  <button key={tag} type="button" onClick={() => appendDraftTag(tag)} className="df-pill h-5 px-2 text-[10.5px] transition-colors hover:bg-[var(--bg-hover)]" style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}>+ {tag}</button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </DialogModal>
 
       {/* 级联删除作品确认弹窗 */}
-      {deleteTargetWp &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[75] flex items-center justify-center bg-black/60 p-4"
-            onClick={() => setDeleteTargetWp(null)}
-          >
-          <div className="df-popover w-full max-w-md space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--accent-danger)' }}>
-              <Trash2 className="h-4 w-4 shrink-0" />
-              <span>确认永久删除作品？</span>
-            </div>
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              将永久删除《<strong style={{ color: 'var(--text-main)' }}>{deleteTargetWp.title}</strong>》
-              {deleteSaveCount > 0 ? (
-                <>
-                  及其名下全部 <strong style={{ color: 'var(--accent-danger)' }}>{deleteSaveCount} 条关联聊天会话与记忆档案</strong>
-                </>
-              ) : (
-                '及其全部世界设定数据'
-              )}
-              ，此操作不可撤销。如需留存，请先导出作品包或备份存档。
-            </p>
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={busy === `delete:${deleteTargetWp.id}`}
-                onClick={() => setDeleteTargetWp(null)}
-                className="df-btn-ghost h-8 px-3 text-xs"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={busy === `delete:${deleteTargetWp.id}`}
-                onClick={() => void handleCascadeDeleteWork(deleteTargetWp)}
-                className="df-btn h-8 px-4 text-xs font-semibold"
-                style={{ background: 'var(--accent-danger)', color: '#ffffff' }}
-              >
-                {busy === `delete:${deleteTargetWp.id}`
-                  ? '正在删除…'
-                  : deleteSaveCount > 0
-                    ? `连同 ${deleteSaveCount} 条会话一并删除`
-                    : '确认删除'}
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
+      <ConfirmDialog
+        open={Boolean(deleteTargetWp)}
+        title="确认永久删除作品？"
+        description={deleteTargetWp
+          ? `将永久删除《${deleteTargetWp.title}》${deleteSaveCount > 0 ? `及其名下全部 ${deleteSaveCount} 条关联存档与记忆档案` : '及其全部作品设定'}，此操作不可撤销。如需留存，请先导出作品包或备份存档。`
+          : ''}
+        confirmText={busy === `delete:${deleteTargetWp?.id}` ? '正在删除…' : deleteSaveCount > 0 ? `连同 ${deleteSaveCount} 条存档一并删除` : '确认删除'}
+        tone="danger"
+        confirmDisabled={Boolean(deleteTargetWp && (busy === `delete:${deleteTargetWp.id}` || (streaming && deleteTargetWp.id === activeWorldPackId)))}
+        onClose={() => setDeleteTargetWp(null)}
+        onConfirm={() => { if (deleteTargetWp) void handleCascadeDeleteWork(deleteTargetWp); }}
+      />
 
-      {/* 新建作品弹窗（D-1：五套声明式开局脚手架模板） */}
-      {createOpen &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[75] flex items-center justify-center bg-black/55 p-3 sm:p-4"
-            onClick={() => setCreateOpen(false)}
-          >
-            <div
-              className="df-popover flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div
-                className="flex items-center justify-between border-b px-4 py-3"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div>
-                  <h3 className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                    新建原创作品
-                  </h3>
-                  <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    选择开局脚手架模板，未开启的能力模块在运行时保持 0 字零负担
-                  </p>
-                </div>
-                <button type="button" onClick={() => setCreateOpen(false)} className="df-btn-ghost h-7 w-7 p-0">
-                  <X className="h-3.5 w-3.5" />
+      {/* 新建作品弹窗 */}
+      <DialogModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="新建原创作品"
+        description="选择开局模板，未开启的能力模块不会进入 AI 上下文。"
+        size="lg"
+        autoFocus={false}
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+                <button type="button" onClick={() => setCreateOpen(false)} className="df-btn-ghost h-8 px-3 text-xs">
+                  取消
                 </button>
-              </div>
-
-              <div className="flex-1 space-y-4 overflow-y-auto p-4">
-                <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={!createTitle.trim() || busy === 'create'}
+                  onClick={() => void handleCreateWork(false)}
+                  className="df-btn h-8 gap-1.5 px-4 text-xs disabled:opacity-50"
+                >
+                  {busy === 'create' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Pencil className="h-3.5 w-3.5" />}
+                  <span>创建并编辑设定</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!createTitle.trim() || busy === 'create'}
+                  onClick={() => void handleCreateWork(true)}
+                  className="df-btn-primary h-8 gap-1.5 px-4 text-xs disabled:opacity-50"
+                >
+                  {busy === 'create' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <BookOpen className="h-3.5 w-3.5" />}
+                  <span>创建并直接开局</span>
+                </button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+<div className="space-y-2">
                   <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     1. 选择声明式开局模板
                   </div>
@@ -2032,7 +2002,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                             {tpl.capabilityBadges.map((b) => (
                               <span
                                 key={b}
-                                className="rounded-md px-1.5 py-0.5 text-[9.5px] font-medium"
+                                className="rounded-md px-1.5 py-0.5 text-[11px] font-medium"
                                 style={{
                                   background: active ? 'var(--bg-page)' : 'var(--bg-panel)',
                                   color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -2063,7 +2033,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
                         onChange={(e) => setCreateTitle(e.target.value)}
                         placeholder="作品标题（必填）"
                         className="df-input h-9 w-full px-3 text-xs"
-                        autoFocus
                       />
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         <input
@@ -2102,75 +2071,35 @@ export const LibraryWorkspace: React.FC<Props> = ({
                     </div>
                   );
                 })()}
-              </div>
-
-              <div
-                className="flex items-center justify-end gap-2 border-t px-4 py-3"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <button type="button" onClick={() => setCreateOpen(false)} className="df-btn-ghost h-8 px-3 text-xs">
-                  取消
-                </button>
-                <button
-                  type="button"
-                  disabled={!createTitle.trim() || busy === 'create'}
-                  onClick={() => void handleCreateWork()}
-                  className="df-btn-primary h-8 gap-1.5 px-4 text-xs disabled:opacity-50"
-                >
-                  {busy === 'create' ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-                  <span>按模板创建并编辑</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
+        </div>
+      </DialogModal>
 
       {/* 封面与场景背景弹窗 */}
-      {appearanceFor &&
-        createPortal(
-          <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/55 p-3 sm:p-4" onClick={() => setAppearanceFor(null)}>
-          <div className="df-popover flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--border-subtle)' }}>
-              <div>
-                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                  {appearanceFor.title} · 封面与场景背景
-                </h3>
-                <p className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                  大区背景优先于作品默认背景；全局默认背景仅作兜底。
-                </p>
-              </div>
-              <button type="button" onClick={() => setAppearanceFor(null)} className="df-btn-ghost h-7 w-7 p-0">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="space-y-4 overflow-y-auto p-4">
-              {loadingAppearance || !appearanceDetail ? (
-                <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  <span>正在读取作品配置…</span>
-                </div>
-              ) : (
-                <WorldPackVisualAssetsSection
-                  worldPackId={appearanceFor.id}
-                  uiConfig={appearanceDetail.meta.uiConfig}
-                  regions={regions}
-                  onSaved={async (updatedMeta) => {
-                    setAppearanceDetail((prev) =>
-                      prev && prev.meta.id === appearanceFor.id ? { ...prev, meta: updatedMeta } : prev,
-                    );
-                    await onRefresh();
-                  }}
-                  onError={onError}
-                  onToast={pushSuccess}
-                  emptyRegionHint="该作品还没有为大区填写名称，可在「创作工坊 → 作品配置 / 机制与扩展」补齐后再绑定。"
-                />
-              )}
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
+      <DialogModal
+        open={Boolean(appearanceFor)}
+        onClose={() => setAppearanceFor(null)}
+        title={appearanceFor ? appearanceFor.title + ' · 封面与场景背景' : '封面与场景背景'}
+        description="大区背景优先于作品默认背景；全局默认背景仅作兜底。"
+        size="lg"
+        footer={<button type="button" onClick={() => setAppearanceFor(null)} className="df-btn h-8 px-3 text-xs">关闭</button>}
+      >
+        {!appearanceFor || loadingAppearance || !appearanceDetail ? (
+          <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}><RefreshCw className="h-3.5 w-3.5 animate-spin" /><span>正在读取作品配置…</span></div>
+        ) : (
+          <WorldPackVisualAssetsSection
+            worldPackId={appearanceFor.id}
+            uiConfig={appearanceDetail.meta.uiConfig}
+            regions={regions}
+            onSaved={async (updatedMeta) => {
+              setAppearanceDetail((previous) => previous && previous.meta.id === updatedMeta.id ? { ...previous, meta: updatedMeta } : previous);
+              await onRefresh();
+            }}
+            onError={onError}
+            onToast={pushSuccess}
+            emptyRegionHint="该作品还没有为大区填写名称，可在「创作工坊 → 作品配置 / 机制与扩展」补齐后再绑定。"
+          />
+        )}
+      </DialogModal>
     </div>
   );
 };

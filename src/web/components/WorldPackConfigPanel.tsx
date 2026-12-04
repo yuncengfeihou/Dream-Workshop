@@ -36,9 +36,6 @@ interface Props {
   initialStateDraft: LiveWorldState;
   onInitialStateChange: (next: LiveWorldState) => void;
   initialStateDirty: boolean;
-  savingInitialState: boolean;
-  onSaveInitialState: () => void;
-  onDiscardInitialState: () => void;
   jevConfigured: boolean | null;
   visualRegions: string[];
   onVisualAssetsSaved: (meta: WorldPackMeta) => Promise<void> | void;
@@ -50,9 +47,9 @@ interface Props {
 function Badge({ children, tone }: { children: React.ReactNode; tone: 'green' | 'amber' | 'neutral' }) {
   const colors =
     tone === 'green'
-      ? { background: 'rgba(16, 185, 129, 0.14)', color: '#10b981' }
+      ? { background: 'rgba(16, 185, 129, 0.14)', color: 'var(--accent-secondary)' }
       : tone === 'amber'
-        ? { background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }
+        ? { background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }
         : { background: 'var(--bg-elevated)', color: 'var(--text-muted)' };
   return (
     <span className="rounded-full px-2 py-0.5 text-[10px] font-medium" style={colors}>
@@ -68,9 +65,6 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
   initialStateDraft,
   onInitialStateChange,
   initialStateDirty,
-  savingInitialState,
-  onSaveInitialState,
-  onDiscardInitialState,
   jevConfigured,
   visualRegions,
   onVisualAssetsSaved,
@@ -132,7 +126,7 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
               <BookOpen className="h-4 w-4" />
-              卡 1｜基础档案与写作上下文
+              基础档案与写作上下文
             </div>
             <Badge tone="green">直接注入 AI 上下文</Badge>
           </div>
@@ -312,7 +306,7 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
                   <div className="mb-3 text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>导演与选项引导</div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <label className="flex flex-col gap-1.5 sm:col-span-2">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>反顺从独立意志提醒</span>
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>独立意志提醒</span>
                       <textarea
                         rows={3}
                         value={metaDraft.narrativeGuidance.antiComplianceDefault}
@@ -321,7 +315,7 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
                       />
                     </label>
                     <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>安全钉子列表</span>
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>世界公理与角色底线</span>
                       <CsvTextInput
                         values={metaDraft.narrativeGuidance.safetyNailsDefault || []}
                         onCommit={(values) => patchNarrative({ safetyNailsDefault: values || [] })}
@@ -501,7 +495,7 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
           >
             <span className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
               {initialExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-              卡 2｜开局初始状态
+              开局初始状态
             </span>
             <span className="flex items-center gap-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
               {initialStateDirty && <Badge tone="amber">未保存</Badge>}
@@ -511,26 +505,6 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
           {initialExpanded && (
             <div className="space-y-4 border-t p-3.5 sm:p-5" style={{ borderColor: 'var(--border-subtle)' }}>
               <WorldPackInitialStateEditor value={initialStateDraft} meta={metaDraft} onChange={onInitialStateChange} />
-              <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
-                <button
-                  type="button"
-                  disabled={!initialStateDirty || savingInitialState}
-                  onClick={onDiscardInitialState}
-                  className="df-btn h-8 px-3 text-xs"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  放弃更改
-                </button>
-                <button
-                  type="button"
-                  disabled={!initialStateDirty || savingInitialState}
-                  onClick={onSaveInitialState}
-                  className="df-btn-primary h-8 px-4 text-xs"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  {savingInitialState ? '保存中…' : '保存开局状态'}
-                </button>
-              </div>
             </div>
           )}
         </section>
@@ -538,7 +512,7 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
         <section className="df-card space-y-4 p-4 sm:p-5">
           <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
             <Palette className="h-4 w-4" />
-            卡 3｜封面、场景背景与界面定制
+            封面、场景背景与界面定制
           </div>
           <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             仅保留真正属于作品的外观资产；未设置阅读背景时自动回退到全局阅读背景。
@@ -636,7 +610,7 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
             <span className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
               {guardrailExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
               <Shield className="h-4 w-4" />
-              卡 4｜事后质检护栏（进阶）
+              事后质检护栏（进阶）
             </span>
             <Badge tone="amber">仅事后质检 · 不进主笔上下文</Badge>
           </button>
@@ -648,10 +622,10 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
               {jevConfigured === false && (
                 <div
                   className="flex items-start gap-2 rounded-xl px-3 py-2.5 text-[11px]"
-                  style={{ background: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b' }}
+                  style={{ background: 'rgba(245, 158, 11, 0.1)', color: 'var(--log-warn)' }}
                 >
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  当前未配置 Jev 质检通道，以下规则处于待机状态；可前往系统设置启用。
+                  当前未配置 Jev 复核，以下规则处于待机状态；可前往系统设置启用。
                 </div>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -736,18 +710,18 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
         {onOpenTextRules && (
           <div className="df-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[11px]">
             <span style={{ color: 'var(--text-muted)' }}>
-              如需配置本作品专属的正文替换 / 排版美化规则，可前往「写作预设 → 正文规则」并选定本作品。
+              如需配置本作品专属的正文替换 / 排版美化规则，可前往「写作预设 → 正文排版与净化」并选定本作品。
             </span>
             <button type="button" onClick={onOpenTextRules} className="df-btn h-7 px-2.5 text-[11px]">
               <ExternalLink className="h-3 w-3" />
-              前往正文规则
+              前往正文排版与净化
             </button>
           </div>
         )}
 
         <div className="flex items-center gap-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-          <CheckCircle2 className="h-3.5 w-3.5" style={{ color: '#10b981' }} />
-          以上配置保存后，新回合与 Copilot 会读取同一份最新真源。
+          <CheckCircle2 className="h-3.5 w-3.5" style={{ color: 'var(--accent-secondary)' }} />
+          以上配置保存后，新回合与 Copilot 会读取同一份最新配置。
         </div>
       </div>
     </div>

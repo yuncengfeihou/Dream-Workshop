@@ -98,7 +98,7 @@ flowchart TB
 
 ### 5. 全透视 6 工作区前端 ＋ 双层通用/专属 GUI
 * **6 大工作区（左侧极窄可收起 Rail）**：作品书架（封面/存档/新建·克隆·导入·导出·删除，第 6 区） / 游玩台 / 世界百科工坊（实体/关系/开场白/规则在线查看与编辑） / 预设与规则台 / 记忆与分支档案室（全量 `FloorMemory` 搜索编辑、手动勾销 `Open Loops`） / 透视镜与引擎设置（任意回合完整 L0/L1/L2 Prompt、路由打分与处理流程透视、存档删改、模型与检索策略配置）；**`TurnTrace` 实时管线面板**在推演中逐项推送「输入改写 → 多路召回 → 精排终审 → 档案路由 → Prompt 组装 → 主笔写作」耗时与明细，并在 `context_ready` 到达后（主笔仍在出字时）即可实时弹窗查看完整组装 Prompt 与召回详情；
-* **服务端与存档级 UI 状态 + 前端单调状态机**：全局主题/氛围滑块/发送键偏好存 `data/ui-state.json`（`/api/ui-state`，无损单飞 `uiState.ts` 队列），存档级阅读锚点与输入草稿落盘 SQLite `save_ui_state` 并受 `baseTimelineRevision` CAS 保护；前端经 `saveStateReducer.ts` 强校验 `saveId` 与 `timelineRevision`/`contentRevision` 单调合入；游玩台挂载一次并在切工作区时保活；阅读位置用「回合锚点 + 卡片内偏移」记录，锚点落在窗口外时经 `?aroundTurnIndex=` 预载恢复；章节目录复用同一跳转链路并补齐 `?afterTurnIndex=` 向下分页。
+* **服务端与存档级 UI 状态 + 前端单调状态机**：全局主题/氛围滑块/发送键偏好与上次打开的存档 ID 存 `data/ui-state.json`（`/api/ui-state`，无损单飞 `uiState.ts` 队列；启动优先恢复有效 `activeSaveId`，失效时回退最近存档），存档级阅读锚点与输入草稿落盘 SQLite `save_ui_state` 并受 `baseTimelineRevision` CAS 保护；前端经 `saveStateReducer.ts` 强校验 `saveId` 与 `timelineRevision`/`contentRevision` 单调合入；游玩台挂载一次并在切工作区时保活；阅读位置用「回合锚点 + 卡片内偏移」记录，锚点落在窗口外时经 `?aroundTurnIndex=` 预载恢复；章节目录复用同一跳转链路并补齐 `?afterTurnIndex=` 向下分页。
 * **本地视觉资产**：封面、作品默认背景与分大区背景存 `data/assets/<scope>/`（拒 SVG、≤10MB、白名单防穿越、`nosniff`）；`WorldPackMeta.uiConfig` 仅存资产 id，绝不把大图 base64 塞进 SQLite。
 * **90% 声明式题材皮肤/术语/组件布局**（引擎默认中性现代风，`modern_neutral / classic_ink / cyber_terminal / parchment_fantasy` 随卡切换）＋ **10% 受控沙盒微件槽 `uiExtensions`**（`sidebar_tab` & `inline_widget` 跑在 `sandbox="allow-scripts"` iframe + `DreamForgeUI` `postMessage` SDK）。
 

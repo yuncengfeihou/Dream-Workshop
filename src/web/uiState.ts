@@ -68,17 +68,26 @@ export function __resetUiStateForTest(): void {
 }
 
 function hasPending(patch: UiStatePatch): boolean {
-  return Boolean(patch.theme || patch.ambience || patch.input || patch.features || patch.shelf);
+  return Boolean(
+    patch.activeSaveId !== undefined ||
+      patch.theme ||
+      patch.ambience ||
+      patch.input ||
+      patch.features ||
+      patch.shelf,
+  );
 }
 
 function mergePending(older: UiStatePatch, newer: UiStatePatch): UiStatePatch {
   const next: UiStatePatch = {
+    ...(older.activeSaveId !== undefined ? { activeSaveId: older.activeSaveId } : {}),
     ...(older.theme ? { theme: { ...older.theme } } : {}),
     ...(older.ambience ? { ambience: { ...older.ambience } } : {}),
     ...(older.input ? { input: { ...older.input } } : {}),
     ...(older.features ? { features: { ...older.features } } : {}),
     ...(older.shelf ? { shelf: { ...older.shelf } } : {}),
   };
+  if (newer.activeSaveId !== undefined) next.activeSaveId = newer.activeSaveId;
   if (newer.theme) next.theme = { ...(next.theme || {}), ...newer.theme };
   if (newer.ambience) next.ambience = { ...(next.ambience || {}), ...newer.ambience };
   if (newer.input) next.input = { ...(next.input || {}), ...newer.input };

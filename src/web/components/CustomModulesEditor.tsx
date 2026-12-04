@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { DfSelect } from './DfSelect.js';
 import { AlertTriangle, Layers, Plus, Trash2 } from 'lucide-react';
 import { hasAnyCondition } from '../../shared/world-capabilities.js';
 import type {
@@ -73,31 +74,20 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
   };
 
   return (
-    <section className="df-card space-y-4 p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
-            <Layers className="h-4 w-4" />
-            <span>进阶 · 自定义数据面板（{modules.length}）</span>
-          </div>
-          <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            文字记录表、多项数值组或自由条目清单；只在满足激活条件时进入上下文。
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
           <button type="button" onClick={() => addModule('kv_map')} className="df-btn h-7 px-2.5 text-[11px]">
             <Plus className="h-3 w-3" />
-            <span>+ 文字记录表</span>
+            <span>文字记录表</span>
           </button>
           <button type="button" onClick={() => addModule('metric_map')} className="df-btn h-7 px-2.5 text-[11px]">
             <Plus className="h-3 w-3" />
-            <span>+ 数值组</span>
+            <span>数值组</span>
           </button>
           <button type="button" onClick={() => addModule('item_list')} className="df-btn h-7 px-2.5 text-[11px]">
             <Plus className="h-3 w-3" />
-            <span>+ 条目清单</span>
+            <span>条目清单</span>
           </button>
-        </div>
       </div>
 
       {alwaysOnCount > 4 && (
@@ -216,10 +206,8 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>容器类型</span>
-                    <select
-                      value={mod.schema}
-                      onChange={(e) => {
-                        const nextSchema = e.target.value as CustomModuleSchemaKind;
+                    <DfSelect value={mod.schema} onChange={(next) => {
+                        const nextSchema = next as CustomModuleSchemaKind;
                         const cleanedFields =
                           nextSchema === 'item_list'
                             ? undefined
@@ -248,13 +236,7 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                                 return nextField;
                               });
                         updateModule(idx, { schema: nextSchema, fields: cleanedFields });
-                      }}
-                      className="df-input h-8 px-2 text-xs"
-                    >
-                      {Object.entries(SCHEMA_META).map(([k, info]) => (
-                        <option key={k} value={k}>{info.label}</option>
-                      ))}
-                    </select>
+                      }} options={[...Object.entries(SCHEMA_META).map(([k, info]) => ({ value: k, label: info.label }))]} size="sm" className="text-xs" />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>最大条目保护上限</span>
@@ -338,7 +320,7 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                           value={f.label}
                           onChange={(e) => updateField(fIdx, { label: e.target.value })}
                           placeholder="字段名称"
-                          className={`df-input h-7 px-2 text-[10.5px] ${advancedModuleIndices.has(idx) ? 'sm:col-span-2' : 'sm:col-span-3'}`}
+                          className={`df-input h-7 px-2 text-[10.5px] ${advancedModuleIndices.has(idx) ? 'sm:col-span-2' : 'sm:col-span-4'}`}
                         />
                         {mod.schema === 'metric_map' ? (
                           <>
@@ -380,19 +362,10 @@ export const CustomModulesEditor: React.FC<Props> = ({ meta, onChange }) => {
                             className="df-input h-7 px-2 text-[10.5px] sm:col-span-4"
                           />
                         )}
-                        <select
-                          value={f.chroniclerWrite || 'full'}
-                          onChange={(e) =>
+                        <DfSelect value={f.chroniclerWrite || 'full'} onChange={(next) =>
                             updateField(fIdx, {
-                              chroniclerWrite: e.target.value as CustomModuleFieldDef['chroniclerWrite'],
-                            })
-                          }
-                          className="df-input h-7 px-1 text-[10.5px] sm:col-span-3"
-                        >
-                          <option value="full">后台自动读写</option>
-                          {mod.schema === 'metric_map' && <option value="increase_only">仅增不减</option>}
-                          <option value="readonly">只读(仅人工/系统)</option>
-                        </select>
+                              chroniclerWrite: next as CustomModuleFieldDef['chroniclerWrite'],
+                            })} options={[{ value: "full", label: "后台自动读写" }, ...(mod.schema === 'metric_map' ? [{ value: "increase_only", label: "仅增不减" }] : []), { value: "readonly", label: "只读(仅人工/系统)" }]} size="sm" className="sm:col-span-3" />
                         <button
                           type="button"
                           onClick={() => {

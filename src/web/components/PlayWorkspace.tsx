@@ -41,10 +41,12 @@ import {
 } from './ActionDock.js';
 import { AmbientBackdrop } from './AmbientBackdrop.js';
 import { CopilotDrawer } from './CopilotDrawer.js';
+import { ConfirmDialog, useEscapeKey } from './DialogModal.js';
 import type { WorkspaceId } from './NavRail.js';
 import { BookmarkPanel, SearchPanel } from './PlayAuxPanels.js';
 import { ProseRenderer } from './ProseRenderer.js';
-import { formatEventBadge, SandboxDrawer } from './SandboxDrawer.js';
+import { SandboxDrawer } from './SandboxDrawer.js';
+import { formatEventBadge } from '../domainLabels.js';
 import type { WidgetHostActions } from './SandboxWidgetFrame.js';
 import { ThinkingBlock } from './ThinkingBlock.js';
 import { TurnCard } from './TurnCard.js';
@@ -251,6 +253,12 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   const [scrollIdleDim, setScrollIdleDim] = useState(false);
   const [newTurnReadyHint, setNewTurnReadyHint] = useState<{ turnIndex: number; turnId: string } | null>(null);
 
+  useEscapeKey(() => {
+    if (copilotOpen) onToggleCopilot(false);
+    else if (sidePanel) onSidePanelChange(null);
+    else if (drawerOpen) onCloseDrawer?.();
+  }, active && Boolean(copilotOpen || sidePanel || drawerOpen));
+
   const draftNonceRef = useRef(0);
   const mainScrollRef = useRef<HTMLDivElement>(null);
   const readerBottomRef = useRef<HTMLDivElement>(null);
@@ -278,6 +286,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   const flashTimerRef = useRef<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TurnRecord | null>(null);
   const [deletingTurn, setDeletingTurn] = useState(false);
+  const [tocJump, setTocJump] = useState('');
   const readingAnchorTimerRef = useRef<number | null>(null);
   const scrollTargetRafRef = useRef<number | null>(null);
 
@@ -336,7 +345,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       directorNote: note,
       appendDirectorNote: true,
       openNote: true,
-      toast: '外置大脑已把建议填入导演纸条草稿（已有草稿自动换行追加）',
+      toast: '灵感助手已把建议填入导演纸条草稿（已有草稿自动换行追加）',
     });
   }, []);
 
@@ -830,7 +839,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         patch: DreamForgeStageTurnPayloadPatch,
       ) => {
         if (streaming || Boolean(resyncingTurnId)) {
-          return { ok: false, error: '当前回合推演或重同步期间无法暂存载荷' };
+          return { ok: false, error: '当前回合推演或重同步期间无法暂存内容' };
         }
         let errorMsg: string | undefined;
         setStagedPayloads((prev) => {
@@ -932,7 +941,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
             nonce: draftNonceRef.current,
             text: patch.text.slice(0, 4000),
             onlyIfEmpty: patch.overwriteText !== true,
-            toast: `面板「${extensionTitle}」已暂存本回合载荷`,
+            toast: `面板「${extensionTitle}」已暂存本回合内容`,
           });
         }
         return { ok: true };
@@ -957,7 +966,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         const skills = activeSave.worldPackMeta.explicitSkills || [];
         const sk = skills.find((s) => s.id === skillId);
         if (!sk) {
-          return { ok: false, error: `未在世界包中找到技能：${skillId}` };
+          return { ok: false, error: `未在作品中找到技能：${skillId}` };
         }
         const remain = Number(activeSave.state.protagonist.meters[sk.costMeterKey] ?? 0);
         if (remain < sk.cost) {
@@ -1139,9 +1148,53 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
               第 {activeSave.totalTurns} {terminology.turnUnit}
             </span>
           </button>
+          <div className="mb-2 flex items-center gap-1.5 px-1">
+            <input
+              value={tocJump}
+              onChange={(event) => setTocJump(event.target.value.replace(/[^0-9]/g, ''))}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || !tocJump.trim()) return;
+                const index = Number(tocJump);
+                if (index < 1 || index > activeSave.totalTurns) return;
+                onJumpToTurn(index);
+                onSidePanelChange(null);
+              }}
+              placeholder="输入回号快速跳转"
+              className="df-input h-8 min-w-0 flex-1 px-2.5 text-[11px]"
+            />
+            <button
+              type="button"
+              disabled={!tocJump.trim() || Number(tocJump) < 1 || Number(tocJump) > activeSave.totalTurns}
+              onClick={() => {
+                const index = Number(tocJump);
+                if (index < 1 || index > activeSave.totalTurns) return;
+                onJumpToTurn(index);
+                onSidePanelChange(null);
+              }}
+              className="df-btn h-8 shrink-0 px-2.5 text-[11px]"
+            >
+              跳转
+            </button>
+          </div>
+          <div className="mb-2 max-h-56 space-y-1 overflow-y-auto px-1">
+            {activeSave.turns.filter((turn) => turn.turnIndex > 0).map((turn) => (
+              <button
+                key={turn.id}
+                type="button"
+                onClick={() => {
+                  onJumpToTurn(turn.turnIndex);
+                  onSidePanelChange(null);
+                }}
+                className="df-surface-interactive flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left"
+              >
+                <span className="truncate text-[11px]" style={{ color: 'var(--text-main)' }}>{turn.userInput || '（无输入）'}</span>
+                <span className="df-tabular shrink-0 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>第 {turn.turnIndex} 回</span>
+              </button>
+            ))}
+          </div>
           {tocVolumes.length === 0 ? (
             <div className="px-1 py-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              暂无已归档的 L2 卷宗，可在长档游玩后自动生成。
+              暂无已归档的阶段卷宗，可在长档游玩后自动生成。
             </div>
           ) : (
             tocVolumes.map((v) => (
@@ -1228,9 +1281,17 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
         {/* 桌面端右上角阅读辅助浮层（触发入口已收编进聊天专属顶栏，消除正文区遮挡） */}
         {!isMobile && sidePanel && !streaming && (
-          <div className="df-popover df-popover-in absolute right-4 top-2 z-30 max-h-[62vh] w-[340px] overflow-y-auto p-3 text-xs">
-            {renderAuxPanelBody()}
-          </div>
+          <>
+            <button
+              type="button"
+              aria-label="关闭阅读辅助面板"
+              className="absolute inset-0 z-20 cursor-default"
+              onClick={() => onSidePanelChange(null)}
+            />
+            <div className="df-popover df-popover-in absolute right-4 top-2 z-30 max-h-[62vh] w-[340px] overflow-y-auto p-3 text-xs">
+              {renderAuxPanelBody()}
+            </div>
+          </>
         )}
 
         {/* 移动端 Bottom Sheet 阅读工具箱（Portal 挂载于 body，彻底避免被底部导航栏遮挡） */}
@@ -1668,74 +1729,22 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
             ))}
 
       {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-          onClick={() => {
-            if (!deletingTurn) setDeleteTarget(null);
+        <ConfirmDialog
+          open
+          title={`回退第 ${deleteTarget.turnIndex} ${terminology.turnUnit}`}
+          description={`将移除第 ${deleteTarget.turnIndex} 回及之后全部回合、事件、记忆、卷宗、书签与关联研讨记录，时间线退回至第 ${Math.max(0, deleteTarget.turnIndex - 1)} 回，并恢复该回原输入与导演纸条。${hasUnsentDraft ? '当前未发送草稿将被覆盖。' : ''}`}
+          confirmText={deletingTurn ? '回退中…' : '确认回退'}
+          tone="danger"
+          onClose={() => { if (!deletingTurn) setDeleteTarget(null); }}
+          onConfirm={() => {
+            const target = deleteTarget;
+            setDeletingTurn(true);
+            void onDeleteTurn(target).finally(() => {
+              setDeleteTarget(null);
+              setDeletingTurn(false);
+            });
           }}
-        >
-          <div className="df-popover w-full max-w-lg p-4" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-1.5 flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--accent-danger)' }}>
-              <Undo2 className="h-4 w-4" />
-              <span>
-                回滚第 {deleteTarget.turnIndex}
-                {deleteTarget.turnIndex < activeSave.totalTurns ? `–${activeSave.totalTurns}` : ''} {terminology.turnUnit}
-              </span>
-            </div>
-            <p className="mb-2.5 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              将回滚并移除{' '}
-              <strong>
-                {deleteTarget.turnIndex < activeSave.totalTurns
-                  ? `第 ${deleteTarget.turnIndex}–${activeSave.totalTurns} ${terminology.turnUnit}（共 ${activeSave.totalTurns - deleteTarget.turnIndex + 1} ${terminology.turnUnit}）`
-                  : `第 ${deleteTarget.turnIndex} ${terminology.turnUnit}`}
-              </strong>
-              及其全部事件、记忆、卷宗、书签与关联的研讨记录，时间线退回至第 {Math.max(0, deleteTarget.turnIndex - 1)} {terminology.turnUnit}，并把第 {deleteTarget.turnIndex} {terminology.turnUnit}的原输入与导演纸条恢复至底部输入框（不会自动发送）。
-            </p>
-            {hasUnsentDraft && (
-              <div
-                className="mb-3 rounded-lg border px-3 py-2 text-[11px]"
-                style={{
-                  borderColor: 'var(--accent-danger)',
-                  background: 'var(--bg-elevated)',
-                  color: 'var(--accent-danger)',
-                }}
-              >
-                当前底部输入框内已有未发送草稿，确认回滚后将被该回合的原输入覆盖。
-              </div>
-            )}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={deletingTurn}
-                onClick={() => setDeleteTarget(null)}
-                className="df-btn-ghost h-8 px-3 text-xs"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={deletingTurn}
-                onClick={async () => {
-                  const target = deleteTarget;
-                  setDeletingTurn(true);
-                  try {
-                    await onDeleteTurn(target);
-                    setDeleteTarget(null);
-                  } finally {
-                    setDeletingTurn(false);
-                  }
-                }}
-                className="df-btn h-8 px-4 text-xs font-semibold"
-                style={{
-                  background: 'var(--accent-danger)',
-                  color: '#ffffff',
-                }}
-              >
-                {deletingTurn ? '回滚中…' : '确认回滚并恢复输入'}
-              </button>
-            </div>
-          </div>
-        </div>
+        />
       )}
     </div>
   );

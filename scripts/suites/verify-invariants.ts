@@ -5977,6 +5977,21 @@ async function runTests() {
       );
       assert.equal(demotedFactState.epistemicFacts[0].visibility, 'private', 'T41: user_edit 必须能将 local 秘密降回 private');
       assert.deepEqual(demotedFactState.epistemicFacts[0].knownBy, ['沈砚'], 'T41: 降回 private 后 knownBy 必须收缩为仅主角');
+      const nonUserReplaceState = projectWorldState(
+        t41State,
+        [
+          {
+            id: 'ev_f3', turnId: 't1', seq: 1, source: 'chronicler', layer: 1, enabled: true, createdAt: 1,
+            payload: { type: 'FACT_LEARNED', factId: 'f_union', summary: '仅自动路径可合并知情人', visibility: 'local', knownBy: ['沈砚', '陆青'] },
+          },
+          {
+            id: 'ev_f4', turnId: 't1', seq: 2, source: 'chronicler', layer: 1, enabled: true, createdAt: 2,
+            payload: { type: 'FACT_LEARNED', factId: 'f_union', summary: '仅自动路径可合并知情人', visibility: 'local', knownBy: ['沈砚'], replaceKnowers: true },
+          },
+        ],
+        { meta: t41Meta },
+      );
+      assert.deepEqual(nonUserReplaceState.epistemicFacts[0].knownBy, ['沈砚', '陆青'], 'T41: 非 user_edit 即使携带 replaceKnowers 也必须保持只增不减并集');
       console.log('✅ T41 (FIX-1.4/1.6/1.7) 短回合 repair 拦截 / 重同步全层事件 / 小池上限 / 软删 FTS / 秘密降级 PASSED');
     }
 

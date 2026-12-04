@@ -143,7 +143,7 @@ function createFallbackInlineSnapshot(colorMode: UiColorMode): DreamForgeWidgetS
     directiveEvaluations: [],
     worldPack: {
       id: 'preview',
-      title: '预览世界包',
+      title: '预览作品',
       subtitle: '',
       genre: '通用',
       protagonistName: '主角',

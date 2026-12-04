@@ -21,7 +21,8 @@ export const CsvTextInput: React.FC<{
   placeholder?: string;
   className?: string;
   style?: React.CSSProperties;
-}> = ({ values, onCommit, placeholder, className, style }) => {
+  disabled?: boolean;
+}> = ({ values, onCommit, placeholder, className, style, disabled = false }) => {
   const joined = (values || []).join(', ');
   const [draft, setDraft] = useState(joined);
   const [focused, setFocused] = useState(false);
@@ -58,6 +59,7 @@ export const CsvTextInput: React.FC<{
       placeholder={placeholder}
       className={className}
       style={style}
+      disabled={disabled}
     />
   );
 };

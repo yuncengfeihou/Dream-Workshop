@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { applyClientLogSettings, getClientEnvSummary } from '../logger.js';
 import { DfSelect } from './DfSelect.js';
+import { useConfirmDialog } from './DialogModal.js';
 
 type Level = 'debug' | 'info' | 'warn' | 'error';
 type Verbosity = 'compact' | 'normal' | 'verbose';
@@ -225,6 +226,7 @@ interface LogsPanelProps {
 }
 
 export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
+  const { confirm, confirmDialog } = useConfirmDialog();
   const [levels, setLevels] = useState<Set<Level>>(new Set(['info', 'warn', 'error']));
   const [srcFilter, setSrcFilter] = useState<'all' | 'server' | 'client'>('all');
   const [category, setCategory] = useState('');
@@ -493,11 +495,16 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
   };
 
   const handleClear = async (olderThanDays?: number) => {
-    const msg =
-      olderThanDays === undefined
-        ? '确认清空全部运行日志？此操作不可恢复。'
-        : `确认清理 ${olderThanDays} 天前的日志文件？`;
-    if (!window.confirm(msg)) return;
+    const confirmed = await confirm({
+      title: olderThanDays === undefined ? '清空全部运行日志？' : '清理历史日志？',
+      description:
+        olderThanDays === undefined
+          ? '此操作不可恢复，确认清空全部运行日志？'
+          : `确认清理 ${olderThanDays} 天前的日志文件？`,
+      confirmText: '确认清理',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       const qs = olderThanDays !== undefined ? `?olderThanDays=${olderThanDays}` : '';
       const res = await fetch(`/api/logs${qs}`, { method: 'DELETE' });
@@ -627,11 +634,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
             className="w-28"
             options={LIMITS.map((n) => ({ value: String(n), label: `${n} 条` }))}
           />
-        </div>
-
-        {/* 视图控制 + 动作 */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setLive((v) => !v)}
@@ -679,21 +682,26 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
               <Stethoscope className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
               <span>复制诊断包</span>
             </button>
-            <button type="button" onClick={() => void handleCopyView()} className="df-btn h-8 px-2.5 text-xs" title="复制当前筛选后显示的日志">
-              <ClipboardCopy className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">复制视图</span>
-            </button>
-            <button type="button" onClick={() => triggerDownload(exportUrl('txt'))} className="df-btn h-8 px-2.5 text-xs" title="按当前过滤条件导出为 TXT">
-              <FileText className="h-3.5 w-3.5" />
-              <span>导出 TXT</span>
-            </button>
-            <button type="button" onClick={() => triggerDownload(exportUrl('txt', { diagnostic: true, detail: 'full' }))} className="df-btn h-8 px-2.5 text-xs" title="TXT 头部附带完整诊断包，含全部附加数据">
-              <Download className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">TXT+诊断</span>
-            </button>
-            <button type="button" onClick={() => triggerDownload(exportUrl('jsonl'))} className="df-btn h-8 px-2.5 text-xs" title="原始 JSONL，便于脚本分析">
-              <span className="font-mono text-[10.5px]">JSONL</span>
-            </button>
+            <DfSelect
+              value=""
+              onChange={(value) => {
+                if (value === 'copy') void handleCopyView();
+                if (value === 'txt') triggerDownload(exportUrl('txt'));
+                if (value === 'txt-diagnostic') triggerDownload(exportUrl('txt', { diagnostic: true, detail: 'full' }));
+                if (value === 'jsonl') triggerDownload(exportUrl('jsonl'));
+              }}
+              size="sm"
+              variant="subtle"
+              className="w-36"
+              title="导出或复制当前日志视图"
+              placeholder="导出 / 复制 ▾"
+              options={[
+                { value: 'copy', label: '复制当前视图', description: '复制当前筛选后的日志' },
+                { value: 'txt', label: '导出 TXT', description: '按当前过滤条件导出文本' },
+                { value: 'txt-diagnostic', label: '导出 TXT + 诊断包', description: '包含完整诊断与附加数据' },
+                { value: 'jsonl', label: '导出 JSONL', description: '原始逐行 JSON，便于脚本分析' },
+              ]}
+            />
             <button
               type="button"
               onClick={() => setShowSettings((v) => !v)}
@@ -878,6 +886,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
         </span>
         <span className="font-mono">{stats ? `${stats.files.length} 文件 · ${fmtBytes(stats.totalBytes)}` : ''}</span>
       </div>
+      {confirmDialog}
     </div>
   );
 };

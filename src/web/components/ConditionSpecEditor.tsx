@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DfSelect } from './DfSelect.js';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { hasAnyCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { CsvTextInput } from './CsvTextInput.js';
+import { WORLD_ENTITY_STATUS_LABELS } from '../domainLabels.js';
 import type {
   CharacterConditionCheck,
   ConditionSpec,
@@ -150,7 +152,8 @@ export function summarizeConditionSpec(cond?: ConditionSpec, meta?: WorldPackMet
   for (const check of cond.worldEntityChecks || []) {
     const kindLabel = check.kind ? WORLD_ENTITY_KINDS.find((k) => k.value === check.kind)?.label : '';
     const kind = kindLabel ? `${kindLabel} ` : '';
-    parts.push(`${kind}${check.name} ${check.absent ? '不存在' : check.status ? `处于「${check.status}」` : '存在'}`);
+    const statusLabel = check.status ? WORLD_ENTITY_STATUS_LABELS[check.status] || check.status : null;
+    parts.push(`${kind}${check.name} ${check.absent ? '不存在' : statusLabel ? `处于「${statusLabel}」` : '存在'}`);
   }
   for (const id of cond.requiredDirectivesFired || []) parts.push(`已触发「${directiveLabel(id)}」`);
   for (const id of cond.excludedDirectivesFired || []) parts.push(`尚未触发「${directiveLabel(id)}」`);
@@ -318,7 +321,7 @@ const AtomicConditionFields: React.FC<{
                     key={r}
                     type="button"
                     onClick={() => patch({ requiredRegions: toggleInArray(value.requiredRegions, r) })}
-                    className="rounded px-1.5 py-0.5 text-[9.5px]"
+                    className="rounded px-1.5 py-0.5 text-[11px]"
                     style={{
                       background: picked ? 'var(--accent-primary-soft)' : 'var(--bg-panel)',
                       color: picked ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -403,39 +406,19 @@ const AtomicConditionFields: React.FC<{
           };
           return (
             <div key={idx} className="grid grid-cols-1 gap-1.5 rounded-lg p-2 sm:grid-cols-12" style={{ background: 'var(--bg-panel)' }}>
-              <select
-                value={mc.scope}
-                onChange={(e) => {
-                  const nextScope = e.target.value as MetricConditionCheck['scope'];
+              <DfSelect value={mc.scope} onChange={(next) => {
+                  const nextScope = next as MetricConditionCheck['scope'];
                   updateRow({
                     scope: nextScope,
                     target: nextScope === 'protagonist' ? undefined : mc.target || '',
                   });
-                }}
-                className="df-input h-7 px-1.5 text-[11px] sm:col-span-2"
-              >
-                <option value="protagonist">主角</option>
-                <option value="character">角色</option>
-                <option value="faction">势力</option>
-                <option value="module">数据面板</option>
-              </select>
+                }} options={[{ value: "protagonist", label: "主角" }, { value: "character", label: "角色" }, { value: "faction", label: "势力" }, { value: "module", label: "数据面板" }]} size="sm" className="sm:col-span-2" />
               {mc.scope === 'protagonist' ? (
                 <div className="flex items-center px-1.5 text-[10.5px] sm:col-span-3" style={{ color: 'var(--text-muted)' }}>
                   {meta.protagonistName}
                 </div>
               ) : mc.scope === 'module' ? (
-                <select
-                  value={mc.target || ''}
-                  onChange={(e) => updateRow({ target: e.target.value })}
-                  className="df-input h-7 px-1.5 text-[11px] sm:col-span-3"
-                >
-                  <option value="">选择数值面板</option>
-                  {metricModules.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
+                <DfSelect value={mc.target || ''} onChange={(next) => updateRow({ target: next })} options={[{ value: "", label: "选择数值面板" }, ...metricModules.map((m) => ({ value: m.id, label: m.label }))]} size="sm" className="sm:col-span-3" />
               ) : (
                 <input
                   value={mc.target || ''}
@@ -445,21 +428,7 @@ const AtomicConditionFields: React.FC<{
                 />
               )}
               {availableKeys.length > 0 ? (
-                <select
-                  value={mc.key}
-                  onChange={(e) => updateRow({ key: e.target.value })}
-                  className="df-input h-7 px-1.5 text-[11px] sm:col-span-3"
-                >
-                  <option value="">选择数值</option>
-                  {availableKeys.map((k) => (
-                    <option key={k.key} value={k.key}>
-                      {k.label}
-                    </option>
-                  ))}
-                  {mc.key && !availableKeys.some((k) => k.key === mc.key) && (
-                    <option value={mc.key}>{mc.key}</option>
-                  )}
-                </select>
+                <DfSelect value={mc.key} onChange={(next) => updateRow({ key: next })} options={[{ value: "", label: "选择数值" }, ...availableKeys.map((k) => ({ value: k.key, label: k.label })), ...(mc.key && !availableKeys.some((k) => k.key === mc.key) ? [{ value: mc.key, label: mc.key }] : [])]} size="sm" className="sm:col-span-3" />
               ) : (
                 <input
                   value={mc.key}
@@ -468,17 +437,7 @@ const AtomicConditionFields: React.FC<{
                   className="df-input h-7 px-2 text-[11px] sm:col-span-3"
                 />
               )}
-              <select
-                value={mc.op}
-                onChange={(e) => updateRow({ op: e.target.value as MetricCompareOp })}
-                className="df-input h-7 px-1 text-[11px] sm:col-span-2"
-              >
-                {COMPARE_OPS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
+              <DfSelect value={mc.op} onChange={(next) => updateRow({ op: next as MetricCompareOp })} options={[...COMPARE_OPS.map((o) => ({ value: o.value, label: o.label }))]} size="sm" className="sm:col-span-2" />
               <div className="flex items-center gap-1 sm:col-span-2">
                 <input
                   type="number"
@@ -535,19 +494,11 @@ const AtomicConditionFields: React.FC<{
                 placeholder="角色名"
                 className="df-input h-7 min-w-[70px] flex-1 px-2 text-[11px]"
               />
-              <select
-                value={cc.status}
-                onChange={(e) => {
+              <DfSelect value={cc.status} onChange={(next) => {
                   const list = [...(value.characterChecks || [])];
-                  list[idx] = { ...cc, status: e.target.value as LifeStatus };
+                  list[idx] = { ...cc, status: next as LifeStatus };
                   patch({ characterChecks: list });
-                }}
-                className="df-input h-7 px-1.5 text-[11px]"
-              >
-                {LIFE_STATUSES.map((s) => (
-                  <option key={s} value={s}>{s}</option>
-                ))}
-              </select>
+                }} options={[...LIFE_STATUSES.map((s) => ({ value: s, label: s }))]} size="sm" />
               <label className="flex cursor-pointer items-center gap-1 text-[10px]">
                 <input
                   type="checkbox"
@@ -602,16 +553,7 @@ const AtomicConditionFields: React.FC<{
             return (
               <div key={idx} className="space-y-1 rounded-lg p-1.5" style={{ background: 'var(--bg-panel)' }}>
                 <div className="flex items-center gap-1">
-                  <select
-                    value={wc.kind || ''}
-                    onChange={(e) => updateRow({ kind: (e.target.value || undefined) as WorldEntityKind | undefined })}
-                    className="df-input h-7 px-1 text-[10.5px]"
-                  >
-                    <option value="">任意类</option>
-                    {WORLD_ENTITY_KINDS.map((k) => (
-                      <option key={k.value} value={k.value}>{k.label}</option>
-                    ))}
-                  </select>
+                  <DfSelect value={wc.kind || ''} onChange={(next) => updateRow({ kind: (next || undefined) as WorldEntityKind | undefined })} options={[{ value: "", label: "任意类" }, ...WORLD_ENTITY_KINDS.map((k) => ({ value: k.value, label: k.label }))]} size="sm" />
                   <input
                     value={wc.name}
                     onChange={(e) => updateRow({ name: e.target.value })}
@@ -631,16 +573,7 @@ const AtomicConditionFields: React.FC<{
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
-                  <select
-                    value={wc.status || ''}
-                    onChange={(e) => updateRow({ status: (e.target.value || undefined) as WorldEntityStatus | undefined })}
-                    className="df-input h-6 px-1 text-[10px]"
-                  >
-                    <option value="">状态不限(默认非覆灭)</option>
-                    {WORLD_ENTITY_STATUSES.map((s) => (
-                      <option key={s.value} value={s.value}>{s.label}</option>
-                    ))}
-                  </select>
+                  <DfSelect value={wc.status || ''} onChange={(next) => updateRow({ status: (next || undefined) as WorldEntityStatus | undefined })} options={[{ value: "", label: "状态不限(默认非覆灭)" }, ...WORLD_ENTITY_STATUSES.map((s) => ({ value: s.value, label: s.label }))]} size="sm" />
                   <input
                     value={wc.owner || ''}
                     onChange={(e) => updateRow({ owner: e.target.value || undefined })}
@@ -707,27 +640,9 @@ const AtomicConditionFields: React.FC<{
               return (
                 <div key={idx} className="space-y-1 rounded-lg p-1.5" style={{ background: 'var(--bg-panel)' }}>
                   <div className="flex items-center gap-1">
-                    <select
-                      value={kv.moduleId}
-                      onChange={(e) => updateRow({ moduleId: e.target.value })}
-                      className="df-input h-7 flex-1 px-1.5 text-[10.5px]"
-                    >
-                      {kvModules.map((m) => (
-                        <option key={m.id} value={m.id}>{m.label}</option>
-                      ))}
-                      {!mod && <option value={kv.moduleId}>{kv.moduleId}</option>}
-                    </select>
+                    <DfSelect value={kv.moduleId} onChange={(next) => updateRow({ moduleId: next })} options={[...kvModules.map((m) => ({ value: m.id, label: m.label })), ...(!mod ? [{ value: kv.moduleId, label: kv.moduleId }] : [])]} size="sm" className="flex-1" />
                     {mod?.fields?.length ? (
-                      <select
-                        value={kv.key}
-                        onChange={(e) => updateRow({ key: e.target.value })}
-                        className="df-input h-7 flex-1 px-1.5 text-[10.5px]"
-                      >
-                        <option value="">字段</option>
-                        {mod.fields.map((f) => (
-                          <option key={f.key} value={f.key}>{f.label}</option>
-                        ))}
-                      </select>
+                      <DfSelect value={kv.key} onChange={(next) => updateRow({ key: next })} options={[{ value: "", label: "字段" }, ...mod.fields.map((f) => ({ value: f.key, label: f.label }))]} size="sm" className="flex-1" />
                     ) : (
                       <input
                         value={kv.key}
@@ -802,18 +717,7 @@ const AtomicConditionFields: React.FC<{
               };
               return (
                 <div key={idx} className="flex flex-wrap items-center gap-1 rounded-lg p-1.5" style={{ background: 'var(--bg-panel)' }}>
-                  <select
-                    value={lc.moduleId}
-                    onChange={(e) => updateRow({ moduleId: e.target.value })}
-                    className="df-input h-7 px-1.5 text-[10.5px]"
-                  >
-                    {listModules.map((m) => (
-                      <option key={m.id} value={m.id}>{m.label}</option>
-                    ))}
-                    {!listModules.some((m) => m.id === lc.moduleId) && lc.moduleId && (
-                      <option value={lc.moduleId}>{lc.moduleId} (未定义)</option>
-                    )}
-                  </select>
+                  <DfSelect value={lc.moduleId} onChange={(next) => updateRow({ moduleId: next })} options={[...listModules.map((m) => ({ value: m.id, label: m.label })), ...(!listModules.some((m) => m.id === lc.moduleId) && lc.moduleId ? [{ value: lc.moduleId, label: `${lc.moduleId}(未定义)` }] : [])]} size="sm" />
                   <input
                     value={lc.itemName}
                     onChange={(e) => updateRow({ itemName: e.target.value })}
@@ -938,25 +842,11 @@ const AtomicConditionFields: React.FC<{
           {(value.requiredBucketMatches || []).map((bm, idx) => (
             <div key={idx} className="flex items-center gap-1 rounded-lg p-1.5" style={{ background: 'var(--bg-panel)' }}>
               {(meta.buckets?.length ?? 0) > 0 ? (
-                <select
-                  value={bm.bucketKey}
-                  onChange={(event) => {
+                <DfSelect value={bm.bucketKey} onChange={(next) => {
                     const list = [...(value.requiredBucketMatches || [])];
-                    list[idx] = { ...bm, bucketKey: event.target.value };
+                    list[idx] = { ...bm, bucketKey: next };
                     patch({ requiredBucketMatches: list });
-                  }}
-                  className="df-input h-7 w-28 px-2 text-[10.5px]"
-                >
-                  <option value="">选择账本</option>
-                  {(meta.buckets || []).map((bucket) => (
-                    <option key={bucket.key} value={bucket.key}>
-                      {bucket.label}
-                    </option>
-                  ))}
-                  {bm.bucketKey && !(meta.buckets || []).some((bucket) => bucket.key === bm.bucketKey) && (
-                    <option value={bm.bucketKey}>{bm.bucketKey}（未定义）</option>
-                  )}
-                </select>
+                  }} options={[{ value: "", label: "选择账本" }, ...(meta.buckets || []).map((bucket) => ({ value: bucket.key, label: bucket.label })), ...(bm.bucketKey && !(meta.buckets || []).some((bucket) => bucket.key === bm.bucketKey) ? [{ value: bm.bucketKey, label: `${bm.bucketKey}（未定义）` }] : [])]} size="sm" className="w-28" />
               ) : (
                 <input
                   value={bm.bucketKey}
@@ -1054,14 +944,14 @@ export const ConditionSpecEditor: React.FC<Props> = ({
               {summaryParts.slice(0, 4).map((p, i) => (
                 <span
                   key={i}
-                  className="rounded px-1.5 py-0.5 text-[9.5px]"
+                  className="rounded px-1.5 py-0.5 text-[11px]"
                   style={{ background: 'var(--bg-panel)', color: 'var(--text-secondary)' }}
                 >
                   {p}
                 </span>
               ))}
               {summaryParts.length > 4 && (
-                <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   +{summaryParts.length - 4}
                 </span>
               )}

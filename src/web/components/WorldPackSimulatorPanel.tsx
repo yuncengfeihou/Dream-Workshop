@@ -619,7 +619,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                 </div>
                 {result.storyDirectives.length === 0 ? (
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    {caps.directives ? '尚未配置剧情触发器。' : '当前世界包未启用「剧情触发器与多结局」功能。'}
+                    {caps.directives ? '尚未配置剧情触发器。' : '当前作品未启用「剧情触发器与多结局」功能。'}
                   </div>
                 ) : (
                   <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
@@ -678,7 +678,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                 </div>
                 {result.customModules.length === 0 ? (
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    当前世界包未声明自定义数据面板。
+                    当前作品未声明自定义数据面板。
                   </div>
                 ) : (
                   <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">

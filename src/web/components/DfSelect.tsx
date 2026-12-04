@@ -1,6 +1,7 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
+import { useEscapeKey } from './DialogModal.js';
 
 export interface DfSelectOption {
   value: string;
@@ -24,7 +25,7 @@ export interface DfSelectProps {
   prefixIcon?: React.ReactNode;
   align?: 'left' | 'right';
   minMenuWidth?: number;
-  /** 是否在右侧展示极简圆点指示器（绝不使用倒三角图标） */
+  /** 是否在右侧展示下拉指示箭头 */
   showIndicator?: boolean;
   /** 可选下拉顶部扩展区（如范围切换条） */
   header?: (closeMenu: () => void) => React.ReactNode;
@@ -80,9 +81,15 @@ export const DfSelect: React.FC<DfSelectProps> = ({
   const [open, setOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState<number>(-1);
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
+  const listboxId = useId();
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEscapeKey(() => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  }, open);
 
   useEffect(() => {
     onOpenChange?.(open);
@@ -122,7 +129,7 @@ export const DfSelect: React.FC<DfSelectProps> = ({
       left,
       minWidth: width,
       maxWidth,
-      zIndex: 9999,
+      zIndex: 10050,
     };
 
     if (openUpward) {
@@ -139,15 +146,25 @@ export const DfSelect: React.FC<DfSelectProps> = ({
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
-    const curIdx = options.findIndex((o) => o.value === value && !o.disabled);
-    setHighlightIdx(curIdx >= 0 ? curIdx : enabledIndices[0] ?? -1);
+    setHighlightIdx((current) => {
+      if (current >= 0 && options[current] && !options[current].disabled) return current;
+      const selectedIdx = options.findIndex((option) => option.value === value && !option.disabled);
+      return selectedIdx >= 0 ? selectedIdx : enabledIndices[0] ?? -1;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, options, value, enabledIndices]);
+
+  useEffect(() => {
+    if (!open || highlightIdx < 0) return;
+    menuRef.current
+      ?.querySelector<HTMLElement>(`[data-df-select-index="${highlightIdx}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [highlightIdx, open]);
 
   useEffect(() => {
     if (!open) return;
 
-    const handlePointerDown = (ev: MouseEvent) => {
+    const handlePointerDown = (ev: PointerEvent) => {
       const target = ev.target as Node | null;
       if (
         target &&
@@ -170,10 +187,12 @@ export const DfSelect: React.FC<DfSelectProps> = ({
       ) {
         return;
       }
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
+      if (ev.key === 'Tab') {
         setOpen(false);
-        triggerRef.current?.focus();
+      } else if (ev.key === 'Home' || ev.key === 'End') {
+        ev.preventDefault();
+        if (enabledIndices.length === 0) return;
+        setHighlightIdx(ev.key === 'Home' ? enabledIndices[0] : enabledIndices[enabledIndices.length - 1]);
       } else if (ev.key === 'ArrowDown') {
         ev.preventDefault();
         if (enabledIndices.length === 0) return;
@@ -189,6 +208,7 @@ export const DfSelect: React.FC<DfSelectProps> = ({
           return enabledIndices[(pos - 1 + enabledIndices.length) % enabledIndices.length];
         });
       } else if (ev.key === 'Enter' || ev.key === ' ') {
+        if (targetEl?.tagName === 'BUTTON' || targetEl?.tagName === 'A') return;
         if (highlightIdx >= 0 && options[highlightIdx] && !options[highlightIdx].disabled) {
           ev.preventDefault();
           onChange(options[highlightIdx].value);
@@ -205,12 +225,12 @@ export const DfSelect: React.FC<DfSelectProps> = ({
       updatePosition();
     };
 
-    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKey);
     window.addEventListener('resize', handleScrollOrResize);
     window.addEventListener('scroll', handleScrollOrResize, true);
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKey);
       window.removeEventListener('resize', handleScrollOrResize);
       window.removeEventListener('scroll', handleScrollOrResize, true);
@@ -235,6 +255,8 @@ export const DfSelect: React.FC<DfSelectProps> = ({
         title={title || selectedOption?.label}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-label={title || selectedOption?.label || placeholder}
         data-open={open ? 'true' : 'false'}
         data-variant={variant}
         onClick={() => !disabled && setOpen((v) => !v)}
@@ -255,15 +277,10 @@ export const DfSelect: React.FC<DfSelectProps> = ({
           </span>
         </span>
         {showIndicator && (
-          <span
+          <ChevronDown
             aria-hidden="true"
-            className="h-1.5 w-1.5 shrink-0 rounded-full transition-all duration-150"
-            style={{
-              background: open ? 'var(--accent-primary)' : 'transparent',
-              border: open
-                ? '1.5px solid var(--accent-primary)'
-                : '1.5px solid color-mix(in srgb, var(--text-muted) 68%, transparent)',
-            }}
+            className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+            style={{ color: open ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           />
         )}
       </button>
@@ -272,7 +289,6 @@ export const DfSelect: React.FC<DfSelectProps> = ({
         createPortal(
           <div
             ref={menuRef}
-            role="listbox"
             style={menuStyle}
             className={`df-popover df-popover-in flex flex-col overflow-hidden p-1.5 ${menuClassName}`}
           >
@@ -284,7 +300,7 @@ export const DfSelect: React.FC<DfSelectProps> = ({
                 {header(() => setOpen(false))}
               </div>
             )}
-            <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+            <div id={listboxId} role="listbox" aria-label={title || placeholder} className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
               {options.length === 0 ? (
                 <div className="px-2.5 py-4 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   {emptyText}
@@ -297,7 +313,11 @@ export const DfSelect: React.FC<DfSelectProps> = ({
                     ? renderOptionRow(opt, { closeMenu: () => setOpen(false), isSelected })
                     : null;
                   if (customRow) {
-                    return <React.Fragment key={opt.value}>{customRow}</React.Fragment>;
+                    return (
+                      <div key={opt.value} data-df-select-index={idx}>
+                        {customRow}
+                      </div>
+                    );
                   }
                   const actionNode = renderOptionAction
                     ? renderOptionAction(opt, { closeMenu: () => setOpen(false) })
@@ -306,6 +326,7 @@ export const DfSelect: React.FC<DfSelectProps> = ({
                     return (
                       <div
                         key={opt.value}
+                        data-df-select-index={idx}
                         onMouseEnter={() => !opt.disabled && setHighlightIdx(idx)}
                         className="flex w-full items-center gap-1 rounded-lg pr-1 text-xs transition-colors"
                         style={{
@@ -371,6 +392,8 @@ export const DfSelect: React.FC<DfSelectProps> = ({
                       key={opt.value}
                       type="button"
                       role="option"
+                      data-df-select-index={idx}
+                      title={opt.description ? `${opt.label} · ${opt.description}` : opt.label}
                       aria-selected={isSelected}
                       disabled={opt.disabled}
                       onMouseEnter={() => !opt.disabled && setHighlightIdx(idx)}

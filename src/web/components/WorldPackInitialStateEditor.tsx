@@ -233,7 +233,7 @@ export const WorldPackInitialStateEditor: React.FC<Props> = ({ value, meta, onCh
           <div>
             <div className="text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>开局初始人物</div>
             <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              仅影响之后新建的存档或第 0 回重新切开篇，不会改写既有存档。
+              仅影响之后新建的存档或序幕重新切换，不会改写既有存档。
             </div>
           </div>
           <button type="button" onClick={addCharacter} className="df-btn h-7 px-2.5 text-[11px]">

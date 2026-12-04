@@ -7,12 +7,14 @@ import {
   Check,
   FileText,
   List,
+  Menu,
   Palette,
   PanelRight,
   Pencil,
   Plus,
   Search,
   Sparkles,
+  Star,
   Trash2,
   Upload,
   X,
@@ -30,6 +32,7 @@ import {
   type UiFeatureSettings,
   type UiInputSettings,
   type UiShelfSettings,
+  type UiStatePatch,
 } from '../shared/ui-state.js';
 import type {
   ActionIntent,
@@ -65,6 +68,7 @@ import { AmbientBackdrop } from './components/AmbientBackdrop.js';
 import type { ExternalActionDraft } from './components/ActionDock.js';
 import { AppearancePanel } from './components/AppearancePanel.js';
 import { DfSelect } from './components/DfSelect.js';
+import { useConfirmDialog, useEscapeKey } from './components/DialogModal.js';
 import {
   InspectorSettingsWorkspace,
   type SettingsJumpRequest,
@@ -92,6 +96,7 @@ import {
 } from './theme.js';
 import {
   cancelSaveUiStatePending,
+  getUiStateCache,
   loadUiState,
   queueSaveUiStatePatch,
   queueUiStatePatch,
@@ -139,6 +144,7 @@ export const App: React.FC = () => {
   const [switchingOpening, setSwitchingOpening] = useState(false);
   const isMobile = viewportWidth < 768;
   const [directorMode, setDirectorMode] = useState<DirectorMode>('turbo');
+  const { confirm, confirmDialog } = useConfirmDialog();
 
   const prevWidthRef = useRef<number>(viewportWidth);
 
@@ -156,14 +162,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  useEffect(() => {
-    if (!newSaveModalOpen) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setNewSaveModalOpen(false);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [newSaveModalOpen]);
+  useEscapeKey(() => setNewSaveModalOpen(false), newSaveModalOpen);
 
   const initialPref = DEFAULT_UI_THEME_PREF;
   const [themeOverride, setThemeOverride] = useState<ThemePresetId | 'auto'>(initialPref.themePreset);
@@ -174,6 +173,8 @@ export const App: React.FC = () => {
   const [inputSettings, setInputSettings] = useState<UiInputSettings>({ ...DEFAULT_UI_INPUT });
   const [features, setFeatures] = useState<UiFeatureSettings>({ ...DEFAULT_UI_FEATURES });
   const [shelf, setShelf] = useState<UiShelfSettings>({ ...DEFAULT_UI_SHELF });
+  const shelfRef = useRef(shelf);
+  shelfRef.current = shelf;
   const [bookmarks, setBookmarks] = useState<BookmarkListEntry[]>([]);
   const bookmarksRef = useRef<BookmarkListEntry[]>(bookmarks);
   const bookmarkedTurnIds = useMemo(
@@ -199,6 +200,13 @@ export const App: React.FC = () => {
   const [activeSave, setActiveSave] = useState<SaveDetailPayload | null>(null);
   const dispatchActiveSave = useCallback((action: ActiveSaveMergeAction) => {
     setActiveSave((prev) => reduceActiveSave(prev, action));
+  }, []);
+  const rememberActiveSave = useCallback((saveId: string | null) => {
+    const uiState = getUiStateCache();
+    if (!uiState || uiState.activeSaveId === saveId) return;
+    const next = { ...uiState, activeSaveId: saveId };
+    setUiStateCache(next);
+    queueUiStatePatch({ activeSaveId: saveId });
   }, []);
   const [settings, setSettings] = useState<EngineSettingsPayload | null>(null);
   const [globalTextRules, setGlobalTextRules] = useState<TextTransformRule[]>(DEFAULT_GLOBAL_TEXT_RULES);
@@ -404,14 +412,21 @@ export const App: React.FC = () => {
     readingFont: ReadingFontOverride;
     proseScale: ProseScalePreset;
   }>) => {
-    queueUiStatePatch({
-      theme: {
-        themePreset: patch.themePreset ?? themeOverride,
-        colorMode: 'colorMode' in patch ? (patch.colorMode ?? null) : (colorModeOverride ?? null),
-        readingFont: patch.readingFont ?? readingFont,
-        proseScale: patch.proseScale ?? proseScale,
-      },
-    });
+    const themePatch: NonNullable<UiStatePatch['theme']> = {};
+    if ('themePreset' in patch && patch.themePreset !== undefined) {
+      themePatch.themePreset = patch.themePreset;
+    }
+    if ('colorMode' in patch) {
+      themePatch.colorMode = patch.colorMode ?? null;
+    }
+    if ('readingFont' in patch && patch.readingFont !== undefined) {
+      themePatch.readingFont = patch.readingFont;
+    }
+    if ('proseScale' in patch && patch.proseScale !== undefined) {
+      themePatch.proseScale = patch.proseScale;
+    }
+    if (Object.keys(themePatch).length === 0) return;
+    queueUiStatePatch({ theme: themePatch });
   };
 
   const handleThemeOverrideChange = (val: ThemePresetId | 'auto', origin?: ThemeTransitionOrigin) => {
@@ -593,6 +608,7 @@ export const App: React.FC = () => {
           detail: nextDetail,
           preserveWindow: Boolean(options?.preserveWindow),
         });
+        rememberActiveSave(saveId);
         setSaves(svRes.saves);
         if (nextDetail.aftermathStatus?.busy) {
           activeSaveIdRef.current = saveId;
@@ -611,7 +627,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [dispatchActiveSave, resolveDetailAndReadingTarget],
+    [dispatchActiveSave, rememberActiveSave, resolveDetailAndReadingTarget],
   );
 
   const handleLoadOlderTurns = useCallback(
@@ -821,17 +837,25 @@ export const App: React.FC = () => {
       setStudioWorldPackId((prev) =>
         prev && !validWpIds.has(prev) ? wpRes.worldpacks[0]?.id || null : prev,
       );
-      setShelf((prev) => {
-        const changed = prev.groups.some((g) => g.worldPackIds.some((id) => !validWpIds.has(id)));
-        if (!changed) return prev;
-        return {
-          ...prev,
-          groups: prev.groups.map((g) => ({
-            ...g,
-            worldPackIds: g.worldPackIds.filter((id) => validWpIds.has(id)),
-          })),
-        };
-      });
+      const currentShelf = shelfRef.current;
+      const nextShelf: UiShelfSettings = {
+        ...currentShelf,
+        groups: currentShelf.groups.map((group) => ({
+          ...group,
+          worldPackIds: group.worldPackIds.filter((id) => validWpIds.has(id)),
+        })),
+        pinnedWorldPackIds: currentShelf.pinnedWorldPackIds.filter((id) => validWpIds.has(id)),
+      };
+      const shelfChanged =
+        nextShelf.groups.some(
+          (group, index) => group.worldPackIds.length !== currentShelf.groups[index].worldPackIds.length,
+        ) || nextShelf.pinnedWorldPackIds.length !== currentShelf.pinnedWorldPackIds.length;
+      if (shelfChanged) {
+        setShelf(nextShelf);
+        const uiState = getUiStateCache();
+        setUiStateCache(uiState ? { ...uiState, shelf: nextShelf } : null);
+        queueUiStatePatch({ shelf: nextShelf });
+      }
       const curSaveId = activeSaveIdRef.current;
       if (curSaveId && svRes.saves.some((s) => s.id === curSaveId)) {
         await refreshActiveSave(curSaveId, { preserveWindow: true, onlyIfCurrent: true });
@@ -839,14 +863,16 @@ export const App: React.FC = () => {
         if (svRes.saves[0]) {
           const detail = await api.getSave(svRes.saves[0].id);
           dispatchActiveSave({ type: 'REPLACE_DETAIL', detail });
+          rememberActiveSave(detail.meta.id);
         } else {
           dispatchActiveSave({ type: 'CLEAR' });
+          rememberActiveSave(null);
         }
       }
     } catch (err) {
       pushErrorNotice('作品书架', '刷新书架失败', err);
     }
-  }, [dispatchActiveSave, pushErrorNotice, refreshActiveSave]);
+  }, [dispatchActiveSave, pushErrorNotice, refreshActiveSave, rememberActiveSave]);
 
   const watchBackgroundAftermath = useCallback(
     (saveId: string, initialStage = '') => {
@@ -963,10 +989,15 @@ export const App: React.FC = () => {
     }
 
     if (svRes.saves.length > 0) {
-      const saveId = svRes.saves[0].id;
+      const preferredSaveId = uiDoc?.activeSaveId ?? null;
+      const saveId =
+        preferredSaveId && svRes.saves.some((save) => save.id === preferredSaveId)
+          ? preferredSaveId
+          : svRes.saves[0].id;
       const detail = await api.getSave(saveId);
       const resolved = await resolveDetailAndReadingTarget(saveId, detail, true, () => true);
       dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: resolved.detail });
+      rememberActiveSave(saveId);
       if (resolved.detail.aftermathStatus?.busy) {
         activeSaveIdRef.current = saveId;
         if (!aftermathPollRef.current) {
@@ -996,6 +1027,7 @@ export const App: React.FC = () => {
       const detail = await api.getSave(created.meta.id);
       setSaveUiStateCache(created.meta.id, detail.uiState);
       dispatchActiveSave({ type: 'REPLACE_DETAIL', detail });
+      rememberActiveSave(created.meta.id);
       const refreshed = await api.listSaves();
       setSaves(refreshed.saves);
     }
@@ -1259,7 +1291,7 @@ export const App: React.FC = () => {
           pushNotice({
             id: `ntc_net_err_${Date.now().toString(36)}`,
             level: 'error',
-            stage: 'SSE 请求',
+            stage: '流式请求',
             title:
               mode === 'replace'
                 ? '重新生成中断（未完成替换时旧正文完整保留）'
@@ -1601,10 +1633,10 @@ export const App: React.FC = () => {
             pushNotice({
               id: `ntc_promote_lint_${Date.now().toString(36)}`,
               level: res.lintReport.ok ? 'warn' : 'error',
-              stage: '实体固化 · 百科体检',
+              stage: '保存设定 · 百科检查',
               title: res.lintReport.ok
-                ? `已写入百科库（发现 ${res.lintReport.warnings.length} 条体检提示）`
-                : `已写入百科库，但存在 ${res.lintReport.errors.length} 项契约错误`,
+                ? `已收录到作品百科（发现 ${res.lintReport.warnings.length} 条检查提示）`
+                : `已收录到作品百科，但存在 ${res.lintReport.errors.length} 项设定错误`,
               detail: [...res.lintReport.errors, ...res.lintReport.warnings]
                 .slice(0, 3)
                 .map((x) => x.message)
@@ -1615,14 +1647,15 @@ export const App: React.FC = () => {
         } else {
           await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
         }
+        pushToast(payload.mode === 'worldpack' ? '已收录到作品百科' : '已保存到当前存档');
       } catch (err) {
         if (!(err instanceof ApiHttpError && err.status === 409 && err.code === 'ENTITY_CONFLICT')) {
-          pushErrorNotice('实体固化升格', '固化实体失败', err);
+          pushErrorNotice('保存设定到百科', '保存设定失败', err);
         }
         throw err;
       }
     },
-    [refreshWorldPacksAndActive, refreshActiveSave, pushNotice, pushErrorNotice],
+    [refreshWorldPacksAndActive, refreshActiveSave, pushNotice, pushErrorNotice, pushToast],
   );
 
   const handleRepairTurn = useCallback(
@@ -1640,7 +1673,7 @@ export const App: React.FC = () => {
           id: `ntc_repair_err_${turnId}_${Date.now().toString(36)}`,
           level: 'error',
           stage: '护栏精修',
-          title: '正文外科手术精修失败',
+          title: '正文精修失败',
           detail: err instanceof Error ? err.message : String(err),
           turnId,
           createdAt: Date.now(),
@@ -1780,6 +1813,7 @@ export const App: React.FC = () => {
         pendingSwitchSaveIdRef.current = null;
         setSaveUiStateCache(res.newSaveId, res.detail.uiState);
         dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: res.detail });
+        rememberActiveSave(res.newSaveId);
         setHasUnsentDraft(false);
         setClearStagedNonce((n) => n + 1);
         setQuickInspectTarget(null);
@@ -1805,7 +1839,7 @@ export const App: React.FC = () => {
         pushErrorNotice('分叉克隆', '克隆为独立平行存档失败', err, turnId);
       }
     },
-    [dispatchActiveSave, pushErrorNotice, refreshBookmarks],
+    [dispatchActiveSave, pushErrorNotice, refreshBookmarks, rememberActiveSave],
   );
 
   const [studioWorldPackId, setStudioWorldPackId] = useState<string | null>(null);
@@ -1813,8 +1847,8 @@ export const App: React.FC = () => {
   const [studioPresetId, setStudioPresetId] = useState<string | null>(null);
   const [studioWorldTab, setStudioWorldTab] = useState<WorldPackStudioTab>('entities');
   const [studioPresetTab, setStudioPresetTab] = useState<PresetStudioTab>('preset');
-  const studioDirtyGuardRef = useRef<(() => boolean) | null>(null);
-  const registerStudioDirtyGuard = useCallback((fn: (() => boolean) | null) => {
+  const studioDirtyGuardRef = useRef<(() => string | null) | null>(null);
+  const registerStudioDirtyGuard = useCallback((fn: (() => string | null) | null) => {
     studioDirtyGuardRef.current = fn;
   }, []);
 
@@ -1926,6 +1960,10 @@ export const App: React.FC = () => {
           return;
         }
         const wp = worldpacks.find((w) => w.id === worldPackId);
+        if (wp && wp.openings.length >= 2) {
+          openNewSaveModal(worldPackId);
+          return;
+        }
         const created = await api.createSave({
           worldPackId,
           openingId: wp?.openings[0]?.id,
@@ -1937,7 +1975,7 @@ export const App: React.FC = () => {
         pushErrorNotice('打开作品', '进入作品会话失败', err);
       }
     },
-    [notifyStreamingBlocked, presets, pushErrorNotice, refreshActiveSave, saves, worldpacks],
+    [notifyStreamingBlocked, openNewSaveModal, presets, pushErrorNotice, refreshActiveSave, saves, worldpacks],
   );
 
   const handleImportSaveFromHeader = useCallback(
@@ -1976,6 +2014,7 @@ export const App: React.FC = () => {
             await refreshActiveSave(svRes.saves[0].id, { restoreReading: true });
           } else {
             dispatchActiveSave({ type: 'CLEAR' });
+            rememberActiveSave(null);
           }
           closeMenu();
         }
@@ -1985,7 +2024,7 @@ export const App: React.FC = () => {
         setDeletingSaveId(null);
       }
     },
-    [deletingSaveId, dispatchActiveSave, pushErrorNotice, refreshActiveSave],
+    [deletingSaveId, dispatchActiveSave, pushErrorNotice, refreshActiveSave, rememberActiveSave],
   );
 
   const handleCommitRenameSaveFromHeader = useCallback(
@@ -2043,19 +2082,24 @@ export const App: React.FC = () => {
     setWorkspace('settings');
   }, []);
 
-  const handleOpenFullAppearance = useCallback(() => {
+  const handleOpenFullAppearance = useCallback(async () => {
     setMobileAppearanceOpen(false);
-    if (workspace === 'studio' && studioDirtyGuardRef.current?.()) {
-      if (!window.confirm('创作工坊存在未保存的编辑草稿，确认放弃并切换到系统设置？')) {
-        return;
-      }
+    const studioDirtyLabel = workspace === 'studio' ? studioDirtyGuardRef.current?.() : null;
+    if (studioDirtyLabel) {
+      const confirmed = await confirm({
+        title: '放弃未保存修改？',
+        description: `当前「${studioDirtyLabel}」有未保存修改，确认放弃并切换到系统设置？`,
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
     }
     setSettingsJump({
       tab: 'appearance',
       nonce: Date.now(),
     });
     setWorkspace('settings');
-  }, [workspace]);
+  }, [workspace, confirm]);
 
   const handleSubmitTurnAction = useCallback(
     (intent: ActionIntent) => handleSubmitTurn(intent),
@@ -2097,24 +2141,51 @@ export const App: React.FC = () => {
   const { terminology } = resolvedTheme;
 
   const handleSelectWorkspace = useCallback(
-    (ws: WorkspaceId) => {
+    async (ws: WorkspaceId) => {
       if (ws === workspace) {
         setMobileNavOpen(false);
         return;
       }
-      if (workspace === 'studio' && studioDirtyGuardRef.current?.()) {
-        if (!window.confirm('创作工坊存在未保存的编辑草稿，确认放弃并切换工作区？')) {
-          return;
-        }
+      const studioDirtyLabel = workspace === 'studio' ? studioDirtyGuardRef.current?.() : null;
+      if (studioDirtyLabel) {
+        const confirmed = await confirm({
+          title: '放弃未保存修改？',
+          description: `当前「${studioDirtyLabel}」有未保存修改，确认放弃并切换工作区？`,
+          confirmText: '放弃并切换',
+          tone: 'danger',
+        });
+        if (!confirmed) return;
       }
       setWorkspace(ws);
       setMobileNavOpen(false);
     },
-    [workspace],
+    [workspace, confirm],
   );
 
   const handleToggleCopilot = useCallback((next?: boolean) => {
-    setCopilotOpen((cur) => (typeof next === 'boolean' ? next : !cur));
+    const open = typeof next === 'boolean' ? next : !copilotOpen;
+    setCopilotOpen(open);
+    if (open) {
+      setDrawerOpen(false);
+      setPlayAuxPanel(null);
+    }
+  }, [copilotOpen]);
+
+  const handleToggleDrawer = useCallback(() => {
+    const open = !drawerOpen;
+    setDrawerOpen(open);
+    if (open) {
+      setCopilotOpen(false);
+      setPlayAuxPanel(null);
+    }
+  }, [drawerOpen]);
+
+  const handleSidePanelChange = useCallback((panel: PlaySidePanel) => {
+    if (panel) {
+      setCopilotOpen(false);
+      setDrawerOpen(false);
+    }
+    setPlayAuxPanel(panel);
   }, []);
 
   const handleSwitchSaveInPlace = useCallback(
@@ -2273,7 +2344,7 @@ export const App: React.FC = () => {
                 aria-expanded={mobileNavOpen}
                 aria-label="展开或收起导航菜单"
                 title={mobileNavOpen ? '收起导航菜单' : '点击展开导航菜单'}
-                className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border transition-all active:scale-95"
+                className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-all active:scale-95"
                 style={{
                   background: activeCoverUrl && !coverImgError ? 'var(--bg-elevated)' : 'var(--accent-primary-soft)',
                   borderColor: mobileNavOpen ? 'var(--accent-primary)' : 'var(--border-subtle)',
@@ -2282,15 +2353,24 @@ export const App: React.FC = () => {
                 }}
               >
                 {activeCoverUrl && !coverImgError ? (
-                  <img
-                    src={activeCoverUrl}
-                    alt={activeSave?.worldPackMeta.title || terminology.appName}
-                    className="h-full w-full object-cover"
-                    onError={() => setCoverImgError(true)}
-                  />
+                  <div className="absolute inset-0 overflow-hidden rounded-[inherit]">
+                    <img
+                      src={activeCoverUrl}
+                      alt={activeSave?.worldPackMeta.title || terminology.appName}
+                      className="h-full w-full object-cover"
+                      onError={() => setCoverImgError(true)}
+                    />
+                  </div>
                 ) : (
                   <Sparkles className="h-4 w-4" />
                 )}
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border"
+                  style={{ background: 'var(--accent-primary)', color: 'var(--accent-primary-contrast)', borderColor: 'var(--bg-panel)' }}
+                  aria-hidden="true"
+                >
+                  <Menu className="h-2.5 w-2.5" />
+                </span>
               </button>
             )}
             <DfSelect
@@ -2551,19 +2631,6 @@ export const App: React.FC = () => {
               }}
             />
 
-            {!isMobile && (
-              <button
-                type="button"
-                disabled={streaming}
-                onClick={() => openNewSaveModal(activeSave?.worldPackMeta.id)}
-                className="df-btn-ghost h-8 w-8 shrink-0 p-0 disabled:opacity-40"
-                title={terminology.newSaveAction}
-                aria-label={terminology.newSaveAction}
-              >
-                <Plus className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
-              </button>
-            )}
-
             {activeSave && (
               <span
                 className="hidden items-center gap-1.5 truncate pl-1.5 text-[11.5px] xl:inline-flex"
@@ -2585,13 +2652,13 @@ export const App: React.FC = () => {
                   background: 'var(--accent-secondary-soft)',
                   color: 'var(--accent-secondary)',
                 }}
-                title="后台场记与记忆正在异步同步，不影响继续阅读或输入下一轮"
+                title="后台正在记录本回变动，完成后即可发送下一轮；当前可先起草内容"
               >
                 <span
                   className="inline-block h-1.5 w-1.5 animate-pulse rounded-full"
                   style={{ background: 'var(--accent-secondary)' }}
                 />
-                <span>{isMobile ? '同步中' : aftermathStage ? `场记同步中 · ${aftermathStage}` : '场记同步中'}</span>
+                <span>{isMobile ? '记录中' : aftermathStage ? `后台记录中 · ${aftermathStage}` : '后台记录中'}</span>
               </span>
             )}
 
@@ -2606,14 +2673,14 @@ export const App: React.FC = () => {
                     : 'rgba(245, 158, 11, 0.15)',
                   color: hasErrorNotice ? '#ef4444' : '#f59e0b',
                 }}
-                title="点击回看本会话全部步骤报错与降级详情"
-                aria-label={`查看报错与降级记录（${noticeHistory.length} 条）`}
+                title="点击回看本会话全部异常提醒"
+                aria-label={`查看异常提醒记录（${noticeHistory.length} 条）`}
               >
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 {isMobile ? (
                   <span className="df-tabular font-mono">{noticeHistory.length}</span>
                 ) : (
-                  <span>降级/报错 ({noticeHistory.length})</span>
+                  <span>异常提醒 ({noticeHistory.length})</span>
                 )}
               </button>
             )}
@@ -2624,41 +2691,45 @@ export const App: React.FC = () => {
                   type="button"
                   disabled={streaming}
                   onClick={() =>
-                    setPlayAuxPanel((prev) =>
-                      prev === 'toc' || prev === 'bookmarks' ? null : 'toc',
-                    )
+                    handleSidePanelChange(playAuxPanel === 'toc' ? null : 'toc')
                   }
                   className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
                   style={
-                    playAuxPanel === 'toc' || playAuxPanel === 'bookmarks'
+                    playAuxPanel === 'toc'
                       ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
                       : undefined
                   }
                   title={streaming ? '回合推演中暂不可切换目录' : '章节目录（含整回收藏）'}
                   aria-label="章节目录与收藏"
-                  aria-pressed={playAuxPanel === 'toc' || playAuxPanel === 'bookmarks'}
+                  aria-pressed={playAuxPanel === 'toc'}
                 >
                   <List className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden lg:inline">目录</span>
-                  {features.bookmarks && bookmarks.length > 0 && (
-                    <span
-                      className="df-tabular rounded-full px-1 text-[10px]"
-                      style={{
-                        background: 'var(--accent-primary-soft)',
-                        color: 'var(--accent-primary)',
-                      }}
-                    >
-                      {bookmarks.length > 99 ? '99+' : bookmarks.length}
-                    </span>
-                  )}
                 </button>
+
+                {features.bookmarks && (
+                  <button
+                    type="button"
+                    disabled={streaming}
+                    onClick={() => handleSidePanelChange(playAuxPanel === 'bookmarks' ? null : 'bookmarks')}
+                    className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
+                    style={playAuxPanel === 'bookmarks' ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' } : undefined}
+                    title="整回收藏"
+                    aria-label="整回收藏"
+                    aria-pressed={playAuxPanel === 'bookmarks'}
+                  >
+                    <Star className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden lg:inline">收藏</span>
+                    {bookmarks.length > 0 && <span className="df-tabular text-[10.5px]">{bookmarks.length > 99 ? '99+' : bookmarks.length}</span>}
+                  </button>
+                )}
 
                 {features.search && (
                   <button
                     type="button"
                     disabled={streaming}
                     onClick={() =>
-                      setPlayAuxPanel((prev) => (prev === 'search' ? null : 'search'))
+                      handleSidePanelChange(playAuxPanel === 'search' ? null : 'search')
                     }
                     className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
                     style={
@@ -2692,14 +2763,14 @@ export const App: React.FC = () => {
                     }
                     title={
                       streaming
-                        ? '回合推演中暂不可切换外置大脑'
-                        : '外置大脑：戏外陪聊搭子与剧情参谋（Ctrl+Shift+B，只读主线）'
+                        ? '回合推演中暂不可切换灵感助手'
+                        : '灵感助手：戏外陪聊搭子与剧情参谋（Ctrl+Shift+B，只读主线）'
                     }
-                    aria-label="外置大脑"
+                    aria-label="灵感助手"
                     aria-pressed={copilotOpen}
                   >
                     <Brain className="h-3.5 w-3.5 shrink-0" />
-                    <span className="hidden lg:inline">外置大脑</span>
+                    <span className="hidden lg:inline">灵感助手</span>
                   </button>
                 )}
               </>
@@ -2715,8 +2786,8 @@ export const App: React.FC = () => {
                   color: copilotOpen ? 'var(--accent-primary)' : 'var(--text-muted)',
                   background: copilotOpen ? 'var(--accent-primary-soft)' : undefined,
                 }}
-                title="外置大脑（戏外参谋）"
-                aria-label="外置大脑"
+                title="灵感助手（戏外参谋）"
+                aria-label="灵感助手"
               >
                 <Brain className="h-4 w-4" />
               </button>
@@ -2726,7 +2797,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 disabled={streaming}
-                onClick={() => setPlayAuxPanel((prev) => (prev ? null : 'toc'))}
+                onClick={() => handleSidePanelChange(playAuxPanel ? null : 'toc')}
                 className="df-btn-ghost relative h-8 w-8 p-0"
                 style={{
                   color: playAuxPanel ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -2766,7 +2837,7 @@ export const App: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setDrawerOpen((v) => !v)}
+              onClick={handleToggleDrawer}
               className="df-btn-ghost h-8 w-8 p-0"
               style={{
                 color: drawerOpen ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -2804,7 +2875,7 @@ export const App: React.FC = () => {
             copilotOpen={copilotOpen}
             onToggleCopilot={handleToggleCopilot}
             sidePanel={playAuxPanel}
-            onSidePanelChange={setPlayAuxPanel}
+            onSidePanelChange={handleSidePanelChange}
             streaming={isStreamingCurrentSave}
             aftermathPending={aftermathSyncing}
             aftermathStage={aftermathStage}
@@ -2890,7 +2961,7 @@ export const App: React.FC = () => {
             <div>
               <h2 className="text-base font-semibold">欢迎来到{terminology.appName}</h2>
               <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                选择一个原生世界包与开场白，开启你的交互式长篇叙事旅程
+                选择一个原生作品与开场白，开启你的交互式长篇叙事旅程
               </p>
             </div>
             <button
@@ -2909,6 +2980,9 @@ export const App: React.FC = () => {
             worldpacks={worldpacks}
             saves={saves}
             activeWorldPackId={activeSave?.worldPackMeta.id}
+            activeSaveId={activeSave?.meta.id}
+            streaming={streaming}
+            onSwitchSave={handleOpenSaveById}
             isMobile={isMobile}
             theme={resolvedTheme}
             shelf={shelf}
@@ -2984,6 +3058,10 @@ export const App: React.FC = () => {
             streaming={streaming}
             onSwitchSave={handleSwitchSaveInPlace}
             onJumpToPlay={() => setWorkspace('play')}
+            onJumpToTurnInPlay={(turnIndex) => {
+              setWorkspace('play');
+              void handleJumpToTurn(turnIndex);
+            }}
             terminology={terminology}
             resyncingTurnId={resyncingTurnId}
             onSaveMutated={() => refreshActiveSave(activeSave.meta.id, { onlyIfCurrent: true })}
@@ -2993,17 +3071,11 @@ export const App: React.FC = () => {
             onFork={async (turnId, saveTitle) => {
               await handleForkTurn(turnId, saveTitle);
             }}
-            onDeleteTurn={async (turnId) => {
+            onDeleteTurn={async (turnId, turnIndex) => {
               const target =
                 activeSave.turns.find((t) => t.id === turnId) ||
-                ({ id: turnId, turnIndex: 1 } as TurnRecord);
-              if (
-                window.confirm(
-                  '将回滚并移除该回合及之后全部回合，时间线退回至其上一回。确认继续？',
-                )
-              ) {
-                await handleDeleteTurn(target);
-              }
+                ({ id: turnId, turnIndex: turnIndex ?? 1 } as TurnRecord);
+              await handleDeleteTurn(target);
             }}
             onToggleEvent={handleToggleEvent}
           />
@@ -3104,7 +3176,7 @@ export const App: React.FC = () => {
           role="status"
           aria-live="polite"
           data-testid="global-toast"
-          className="df-popover df-fade-in pointer-events-none fixed bottom-20 left-1/2 z-[85] flex max-w-[90vw] -translate-x-1/2 items-center gap-1.5 px-3.5 py-2 text-xs font-medium shadow-lg sm:bottom-5"
+          className="df-popover df-fade-in pointer-events-none fixed left-1/2 top-16 z-[10080] flex max-w-[90vw] -translate-x-1/2 items-center gap-1.5 px-3.5 py-2 text-xs font-medium shadow-lg sm:top-16"
           style={{ color: 'var(--accent-secondary)' }}
         >
           <Check className="h-3.5 w-3.5 shrink-0" />
@@ -3177,7 +3249,7 @@ export const App: React.FC = () => {
                   {terminology.newSaveAction} · 选择作品与开场白
                 </h2>
                 <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  同一角色卡可开启多条独立会话；进入第 0 回后仍支持原地切换开场白
+                  同一作品可开启多条独立存档；进入序幕后仍支持原地切换开场白
                 </p>
               </div>
               <button
@@ -3206,7 +3278,7 @@ export const App: React.FC = () => {
                     setCustomOpeningWpId(null);
                   }}
                   options={newSaveWorldPackOptions}
-                  placeholder="选择世界包作品"
+                  placeholder="选择作品"
                   size="sm"
                   className="w-full"
                   minMenuWidth={300}
@@ -3242,7 +3314,7 @@ export const App: React.FC = () => {
             <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
               {!selectedNewSaveWp ? (
                 <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  暂无可用作品，请先前往「作品书架」创建或导入世界包。
+                  暂无可用作品，请先前往「作品书架」创建或导入作品。
                 </div>
               ) : (
                 (() => {
@@ -3384,7 +3456,7 @@ export const App: React.FC = () => {
                               value={customOpeningContent}
                               onChange={(e) => setCustomOpeningContent(e.target.value)}
                               rows={4}
-                              placeholder="写下第 0 回序幕正文……"
+                              placeholder="写下序幕正文……"
                               className="df-input w-full resize-y p-2.5 text-xs leading-relaxed"
                             />
                             <div className="flex justify-end">
@@ -3419,6 +3491,7 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+      {confirmDialog}
     </div>
   );
 };

@@ -187,7 +187,7 @@ export const CopilotDrawer: React.FC<Props> = ({
       onNotice?.({
         id: `ntc_copilot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         level: 'error',
-        stage: '外置大脑',
+        stage: '灵感助手',
         title,
         detail: detail instanceof Error ? detail.message : String(detail),
         createdAt: Date.now(),
@@ -235,7 +235,7 @@ export const CopilotDrawer: React.FC<Props> = ({
         setTopics(res.topics);
         setActiveTopicId(res.topics[0]?.id ?? null);
       } catch (err) {
-        if (!cancelled) pushErrorNotice('加载外置大脑话题失败', err);
+        if (!cancelled) pushErrorNotice('加载灵感助手话题失败', err);
       } finally {
         if (!cancelled) setLoadingTopics(false);
       }
@@ -400,7 +400,7 @@ export const CopilotDrawer: React.FC<Props> = ({
         if ((err as { code?: string })?.code === 'REVISION_CONFLICT') {
           onRevisionConflict?.();
         }
-        if (!ctrl.signal.aborted) pushErrorNotice('外置大脑请求失败', err);
+        if (!ctrl.signal.aborted) pushErrorNotice('灵感助手请求失败', err);
       } finally {
         if (abortRef.current === ctrl) abortRef.current = null;
         setSending(false);
@@ -683,11 +683,11 @@ export const CopilotDrawer: React.FC<Props> = ({
             disabled={sending}
             onClick={() => setTopicPopoverOpen((v) => !v)}
             className="inline-flex h-8 max-w-full items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-[var(--bg-elevated)] disabled:opacity-60"
-            title={scopeText || '切换或管理外置大脑话题'}
+            title={scopeText || '切换或管理灵感助手话题'}
           >
             <Brain className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-primary)' }} />
             <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--text-main)' }}>
-              {activeTopic ? activeTopic.title : '外置大脑'}
+              {activeTopic ? activeTopic.title : '灵感助手'}
             </span>
             <ChevronDown
               className={`h-3.5 w-3.5 shrink-0 transition-transform ${topicPopoverOpen ? 'rotate-180' : ''}`}
@@ -715,7 +715,11 @@ export const CopilotDrawer: React.FC<Props> = ({
                       onChange={(e) => setRenameDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleRenameTopic();
-                        if (e.key === 'Escape') setTopicRenaming(false);
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setTopicRenaming(false);
+                        }
                       }}
                       autoFocus
                       maxLength={60}
@@ -856,7 +860,7 @@ export const CopilotDrawer: React.FC<Props> = ({
             type="button"
             onClick={onClose}
             className="df-btn-ghost h-8 w-8 p-0"
-            title="关闭外置大脑"
+            title="关闭灵感助手"
           >
             <X className="h-4 w-4" />
           </button>
@@ -907,7 +911,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                 <div key={msg.id} className="group flex justify-end">
                   <div className="max-w-[86%]">
                     {outOfWindowIds.has(msg.id) && (
-                      <div className="mb-1 text-right text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="mb-1 text-right text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         未随本轮发送
                       </div>
                     )}
@@ -1038,7 +1042,7 @@ export const CopilotDrawer: React.FC<Props> = ({
             return (
               <div key={msg.id} className="group w-full">
                 {outOfWindowIds.has(msg.id) && (
-                  <div className="mb-1 text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="mb-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                     未随本轮发送
                   </div>
                 )}
@@ -1097,16 +1101,18 @@ export const CopilotDrawer: React.FC<Props> = ({
                       {copiedId === msg.id ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                       <span>{copiedId === msg.id ? '已复制' : '复制'}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => fillDirectorNote(msg.id, parsed.note || parsed.body)}
-                      className="df-btn-ghost h-6 gap-1 px-1.5 text-[10.5px]"
-                      style={{ color: 'var(--accent-primary)' }}
-                      title="填入游玩台导演纸条草稿（已有草稿会换行追加）"
-                    >
-                      {filledId === msg.id ? <Check className="h-3 w-3" /> : <StickyNote className="h-3 w-3" />}
-                      <span>{filledId === msg.id ? '已填入' : '填入纸条'}</span>
-                    </button>
+                    {!parsed.note && (
+                      <button
+                        type="button"
+                        onClick={() => fillDirectorNote(msg.id, parsed.body)}
+                        className="df-btn-ghost h-6 gap-1 px-1.5 text-[10.5px]"
+                        style={{ color: 'var(--accent-primary)' }}
+                        title="填入游玩台导演纸条草稿（已有草稿会换行追加）"
+                      >
+                        {filledId === msg.id ? <Check className="h-3 w-3" /> : <StickyNote className="h-3 w-3" />}
+                        <span>{filledId === msg.id ? '已填入' : '填入纸条'}</span>
+                      </button>
+                    )}
                     {!sending && (
                       <button
                         type="button"
@@ -1241,7 +1247,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                 )}
                 {!deepPass0 && (
                   <span
-                    className="shrink-0 rounded-full px-1 text-[9px]"
+                    className="shrink-0 rounded-full px-1 text-[10.5px]"
                     style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}
                   >
                     浅
@@ -1305,7 +1311,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                           考据天眼
                         </span>
                         <span
-                          className="df-pill h-5 shrink-0 px-2 text-[9.5px]"
+                          className="df-pill h-5 shrink-0 px-2 text-[11px]"
                           style={{
                             background: unlockHiddenLore ? 'var(--accent-secondary-soft)' : 'var(--bg-page)',
                             color: unlockHiddenLore ? 'var(--accent-secondary)' : 'var(--text-muted)',
@@ -1325,7 +1331,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                           深度考据
                         </span>
                         <span
-                          className="df-pill h-5 shrink-0 px-2 text-[9.5px]"
+                          className="df-pill h-5 shrink-0 px-2 text-[11px]"
                           style={{
                             background: deepPass0 ? 'var(--accent-primary-soft)' : 'var(--bg-page)',
                             color: deepPass0 ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -1334,7 +1340,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                           {deepPass0 ? '开启' : '关闭'}
                         </span>
                       </button>
-                      <div className="text-[9.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                         天眼会放开未解锁设定并强制标注；深度考据强制完整召回，关闭可走快速闸门。
                       </div>
                     </div>

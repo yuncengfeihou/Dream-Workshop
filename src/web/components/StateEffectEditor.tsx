@@ -1,4 +1,5 @@
 import React, { useId, useState } from 'react';
+import { DfSelect } from './DfSelect.js';
 import { ChevronDown, ChevronRight, Plus, Trash2, Zap } from 'lucide-react';
 import type {
   StateEffect,
@@ -109,6 +110,15 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
 
   const removeAt = (idx: number) => {
     emit(effects.filter((_, i) => i !== idx));
+    setExpandedExtra((prev) => {
+      const next: Record<number, boolean> = {};
+      for (const [index, expanded] of Object.entries(prev)) {
+        const originalIndex = Number(index);
+        if (originalIndex === idx) continue;
+        next[originalIndex > idx ? originalIndex - 1 : originalIndex] = expanded;
+      }
+      return next;
+    });
   };
 
   return (
@@ -127,7 +137,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
           className="df-btn h-6 px-2 text-[10.5px]"
         >
           <Plus className="h-3 w-3" />
-          <span>+ 添加结算项</span>
+          <span>添加结算项</span>
         </button>
       </div>
       <p className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
@@ -150,15 +160,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={eff.kind}
-                    onChange={(e) => updateAt(idx, createDefaultEffect(e.target.value as StateEffect['kind'], meta))}
-                    className="df-input h-7 px-2 text-[11px]"
-                  >
-                    {EFFECT_KIND_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value}>{o.label}</option>
-                    ))}
-                  </select>
+                  <DfSelect value={eff.kind} onChange={(next) => updateAt(idx, createDefaultEffect(next as StateEffect['kind'], meta))} options={[...EFFECT_KIND_OPTIONS.map((o) => ({ value: o.value, label: o.label }))]} size="sm" />
 
                   {eff.kind === 'meter' && (() => {
                     const meterDefs =
@@ -169,27 +171,18 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                           : meta.factionMetrics || [];
                     return (
                       <>
-                        <select
-                          value={eff.scope}
-                          onChange={(event) =>
+                        <DfSelect value={eff.scope} onChange={(next) =>
                             updateAt(idx, {
                               ...eff,
-                              scope: event.target.value as 'protagonist' | 'character' | 'faction',
-                              target: event.target.value === 'protagonist' ? undefined : eff.target,
+                              scope: next as 'protagonist' | 'character' | 'faction',
+                              target: next === 'protagonist' ? undefined : eff.target,
                               meterKey:
-                                event.target.value === 'protagonist'
+                                next === 'protagonist'
                                   ? meta.meters?.[0]?.key || eff.meterKey
-                                  : event.target.value === 'character'
+                                  : next === 'character'
                                     ? meta.characterMetrics?.[0]?.key || eff.meterKey
                                     : meta.factionMetrics?.[0]?.key || eff.meterKey,
-                            })
-                          }
-                          className="df-input h-7 px-2 text-[11px]"
-                        >
-                          <option value="protagonist">主角</option>
-                          <option value="character">角色</option>
-                          <option value="faction">势力</option>
-                        </select>
+                            })} options={[{ value: "protagonist", label: "主角" }, { value: "character", label: "角色" }, { value: "faction", label: "势力" }]} size="sm" />
                         {eff.scope !== 'protagonist' && (
                           <input
                             list={characterListId}
@@ -200,21 +193,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                           />
                         )}
                         {meterDefs.length > 0 ? (
-                          <select
-                            value={eff.meterKey}
-                            onChange={(event) => updateAt(idx, { ...eff, meterKey: event.target.value })}
-                            className="df-input h-7 w-28 px-2 text-[11px]"
-                          >
-                            <option value="">选择数值</option>
-                            {meterDefs.map((meter) => (
-                              <option key={meter.key} value={meter.key}>
-                                {meter.label}
-                              </option>
-                            ))}
-                            {eff.meterKey && !meterDefs.some((meter) => meter.key === eff.meterKey) && (
-                              <option value={eff.meterKey}>{eff.meterKey}（未定义）</option>
-                            )}
-                          </select>
+                          <DfSelect value={eff.meterKey} onChange={(next) => updateAt(idx, { ...eff, meterKey: next })} options={[{ value: "", label: "选择数值" }, ...meterDefs.map((meter) => ({ value: meter.key, label: meter.label })), ...(eff.meterKey && !meterDefs.some((meter) => meter.key === eff.meterKey) ? [{ value: eff.meterKey, label: `${eff.meterKey}（未定义）` }] : [])]} size="sm" className="w-28" />
                         ) : (
                           <input
                             value={eff.meterKey}
@@ -223,14 +202,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                             className="df-input h-7 w-28 px-2 text-[11px]"
                           />
                         )}
-                        <select
-                          value={eff.op}
-                          onChange={(event) => updateAt(idx, { ...eff, op: event.target.value as 'delta' | 'set' })}
-                          className="df-input h-7 px-1.5 text-[11px]"
-                        >
-                          <option value="delta">增减</option>
-                          <option value="set">设为</option>
-                        </select>
+                        <DfSelect value={eff.op} onChange={(next) => updateAt(idx, { ...eff, op: next as 'delta' | 'set' })} options={[{ value: "delta", label: "增减" }, { value: "set", label: "设为" }]} size="sm" />
                         <input
                           type="number"
                           value={eff.value}
@@ -246,48 +218,15 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                     const allowedOps = getAllowedModuleOps(selectedMod?.schema);
                     return (
                       <>
-                        <select
-                          value={eff.moduleId}
-                          onChange={(e) =>
-                            updateAt(idx, rebuildModuleEffect(meta, e.target.value, eff.op, eff.key))
-                          }
-                          className="df-input h-7 px-2 text-[11px]"
-                        >
-                          <option value="">选择数据面板</option>
-                          {(meta.customModules || []).map((m) => (
-                            <option key={m.id} value={m.id}>{m.label}</option>
-                          ))}
-                        </select>
-                        <select
-                          value={eff.op}
-                          onChange={(e) =>
+                        <DfSelect value={eff.moduleId} onChange={(next) =>
+                            updateAt(idx, rebuildModuleEffect(meta, next, eff.op, eff.key))} options={[{ value: "", label: "选择数据面板" }, ...(meta.customModules || []).map((m) => ({ value: m.id, label: m.label }))]} size="sm" />
+                        <DfSelect value={eff.op} onChange={(next) =>
                             updateAt(
                               idx,
-                              rebuildModuleEffect(meta, eff.moduleId, e.target.value as ModuleOp, eff.key),
-                            )
-                          }
-                          className="df-input h-7 px-1.5 text-[11px]"
-                        >
-                          {allowedOps.map((opOpt) => (
-                            <option key={opOpt} value={opOpt}>{MODULE_OP_LABELS[opOpt]}</option>
-                          ))}
-                        </select>
+                              rebuildModuleEffect(meta, eff.moduleId, next as ModuleOp, eff.key),
+                            )} options={[...allowedOps.map((opOpt) => ({ value: opOpt, label: MODULE_OP_LABELS[opOpt] }))]} size="sm" />
                         {selectedMod?.fields?.length ? (
-                          <select
-                            value={eff.key}
-                            onChange={(event) => updateAt(idx, { ...eff, key: event.target.value })}
-                            className="df-input h-7 w-28 px-2 text-[11px]"
-                          >
-                            <option value="">选择字段</option>
-                            {selectedMod.fields.map((field) => (
-                              <option key={field.key} value={field.key}>
-                                {field.label}
-                              </option>
-                            ))}
-                            {eff.key && !selectedMod.fields.some((field) => field.key === eff.key) && (
-                              <option value={eff.key}>{eff.key}（未定义）</option>
-                            )}
-                          </select>
+                          <DfSelect value={eff.key} onChange={(next) => updateAt(idx, { ...eff, key: next })} options={[{ value: "", label: "选择字段" }, ...selectedMod.fields.map((field) => ({ value: field.key, label: field.label })), ...(eff.key && !selectedMod.fields.some((field) => field.key === eff.key) ? [{ value: eff.key, label: `${eff.key}（未定义）` }] : [])]} size="sm" className="w-28" />
                         ) : (
                           <input
                             value={eff.key}
@@ -360,16 +299,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
 
                   {eff.kind === 'world_entity' && (
                     <>
-                      <select
-                        value={eff.entityKind}
-                        onChange={(e) => updateAt(idx, { ...eff, entityKind: e.target.value as WorldEntityKind })}
-                        className="df-input h-7 px-1.5 text-[11px]"
-                      >
-                        <option value="item">道具</option>
-                        <option value="place">据点</option>
-                        <option value="faction">势力</option>
-                        <option value="rule">规则</option>
-                      </select>
+                      <DfSelect value={eff.entityKind} onChange={(next) => updateAt(idx, { ...eff, entityKind: next as WorldEntityKind })} options={[{ value: "item", label: "道具" }, { value: "place", label: "据点" }, { value: "faction", label: "势力" }, { value: "rule", label: "规则" }]} size="sm" />
                       <input
                         value={eff.name}
                         onChange={(e) => updateAt(idx, { ...eff, name: e.target.value })}
@@ -392,21 +322,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                   {eff.kind === 'bucket' && (
                     <>
                       {(meta.buckets || []).length > 0 ? (
-                        <select
-                          value={eff.bucketKey}
-                          onChange={(event) => updateAt(idx, { ...eff, bucketKey: event.target.value })}
-                          className="df-input h-7 w-28 px-2 text-[11px]"
-                        >
-                          <option value="">选择账本</option>
-                          {(meta.buckets || []).map((bucket) => (
-                            <option key={bucket.key} value={bucket.key}>
-                              {bucket.label}
-                            </option>
-                          ))}
-                          {eff.bucketKey && !(meta.buckets || []).some((bucket) => bucket.key === eff.bucketKey) && (
-                            <option value={eff.bucketKey}>{eff.bucketKey}（未定义）</option>
-                          )}
-                        </select>
+                        <DfSelect value={eff.bucketKey} onChange={(next) => updateAt(idx, { ...eff, bucketKey: next })} options={[{ value: "", label: "选择账本" }, ...(meta.buckets || []).map((bucket) => ({ value: bucket.key, label: bucket.label })), ...(eff.bucketKey && !(meta.buckets || []).some((bucket) => bucket.key === eff.bucketKey) ? [{ value: eff.bucketKey, label: `${eff.bucketKey}（未定义）` }] : [])]} size="sm" className="w-28" />
                       ) : (
                         <input
                           value={eff.bucketKey}
@@ -494,24 +410,11 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
 
                 {extraOpen && eff.kind === 'world_entity' && (
                   <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                    <select
-                      value={eff.status || ''}
-                      onChange={(e) =>
+                    <DfSelect value={eff.status || ''} onChange={(next) =>
                         updateAt(idx, {
                           ...eff,
-                          status: (e.target.value || undefined) as WorldEntityStatus | undefined,
-                        })
-                      }
-                      className="df-input h-7 px-1.5 text-[11px]"
-                    >
-                      <option value="">状态（默认）</option>
-                      <option value="active">生效中</option>
-                      <option value="consumed">已消耗</option>
-                      <option value="lost">已遗失</option>
-                      <option value="sealed">封印中</option>
-                      <option value="destroyed">已覆灭</option>
-                      <option value="archived">已归档</option>
-                    </select>
+                          status: (next || undefined) as WorldEntityStatus | undefined,
+                        })} options={[{ value: "", label: "状态（默认）" }, { value: "active", label: "生效中" }, { value: "consumed", label: "已消耗" }, { value: "lost", label: "已遗失" }, { value: "sealed", label: "封印中" }, { value: "destroyed", label: "已覆灭" }, { value: "archived", label: "已归档" }]} size="sm" />
                     <input
                       value={eff.owner || ''}
                       onChange={(e) => updateAt(idx, { ...eff, owner: e.target.value.trim() || undefined })}

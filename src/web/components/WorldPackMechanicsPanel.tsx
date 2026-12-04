@@ -92,7 +92,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-bold">剧情触发器与多结局（{(meta.storyDirectives || []).length} 条）</span>
                   {!caps.directives && (
-                    <span className="df-pill h-5 px-2 text-[10px] font-medium" style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}>
+                    <span className="df-pill h-5 px-2 text-[10px] font-medium" style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}>
                       尚未开启
                     </span>
                   )}
@@ -109,7 +109,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
           {mechanicsOpen.directives && (
             <div className="space-y-4 border-t p-3 sm:p-4" style={{ borderColor: 'var(--border-subtle)' }}>
               {!caps.directives && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs" style={{ borderColor: 'rgba(245, 158, 11, 0.4)', background: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs" style={{ borderColor: 'rgba(245, 158, 11, 0.4)', background: 'rgba(245, 158, 11, 0.1)', color: 'var(--log-warn)' }}>
                   <span className="flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     当前作品尚未开启剧情触发器，以下配置暂时不会生效。
@@ -241,7 +241,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
                         <div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="truncate text-xs font-semibold">{extension.title}</span>
-                            <span className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px]" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>
+                            <span className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px]" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>
                               {slotLabel}
                             </span>
                           </div>

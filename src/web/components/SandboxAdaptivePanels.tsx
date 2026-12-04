@@ -36,6 +36,7 @@ import type {
   WorldPackMeta,
 } from '../../shared/types.js';
 import type { PromoteEntityTarget } from './PromoteEntityModal.js';
+import { DfSelect } from './DfSelect.js';
 
 interface Props {
   worldPackMeta: WorldPackMeta;
@@ -59,7 +60,7 @@ const WORLD_ENTITY_KIND_META: Record<
 };
 
 const STATUS_BADGE: Record<WorldEntityStatus, { label: string; color: string; bg: string }> = {
-  active: { label: '生效', color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
+  active: { label: '生效中', color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
   sealed: { label: '封印', color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
   lost: { label: '遗失', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
   consumed: { label: '已消耗', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
@@ -67,13 +68,18 @@ const STATUS_BADGE: Record<WorldEntityStatus, { label: string; color: string; bg
   destroyed: { label: '已覆灭', color: 'var(--accent-danger)', bg: 'var(--accent-danger-soft)' },
 };
 
+const WORLD_ENTITY_STATUS_OPTIONS = (Object.keys(STATUS_BADGE) as WorldEntityStatus[]).map((value) => ({
+  value,
+  label: STATUS_BADGE[value].label,
+}));
+
 const DIRECTIVE_STATUS_STYLE: Record<
   DirectiveEvaluationDetail['status'],
   { label: string; color: string; bg: string }
 > = {
   active: { label: '生效中', color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
   fired_once: { label: '已触发', color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
-  resolved: { label: '已核销', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
+  resolved: { label: '已完成', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
   blocked_exclusive: { label: '互斥锁定', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
   unmet: { label: '待满足', color: 'var(--text-secondary)', bg: 'var(--bg-panel)' },
 };
@@ -365,13 +371,13 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
             <Layers className="h-3.5 w-3.5 shrink-0" style={{ color: isActive ? 'var(--accent-primary)' : 'var(--text-muted)' }} />
             <span className="truncate">{mod.label}</span>
             <span
-              className="rounded px-1.5 py-0.5 text-[9.5px] font-medium"
+              className="rounded px-1.5 py-0.5 text-[11px] font-medium"
               style={{
                 background: isActive ? 'var(--accent-secondary-soft)' : 'var(--bg-elevated)',
                 color: isActive ? 'var(--accent-secondary)' : 'var(--text-muted)',
               }}
             >
-              {isActive ? '生效中' : '休眠'}
+              {isActive ? '生效中' : '未开启'}
             </span>
           </button>
 
@@ -395,7 +401,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
 
         {!expanded && (
           <div className="df-surface px-3 py-1.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-            未满足激活条件，当前在上下文中 0 字休眠（点击标题可展开查看或预编修）
+            当前模块未开启，不会加入模型上下文（点击标题可展开查看或预修改）
           </div>
         )}
 
@@ -618,7 +624,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                               }
                               className="df-btn-ghost h-5 w-5 shrink-0 p-0"
                               style={{ color: 'var(--accent-danger)' }}
-                              title="核销移除"
+                              title="移除字段"
                             >
                               <Trash2 className="h-2.5 w-2.5" />
                             </button>
@@ -679,7 +685,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
               });
             })()}
 
-            {/* item_list 渲染与一键核销 */}
+            {/* item_list 渲染与一键移除 */}
             {mod.schema === 'item_list' && (() => {
               const items = live?.kind === 'item_list' ? live.items : [];
               if (items.length === 0) {
@@ -709,10 +715,10 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                           }
                           className="df-badge h-5 shrink-0 gap-0.5 px-1.5 text-[10px] hover:opacity-80"
                           style={{ background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }}
-                          title="一键核销移除该条目"
+                          title="一键移除该条目"
                         >
                           <Trash2 className="h-2.5 w-2.5" />
-                          <span>核销</span>
+                          <span>移除</span>
                         </button>
                       )}
                     </div>
@@ -733,7 +739,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
 
   return (
     <>
-      {/* 1. 动态世界实体面板（按 capabilities.worldEntities 自适应分组 + 微调 + 核销 + D-3 升格） */}
+      {/* 1. 动态世界实体面板（按 capabilities.worldEntities 自适应分组 + 微调 + 移除 + 收录详卡） */}
       {showWorldEntitiesSection && (
         <section data-section="world-entities">
           <div className="mb-2 flex items-center justify-between gap-2">
@@ -881,7 +887,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                             {ent.count !== undefined ? ` ×${ent.count}` : ''}
                           </span>
                           <span
-                            className="rounded px-1.5 py-0.5 text-[9.5px] font-medium"
+                            className="rounded px-1.5 py-0.5 text-[11px] font-medium"
                             style={{ background: stMeta.bg, color: stMeta.color }}
                           >
                             {kMeta.short}
@@ -889,9 +895,9 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                           </span>
                           {alreadyInWp && (
                             <span
-                              className="rounded px-1 py-0.5 text-[9px]"
+                              className="rounded px-1 py-0.5 text-[10.5px]"
                               style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}
-                              title="已在 WorldPack 静态百科库中存在对应底卡"
+                              title="已在作品百科中存在对应底卡"
                             >
                               已入库
                             </span>
@@ -948,7 +954,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                             }
                             className="df-btn-ghost h-5 w-5 p-0"
                             style={{ color: 'var(--text-muted)' }}
-                            title={ent.kind === 'item' ? '一键核销（标记已消耗）' : '一键归档核销'}
+                            title={ent.kind === 'item' ? '一键关闭（标记为已消耗）' : '一键关闭（归档）'}
                           >
                             <Archive className="h-3 w-3" />
                           </button>
@@ -962,15 +968,15 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                               alreadyInWorldPack: alreadyInWp,
                             })
                           }
-                          className="df-badge h-5 gap-0.5 px-1.5 text-[9.5px] font-medium hover:opacity-85"
+                          className="df-badge h-5 gap-0.5 px-1.5 text-[11px] font-medium hover:opacity-85"
                           style={{
                             background: alreadyInWp ? 'var(--bg-panel)' : 'var(--accent-primary-soft)',
                             color: alreadyInWp ? 'var(--text-secondary)' : 'var(--accent-primary)',
                           }}
-                          title={alreadyInWp ? '补全详卡或同步更新百科底卡' : '一键固化升格详卡 / 沉淀写回 WorldPack'}
+                          title={alreadyInWp ? '补全详卡或同步更新作品百科底卡' : '收录详卡或升级详卡，并写入作品百科'}
                         >
                           <BookPlus className="h-2.5 w-2.5" />
-                          <span>{alreadyInWp ? '强化' : '固化'}</span>
+                          <span>{alreadyInWp ? '升级详卡' : '收录详卡'}</span>
                         </button>
                       </div>
                     </div>
@@ -995,20 +1001,16 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                     {isEditing && editEntDraft && onApplyStateEvents && (
                       <div className="mt-2 space-y-1.5 border-t pt-2 text-[11px]" style={{ borderColor: 'var(--border-subtle)' }}>
                         <div className="grid grid-cols-2 gap-1.5">
-                          <select
+                          <DfSelect
                             value={editEntDraft.status}
-                            onChange={(e) =>
-                              setEditEntDraft({ ...editEntDraft, status: e.target.value as WorldEntityStatus })
+                            onChange={(value) =>
+                              setEditEntDraft({ ...editEntDraft, status: value as WorldEntityStatus })
                             }
-                            className="df-input h-7 px-1.5 text-[11px]"
-                          >
-                            <option value="active">生效中 (active)</option>
-                            <option value="sealed">封印 (sealed)</option>
-                            <option value="lost">遗失 (lost)</option>
-                            <option value="consumed">已消耗 (consumed)</option>
-                            <option value="archived">已归档 (archived)</option>
-                            <option value="destroyed">已覆灭 (destroyed)</option>
-                          </select>
+                            options={WORLD_ENTITY_STATUS_OPTIONS}
+                            size="xs"
+                            className="w-full"
+                            title="实体状态"
+                          />
                           <input
                             type="number"
                             value={editEntDraft.count}
@@ -1085,7 +1087,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
         </section>
       )}
 
-      {/* 2. 自定义状态模块面板（活跃展开、休眠折叠、支持直接微调与一键核销） */}
+      {/* 2. 自定义状态模块面板（活跃展开、未开启折叠、支持直接微调与一键移除） */}
       {sidebarModules.map((mod) => renderCustomModule(mod))}
 
       {/* 3. 生效指令与多结局进度面板（仅 capabilities.directives 开启时渲染） */}
@@ -1135,20 +1137,20 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                       <div className="flex flex-wrap items-center gap-1">
                         <span className="font-semibold">{dir.title}</span>
                         <span
-                          className="rounded px-1.5 py-0.5 text-[9.5px] font-medium"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-medium"
                           style={{ background: st.bg, color: st.color }}
                         >
                           {st.label}
                         </span>
                         <span
-                          className="rounded px-1 py-0.5 text-[9.5px]"
+                          className="rounded px-1 py-0.5 text-[11px]"
                           style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}
                         >
                           {DIRECTIVE_KIND_LABEL[dir.kind]}
                         </span>
                         {dir.exclusiveGroup && (
                           <span
-                            className="rounded px-1 py-0.5 text-[9px]"
+                            className="rounded px-1 py-0.5 text-[10.5px]"
                             style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
                             title={`互斥组：${dir.exclusiveGroup}`}
                           >
@@ -1168,16 +1170,16 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                               type: 'DIRECTIVE_STATE_CHANGED',
                               directiveId: dir.id,
                               status: 'resolved',
-                              note: '玩家在沙盘一键核销',
+                              note: '玩家在沙盘标记为已完成',
                             },
                           ])
                         }
                         className="df-badge h-5.5 shrink-0 gap-0.5 px-1.5 text-[10px] font-medium hover:opacity-85"
                         style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-                        title="一键标记为已核销（resolved）"
+                        title="一键标记为已完成"
                       >
                         <CheckCircle2 className="h-3 w-3" />
-                        <span>核销</span>
+                        <span>标记完成</span>
                       </button>
                     )}
                   </div>

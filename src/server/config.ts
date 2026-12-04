@@ -484,8 +484,14 @@ export function updateEngineSettings(
         existing.apiKey = mp.apiKey.trim();
       } else if (mp.reuseSiliconFlowKey && siliconFlowKey) {
         existing.apiKey = siliconFlowKey;
-      } else if (mp.copyKeyFrom && beforeCfg[mp.copyKeyFrom]?.apiKey) {
-        existing.apiKey = beforeCfg[mp.copyKeyFrom].apiKey;
+      } else if (mp.copyKeyFrom) {
+        const sourcePatch = patch.models?.[mp.copyKeyFrom];
+        const sameBatchKey = sourcePatch?.apiKey?.trim();
+        const persistedSourceKey = nextModels[mp.copyKeyFrom]?.apiKey;
+        const previousSourceKey = beforeCfg[mp.copyKeyFrom]?.apiKey;
+        const resolvedSourceKey = sameBatchKey ||
+          (sourcePatch?.clearApiKey ? undefined : persistedSourceKey || previousSourceKey);
+        if (resolvedSourceKey) existing.apiKey = resolvedSourceKey;
       }
 
       if (k === 'logic') {

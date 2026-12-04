@@ -40,16 +40,7 @@ export const WorldPackExplicitSkillsEditor: React.FC<Props> = ({ meta, onChange 
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
-            <Zap className="h-3.5 w-3.5" style={{ color: 'var(--accent-secondary)' }} />
-            主动技能按钮
-          </div>
-          <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-            玩家可主动发起的付费 / 特殊能力；会进入导演裁决、主笔禁令与聊天栏技能按钮。
-          </div>
-        </div>
+      <div className="flex justify-end">
         <button type="button" onClick={addSkill} className="df-btn h-7 px-2.5 text-[11px]">
           <Plus className="h-3 w-3" />
           添加技能
@@ -134,7 +125,7 @@ export const WorldPackExplicitSkillsEditor: React.FC<Props> = ({ meta, onChange 
                       onChange={(event) => updateAt(index, { costMeterKey: event.target.value })}
                       className="df-input h-8 px-2.5 text-xs"
                     />
-                    <span className="text-[9.5px]" style={{ color: '#f59e0b' }}>
+                    <span className="text-[11px]" style={{ color: '#f59e0b' }}>
                       尚未定义主角数值条，请先在上方「玩法功能开关 → 数值条系统 → 主角指标」中添加
                     </span>
                   </>

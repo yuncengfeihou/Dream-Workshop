@@ -11,6 +11,7 @@ import type {
 import type { SaveListItem, WorldPackListItem } from '../api.js';
 import { PresetsRulesWorkspace, type PresetStudioTab } from './PresetsRulesWorkspace.js';
 import { WorldPackStudio, type WorldPackStudioTab } from './WorldPackStudio.js';
+import { useConfirmDialog } from './DialogModal.js';
 
 export type StudioSection = 'world' | 'presets';
 export type { WorldPackStudioTab, PresetStudioTab };
@@ -22,7 +23,7 @@ interface Props {
   onWorldTabChange: (tab: WorldPackStudioTab) => void;
   presetTab: PresetStudioTab;
   onPresetTabChange: (tab: PresetStudioTab) => void;
-  registerDirtyGuard?: (fn: (() => boolean) | null) => void;
+  registerDirtyGuard?: (fn: (() => string | null) | null) => void;
   isMobile?: boolean;
   // WorldPackStudio props
   worldpacks: WorldPackListItem[];
@@ -84,25 +85,33 @@ export const StudioWorkspace: React.FC<Props> = ({
   onNotice,
   onToast,
 }) => {
-  const childDirtyRef = useRef<(() => boolean) | null>(null);
+  const { confirm, confirmDialog } = useConfirmDialog();
+  const childDirtyRef = useRef<(() => string | null) | null>(null);
   const [ruleTierIntent, setRuleTierIntent] = useState<{ tier: 'global' | 'preset' | 'worldpack'; nonce: number }>({
     tier: 'global',
     nonce: 0,
   });
 
-  const registerChildDirty = useCallback((fn: (() => boolean) | null) => {
+  const registerChildDirty = useCallback((fn: (() => string | null) | null) => {
     childDirtyRef.current = fn;
   }, []);
 
   useEffect(() => {
-    registerDirtyGuard?.(() => Boolean(childDirtyRef.current?.()));
+    registerDirtyGuard?.(() => childDirtyRef.current?.() ?? null);
     return () => registerDirtyGuard?.(null);
   }, [registerDirtyGuard]);
 
-  const handleSwitchSection = (next: StudioSection) => {
+  const handleSwitchSection = async (next: StudioSection) => {
     if (next === section) return;
-    if (childDirtyRef.current?.()) {
-      if (!window.confirm('当前工坊分区存在未保存的编辑草稿，确认放弃并切换？')) return;
+    const dirtyLabel = childDirtyRef.current?.();
+    if (dirtyLabel) {
+      const confirmed = await confirm({
+        title: '放弃未保存修改？',
+        description: `当前「${dirtyLabel}」有未保存修改，确认放弃并切换工坊分区？`,
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
     }
     onSectionChange(next);
   };
@@ -125,7 +134,7 @@ export const StudioWorkspace: React.FC<Props> = ({
         }}
       >
         <Compass className="h-3.5 w-3.5 shrink-0" />
-        <span>世界包</span>
+        <span>作品</span>
       </button>
       <button
         type="button"
@@ -167,9 +176,16 @@ export const StudioWorkspace: React.FC<Props> = ({
           onWorldPackChanged={onWorldPackChanged}
           onNotice={onNotice}
           onToast={onToast}
-          onOpenTextRules={() => {
-            if (childDirtyRef.current?.() && !window.confirm('当前工坊存在未保存草稿，确认放弃并前往正文规则？')) {
-              return;
+          onOpenTextRules={async () => {
+            const dirtyLabel = childDirtyRef.current?.();
+            if (dirtyLabel) {
+              const confirmed = await confirm({
+                title: '放弃未保存修改？',
+                description: `当前「${dirtyLabel}」有未保存修改，确认放弃并前往正文排版与净化？`,
+                confirmText: '放弃并前往',
+                tone: 'danger',
+              });
+              if (!confirmed) return;
             }
             setRuleTierIntent((prev) => ({ tier: 'worldpack', nonce: prev.nonce + 1 }));
             onPresetTabChange('rules');
@@ -203,6 +219,7 @@ export const StudioWorkspace: React.FC<Props> = ({
           onToast={onToast}
         />
       )}
+      {confirmDialog}
     </div>
   );
 };

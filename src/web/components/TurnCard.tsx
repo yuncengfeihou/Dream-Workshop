@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
@@ -27,7 +28,8 @@ import type {
   WorldPackMeta,
 } from '../../shared/types.js';
 import { ProseRenderer } from './ProseRenderer.js';
-import { formatEventLedgerItem } from './SandboxDrawer.js';
+import { ConfirmDialog, PromptDialog, useEscapeKey } from './DialogModal.js';
+import { formatEventLedgerItem } from '../domainLabels.js';
 import type { WidgetHostActions } from './SandboxWidgetFrame.js';
 import { ThinkingBlock } from './ThinkingBlock.js';
 import type { WorldPackOpening } from '../../shared/types.js';
@@ -40,15 +42,27 @@ interface TurnProseEditorProps {
   onSave: (proseText: string, alsoResync: boolean) => Promise<void>;
 }
 
-const TurnProseEditor: React.FC<TurnProseEditorProps> = React.memo(({
+interface TurnProseEditorHandle {
+  requestCancel: () => void;
+}
+
+const TurnProseEditor = React.memo(React.forwardRef<TurnProseEditorHandle, TurnProseEditorProps>(({
   initialProse,
   canResyncAftermath,
   disabled = false,
   onCancel,
   onSave,
-}) => {
+}, ref) => {
   const [draft, setDraft] = useState(initialProse);
   const [saving, setSaving] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const requestCancel = () => {
+    if (saving || disabled) return;
+    if (draft !== initialProse) setConfirmCancel(true);
+    else onCancel();
+  };
+
+  useImperativeHandle(ref, () => ({ requestCancel }));
 
   const handleSave = async (alsoResync: boolean) => {
     if (saving || disabled) return;
@@ -71,7 +85,8 @@ const TurnProseEditor: React.FC<TurnProseEditorProps> = React.memo(({
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.preventDefault();
-            onCancel();
+            e.stopPropagation();
+            requestCancel();
             return;
           }
           if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -84,11 +99,13 @@ const TurnProseEditor: React.FC<TurnProseEditorProps> = React.memo(({
         className="df-input w-full p-4 text-[15.5px] leading-8"
         style={{ fontFamily: 'var(--font-serif)' }}
       />
-      <div className="flex justify-end gap-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+        <span>Ctrl+S 保存 · Esc 取消</span>
+        <div className="flex justify-end gap-2 text-xs">
         <button
           type="button"
           disabled={saving}
-          onClick={onCancel}
+          onClick={requestCancel}
           className="df-btn-ghost h-8 px-3"
         >
           取消
@@ -113,10 +130,23 @@ const TurnProseEditor: React.FC<TurnProseEditorProps> = React.memo(({
             {saving ? '保存中…' : '保存并重抽场记'}
           </button>
         )}
+        </div>
       </div>
+      <ConfirmDialog
+        open={confirmCancel}
+        title="放弃未保存的正文修改？"
+        description="当前润色内容尚未保存，退出后将丢失这些修改。"
+        confirmText="放弃修改"
+        tone="danger"
+        onClose={() => setConfirmCancel(false)}
+        onConfirm={() => {
+          setConfirmCancel(false);
+          onCancel();
+        }}
+      />
     </div>
   );
-});
+}));
 
 export interface TurnCardProps {
   turn: TurnRecord;
@@ -192,15 +222,56 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   const [isEditing, setIsEditing] = useState(false);
   const [openingMenuOpen, setOpeningMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [regenerateConfirm, setRegenerateConfirm] = useState(false);
+  const [forkDialog, setForkDialog] = useState(false);
+  const [forkTitle, setForkTitle] = useState('');
+  const proseEditorRef = useRef<TurnProseEditorHandle>(null);
+  const openingMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const moreMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const openingMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const [openingMenuPos, setOpeningMenuPos] = useState({ top: 0, left: 0 });
+  const [moreMenuPos, setMoreMenuPos] = useState({ top: 0, left: 0 });
 
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setMoreMenuOpen(false);
+  useEscapeKey(() => {
+    setMoreMenuOpen(false);
+    setOpeningMenuOpen(false);
+  }, moreMenuOpen || openingMenuOpen);
+
+  useLayoutEffect(() => {
+    if (!openingMenuOpen && !moreMenuOpen) return;
+    const positionMenus = () => {
+      const place = (menu: HTMLDivElement | null, trigger: HTMLButtonElement | null, align: 'left' | 'right') => {
+        if (!menu || !trigger) return null;
+        const rect = trigger.getBoundingClientRect();
+        const menuRect = menu.getBoundingClientRect();
+        const left = align === 'right' ? rect.right - menuRect.width : rect.left;
+        const below = rect.bottom + 6;
+        const top = below + menuRect.height > window.innerHeight - 8 && rect.top - menuRect.height - 6 >= 8
+          ? rect.top - menuRect.height - 6
+          : Math.min(below, window.innerHeight - menuRect.height - 8);
+        return {
+          top: Math.max(8, top),
+          left: Math.max(8, Math.min(left, window.innerWidth - menuRect.width - 8)),
+        };
+      };
+      if (openingMenuOpen) {
+        const pos = place(openingMenuRef.current, openingMenuTriggerRef.current, 'left');
+        if (pos) setOpeningMenuPos(pos);
+      }
+      if (moreMenuOpen) {
+        const pos = place(moreMenuRef.current, moreMenuTriggerRef.current, 'right');
+        if (pos) setMoreMenuPos(pos);
+      }
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [moreMenuOpen]);
+    positionMenus();
+    window.addEventListener('resize', positionMenus);
+    window.addEventListener('scroll', positionMenus, true);
+    return () => {
+      window.removeEventListener('resize', positionMenus);
+      window.removeEventListener('scroll', positionMenus, true);
+    };
+  }, [openingMenuOpen, moreMenuOpen, worldPackOpenings, directorExpanded]);
 
   const canSwitchOpening =
     turn.turnIndex === 0 &&
@@ -251,7 +322,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
     <div
       data-turn-id={turn.id}
       data-turn-index={turn.turnIndex}
-      className={`${isEditing ? '' : 'df-turn-card-cv'} space-y-3.5`}
+      className={`${isEditing || moreMenuOpen || openingMenuOpen ? '' : 'df-turn-card-cv'} space-y-3.5`}
     >
       {/* 用户行动独立气泡（右对齐，与 AI 正文卡完全分离） */}
       {turn.userInput && (
@@ -308,12 +379,15 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
                 <button
+                  ref={openingMenuTriggerRef}
                   type="button"
                   disabled={streaming || switchingOpening}
                   onClick={() => setOpeningMenuOpen((v) => !v)}
                   className="inline-flex max-w-[170px] items-center gap-1 px-1 text-[10.5px] font-medium disabled:opacity-50"
                   style={{ color: 'var(--accent-primary)' }}
                   title="点击选择开场白"
+                  aria-haspopup="menu"
+                  aria-expanded={openingMenuOpen}
                 >
                   <span className="df-tabular font-mono">
                     {currentOpeningIdx + 1}/{worldPackOpenings.length}
@@ -334,10 +408,15 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
-              {openingMenuOpen && (
+              {openingMenuOpen && createPortal(
                 <>
-                  <div className="fixed inset-0 z-30" onClick={() => setOpeningMenuOpen(false)} />
-                  <div className="df-popover df-popover-in absolute left-0 top-full z-40 mt-1.5 w-72 space-y-1 p-1.5 text-xs">
+                  <div className="fixed inset-0 z-[80]" onClick={() => setOpeningMenuOpen(false)} />
+                  <div
+                    ref={openingMenuRef}
+                    role="menu"
+                    className="df-popover df-popover-in fixed z-[81] max-h-[min(50vh,320px)] w-72 space-y-1 overflow-y-auto p-1.5 text-xs"
+                    style={openingMenuPos}
+                  >
                     {worldPackOpenings.map((op, idx) => {
                       const activeOp = op.id === currentOpening.id;
                       return (
@@ -366,7 +445,8 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                       );
                     })}
                   </div>
-                </>
+                </>,
+                document.body,
               )}
             </div>
           )}
@@ -431,7 +511,10 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           <button
             type="button"
             disabled={streaming}
-            onClick={() => setIsEditing((v) => !v)}
+            onClick={() => {
+              if (isEditing) proseEditorRef.current?.requestCancel();
+              else setIsEditing(true);
+            }}
             className="df-btn-ghost h-7 w-7 disabled:opacity-40"
             style={
               isEditing
@@ -448,8 +531,8 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
             <button
               type="button"
               disabled={streaming || isResyncing}
-              onClick={() => onRegenerateTurn(turn)}
-              className="df-btn-ghost h-7 w-7"
+              onClick={() => setRegenerateConfirm(true)}
+              className="df-btn-ghost h-7 w-7 sm:ml-2"
               title="重新生成（按本回原输入直接重新生成，失败或中止时保留旧正文）"
               aria-label="重新生成"
             >
@@ -458,6 +541,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           )}
           <div className="relative">
             <button
+              ref={moreMenuTriggerRef}
               type="button"
               onClick={() => setMoreMenuOpen((v) => !v)}
               className="df-btn-ghost h-7 w-7"
@@ -477,12 +561,14 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                 <MoreHorizontal className="h-3.5 w-3.5" />
               )}
             </button>
-            {moreMenuOpen && (
+            {moreMenuOpen && createPortal(
               <>
-                <div className="fixed inset-0 z-30" onClick={() => setMoreMenuOpen(false)} />
+                <div className="fixed inset-0 z-[80]" onClick={() => setMoreMenuOpen(false)} />
                 <div
+                  ref={moreMenuRef}
                   role="menu"
-                  className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-52 space-y-0.5 p-1.5 text-xs"
+                  className="df-popover df-popover-in fixed z-[81] max-h-[min(60vh,360px)] w-52 space-y-0.5 overflow-y-auto p-1.5 text-xs"
+                  style={moreMenuPos}
                 >
                   {turn.directorSheet && turn.directorSheet.generatedBy === 'deep_director' && (
                     <button
@@ -525,11 +611,8 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                     disabled={streaming || isResyncing}
                     onClick={() => {
                       setMoreMenuOpen(false);
-                      const name = window.prompt(
-                        `从第 ${turn.turnIndex} ${terminology.turnUnit}克隆为独立平行存档（原存档与后续完全隔离）：`,
-                        `${widgetSnapshot.saveTitle || '存档'} · 平行线@第${turn.turnIndex}回`,
-                      );
-                      if (name?.trim()) void onForkTurn(turn.id, name.trim());
+                      setForkTitle(`${widgetSnapshot.saveTitle || '存档'} · 平行线@第${turn.turnIndex}回`);
+                      setForkDialog(true);
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
                     style={{ color: 'var(--text-main)' }}
@@ -557,7 +640,8 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                     </>
                   )}
                 </div>
-              </>
+              </>,
+              document.body,
             )}
           </div>
         </div>
@@ -686,6 +770,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
       {/* 正文渲染或润色编辑器 */}
       {isEditing ? (
         <TurnProseEditor
+          ref={proseEditorRef}
           key={`${turn.id}:${turn.proseVersion}`}
           initialProse={turn.proseText}
           canResyncAftermath={turn.turnIndex > 0}
@@ -719,7 +804,9 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                 {turn.metrics.directorMode === 'deep' && (
                   <>
                     <Compass className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-                    <span>深谋 ·</span>
+                    <button type="button" onClick={() => setDirectorExpanded((value) => !value)} className="inline-flex items-center gap-1 hover:underline" style={{ color: 'var(--accent-primary)' }}>
+                      <span>深谋 ·</span>
+                    </button>
                   </>
                 )}
                 {turn.metrics.proseChars ? `${turn.metrics.proseChars.toLocaleString()} 字` : ''}
@@ -798,7 +885,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                     onClick={() => void onToggleEvent(ev.id, !ev.enabled)}
                     className="df-btn-ghost h-5 shrink-0 px-1.5 text-[10px] opacity-65 hover:opacity-100"
                     style={{ color: ev.enabled ? 'var(--text-muted)' : 'var(--accent-primary)' }}
-                    title={ev.enabled ? '软撤销此条状态变动' : '恢复此条状态变动'}
+                    title={ev.enabled ? '撤销改动' : '恢复此条状态变动'}
                   >
                     {ev.enabled ? '撤销' : '恢复'}
                   </button>
@@ -809,6 +896,29 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
         </div>
       )}
       </article>
+      <ConfirmDialog
+        open={regenerateConfirm}
+        title="重新生成本回正文？"
+        description="将按本回原始输入重新推演。生成失败或中止时会保留当前正文。"
+        confirmText="确认重新生成"
+        onClose={() => setRegenerateConfirm(false)}
+        onConfirm={() => {
+          setRegenerateConfirm(false);
+          onRegenerateTurn(turn);
+        }}
+      />
+      <PromptDialog
+        open={forkDialog}
+        title="分叉为独立存档"
+        label="新存档名称"
+        defaultValue={forkTitle}
+        onClose={() => setForkDialog(false)}
+        onConfirm={(value) => {
+          if (!value.trim()) return;
+          void onForkTurn(turn.id, value.trim());
+          setForkDialog(false);
+        }}
+      />
     </div>
   );
 });

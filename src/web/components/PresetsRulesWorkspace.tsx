@@ -51,6 +51,7 @@ import type {
 import { estimateTokens, formatTokens } from '../../shared/tokens.js';
 import { api, type PresetAgentPreview, type WorldPackListItem } from '../api.js';
 import { DfSelect } from './DfSelect.js';
+import { ConfirmDialog, PromptDialog, useConfirmDialog, useEscapeKey } from './DialogModal.js';
 import { ProseRenderer } from './ProseRenderer.js';
 
 export type PresetStudioTab = 'preset' | 'rules';
@@ -75,7 +76,7 @@ interface Props {
   headerLeading?: React.ReactNode;
   activeTab?: PresetStudioTab;
   onTabChange?: (tab: PresetStudioTab) => void;
-  registerDirtyCheck?: (fn: (() => boolean) | null) => void;
+  registerDirtyCheck?: (fn: (() => string | null) | null) => void;
   isMobile?: boolean;
   presets: PresetDocument[];
   preferredPresetId?: string | null;
@@ -147,7 +148,7 @@ const AGENT_LABELS: Record<PresetTargetAgent, string> = {
 };
 
 const PLACEMENT_OPTIONS: Array<{ value: PresetPlacement; label: string; description: string }> = [
-  { value: 'before_history', label: '基础写作规则（每轮固定生效）', description: '放在历史前情之前，支持前缀缓存加速' },
+  { value: 'before_history', label: '基础写作规则（每轮固定生效）', description: '放在历史前情之前，支持缓存前缀加速' },
   { value: 'after_history', label: '每轮灵感微调（输入前随机参考）', description: '放在你的行动之前，支持随机灵感宏' },
   { value: 'post_action', label: '写前重点强调（动笔前最后提醒）', description: '紧贴动笔之前，权重最高且支持自查清单' },
 ];
@@ -359,6 +360,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   onNotice,
   onToast,
 }) => {
+  const { confirm, confirmDialog, confirmOpen } = useConfirmDialog();
   const pushError = useCallback(
     (stage: string, title: string, err: unknown) => {
       const detail = err instanceof Error ? err.message : String(err);
@@ -457,7 +459,9 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   const [loadingRuleWp, setLoadingRuleWp] = useState(false);
   const [mobileRuleView, setMobileRuleView] = useState<'list' | 'editor'>('list');
   const [editingRule, setEditingRule] = useState<TextTransformRule | null>(null);
+  const [presetPrompt, setPresetPrompt] = useState<{ cloneFromId?: string; defaultName: string } | null>(null);
   const [ruleIsNew, setRuleIsNew] = useState(false);
+  const [ruleCreateConfirmOpen, setRuleCreateConfirmOpen] = useState(false);
   const [testerOpen, setTesterOpen] = useState(false);
   const [testInput, setTestInput] = useState(SAMPLE_TEST_PROSE);
   const deferredTestInput = useDeferredValue(testInput);
@@ -515,7 +519,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
       })
       .catch((err) => {
         if (seq !== ruleWpSeqRef.current) return;
-        pushError('正文规则', '读取目标作品规则失败', err);
+        pushError('正文排版与净化', '读取目标作品规则失败', err);
       })
       .finally(() => {
         if (seq === ruleWpSeqRef.current) setLoadingRuleWp(false);
@@ -615,26 +619,29 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPreset?.id]);
 
-  const closeModuleDrawer = useCallback(() => {
-    if (modDirty && !window.confirm('当前模块有未保存的编辑内容，确认放弃并关闭？')) return;
+  const closeModuleDrawer = useCallback(async () => {
+    if (modDirty) {
+      const confirmed = await confirm({
+        title: '放弃模块修改？',
+        description: '当前模块有未保存的编辑内容，确认放弃并关闭？',
+        confirmText: '放弃并关闭',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
     setEditingModId(null);
     setModDraft(null);
     setAddingModule(false);
-  }, [modDirty]);
+  }, [modDirty, confirm]);
 
-  // Escape 关闭抽屉/弹窗/更多菜单
-  useEffect(() => {
-    if (!previewOpen && !moreMenuOpen && !stitchOpen && !editingModId && !addingModule) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape') return;
-      if (stitchOpen) setStitchOpen(false);
-      else if (moreMenuOpen) setMoreMenuOpen(false);
-      else if (editingModId || addingModule) closeModuleDrawer();
-      else if (previewOpen) setPreviewOpen(false);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [previewOpen, moreMenuOpen, stitchOpen, editingModId, addingModule, closeModuleDrawer]);
+  // Escape 统一进入全局弹层栈，只关闭当前最上层
+  useEscapeKey(() => {
+    if (confirmOpen) return;
+    if (stitchOpen) setStitchOpen(false);
+    else if (moreMenuOpen) setMoreMenuOpen(false);
+    else if (editingModId || addingModule) void closeModuleDrawer();
+    else if (previewOpen) setPreviewOpen(false);
+  }, Boolean(previewOpen || moreMenuOpen || stitchOpen || editingModId || addingModule));
 
   const refreshCompilePreview = useCallback(
     async (presetId: string) => {
@@ -678,15 +685,19 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     }
   };
 
-  const handleCreatePreset = async (cloneFromId?: string) => {
-    const name = window.prompt('输入新预设名称：', cloneFromId ? `${currentPreset?.name} 副本` : '新建写作预设');
-    if (!name?.trim()) return;
+  const handleCreatePreset = (cloneFromId?: string) => {
+    setPresetPrompt({ cloneFromId, defaultName: cloneFromId ? `${currentPreset?.name || '预设'} 副本` : '新建写作预设' });
+  };
+
+  const confirmCreatePreset = async (name: string) => {
+    if (!presetPrompt || !name.trim()) return;
     try {
-      const { preset } = await api.createPreset({ name: name.trim(), cloneFromId });
+      const { preset } = await api.createPreset({ name: name.trim(), cloneFromId: presetPrompt.cloneFromId });
       await onPresetsRefresh();
       setSelectedPresetId(preset.id);
       onSelectedPresetChange?.(preset.id);
       showToast(`已创建预设「${preset.name}」`);
+      setPresetPrompt(null);
     } catch (err) {
       pushError('预设与规则', '创建预设失败', err);
     }
@@ -694,7 +705,13 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
 
   const handleDeletePreset = async () => {
     if (!currentPreset) return;
-    if (!window.confirm(`确认删除预设「${currentPreset.name}」？`)) return;
+    const confirmed = await confirm({
+      title: '删除写作预设？',
+      description: `确认删除预设「${currentPreset.name}」？此操作不可撤销。`,
+      confirmText: '确认删除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       await api.deletePreset(currentPreset.id);
       await onPresetsRefresh();
@@ -750,8 +767,16 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     }
   };
 
-  const openAddModuleDrawer = () => {
-    if (modDirty && !window.confirm('当前模块有未保存改动，确认放弃并新建模块？')) return;
+  const openAddModuleDrawer = async () => {
+    if (modDirty) {
+      const confirmed = await confirm({
+        title: '放弃模块修改？',
+        description: '当前模块有未保存改动，确认放弃并新建模块？',
+        confirmText: '放弃并新建',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
     setEditingModId(null);
     setModDraft(null);
     const defaultStage =
@@ -943,7 +968,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
       return err instanceof Error ? err.message : '无效正则表达式';
     }
     if (!compileRegexSafe(editingRule.pattern, editingRule.flags || 'gi')) {
-      return '存在灾难性回溯（ReDoS）风险（如嵌套量词），运行时将被安全拦截';
+      return '存在写法风险（如嵌套量词），运行时将被安全拦截';
     }
     return null;
   }, [editingRule?.pattern, editingRule?.flags]);
@@ -955,21 +980,102 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     return saved ? JSON.stringify(editingRule) !== JSON.stringify(saved) : true;
   }, [editingRule, ruleIsNew, activeTierRules]);
 
+  const handleSaveRule = async () => {
+    if (!editingRule || regexValidationError) return;
+    try {
+      const exists = activeTierRules.some((rule) => rule.id === editingRule.id);
+      const next = exists
+        ? activeTierRules.map((rule) => rule.id === editingRule.id ? editingRule : rule)
+        : [...activeTierRules, editingRule];
+      await persistTierRules(next);
+      setRuleIsNew(false);
+    } catch (err) {
+      pushError('正文排版与净化', '保存规则失败', err);
+    }
+  };
+
+  const handleDiscardRule = () => {
+    if (ruleIsNew) {
+      setEditingRule(null);
+      setRuleIsNew(false);
+      if (isMobile) setMobileRuleView('list');
+      return;
+    }
+    const saved = activeTierRules.find((rule) => rule.id === editingRule?.id);
+    if (saved) setEditingRule(structuredClone(saved));
+  };
+
+  const createFreshRule = () => {
+    const fresh: TextTransformRule = {
+      id: `rule_${Date.now().toString(36)}`,
+      name: '新自定义美化规则',
+      enabled: true,
+      scope: 'for_display',
+      pattern: '<note title="([^"]*)">([\\s\\S]*?)<\\/note>',
+      flags: 'gi',
+      component: 'info_card',
+      componentConfig: {
+        titleTemplate: '$1',
+        bodyTemplate: '$2',
+        markdownFallback: '> **[$1]**\n> $2',
+      },
+      order: 60,
+      source: ruleTier,
+    };
+    setRuleIsNew(true);
+    setEditingRule(fresh);
+    if (isMobile) setMobileRuleView('editor');
+  };
+
   const hasAnyDirtyDraft = specDirty || modDirty || ruleDirty;
-  const dirtyRef = useRef(hasAnyDirtyDraft);
-  dirtyRef.current = hasAnyDirtyDraft;
+  const dirtyLabel = specDirty
+    ? '篇幅规格'
+    : modDirty
+      ? '预设模块'
+      : ruleDirty
+        ? '正文排版与净化规则'
+        : null;
+  const dirtyRef = useRef<string | null>(dirtyLabel);
+  dirtyRef.current = dirtyLabel;
 
   useEffect(() => {
     registerDirtyCheck?.(() => dirtyRef.current);
     return () => registerDirtyCheck?.(null);
   }, [registerDirtyCheck]);
 
-  const handleSwitchPreset = (nextId: string) => {
+  const handleSwitchMainTab = async (next: PresetStudioTab) => {
+    if (next === mainTab) return;
+    const leavingDirtyLabel =
+      mainTab === 'preset'
+        ? specDirty
+          ? '篇幅规格'
+          : modDirty
+            ? '预设模块'
+            : null
+        : ruleDirty
+          ? '正文排版与净化规则'
+          : null;
+    if (leavingDirtyLabel) {
+      const confirmed = await confirm({
+        title: '切换编辑页签？',
+        description: `当前「${leavingDirtyLabel}」有未保存修改，仍要切换页签吗？未保存草稿会保留。`,
+        confirmText: '仍然切换',
+      });
+      if (!confirmed) return;
+    }
+    setMainTab(next);
+  };
+
+  const handleSwitchPreset = async (nextId: string) => {
     if (nextId === selectedPresetId) return;
     if (specDirty || modDirty || (ruleTier === 'preset' && ruleDirty)) {
-      if (!window.confirm('当前预设有未保存的篇幅规格/模块/规则修改，确认放弃并切换预设？')) {
-        return;
-      }
+      const confirmed = await confirm({
+        title: '放弃预设修改？',
+        description: '当前预设有未保存的篇幅规格、模块或规则修改，确认放弃并切换预设？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
     }
     setSelectedPresetId(nextId);
     onSelectedPresetChange?.(nextId);
@@ -979,10 +1085,16 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     }
   };
 
-  const handleSwitchRuleWorldPack = (nextWpId: string) => {
+  const handleSwitchRuleWorldPack = async (nextWpId: string) => {
     if (nextWpId === selectedRuleWpId) return;
     if (ruleTier === 'worldpack' && ruleDirty) {
-      if (!window.confirm('当前作品规则有未保存修改，确认放弃并切换作品？')) return;
+      const confirmed = await confirm({
+        title: '放弃作品规则修改？',
+        description: '当前作品规则有未保存修改，确认放弃并切换作品？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
     }
     setSelectedRuleWpId(nextWpId);
     if (ruleTier === 'worldpack') {
@@ -1154,9 +1266,15 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
 
   const isCurrentPresetActive = Boolean(hasActiveSave && currentPreset && currentPreset.id === activePresetId);
 
-  const openModuleEditor = (m: PresetModule) => {
+  const openModuleEditor = async (m: PresetModule) => {
     if (editingModId !== m.id && modDirty) {
-      if (!window.confirm('当前模块有未保存改动，确认放弃并切换编辑另一条模块？')) return;
+      const confirmed = await confirm({
+        title: '放弃模块修改？',
+        description: '当前模块有未保存改动，确认放弃并切换编辑另一条模块？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
     }
     setAddingModule(false);
     setEditingModId(m.id);
@@ -1194,7 +1312,13 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
 
   const handleDeleteEditingModule = async () => {
     if (!currentPreset || !editingModule) return;
-    if (!window.confirm(`删除模块「${editingModule.name}」？`)) return;
+    const confirmed = await confirm({
+      title: '删除预设模块？',
+      description: `确认删除模块「${editingModule.name}」？此操作不可撤销。`,
+      confirmText: '确认删除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       await api.deletePresetModule(currentPreset.id, editingModule.id);
       await onPresetsRefresh();
@@ -1421,7 +1545,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
             type="button"
             role="tab"
             aria-selected={mainTab === 'preset'}
-            onClick={() => setMainTab('preset')}
+            onClick={() => void handleSwitchMainTab('preset')}
             className="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors"
             style={{
               borderColor: mainTab === 'preset' ? 'var(--accent-primary)' : 'transparent',
@@ -1438,7 +1562,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
             type="button"
             role="tab"
             aria-selected={mainTab === 'rules'}
-            onClick={() => setMainTab('rules')}
+            onClick={() => void handleSwitchMainTab('rules')}
             className="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors"
             style={{
               borderColor: mainTab === 'rules' ? 'var(--accent-primary)' : 'transparent',
@@ -1693,26 +1817,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                             </span>
                           </div>
 
-                          {specDirty && (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={savingSpec}
-                                onClick={() => setSpecDraft(structuredClone(savedSpecBaseline))}
-                                className="df-btn-ghost h-7 px-2 text-[11px]"
-                              >
-                                还原
-                              </button>
-                              <button
-                                type="button"
-                                disabled={savingSpec}
-                                onClick={() => void handleSaveSpec()}
-                                className="df-btn-primary h-7 px-2.5 text-[11px]"
-                              >
-                                {savingSpec ? '保存中…' : '保存'}
-                              </button>
-                            </div>
-                          )}
+
                         </div>
 
                         <div className="df-preset-budget-col min-w-0" data-testid="preset-token-budget">
@@ -1720,7 +1825,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                             <span
                               className="font-medium"
                               style={{ color: 'var(--text-secondary)' }}
-                              title="基础规则置于前情之前可命中前缀缓存；灵感微调与写前强调每轮动态生效"
+                              title="基础规则置于前情之前可命中缓存前缀；灵感微调与写前强调每轮动态生效"
                             >
                               提示词占用
                             </span>
@@ -1737,7 +1842,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                             className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px]"
                             style={{ color: 'var(--text-muted)' }}
                           >
-                            <span className="inline-flex items-center gap-1" title="放在历史前情之前，支持前缀缓存">
+                            <span className="inline-flex items-center gap-1" title="放在历史前情之前，支持缓存前缀">
                               <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-secondary)' }} />
                               基础规则 {formatTokens(coldHotTokenStats.coldTok)}
                             </span>
@@ -2030,7 +2135,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                                         className="text-[10.5px]"
                                                         style={{ color: 'var(--text-muted)' }}
                                                       >
-                                                        未指定（交由世界包）
+                                                        未指定（交由作品决定）
                                                       </span>
                                                     )}
                                                   </div>
@@ -2056,49 +2161,59 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                                       entry.group,
                                                     );
                                                     return (
-                                                      <button
-                                                        key={m.id}
-                                                        type="button"
-                                                        data-radio-option={m.id}
-                                                        data-selected={picked ? 'true' : 'false'}
-                                                        aria-pressed={picked}
-                                                        onClick={async () => {
-                                                          try {
-                                                            await api.patchPresetModule(currentPreset.id, m.id, {
-                                                              enabled: !picked,
-                                                            });
-                                                            await onPresetsRefresh();
-                                                            if (
-                                                              editingModId &&
-                                                              entry.modules.some((x) => x.id === editingModId)
-                                                            ) {
-                                                              setEditingModId(m.id);
-                                                              setModDraft(makeModuleDraft(m));
+                                                      <div key={m.id} className="flex items-center gap-1">
+                                                        <button
+                                                          type="button"
+                                                          data-radio-option={m.id}
+                                                          data-selected={picked ? 'true' : 'false'}
+                                                          aria-pressed={picked}
+                                                          onClick={async () => {
+                                                            try {
+                                                              await api.patchPresetModule(currentPreset.id, m.id, {
+                                                                enabled: !picked,
+                                                              });
+                                                              await onPresetsRefresh();
+                                                              if (
+                                                                editingModId &&
+                                                                entry.modules.some((x) => x.id === editingModId)
+                                                              ) {
+                                                                setEditingModId(m.id);
+                                                                setModDraft(makeModuleDraft(m));
+                                                              }
+                                                              showToast(
+                                                                picked
+                                                                  ? `已关闭「${entry.group}」`
+                                                                  : `已切换为「${primary}」`,
+                                                              );
+                                                            } catch (err) {
+                                                              pushError('预设模块', '切换单选模块失败', err);
                                                             }
-                                                            showToast(
-                                                              picked
-                                                                ? `已关闭「${entry.group}」`
-                                                                : `已切换为「${primary}」`,
-                                                            );
-                                                          } catch (err) {
-                                                            pushError('预设模块', '切换单选模块失败', err);
+                                                          }}
+                                                          className="df-preset-choice-chip"
+                                                          title={
+                                                            picked
+                                                              ? `${m.name}（再次点击可关闭，交由作品决定）`
+                                                              : `${m.name}（点击启用）`
                                                           }
-                                                        }}
-                                                        className="df-preset-choice-chip"
-                                                        title={
-                                                          picked
-                                                            ? `${m.name}（再次点击可关闭，交由世界包决定）`
-                                                            : `${m.name}（点击启用）`
-                                                        }
-                                                      >
-                                                        {picked && <Check className="h-3 w-3 shrink-0" />}
-                                                        <span className="truncate">{primary}</span>
-                                                        {note && note.length <= 12 && (
-                                                          <span className="text-[10.5px] opacity-65">
-                                                            {note}
-                                                          </span>
-                                                        )}
-                                                      </button>
+                                                        >
+                                                          {picked && <Check className="h-3 w-3 shrink-0" />}
+                                                          <span className="truncate">{primary}</span>
+                                                          {note && note.length <= 12 && (
+                                                            <span className="text-[10.5px] opacity-65">
+                                                              {note}
+                                                            </span>
+                                                          )}
+                                                        </button>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => openModuleEditor(m)}
+                                                          className="df-btn-ghost h-6 w-6 shrink-0 p-0"
+                                                          title={`编辑「${primary}」文案`}
+                                                          aria-label={`编辑「${primary}」文案`}
+                                                        >
+                                                          <Pencil className="h-3 w-3" />
+                                                        </button>
+                                                      </div>
                                                     );
                                                   })}
                                                 </div>
@@ -2316,9 +2431,17 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       role="tab"
                       aria-selected={ruleTier === k}
                       data-active={ruleTier === k ? 'true' : 'false'}
-                      onClick={() => {
+                      onClick={async () => {
                         if (k === ruleTier) return;
-                        if (ruleDirty && !window.confirm('当前规则有未保存修改，确认放弃并切换层级？')) return;
+                        if (ruleDirty) {
+                          const confirmed = await confirm({
+                            title: '放弃规则修改？',
+                            description: '当前规则有未保存修改，确认放弃并切换层级？',
+                            confirmText: '放弃并切换',
+                            tone: 'danger',
+                          });
+                          if (!confirmed) return;
+                        }
                         setRuleTier(k);
                         setEditingRule(null);
                         setRuleIsNew(false);
@@ -2344,7 +2467,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         label: w.title,
                         badge: `${w.entityCount}词条`,
                       }))}
-                      placeholder="选择目标世界包"
+                      placeholder="选择目标作品"
                       size="sm"
                       className="w-full"
                     />
@@ -2379,25 +2502,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                     type="button"
                     disabled={ruleTier === 'worldpack' && !targetRuleWpMeta}
                     onClick={() => {
-                      const fresh: TextTransformRule = {
-                        id: `rule_${Date.now().toString(36)}`,
-                        name: '新自定义美化规则',
-                        enabled: true,
-                        scope: 'for_display',
-                        pattern: '<note title="([^"]*)">([\\s\\S]*?)<\\/note>',
-                        flags: 'gi',
-                        component: 'info_card',
-                        componentConfig: {
-                          titleTemplate: '$1',
-                          bodyTemplate: '$2',
-                          markdownFallback: '> **[$1]**\n> $2',
-                        },
-                        order: 60,
-                        source: ruleTier,
-                      };
-                      setRuleIsNew(true);
-                      setEditingRule(fresh);
-                      if (isMobile) setMobileRuleView('editor');
+                      if (ruleDirty) setRuleCreateConfirmOpen(true);
+                      else createFreshRule();
                     }}
                     className="df-btn-primary h-8 shrink-0 px-2.5 text-xs"
                     title="在当前层级新增规则"
@@ -2472,13 +2578,15 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         key={r.id}
                         className="df-rule-row"
                         data-selected={selected ? 'true' : 'false'}
-                        onClick={() => {
-                          if (
-                            editingRule?.id !== r.id &&
-                            ruleDirty &&
-                            !window.confirm('当前规则有未保存修改，确认放弃并切换？')
-                          ) {
-                            return;
+                        onClick={async () => {
+                          if (editingRule?.id !== r.id && ruleDirty) {
+                            const confirmed = await confirm({
+                              title: '放弃规则修改？',
+                              description: '当前规则有未保存修改，确认放弃并切换？',
+                              confirmText: '放弃并切换',
+                              tone: 'danger',
+                            });
+                            if (!confirmed) return;
                           }
                           setRuleIsNew(false);
                           setEditingRule(structuredClone(r));
@@ -2499,7 +2607,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                   prev && prev.id === r.id ? { ...prev, enabled: checked } : prev,
                                 );
                               } catch (err) {
-                                pushError('正文规则', '切换规则开关失败', err);
+                                pushError('正文排版与净化', '切换规则开关失败', err);
                               }
                             }}
                           />
@@ -2577,7 +2685,13 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              if (!window.confirm(`删除规则「${editingRule.name}」？`)) return;
+                              const confirmed = await confirm({
+                                title: '删除正文规则？',
+                                description: `确认删除规则「${editingRule.name}」？此操作不可撤销。`,
+                                confirmText: '确认删除',
+                                tone: 'danger',
+                              });
+                              if (!confirmed) return;
                               try {
                                 await persistTierRules(
                                   activeTierRules.filter((x) => x.id !== editingRule.id),
@@ -2586,7 +2700,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                 setEditingRule(null);
                                 if (isMobile) setMobileRuleView('list');
                               } catch (err) {
-                                pushError('正文规则', '删除规则失败', err);
+                                pushError('正文排版与净化', '删除规则失败', err);
                               }
                             }}
                             className="df-btn-ghost df-btn-ghost-danger h-8 px-2.5 text-xs"
@@ -2599,18 +2713,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         <button
                           type="button"
                           disabled={Boolean(regexValidationError)}
-                          onClick={async () => {
-                            try {
-                              const exists = activeTierRules.some((x) => x.id === editingRule.id);
-                              const next = exists
-                                ? activeTierRules.map((x) => (x.id === editingRule.id ? editingRule : x))
-                                : [...activeTierRules, editingRule];
-                              await persistTierRules(next);
-                              setRuleIsNew(false);
-                            } catch (err) {
-                              pushError('正文规则', '保存规则失败', err);
-                            }
-                          }}
+                          onClick={() => void handleSaveRule()}
                           className="df-btn-primary h-8 px-3.5 text-xs"
                         >
                           <Save className="h-3.5 w-3.5" />
@@ -2797,7 +2900,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         {editingRule.component === 'chat_bubble' && (
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              说话人模板（speakerTemplate）
+                              说话人模板
                             </span>
                             <input
                               value={editingRule.componentConfig?.speakerTemplate || ''}
@@ -2819,7 +2922,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         {editingRule.component === 'info_card' && (
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              副标题模板（subtitleTemplate）
+                              副标题模板
                             </span>
                             <input
                               value={editingRule.componentConfig?.subtitleTemplate || ''}
@@ -2999,6 +3102,25 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
               </div>
             </div>
           </div>
+          {ruleDirty && editingRule && (
+            <div
+              data-testid="preset-rule-savebar"
+              className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
+              style={{ borderColor: 'var(--border-strong)' }}
+            >
+              <span className="font-medium">正文排版与净化规则有未保存修改</span>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={handleDiscardRule} className="df-btn h-8 px-3 text-xs">
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  放弃更改
+                </button>
+                <button type="button" disabled={Boolean(regexValidationError)} onClick={() => void handleSaveRule()} className="df-btn-primary h-8 px-4 text-xs">
+                  <Save className="h-3.5 w-3.5" />
+                  保存规则
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -3079,8 +3201,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           size="sm"
                           className="w-full"
                           options={[
-                            { value: 'toggle', label: '独立开关 (Toggle)' },
-                            { value: 'radio', label: '单选组项 (Radio)' },
+                            { value: 'toggle', label: '独立开关' },
+                            { value: 'radio', label: '单选组项' },
                           ]}
                         />
                       </div>
@@ -3243,7 +3365,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                 </span>
                                 {modDirty && (
                                   <span
-                                    className="df-pill h-4.5 px-1.5 text-[9.5px] font-medium"
+                                    className="df-pill h-4.5 px-1.5 text-[11px] font-medium"
                                     style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
                                   >
                                     未保存
@@ -3587,7 +3709,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       >
                         <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
                           <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-secondary)' }} />
-                          基础写作规则（前情之前 · 支持前缀缓存）
+                          基础写作规则（前情之前 · 支持缓存前缀）
                         </span>
                         <span className="df-tabular font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                           ~{previewData[previewAgent].beforeHistoryEstTokens} tok
@@ -3870,7 +3992,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                   <span className="truncate font-medium">{m.name}</span>
                                   {m.kind === 'radio' && m.radioGroup && (
                                     <span
-                                      className="shrink-0 rounded px-1.5 py-0.5 text-[9.5px]"
+                                      className="shrink-0 rounded px-1.5 py-0.5 text-[11px]"
                                       style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}
                                     >
                                       单选·{m.radioGroup}
@@ -3914,6 +4036,27 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
           </div>,
           document.body,
         )}
+      <ConfirmDialog
+        open={ruleCreateConfirmOpen}
+        title="放弃当前规则修改？"
+        description="正文排版与净化规则有未保存修改，确认放弃并新建规则？"
+        confirmText="放弃并新建"
+        tone="danger"
+        onClose={() => setRuleCreateConfirmOpen(false)}
+        onConfirm={() => {
+          setRuleCreateConfirmOpen(false);
+          createFreshRule();
+        }}
+      />
+      {confirmDialog}
+      <PromptDialog
+        open={Boolean(presetPrompt)}
+        title={presetPrompt?.cloneFromId ? '复制写作预设' : '新建写作预设'}
+        label="预设名称"
+        defaultValue={presetPrompt?.defaultName}
+        onClose={() => setPresetPrompt(null)}
+        onConfirm={(value) => void confirmCreatePreset(value)}
+      />
     </main>
   );
 };

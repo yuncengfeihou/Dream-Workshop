@@ -899,18 +899,22 @@ export function projectWorldState(
         );
         if (idx >= 0) {
           const [cur] = state.openLoops.splice(idx, 1);
+          const shouldClear = (field: 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay') =>
+            ev.source === 'user_edit' && Boolean(p.clearFields?.includes(field));
           state.openLoops.push({
             ...cur,
             kind: p.kind || cur.kind,
             title: p.title || cur.title,
             detail: p.detail || cur.detail,
-            owner: ownerCanon || cur.owner,
-            counterparty: counterpartyCanon || cur.counterparty,
-            dueHint: p.dueHint || cur.dueHint,
-            triggerAfterDay: p.triggerAfterDay !== undefined ? p.triggerAfterDay : cur.triggerAfterDay,
+            owner: shouldClear('owner') ? undefined : ownerCanon || cur.owner,
+            counterparty: shouldClear('counterparty') ? undefined : counterpartyCanon || cur.counterparty,
+            dueHint: shouldClear('dueHint') ? undefined : p.dueHint || cur.dueHint,
+            triggerAfterDay: shouldClear('triggerAfterDay')
+              ? undefined
+              : p.triggerAfterDay !== undefined ? p.triggerAfterDay : cur.triggerAfterDay,
             exactQuote: p.exactQuote || cur.exactQuote,
             status: p.status,
-            resolutionNote: p.resolutionNote || cur.resolutionNote,
+            resolutionNote: shouldClear('resolutionNote') ? undefined : p.resolutionNote || cur.resolutionNote,
             updatedTurnId: ev.turnId,
           });
         } else {
@@ -966,9 +970,12 @@ export function projectWorldState(
         if (existingIdx >= 0) {
           const [cur] = state.epistemicFacts.splice(existingIdx, 1);
           const isManualDemoteToPrivate = ev.source === 'user_edit' && rawVis === 'private';
+          const shouldReplaceKnowers = ev.source === 'user_edit' && p.replaceKnowers === true;
           const mergedKnowers = isManualDemoteToPrivate
             ? [state.protagonist.name]
-            : Array.from(new Set([...(cur.knownBy || []).map((k) => canon(k)), ...normalizedKnowers]));
+            : shouldReplaceKnowers
+              ? (normalizedKnowers.length > 0 ? normalizedKnowers : [state.protagonist.name])
+              : Array.from(new Set([...(cur.knownBy || []).map((k) => canon(k)), ...normalizedKnowers]));
           const nextRawVis =
             ev.source === 'user_edit'
               ? rawVis

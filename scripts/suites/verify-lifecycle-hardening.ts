@@ -50,13 +50,17 @@ import {
 } from '../../src/server/engine/pass3-aftermath.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
 import { buildDefaultNativePreset, PresetEngine } from '../../src/server/preset/preset-engine.js';
+import { createDefaultUiState } from '../../src/shared/ui-state.js';
 import { reduceActiveSave } from '../../src/web/saveStateReducer.js';
 import {
   __configureUiStateTimingsForTest,
   __resetUiStateForTest,
   getSaveUiStateCache,
+  getUiStateCache,
   queueSaveUiStatePatch,
+  queueUiStatePatch,
   setSaveUiStateCache,
+  setUiStateCache,
 } from '../../src/web/uiState.js';
 import type { SaveDetailPayload, SaveTurnsPagePayload } from '../../src/web/api.js';
 
@@ -1644,6 +1648,27 @@ async function main() {
         '服务端权威草稿',
         'H-12: HTTP 409 必须丢弃旧补丁并拉取最新 save_ui_state',
       );
+
+      __resetUiStateForTest();
+      __configureUiStateTimingsForTest({ debounceMs: 10, retryBaseBackoffMs: 15, maxRetries: 3 });
+      setUiStateCache(createDefaultUiState());
+      let persistedActiveSaveId: string | null = null;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/ui-state') && init?.method === 'PUT') {
+          const patch = JSON.parse(String(init.body || '{}')) as { activeSaveId?: string | null };
+          persistedActiveSaveId = patch.activeSaveId ?? null;
+          return new Response(JSON.stringify({ ...createDefaultUiState(), activeSaveId: persistedActiveSaveId }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+      queueUiStatePatch({ activeSaveId: 'save_h12_active' });
+      await sleep(25);
+      assert.equal(persistedActiveSaveId, 'save_h12_active', 'H-12: 上次打开的存档必须进入全局 ui-state 持久化队列');
+      assert.equal(getUiStateCache()?.activeSaveId, 'save_h12_active', 'H-12: 持久化后必须同步前端缓存');
       console.log('✅ H-12 (P3-4 & P3-5 & NEW-5b) /turns revision + reduceActiveSave + uiState 无损单飞 PASSED');
     }
 

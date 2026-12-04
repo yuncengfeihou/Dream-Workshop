@@ -10,6 +10,7 @@ import {
   Clock,
   Eye,
   Minus,
+  Pencil,
   Plus,
   Puzzle,
   RotateCcw,
@@ -39,7 +40,16 @@ import type {
 } from '../../shared/types.js';
 import { api, type PromoteEntityPayload } from '../api.js';
 import { getCharacterStatusStyle } from '../characterStatus.js';
+import {
+  CSE_LAYER_LABELS,
+  CSE_VISIBILITY_LABELS,
+  EPISTEMIC_VISIBILITY_META,
+  OPEN_LOOP_KIND_LABELS,
+  OPEN_LOOP_STATUS_META,
+  formatEventBadge,
+} from '../domainLabels.js';
 import type { WorkspaceId } from './NavRail.js';
+import { ConfirmDialog } from './DialogModal.js';
 import { PromoteEntityModal, type PromoteEntityTarget } from './PromoteEntityModal.js';
 import { SandboxAdaptivePanels } from './SandboxAdaptivePanels.js';
 import { SandboxWidgetFrame, type WidgetHostActions } from './SandboxWidgetFrame.js';
@@ -80,223 +90,6 @@ interface Props {
 
 type BuiltinTabKey = 'overview' | 'characters' | 'memory' | 'canon';
 type TabKey = BuiltinTabKey | `ext:${string}`;
-
-const LOOP_KIND_LABEL: Record<OpenLoopItem['kind'], string> = {
-  promise: '承诺',
-  appointment: '约定',
-  clue: '伏笔',
-  threat: '威胁',
-  secret_code: '暗号',
-  task: '待办',
-};
-
-export interface EventLedgerItem {
-  tag: string;
-  group: '人物' | '认知' | '未决' | '时空' | '状态';
-  detail: string;
-}
-
-export function formatEventLedgerItem(ev: StoredDomainEvent, meta?: WorldPackMeta): EventLedgerItem {
-  const p = ev.payload;
-  switch (p.type) {
-    case 'CLOCK_ADVANCED':
-      return {
-        tag: '时空',
-        group: '时空',
-        detail: `${p.eraDate || ''}${p.location ? ` · ${p.location}` : ''}${p.daysDelta ? ` (+${p.daysDelta}日)` : ''}`.trim() || '时空推进',
-      };
-    case 'METER_CHANGED': {
-      const scope = p.scope || 'protagonist';
-      const defs =
-        scope === 'character'
-          ? meta?.characterMetrics
-          : scope === 'faction'
-            ? meta?.factionMetrics
-            : meta?.meters;
-      const label = defs?.find((m) => m.key === p.meterKey)?.label || p.meterKey;
-      const targetPrefix = scope !== 'protagonist' && p.target ? `${p.target}·` : '';
-      const valText =
-        p.setValue !== undefined
-          ? `=${p.setValue}`
-          : p.delta !== 0
-            ? ` ${p.delta > 0 ? '+' : ''}${p.delta}`
-            : '';
-      return {
-        tag: '数值',
-        group: '状态',
-        detail: `${targetPrefix}${label}${valText} ${p.reason || p.currentFocus || ''}`.trim(),
-      };
-    }
-    case 'PROTAGONIST_UPDATED':
-      return {
-        tag: '主角',
-        group: '状态',
-        detail: p.rankTitle || p.health || p.currentFocus || '更新',
-      };
-    case 'ENTITY_UPDATED': {
-      const stanceSummary =
-        p.stances && p.stances.length > 0
-          ? p.stances.map((s) => `对${s.toward}:${s.stance}`).join('；')
-          : '';
-      return {
-        tag: '人物',
-        group: '人物',
-        detail: `${p.name}（${stanceSummary || p.cseSituational || p.location || p.status || p.role || p.attitude || p.delta || '状态变更'}）`,
-      };
-    }
-    case 'ENTITY_DIED':
-      return {
-        tag: '墓碑',
-        group: '人物',
-        detail: p.tombstone,
-      };
-    case 'NPC_CREATED':
-      return {
-        tag: '新增',
-        group: '人物',
-        detail: `${p.name}（${p.role}${p.tier === 'promoted' ? ' · 帮手' : ''}）`,
-      };
-    case 'BUCKET_UPDATED': {
-      const bLabel = meta?.buckets.find((b) => b.key === p.bucketKey)?.label || p.bucketKey;
-      return {
-        tag: '账目',
-        group: '状态',
-        detail: `${bLabel} · ${p.entryKey} → ${p.value.slice(0, 28)}`,
-      };
-    }
-    case 'WORLD_ENTITY_UPSERTED': {
-      const kindLabels: Record<string, string> = {
-        place: '据点',
-        faction: '势力',
-        item: '道具',
-        rule: '规则',
-      };
-      const countPart =
-        p.count !== undefined
-          ? ` ×${p.count}`
-          : p.countDelta !== undefined
-            ? ` ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
-            : '';
-      return {
-        tag: kindLabels[p.kind] || '实体',
-        group: '状态',
-        detail: `${p.name}${countPart}${p.status && p.status !== 'active' ? ` [${p.status}]` : ''}${p.summary ? ` · ${p.summary.slice(0, 28)}` : ''}`,
-      };
-    }
-    case 'MODULE_UPDATED': {
-      const modLabel = meta?.customModules?.find((m) => m.id === p.moduleId)?.label || p.moduleId;
-      const valPart =
-        p.op === 'remove'
-          ? `移除 ${p.key}`
-          : p.delta !== undefined
-            ? `${p.key} ${p.delta >= 0 ? '+' : ''}${p.delta}`
-            : p.count !== undefined
-              ? `${p.key} ×${p.count}`
-              : p.countDelta !== undefined
-                ? `${p.key} ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
-                : p.value !== undefined
-                  ? `${p.key} → ${String(p.value).slice(0, 24)}`
-                  : p.key;
-      return {
-        tag: '模块',
-        group: '状态',
-        detail: `${modLabel} · ${valPart}`,
-      };
-    }
-    case 'DIRECTIVE_STATE_CHANGED': {
-      const dTitle = meta?.storyDirectives?.find((d) => d.id === p.directiveId)?.title || p.directiveId;
-      return {
-        tag: '指令',
-        group: '状态',
-        detail: `${dTitle} [${p.status}]${p.note ? ` · ${p.note.slice(0, 24)}` : ''}`,
-      };
-    }
-    case 'OPEN_LOOP_UPSERTED':
-      return {
-        tag: '未决',
-        group: '未决',
-        detail: `${p.title}${p.status !== 'open' ? ` [${p.status}]` : ''}`,
-      };
-    case 'FACT_LEARNED':
-      return {
-        tag: '认知',
-        group: '认知',
-        detail: `${p.summary.slice(0, 48)}${p.visibility !== 'public' ? ` [${p.visibility}]` : ''}`,
-      };
-  }
-}
-
-export function formatEventBadge(ev: StoredDomainEvent, meta?: WorldPackMeta): string {
-  const p = ev.payload;
-  switch (p.type) {
-    case 'CLOCK_ADVANCED':
-      return `时空推进：${p.eraDate || ''}${p.location ? ` · ${p.location}` : ''}${p.daysDelta ? ` (+${p.daysDelta}日)` : ''}`;
-    case 'METER_CHANGED': {
-      const scope = p.scope || 'protagonist';
-      const defs =
-        scope === 'character'
-          ? meta?.characterMetrics
-          : scope === 'faction'
-            ? meta?.factionMetrics
-            : meta?.meters;
-      const label = defs?.find((m) => m.key === p.meterKey)?.label || p.meterKey;
-      const targetPrefix = scope !== 'protagonist' && p.target ? `${p.target}·` : '';
-      const valText =
-        p.setValue !== undefined
-          ? `=${p.setValue}`
-          : p.delta !== 0
-            ? ` ${p.delta > 0 ? '+' : ''}${p.delta}`
-            : '';
-      return `${targetPrefix}${label}${valText} ${p.reason || p.currentFocus || ''}`.trim();
-    }
-    case 'PROTAGONIST_UPDATED':
-      return `主角状态：${p.rankTitle || p.health || p.currentFocus || '更新'}`;
-    case 'ENTITY_UPDATED': {
-      const stanceSummary =
-        p.stances && p.stances.length > 0
-          ? p.stances.map((s) => `对${s.toward}:${s.stance}`).join('；')
-          : '';
-      return `人物更新：${p.name}（${stanceSummary || p.cseSituational || p.location || p.status || p.role || p.attitude || p.delta || '状态变更'}）`;
-    }
-    case 'ENTITY_DIED':
-      return `永久墓碑：${p.tombstone}`;
-    case 'NPC_CREATED':
-      return `新增${p.tier === 'promoted' ? '晋升帮手' : '龙套'}：${p.name}（${p.role}）`;
-    case 'BUCKET_UPDATED': {
-      const bLabel = meta?.buckets.find((b) => b.key === p.bucketKey)?.label || p.bucketKey;
-      return `${bLabel}：${p.entryKey} → ${p.value.slice(0, 24)}`;
-    }
-    case 'WORLD_ENTITY_UPSERTED': {
-      const countPart =
-        p.count !== undefined
-          ? ` ×${p.count}`
-          : p.countDelta !== undefined
-            ? ` ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
-            : '';
-      return `世界实体[${p.kind}]：${p.name}${countPart}${p.status && p.status !== 'active' ? `(${p.status})` : ''}`;
-    }
-    case 'MODULE_UPDATED': {
-      const modLabel = meta?.customModules?.find((m) => m.id === p.moduleId)?.label || p.moduleId;
-      const countPart =
-        p.count !== undefined
-          ? ` ×${p.count}`
-          : p.countDelta !== undefined
-            ? ` ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
-            : p.delta !== undefined
-              ? ` ${p.delta >= 0 ? '+' : ''}${p.delta}`
-              : '';
-      return `${modLabel}：${p.op} ${p.key}${countPart}`;
-    }
-    case 'DIRECTIVE_STATE_CHANGED': {
-      const dTitle = meta?.storyDirectives?.find((d) => d.id === p.directiveId)?.title || p.directiveId;
-      return `剧情指令[${p.status}]：${dTitle}`;
-    }
-    case 'OPEN_LOOP_UPSERTED':
-      return `未决[${p.status}]：${p.title}`;
-    case 'FACT_LEARNED':
-      return `新认知[${p.visibility}]：${p.summary.slice(0, 32)}`;
-  }
-}
 
 function getMeterColorVar(color?: 'gold' | 'jade' | 'crimson' | 'neutral'): string {
   switch (color) {
@@ -341,6 +134,7 @@ export const SandboxDrawer: React.FC<Props> = ({
   const [latestEventsOpen, setLatestEventsOpen] = useState(false);
   const [volumesOpen, setVolumesOpen] = useState(false);
   const [resolvingLoopId, setResolvingLoopId] = useState<string | null>(null);
+  const [resolveLoopTarget, setResolveLoopTarget] = useState<OpenLoopItem | null>(null);
   const [meterBusyKey, setMeterBusyKey] = useState<string | null>(null);
   const [editingMeterKey, setEditingMeterKey] = useState<string | null>(null);
   const [editingMeterVal, setEditingMeterVal] = useState<string>('');
@@ -582,16 +376,18 @@ export const SandboxDrawer: React.FC<Props> = ({
 
   const showMetersInHeader = layout?.showMetersInHeader !== false;
   const showAgeCard = caps.calendarAging && layout?.showAgeClock !== false && !hiddenSet.has('age');
-  const visibleProtagonistMeters = caps.protagonistMetrics ? worldPackMeta.meters.slice(0, 4) : [];
+  const visibleProtagonistMeters = caps.protagonistMetrics ? worldPackMeta.meters : [];
   const topMetricsCount = (showAgeCard ? 1 : 0) + visibleProtagonistMeters.length;
   const gridColsClass =
     topMetricsCount <= 1
       ? 'grid-cols-1'
       : topMetricsCount === 2
         ? 'grid-cols-2'
-        : topMetricsCount >= 4
+        : topMetricsCount === 4
           ? 'grid-cols-4'
-          : 'grid-cols-3';
+          : topMetricsCount >= 3
+            ? 'grid-cols-3'
+            : 'grid-cols-2';
 
   return (
     <aside
@@ -686,8 +482,9 @@ export const SandboxDrawer: React.FC<Props> = ({
                   style={{ borderColor: selected ? 'var(--border-strong)' : 'transparent' }}
                   title={onApplyStateEvents ? `点击手动微调「${m.label}」` : m.label}
                 >
-                  <div className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    {m.label}
+                  <div className="flex items-center justify-center gap-1 truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    <span className="truncate">{m.label}</span>
+                    {onApplyStateEvents && <Pencil className="h-2.5 w-2.5 shrink-0 opacity-60" />}
                   </div>
                   <div className="df-tabular mt-1.5 text-[13.5px] font-semibold leading-none" style={{ color: col }}>
                     {val}
@@ -816,7 +613,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                 borderBottom: active ? '2px solid var(--accent-primary)' : '2px solid transparent',
                 fontWeight: active ? 600 : 400,
               }}
-              title={isExt ? `角色卡专属沙盒微件：${label}` : label}
+              title={isExt ? `作品专属沙盒微件：${label}` : label}
             >
               <Icon className="h-3 w-3 shrink-0" />
               <span className="leading-none">{label}</span>
@@ -906,7 +703,11 @@ export const SandboxDrawer: React.FC<Props> = ({
                       onChange={(e) => setManualText(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') void handleManualSubmit();
-                        else if (e.key === 'Escape') setManualEditOpen(false);
+                        else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setManualEditOpen(false);
+                        }
                       }}
                       disabled={manualBusy}
                       placeholder={
@@ -1059,13 +860,16 @@ export const SandboxDrawer: React.FC<Props> = ({
                       className="inline-flex shrink-0 items-center gap-0.5 text-[11px] hover:underline"
                       style={{ color: 'var(--accent-primary)' }}
                     >
-                      <span>档案室</span>
+                      <span>剧情档案</span>
                       <ArrowUpRight className="h-3 w-3" />
                     </button>
                   )}
                 </div>
                 {volumesOpen && (
                   <div className="mt-1.5 space-y-2">
+                    <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      展示最近 {Math.min(3, l2Volumes.length)} / 共 {l2Volumes.length} 卷，前往剧情档案查看全部
+                    </div>
                     {l2Volumes.slice(-3).map((v) => (
                       <div key={v.id} className="df-surface p-3">
                         <div className="font-medium" style={{ color: 'var(--accent-primary)' }}>
@@ -1122,15 +926,15 @@ export const SandboxDrawer: React.FC<Props> = ({
                                 alreadyInWorldPack: alreadyInWp,
                               })
                             }
-                            className="df-badge h-5 gap-0.5 px-1.5 text-[9.5px] font-medium hover:opacity-85"
+                            className="df-badge h-5 gap-0.5 px-1.5 text-[11px] font-medium hover:opacity-85"
                             style={{
                               background: alreadyInWp ? 'var(--bg-panel)' : 'var(--accent-primary-soft)',
                               color: alreadyInWp ? 'var(--text-secondary)' : 'var(--accent-primary)',
                             }}
-                            title={alreadyInWp ? '强化或同步百科底卡' : '一键固化升格详卡'}
+                            title={alreadyInWp ? '补全或同步更新作品百科详卡' : '一键收录详卡并写入作品百科'}
                           >
                             <BookPlus className="h-2.5 w-2.5" />
-                            <span>{alreadyInWp ? '强化' : '固化'}</span>
+                            <span>{alreadyInWp ? '升级详卡' : '收录详卡'}</span>
                           </button>
                         )}
                         <span
@@ -1164,15 +968,15 @@ export const SandboxDrawer: React.FC<Props> = ({
                     {c.cse && (
                       <div className="mt-2.5 space-y-1 border-t pt-2.5 text-[11px]" style={{ borderColor: 'var(--border-subtle)' }}>
                         <div>
-                          <span className="font-medium" style={{ color: 'var(--text-muted)' }}>底色：</span>
+                          <span className="font-medium" style={{ color: 'var(--text-muted)' }}>{CSE_LAYER_LABELS.core}：</span>
                           <span style={{ color: 'var(--text-secondary)' }}>{c.cse.core}</span>
                         </div>
                         <div>
-                          <span className="font-medium" style={{ color: 'var(--accent-secondary)' }}>近期倾向：</span>
+                          <span className="font-medium" style={{ color: 'var(--accent-secondary)' }}>{CSE_LAYER_LABELS.adaptive}：</span>
                           <span style={{ color: 'var(--text-secondary)' }}>{c.cse.adaptive}</span>
                         </div>
                         <div>
-                          <span className="font-medium" style={{ color: 'var(--accent-primary)' }}>当下心态：</span>
+                          <span className="font-medium" style={{ color: 'var(--accent-primary)' }}>{CSE_LAYER_LABELS.situational}：</span>
                           <span>{c.cse.situational}</span>
                         </div>
                       </div>
@@ -1182,7 +986,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                         {Object.values(c.directedStances).map((s) => (
                           <div key={s.toward}>
                             · 对 <strong style={{ color: 'var(--text-secondary)' }}>{s.toward}</strong>
-                            （{s.visibility === 'private' ? '暗自' : s.visibility === 'observable' ? '可察觉' : '已明言'}）：{s.stance}
+                            （{CSE_VISIBILITY_LABELS[s.visibility]}）：{s.stance}
                           </div>
                         ))}
                       </div>
@@ -1224,15 +1028,15 @@ export const SandboxDrawer: React.FC<Props> = ({
                                 alreadyInWorldPack: alreadyInWp,
                               })
                             }
-                            className="df-badge h-4.5 gap-0.5 px-1.5 text-[9.5px] font-medium hover:opacity-85"
+                            className="df-badge h-4.5 gap-0.5 px-1.5 text-[11px] font-medium hover:opacity-85"
                             style={{
                               background: alreadyInWp ? 'var(--bg-panel)' : 'var(--accent-primary-soft)',
                               color: alreadyInWp ? 'var(--text-secondary)' : 'var(--accent-primary)',
                             }}
-                            title={alreadyInWp ? '强化或同步百科底卡' : '一键固化升格野生/晋升 NPC'}
+                            title={alreadyInWp ? '补全或同步更新作品百科详卡' : '一键收录 NPC 详卡并写入作品百科'}
                           >
                             <BookPlus className="h-2.5 w-2.5" />
-                            <span>{alreadyInWp ? '强化' : '固化'}</span>
+                            <span>{alreadyInWp ? '升级详卡' : '收录详卡'}</span>
                           </button>
                         )}
                         <span
@@ -1290,12 +1094,12 @@ export const SandboxDrawer: React.FC<Props> = ({
                                 alreadyInWorldPack: alreadyInWp,
                               })
                             }
-                            className="df-badge h-5 shrink-0 gap-0.5 px-1.5 text-[9.5px] font-medium hover:opacity-85"
+                            className="df-badge h-5 shrink-0 gap-0.5 px-1.5 text-[11px] font-medium hover:opacity-85"
                             style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                            title="一键升格固化为晋升角色或写入 WorldPack"
+                            title="一键收录为角色详卡并写入作品百科"
                           >
                             <BookPlus className="h-2.5 w-2.5" />
-                            <span>升格</span>
+                            <span>收录详卡</span>
                           </button>
                         )}
                       </div>
@@ -1380,7 +1184,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                             className="df-badge h-5 px-1.5 text-[10px]"
                             style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
                           >
-                            {LOOP_KIND_LABEL[l.kind] || l.kind}
+                            {OPEN_LOOP_KIND_LABELS[l.kind] || l.kind}
                           </span>
                         </div>
                       </div>
@@ -1399,20 +1203,13 @@ export const SandboxDrawer: React.FC<Props> = ({
                           <button
                             type="button"
                             disabled={resolvingLoopId === l.loopId}
-                            onClick={async () => {
-                              setResolvingLoopId(l.loopId);
-                              try {
-                                await onQuickResolveLoop(l.loopId);
-                              } finally {
-                                setResolvingLoopId(null);
-                              }
-                            }}
+                            onClick={() => setResolveLoopTarget(l)}
                             className="df-badge h-6 shrink-0 gap-1 px-2 text-[10.5px] font-medium transition-opacity hover:opacity-85 disabled:opacity-40"
                             style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-                            title="标记为已了结（同步记入状态变更记录）"
+                            title="标记为已完成（同步记入状态变更记录）"
                           >
                             <CheckCircle2 className="h-3 w-3" />
-                            <span>{resolvingLoopId === l.loopId ? '处理…' : '结案'}</span>
+                            <span>{resolvingLoopId === l.loopId ? '处理…' : '标记完成'}</span>
                           </button>
                         )}
                       </div>
@@ -1423,11 +1220,11 @@ export const SandboxDrawer: React.FC<Props> = ({
               {closedLoops.length > 0 && (
                 <div className="mt-2.5 space-y-1">
                   <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    已闭环归档（{closedLoops.length}）
+                    已完成 · 展示最近 {Math.min(4, closedLoops.length)} / 共 {closedLoops.length} 条
                   </div>
                   {closedLoops.slice(-4).map((l) => (
                     <div key={l.loopId} className="df-surface px-2.5 py-1.5 text-[10.5px] line-through opacity-55">
-                      [{l.status}] {l.title}
+                      [{OPEN_LOOP_STATUS_META[l.status].label}] {l.title}
                     </div>
                   ))}
                 </div>
@@ -1437,7 +1234,10 @@ export const SandboxDrawer: React.FC<Props> = ({
             <section>
               <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
                 <Eye className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-                <span>知情矩阵（{state.epistemicFacts.length}）</span>
+                <span>秘密与知情范围（{state.epistemicFacts.length}）</span>
+              </div>
+              <div className="mb-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                展示最近 {Math.min(10, state.epistemicFacts.length)} / 共 {state.epistemicFacts.length} 条，前往剧情档案查看全部
               </div>
               <div className="space-y-2">
                 {state.epistemicFacts.slice(-10).map((f) => (
@@ -1446,21 +1246,11 @@ export const SandboxDrawer: React.FC<Props> = ({
                       <span
                         className="df-badge h-5 px-1.5 text-[10px] font-medium"
                         style={{
-                          background:
-                            f.visibility === 'private'
-                              ? 'var(--accent-danger-soft)'
-                              : f.visibility === 'local'
-                                ? 'var(--accent-primary-soft)'
-                                : 'var(--accent-secondary-soft)',
-                          color:
-                            f.visibility === 'private'
-                              ? 'var(--accent-danger)'
-                              : f.visibility === 'local'
-                                ? 'var(--accent-primary)'
-                                : 'var(--accent-secondary)',
+                          background: EPISTEMIC_VISIBILITY_META[f.visibility].background,
+                          color: EPISTEMIC_VISIBILITY_META[f.visibility].color,
                         }}
                       >
-                        {f.visibility === 'private' ? '绝对私密' : f.visibility === 'local' ? '局部知情' : '公开事实'}
+                        {EPISTEMIC_VISIBILITY_META[f.visibility].label}
                       </span>
                     </div>
                     <div className="text-[11.5px]">{f.summary}</div>
@@ -1589,6 +1379,21 @@ export const SandboxDrawer: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(resolveLoopTarget)}
+        title="标记为已完成"
+        description={resolveLoopTarget ? `确认将「${resolveLoopTarget.title}」标记为已完成？该操作会同步记入状态变更记录。` : ''}
+        confirmText="标记完成"
+        onClose={() => setResolveLoopTarget(null)}
+        onConfirm={() => {
+          if (!resolveLoopTarget || !onQuickResolveLoop) return;
+          const loopId = resolveLoopTarget.loopId;
+          setResolveLoopTarget(null);
+          setResolvingLoopId(loopId);
+          void onQuickResolveLoop(loopId).finally(() => setResolvingLoopId(null));
+        }}
+      />
 
       {promoteTarget && onPromoteEntity && (
         <PromoteEntityModal

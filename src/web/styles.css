@@ -831,11 +831,20 @@ body {
     background-repeat: repeat-y;
   }
 
-  /* iOS 聚焦输入框不再自动放大页面 */
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  /* iOS 聚焦输入框不再自动放大页面；同时避免 16px 字号撑破矮输入框 */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]),
   textarea,
   select {
     font-size: 16px !important;
+  }
+
+  .df-input,
+  input[type="text"],
+  input[type="number"],
+  input[type="url"],
+  input[type="password"],
+  textarea {
+    min-height: 36px;
   }
 
   /* 分段控件 / 标签条允许横向滑动 */
@@ -893,6 +902,16 @@ body {
   .df-select-trigger,
   .df-segmented-item {
     min-height: 36px;
+  }
+
+  .df-btn-ghost {
+    min-width: 36px;
+  }
+
+  .df-btn-compact {
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: 8px;
   }
 
   .df-send-btn {
@@ -1208,6 +1227,11 @@ body {
 
 .df-switch[data-checked="true"] .df-switch-thumb {
   transform: translateX(15px);
+}
+
+.df-switch:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .df-preset-sidebar {

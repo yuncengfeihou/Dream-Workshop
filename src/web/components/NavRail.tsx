@@ -104,7 +104,7 @@ export const NavRail: React.FC<Props> = ({
       group: 'story',
       label: '剧情档案',
       shortDesc: '剧情记忆、伏笔、角色变化与时间线',
-      mobileLabel: '记忆',
+      mobileLabel: '档案',
       icon: Brain,
       badge: badges?.openLoops,
     },
@@ -171,13 +171,13 @@ export const NavRail: React.FC<Props> = ({
                   <span
                     className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full"
                     style={{ background: hasErrorNotice ? '#ef4444' : '#f59e0b' }}
-                    title={`有 ${noticeCount} 条报错或降级提示`}
-                    aria-label={`有 ${noticeCount} 条报错或降级提示`}
+                    title={`有 ${noticeCount} 条异常提醒`}
+                    aria-label={`有 ${noticeCount} 条异常提醒`}
                   />
                 )}
                 {item.badge !== undefined && item.badge > 0 && (
                   <span
-                    className="df-pill df-tabular absolute -right-0.5 -top-1 h-3.5 min-w-[14px] px-1 font-mono text-[9px]"
+                    className="df-pill df-tabular absolute -right-0.5 -top-1 h-3.5 min-w-[14px] px-1 font-mono text-[10.5px]"
                     style={{
                       background: 'var(--accent-primary)',
                       color: 'var(--accent-primary-contrast)',
@@ -350,8 +350,8 @@ export const NavRail: React.FC<Props> = ({
           <button
             type="button"
             onClick={onOpenNoticeHistory}
-            title="点击回看本会话全部步骤报错与降级详情"
-            aria-label={`查看报错与降级记录（${noticeCount} 条）`}
+            title="点击回看本会话全部异常提醒"
+            aria-label={`查看异常提醒记录（${noticeCount} 条）`}
             className={`flex h-8 w-full items-center rounded-lg text-xs font-medium transition-opacity hover:opacity-90 ${
               collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
             }`}
@@ -362,7 +362,7 @@ export const NavRail: React.FC<Props> = ({
           >
             <span className="flex min-w-0 items-center gap-2">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              {!collapsed && <span className="truncate leading-none">报错 / 降级</span>}
+              {!collapsed && <span className="truncate leading-none">异常提醒</span>}
             </span>
             <span className="df-tabular font-mono text-[10.5px]">
               {collapsed ? (noticeCount > 9 ? '9+' : noticeCount) : noticeCount}
@@ -428,12 +428,12 @@ export const NavRail: React.FC<Props> = ({
                 y: e.clientY,
               })
             }
-            title={colorMode === 'dark' ? '切换浅色模式' : '切换暗夜模式'}
-            aria-label={colorMode === 'dark' ? '切换浅色模式' : '切换暗夜模式'}
+            title={colorMode === 'dark' ? '切换浅色' : '切换暗夜'}
+            aria-label={colorMode === 'dark' ? '切换浅色' : '切换暗夜'}
             className="df-btn-ghost h-8 flex-1 px-2.5 text-xs"
           >
             {colorMode === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            {!collapsed && <span className="leading-none">{colorMode === 'dark' ? '浅色' : '暗夜'}</span>}
+            {!collapsed && <span className="leading-none">{colorMode === 'dark' ? '切换浅色' : '切换暗夜'}</span>}
           </button>
 
           <button

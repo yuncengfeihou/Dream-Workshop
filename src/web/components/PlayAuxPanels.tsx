@@ -49,10 +49,8 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
   onClose,
 }) => {
   const [query, setQuery] = useState('');
-  const [scope, setScope] = useState<'lineage' | 'all'>('lineage');
   const [result, setResult] = useState<ProseSearchResult | null>(null);
   const [searching, setSearching] = useState(false);
-  const [pendingHit, setPendingHit] = useState<ProseSearchHit | null>(null);
   const seqRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -65,9 +63,8 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
     if (!coarsePointer) inputRef.current?.focus();
   }, []);
 
-  const runSearch = async (raw: string, nextScope: 'lineage' | 'all') => {
+  const runSearch = async (raw: string) => {
     const q = raw.trim();
-    setPendingHit(null);
     if (!q) {
       setResult(null);
       return;
@@ -75,7 +72,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
     const seq = ++seqRef.current;
     setSearching(true);
     try {
-      const res = await api.searchSaveProse(saveId, { q, scope: nextScope, limit: 30 });
+      const res = await api.searchSaveProse(saveId, { q, scope: 'lineage', limit: 30 });
       if (seqRef.current === seq) setResult(res);
     } catch (err) {
       if (seqRef.current !== seq) return;
@@ -108,7 +105,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="text-[11px]"
+          className="df-btn-ghost h-7 shrink-0 px-2 text-[11px]"
           style={{ color: 'var(--text-muted)' }}
         >
           收起
@@ -123,7 +120,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              void runSearch(query, scope);
+              void runSearch(query);
             }
           }}
           placeholder="输入关键词，回车检索（Ctrl+Shift+F 唤起）"
@@ -132,7 +129,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
         <button
           type="button"
           disabled={searching || !query.trim()}
-          onClick={() => void runSearch(query, scope)}
+          onClick={() => void runSearch(query)}
           className="df-btn h-8 shrink-0 px-3 text-xs font-medium"
           style={{ color: 'var(--accent-primary)' }}
         >
@@ -358,7 +355,7 @@ export const BookmarkPanel: React.FC<BookmarkPanelProps> = ({
               {entry.tags.map((tag) => (
                 <span
                   key={tag}
-                  className="df-pill h-5 px-1.5 text-[9.5px]"
+                  className="df-pill h-5 px-1.5 text-[11px]"
                   style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
                 >
                   #{tag}

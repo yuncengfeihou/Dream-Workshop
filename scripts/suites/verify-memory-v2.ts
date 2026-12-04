@@ -2007,6 +2007,24 @@ document.getElementById('root').textContent = s.saveTitle;
 
     const uiDefault = sanitizeUiState({});
     assert.equal(uiDefault.input.scrollMode, 'lock_turn_start', 'B7: 默认滚动模式必须为 lock_turn_start');
+    assert.equal(uiDefault.activeSaveId, null, 'B7: 未选择过存档时 activeSaveId 必须为空');
+    const uiSelectedSave = mergeUiStatePatch(uiDefault, { activeSaveId: 'save_test_123abc' });
+    assert.equal(uiSelectedSave.activeSaveId, 'save_test_123abc', 'B7: 上次打开的存档必须可持久化');
+    assert.equal(
+      mergeUiStatePatch(uiSelectedSave, { activeSaveId: '../invalid' }).activeSaveId,
+      'save_test_123abc',
+      'B7: 非法存档 ID 不得覆盖已保存选择',
+    );
+    assert.equal(
+      mergeUiStatePatch(uiSelectedSave, { activeSaveId: null }).activeSaveId,
+      null,
+      'B7: activeSaveId 必须支持显式清空',
+    );
+    assert.equal(
+      sanitizeUiState({ activeSaveId: 'save_test_456def' }).activeSaveId,
+      'save_test_456def',
+      'B7: 服务端读取 ui-state 时必须恢复合法存档选择',
+    );
     const uiPatched = mergeUiStatePatch(uiDefault, { input: { scrollMode: 'snap_start_on_done', enterToSend: true } });
     assert.equal(uiPatched.input.scrollMode, 'snap_start_on_done');
     assert.equal(uiPatched.input.enterToSend, true);

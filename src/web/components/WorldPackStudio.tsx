@@ -70,9 +70,10 @@ import { api, type SaveListItem, type WorldPackDetailPayload, type WorldPackList
 import { ConditionSpecEditor } from './ConditionSpecEditor.js';
 import { CsvTextInput } from './CsvTextInput.js';
 import { DfSelect } from './DfSelect.js';
+import { useConfirmDialog, useEscapeKey } from './DialogModal.js';
 import { ProseRenderer } from './ProseRenderer.js';
 import { RelationNameCombobox } from './RelationNameCombobox.js';
-import { formatEventBadge } from './SandboxDrawer.js';
+import { formatEventBadge } from '../domainLabels.js';
 import { SandboxWidgetFrame } from './SandboxWidgetFrame.js';
 import { WorldPackConfigPanel } from './WorldPackConfigPanel.js';
 import { WorldPackMechanicsPanel, type MechanicsPanelKey } from './WorldPackMechanicsPanel.js';
@@ -85,7 +86,7 @@ interface Props {
   headerLeading?: React.ReactNode;
   activeTab?: WorldPackStudioTab;
   onTabChange?: (tab: WorldPackStudioTab) => void;
-  registerDirtyCheck?: (fn: (() => boolean) | null) => void;
+  registerDirtyCheck?: (fn: (() => string | null) | null) => void;
   isMobile?: boolean;
   worldpacks: WorldPackListItem[];
   saves?: SaveListItem[];
@@ -121,19 +122,19 @@ const POLICY_LABELS: Record<
 > = {
   always: {
     label: '常驻',
-    color: '#3b82f6',
+    color: 'var(--accent-primary)',
     bg: 'rgba(59, 130, 246, 0.14)',
     description: '每回固定发给 AI，建议只保留 3–5 条核心底卡',
   },
   auto: {
     label: '自动',
-    color: '#8b5cf6',
+    color: 'var(--accent-primary)',
     bg: 'rgba(139, 92, 246, 0.14)',
     description: '到达指定地点或满足条件时自动触发',
   },
   semantic: {
     label: '按需',
-    color: '#10b981',
+    color: 'var(--accent-secondary)',
     bg: 'rgba(16, 185, 129, 0.14)',
     description: '剧情提到或内容相关时按需召回',
   },
@@ -366,6 +367,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   onToast,
   onOpenTextRules,
 }) => {
+  const { confirm, confirmDialog, confirmOpen } = useConfirmDialog();
   const [selectedWpId, setSelectedWpId] = useState<string>(
     preferredWorldPackId || activeWorldPackId || worldpacks[0]?.id || '',
   );
@@ -479,6 +481,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [entityDraft, setEntityDraft] = useState<WorldPackEntity | null>(null);
   const [isNewEntity, setIsNewEntity] = useState(false);
+  const [mvuManuallyEdited, setMvuManuallyEdited] = useState(false);
   const [savingEntity, setSavingEntity] = useState(false);
 
   // Relations tab state
@@ -563,7 +566,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedWidgetId, widgetIsNew, widgetDrawerOpen]);
 
-  // 实体切换时重置触发规则折叠态；如命中常驻易变红警则自动展开
+  // 实体切换时重置触发规则折叠态；如命中常驻条件冲突警告则自动展开
   const hasAlwaysVolatileWarning = Boolean(
     entityDraft &&
       (entityDraft.activationPolicy === 'always' || entityDraft.constant) &&
@@ -601,7 +604,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         return report;
       } catch (err) {
         if (seq !== wpLoadSeqRef.current) return null;
-        pushError('契约体检', '执行 WorldPack 体检失败', err);
+        pushError('设定完整度检查', '执行设定完整度检查失败', err);
         return null;
       } finally {
         if (seq === wpLoadSeqRef.current) setLintLoading(false);
@@ -667,7 +670,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         }
       } catch (err) {
         if (seq !== wpLoadSeqRef.current) return;
-        pushError('世界百科工坊', '读取世界包失败', err);
+        pushError('创作工坊', '读取世界包失败', err);
       } finally {
         if (seq === wpLoadSeqRef.current) setLoading(false);
       }
@@ -834,61 +837,97 @@ export const WorldPackStudio: React.FC<Props> = ({
   }, [initialStateDraft, detail]);
 
   const hasAnyDirtyDraft = entityDirty || openingDirty || relDirty || widgetDirty || metaDirty || initialStateDirty;
-  const dirtyRef = useRef(hasAnyDirtyDraft);
-  dirtyRef.current = hasAnyDirtyDraft;
+  const dirtyLabel = entityDirty
+    ? '设定词条'
+    : openingDirty
+      ? '开场白'
+      : relDirty
+        ? '人物关系'
+        : widgetDirty
+          ? '自定义微件'
+          : configMetaDirty
+            ? '作品配置'
+            : mechanicsMetaDirty
+              ? '机制与扩展'
+              : initialStateDirty
+                ? '开局初始状态'
+                : null;
+  const dirtyRef = useRef<string | null>(dirtyLabel);
+  dirtyRef.current = dirtyLabel;
 
   useEffect(() => {
     registerDirtyCheck?.(() => dirtyRef.current);
     return () => registerDirtyCheck?.(null);
   }, [registerDirtyCheck]);
 
-  // Escape 键关闭抽屉与弹窗
-  useEffect(() => {
-    if (!simulatorOpen && !widgetDrawerOpen && !lintPanelOpen && !moreMenuOpen && !relEditing) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape') return;
-      if (moreMenuOpen) {
-        setMoreMenuOpen(false);
-        return;
+  // Escape 统一进入全局弹层栈，只关闭当前最上层
+  useEscapeKey(async () => {
+    if (confirmOpen) return;
+    if (moreMenuOpen) {
+      setMoreMenuOpen(false);
+      return;
+    }
+    if (lintPanelOpen) {
+      setLintPanelOpen(false);
+      return;
+    }
+    if (relEditing) {
+      if (relDirty) {
+        const confirmed = await confirm({
+          title: '放弃关系修改？',
+          description: '当前关系有未保存修改，确认放弃并关闭？',
+          confirmText: '放弃并关闭',
+          tone: 'danger',
+        });
+        if (!confirmed) return;
       }
-      if (lintPanelOpen) {
-        setLintPanelOpen(false);
-        return;
+      setRelEditing(null);
+      setRelIsNew(false);
+      return;
+    }
+    if (widgetDrawerOpen) {
+      if (widgetDirty) {
+        const confirmed = await confirm({
+          title: '放弃微件修改？',
+          description: '当前微件有未保存修改，确认放弃并关闭工作台？',
+          confirmText: '放弃并关闭',
+          tone: 'danger',
+        });
+        if (!confirmed) return;
       }
-      if (relEditing) {
-        if (relDirty && !window.confirm('当前关系有未保存修改，确认放弃并关闭？')) return;
-        setRelEditing(null);
-        setRelIsNew(false);
-        return;
-      }
-      if (widgetDrawerOpen) {
-        if (widgetDirty && !window.confirm('当前微件有未保存修改，确认放弃并关闭工作台？')) return;
-        setWidgetDrawerOpen(false);
-        return;
-      }
-      if (simulatorOpen) {
-        setSimulatorOpen(false);
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [simulatorOpen, widgetDrawerOpen, widgetDirty, lintPanelOpen, moreMenuOpen, relEditing, relDirty]);
+      setWidgetDrawerOpen(false);
+      return;
+    }
+    if (simulatorOpen) {
+      setSimulatorOpen(false);
+    }
+  }, Boolean(simulatorOpen || widgetDrawerOpen || lintPanelOpen || moreMenuOpen || relEditing));
 
-  const handleSelectWorldPack = (nextId: string) => {
+  const handleSelectWorldPack = async (nextId: string) => {
     if (nextId === selectedWpId) return;
     if (hasAnyDirtyDraft) {
-      if (!window.confirm('当前世界包有未保存的编辑草稿，确认放弃并切换世界包？')) return;
+      const confirmed = await confirm({
+        title: '放弃作品草稿？',
+        description: '当前作品有未保存的编辑草稿，确认放弃并切换作品？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
     }
     setSelectedWpId(nextId);
     onSelectedWorldPackChange?.(nextId);
   };
 
-  const handleRefreshAll = () => {
+  const handleRefreshAll = async () => {
     if (!selectedWpId) return;
     if (hasAnyDirtyDraft) {
-      if (!window.confirm('当前存在未保存的编辑草稿，刷新将重新从服务端读取并丢失未保存改动，确认继续？')) {
-        return;
-      }
+      const confirmed = await confirm({
+        title: '放弃未保存草稿？',
+        description: '当前存在未保存的编辑草稿，刷新将重新从服务端读取并丢失未保存改动，确认继续？',
+        confirmText: '放弃并刷新',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
     }
     void loadWorldPack(selectedWpId, true);
   };
@@ -966,9 +1005,27 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   };
 
+  const handleDiscardEntity = () => {
+    if (isNewEntity) {
+      setEntityDraft(null);
+      setIsNewEntity(false);
+      setSelectedEntityId('');
+      if (isMobile) setMobileEntityView('list');
+      return;
+    }
+    const saved = detail?.entities.find((entity) => entity.id === selectedEntityId);
+    if (saved) setEntityDraft(structuredClone(saved));
+  };
+
   const handleDeleteEntity = async () => {
     if (!entityDraft || !selectedWpId || isNewEntity) return;
-    if (!window.confirm(`确认删除词条「${entityDraft.comment}」？此操作会从作品中移除该设定。`)) return;
+    const confirmed = await confirm({
+      title: '删除设定词条？',
+      description: `确认删除词条「${entityDraft.comment}」？此操作会从作品中移除该设定。`,
+      confirmText: '确认删除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     const targetId = entityDraft.id;
     try {
       await api.deleteWorldPackEntity(selectedWpId, targetId);
@@ -989,7 +1046,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   };
 
-  const handleJumpToEntity = (name: string) => {
+  const handleJumpToEntity = async (name: string) => {
     if (!detail) return;
     const entity = detail.entities.find(
       (candidate) =>
@@ -1000,7 +1057,15 @@ export const WorldPackStudio: React.FC<Props> = ({
       showToast(`「${name}」尚未建立人物词条`);
       return;
     }
-    if (entityDirty && !window.confirm('当前词条有未保存修改，确认放弃并跳转？')) return;
+    if (entityDirty) {
+      const confirmed = await confirm({
+        title: '放弃词条修改？',
+        description: '当前词条有未保存修改，确认放弃并跳转？',
+        confirmText: '放弃并跳转',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
     setIsNewEntity(false);
     setSelectedEntityId(entity.id);
     setEntityDraft(structuredClone(entity));
@@ -1022,8 +1087,16 @@ export const WorldPackStudio: React.FC<Props> = ({
     });
   };
 
-  const closeRelationEditor = () => {
-    if (relDirty && !window.confirm('当前关系有未保存修改，确认放弃并关闭？')) return;
+  const closeRelationEditor = async () => {
+    if (relDirty) {
+      const confirmed = await confirm({
+        title: '放弃关系修改？',
+        description: '当前关系有未保存修改，确认放弃并关闭？',
+        confirmText: '放弃并关闭',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
     setRelEditing(null);
     setRelIsNew(false);
   };
@@ -1068,17 +1141,24 @@ export const WorldPackStudio: React.FC<Props> = ({
       });
       await onWorldPackChanged();
       if (seq !== wpLoadSeqRef.current) return;
-      showToast('已保存关系边');
+      showToast('已保存人物关系');
     } catch (err) {
       if (seq !== wpLoadSeqRef.current) return;
-      pushError('世界百科工坊', '保存关系边失败', err);
+      pushError('创作工坊', '保存人物关系失败', err);
     } finally {
       if (seq === wpLoadSeqRef.current) setSavingRelation(false);
     }
   };
 
   const handleDeleteRelation = async (relId: string) => {
-    if (!selectedWpId || !window.confirm('确认删除此条关系边？')) return;
+    if (!selectedWpId) return;
+    const confirmed = await confirm({
+      title: '删除人物关系？',
+      description: '确认删除此条人物关系？此操作不可撤销。',
+      confirmText: '确认删除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       await api.deleteWorldPackRelation(selectedWpId, relId);
       setDetail((prev) =>
@@ -1091,9 +1171,9 @@ export const WorldPackStudio: React.FC<Props> = ({
         setRelIsNew(false);
       }
       await onWorldPackChanged();
-      showToast('已删除关系边');
+      showToast('已删除人物关系');
     } catch (err) {
-      pushError('世界百科工坊', '删除关系边失败', err);
+      pushError('创作工坊', '删除人物关系失败', err);
     }
   };
 
@@ -1141,14 +1221,56 @@ export const WorldPackStudio: React.FC<Props> = ({
       showToast(`已保存开场白「${savedOp.title}」`);
     } catch (err) {
       if (seq !== wpLoadSeqRef.current) return;
-      pushError('世界百科工坊', '保存开场白失败', err);
+      pushError('创作工坊', '保存开场白失败', err);
     } finally {
       setSavingOpening(false);
     }
   };
 
+  const handleDiscardOpening = () => {
+    if (openingIsNew) {
+      setOpeningDraft(null);
+      setOpeningIsNew(false);
+      setSelectedOpeningId('');
+      if (isMobile) setMobileOpeningView('list');
+      return;
+    }
+    const saved = detail?.openings.find((opening) => opening.id === selectedOpeningId);
+    if (saved) setOpeningDraft(structuredClone(saved));
+  };
+
+  const startNewOpening = async () => {
+    if (openingDirty) {
+      const confirmed = await confirm({
+        title: '放弃开场白修改？',
+        description: '当前开场白有未保存修改，确认放弃并新建开场白？',
+        confirmText: '放弃并新建',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
+    const fresh: WorldPackOpening = {
+      id: `opening_${Date.now().toString(36)}`,
+      title: '新开场白',
+      description: '开局简介',
+      content: '〔时空 · 地点 · 天气〕\n在这里书写开篇正文……',
+    };
+    setOpeningIsNew(true);
+    setSelectedOpeningId(fresh.id);
+    setOpeningDraft(fresh);
+    setOpeningNarrowPane('edit');
+    if (isMobile) setMobileOpeningView('detail');
+  };
+
   const handleDeleteOpening = async (opId: string) => {
-    if (!selectedWpId || !window.confirm('确认删除此条开场白？')) return;
+    if (!selectedWpId) return;
+    const confirmed = await confirm({
+      title: '删除开场白？',
+      description: '确认删除此条开场白？此操作不可撤销。',
+      confirmText: '确认删除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       await api.deleteWorldPackOpening(selectedWpId, opId);
       setMobileOpeningView('list');
@@ -1182,7 +1304,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       await onWorldPackChanged();
       showToast('已调整开场白顺序');
     } catch (err) {
-      pushError('世界百科工坊', '调整开场白顺序失败', err);
+      pushError('创作工坊', '调整开场白顺序失败', err);
     } finally {
       setReorderingOpening(false);
     }
@@ -1247,11 +1369,13 @@ export const WorldPackStudio: React.FC<Props> = ({
       const needsRenamePrompt = needsTextSync || needsInitialStateSync || clearCompanionProfile;
       const shouldSync =
         !needsRenamePrompt ||
-        window.confirm(
-          clearingCompanion
+        (await confirm({
+          title: clearingCompanion ? '清空同伴相关设定？' : '同步人物名改动？',
+          description: clearingCompanion
             ? '核心同伴名已清空，是否同时清空同伴底稿与开局初始人物？'
             : '检测到旧人物名仍出现在底稿或开局初始状态中，是否一并同步替换？',
-        );
+          confirmText: clearingCompanion ? '一并清空' : '同步替换',
+        }));
       if (shouldSync) {
         for (const rename of renamePairs) {
           for (const field of textFields) {
@@ -1354,7 +1478,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       return true;
     } catch (err) {
       if (seq !== wpLoadSeqRef.current) return false;
-      pushError('世界百科工坊', '保存工坊配置失败', err);
+      pushError('创作工坊', '保存工坊配置失败', err);
       return false;
     } finally {
       if (seq === wpLoadSeqRef.current) {
@@ -1369,41 +1493,6 @@ export const WorldPackStudio: React.FC<Props> = ({
     setMetaDraft(structuredClone(detail.meta));
     if (initialStateDirty) setInitialStateDraft(structuredClone(detail.initialState));
     showToast('已放弃未保存的工坊配置改动');
-  };
-
-  const handleSaveInitialState = async () => {
-    if (!initialStateDraft || !selectedWpId) return;
-    const seq = wpLoadSeqRef.current;
-    const targetWpId = selectedWpId;
-    setSavingInitialState(true);
-    try {
-      const { initialState: savedInitialState, meta: savedMeta } = await api.updateWorldPackInitialState(
-        targetWpId,
-        buildInitialStatePatchPayload(initialStateDraft),
-      );
-      if (seq !== wpLoadSeqRef.current) return;
-      setInitialStateDraft(structuredClone(savedInitialState));
-      setDetail((prev) =>
-        prev && prev.meta.id === targetWpId
-          ? { ...prev, initialState: savedInitialState, meta: savedMeta }
-          : prev,
-      );
-      setMetaDraft((prev) => (prev ? { ...prev, protagonistName: savedMeta.protagonistName } : prev));
-      await onWorldPackChanged();
-      if (seq !== wpLoadSeqRef.current) return;
-      showToast('已保存开局初始状态；既有存档不受影响');
-    } catch (err) {
-      if (seq !== wpLoadSeqRef.current) return;
-      pushError('世界百科工坊', '保存开局初始状态失败', err);
-    } finally {
-      if (seq === wpLoadSeqRef.current) setSavingInitialState(false);
-    }
-  };
-
-  const handleDiscardInitialState = () => {
-    if (!detail) return;
-    setInitialStateDraft(structuredClone(detail.initialState));
-    showToast('已放弃未保存的开局初始状态改动');
   };
 
   const persistUiExtensions = async (
@@ -1484,7 +1573,14 @@ export const WorldPackStudio: React.FC<Props> = ({
   };
 
   const handleDeleteWidget = async (extId: string) => {
-    if (!detail || !window.confirm('确认移除此扩展微件？')) return;
+    if (!detail) return;
+    const confirmed = await confirm({
+      title: '移除扩展微件？',
+      description: '确认移除此扩展微件？此操作不可撤销。',
+      confirmText: '确认移除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     const nextList = (detail.meta.uiExtensions || []).filter((w) => w.id !== extId);
     if (selectedWidgetId === extId) {
       setWidgetDrawerOpen(false);
@@ -1492,7 +1588,16 @@ export const WorldPackStudio: React.FC<Props> = ({
     await persistUiExtensions(nextList, '已移除扩展微件', nextList[0]?.id || null);
   };
 
-  const openWidgetEditor = (ext?: WorldPackUiExtension) => {
+  const openWidgetEditor = async (ext?: WorldPackUiExtension): Promise<boolean> => {
+    if (widgetDirty) {
+      const confirmed = await confirm({
+        title: '放弃微件修改？',
+        description: '当前微件有未保存修改，确认放弃并打开其他微件？',
+        confirmText: '放弃并打开',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+    }
     if (ext) {
       setWidgetIsNew(false);
       setSelectedWidgetId(ext.id);
@@ -1505,10 +1610,19 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
     setWidgetPreviewLogs([]);
     setWidgetDrawerOpen(true);
+    return true;
   };
 
-  const closeWidgetDrawer = () => {
-    if (widgetDirty && !window.confirm('当前微件有未保存修改，确认放弃并关闭工作台？')) return;
+  const closeWidgetDrawer = async () => {
+    if (widgetDirty) {
+      const confirmed = await confirm({
+        title: '放弃微件修改？',
+        description: '当前微件有未保存修改，确认放弃并关闭工作台？',
+        confirmText: '放弃并关闭',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
     setWidgetDrawerOpen(false);
   };
 
@@ -1615,6 +1729,36 @@ export const WorldPackStudio: React.FC<Props> = ({
     { id: 'mechanics', label: '机制与扩展', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
   ];
 
+  const activeTabDirtyLabel =
+    tab === 'entities' && entityDirty
+      ? '设定词条'
+      : tab === 'openings' && openingDirty
+        ? '开场白'
+        : tab === 'relations' && relDirty
+          ? '人物关系'
+          : tab === 'config' && configMetaDirty
+            ? '作品配置'
+            : tab === 'config' && initialStateDirty
+              ? '开局初始状态'
+              : tab === 'mechanics' && mechanicsMetaDirty
+                ? '机制与扩展'
+                : tab === 'mechanics' && widgetDirty
+                  ? '自定义微件'
+                  : null;
+
+  const handleSwitchTab = async (next: WorldPackStudioTab) => {
+    if (next === tab) return;
+    if (activeTabDirtyLabel) {
+      const confirmed = await confirm({
+        title: '切换编辑页签？',
+        description: `当前「${activeTabDirtyLabel}」有未保存修改，仍要切换页签吗？未保存草稿会保留。`,
+        confirmText: '仍然切换',
+      });
+      if (!confirmed) return;
+    }
+    setTab(next);
+  };
+
   const handleManualLintClick = async () => {
     if (!selectedWpId) return;
     await runLintCheck(selectedWpId, {
@@ -1626,7 +1770,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     setLintPanelOpen(true);
   };
 
-  const handleLintIssueJump = (issue: WorldPackLintIssue) => {
+  const handleLintIssueJump = async (issue: WorldPackLintIssue) => {
     if (!detail) return;
     setLintPanelOpen(false);
     const effectiveMeta = metaDraft ?? detail.meta;
@@ -1646,7 +1790,15 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (targetEntity && (entityCodes.has(issue.code) || issue.code === 'DUPLICATE_ID')) {
       const expandTriggers = issue.code === 'ALWAYS_VOLATILE_CONDITION' || issue.code === 'UNREACHABLE_AUTO_ENTITY';
       if (!isDraftEntity) {
-        if (entityDirty && !window.confirm('当前词条有未保存修改，确认放弃并定位到体检问题？')) return;
+        if (entityDirty) {
+          const confirmed = await confirm({
+            title: '放弃词条修改？',
+            description: '当前词条有未保存修改，确认放弃并定位到体检问题？',
+            confirmText: '放弃并定位',
+            tone: 'danger',
+          });
+          if (!confirmed) return;
+        }
         setIsNewEntity(false);
         setSelectedEntityId(targetEntity.id);
         setEntityDraft(structuredClone(targetEntity));
@@ -1687,7 +1839,15 @@ export const WorldPackStudio: React.FC<Props> = ({
         : detail.openings.find((item) => item.id === issue.targetId);
       if (opening) {
         if (!isDraftOpening) {
-          if (openingDirty && !window.confirm('当前开场白有未保存修改，确认放弃并定位到体检问题？')) return;
+          if (openingDirty) {
+            const confirmed = await confirm({
+              title: '放弃开场白修改？',
+              description: '当前开场白有未保存修改，确认放弃并定位到体检问题？',
+              confirmText: '放弃并定位',
+              tone: 'danger',
+            });
+            if (!confirmed) return;
+          }
           setOpeningIsNew(false);
           setSelectedOpeningId(opening.id);
           setOpeningDraft(structuredClone(opening));
@@ -1701,8 +1861,9 @@ export const WorldPackStudio: React.FC<Props> = ({
       }
     }
 
-    const moduleCodes = new Set(['DANGLING_MODULE_ID', 'INVALID_MODULE_WRITE_POLICY', 'TOO_MANY_ALWAYS_ON_MODULES']);
+    const moduleCodes = new Set(['INVALID_MODULE_WRITE_POLICY', 'TOO_MANY_ALWAYS_ON_MODULES']);
     const directiveCodes = new Set([
+      'DANGLING_MODULE_ID',
       'DANGLING_DIRECTIVE_ID',
       'INVALID_DIRECTIVE_LIFECYCLE_REF',
       'DIRECTIVE_CYCLE',
@@ -1724,6 +1885,16 @@ export const WorldPackStudio: React.FC<Props> = ({
       ...(effectiveMeta.characterMetrics || []),
       ...(effectiveMeta.factionMetrics || []),
     ].some((meter) => meter.key === issue.targetId || meter.label === issue.targetId);
+    const focusEditor = (attribute: 'data-directive-editor-id' | 'data-module-editor-id', id: string) => {
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+        const escaped = window.CSS?.escape ? window.CSS.escape(id) : id;
+        const element = document.querySelector<HTMLElement>(`[${attribute}="${escaped}"]`);
+        if (!element) return;
+        const toggle = element.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+        toggle?.click();
+        element.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }));
+    };
 
     if (
       moduleCodes.has(issue.code) ||
@@ -1733,6 +1904,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     ) {
       setMechanicsOpen((prev) => ({ ...prev, modules: true }));
       setTab('mechanics');
+      focusEditor('data-module-editor-id', issue.targetId);
       return;
     }
     if (
@@ -1742,6 +1914,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     ) {
       setMechanicsOpen((prev) => ({ ...prev, directives: true }));
       setTab('mechanics');
+      focusEditor('data-directive-editor-id', issue.targetId);
       return;
     }
     if (
@@ -1823,7 +1996,7 @@ export const WorldPackStudio: React.FC<Props> = ({
             {hasAnyDirtyDraft && (
               <span
                 className="pointer-events-none absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-panel)]"
-                style={{ background: '#f59e0b' }}
+                style={{ background: 'var(--log-warn)' }}
                 title="当前作品存在未保存改动"
               />
             )}
@@ -1842,12 +2015,12 @@ export const WorldPackStudio: React.FC<Props> = ({
                 ? !lintReport.ok
                   ? { background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }
                   : lintReport.warnings.length > 0
-                    ? { background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }
+                    ? { background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }
                     : { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
                 : undefined
             }
             title="调用 /api/worldpacks/:id/lint 实时检查 22 项契约完整性"
-            aria-label="契约体检"
+            aria-label="设定完整度检查"
           >
             {lintReport && !lintReport.ok ? (
               <AlertTriangle className="h-3.5 w-3.5" />
@@ -1891,7 +2064,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               onClick={() => setMoreMenuOpen((v) => !v)}
               className="df-btn h-8 w-8 p-0 text-xs"
               title="更多操作"
-              aria-label="更多世界包操作"
+              aria-label="更多作品操作"
               aria-expanded={moreMenuOpen}
             >
               <MoreHorizontal className="h-4 w-4" />
@@ -1945,7 +2118,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       {/* 行 2：固定 5 主页签（全工坊永远只有这一排子标签） */}
       <div
         role="tablist"
-        aria-label="世界包编辑页签"
+        aria-label="作品编辑页签"
         className="df-hscroll flex shrink-0 items-center gap-0.5 border-b px-3 sm:px-4"
         style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
       >
@@ -1958,7 +2131,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setTab(t.id)}
+              onClick={() => void handleSwitchTab(t.id)}
               className="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors"
               style={{
                 borderColor: active ? 'var(--accent-primary)' : 'transparent',
@@ -1981,7 +2154,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               {t.dirty && (
                 <span
                   className="h-1.5 w-1.5 rounded-full"
-                  style={{ background: '#f59e0b' }}
+                  style={{ background: 'var(--log-warn)' }}
                   title="有未保存改动"
                 />
               )}
@@ -2021,8 +2194,16 @@ export const WorldPackStudio: React.FC<Props> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (entityDirty && !window.confirm('当前词条有未保存修改，确认放弃并新建词条？')) return;
+                  onClick={async () => {
+                    if (entityDirty) {
+                      const confirmed = await confirm({
+                        title: '放弃词条修改？',
+                        description: '当前词条有未保存修改，确认放弃并新建词条？',
+                        confirmText: '放弃并新建',
+                        tone: 'danger',
+                      });
+                      if (!confirmed) return;
+                    }
                     const fresh: WorldPackEntity = {
                       id: `ent_${Date.now().toString(36)}`,
                       comment: '新设定词条',
@@ -2045,6 +2226,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                       priority: 100,
                     };
                     setIsNewEntity(true);
+                    setMvuManuallyEdited(false);
                     setSelectedEntityId(fresh.id);
                     setEntityDraft(fresh);
                     if (isMobile) setMobileEntityView('detail');
@@ -2152,9 +2334,15 @@ export const WorldPackStudio: React.FC<Props> = ({
                   <button
                     key={e.id}
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       if ((selectedEntityId !== e.id || isNewEntity) && entityDirty) {
-                        if (!window.confirm('当前词条有未保存修改，确认放弃并切换？')) return;
+                        const confirmed = await confirm({
+                          title: '放弃词条修改？',
+                          description: '当前词条有未保存修改，确认放弃并切换？',
+                          confirmText: '放弃并切换',
+                          tone: 'danger',
+                        });
+                        if (!confirmed) return;
                       }
                       setIsNewEntity(false);
                       setSelectedEntityId(e.id);
@@ -2178,7 +2366,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                         <span className="truncate">{e.comment}</span>
                       </span>
                       <span
-                        className="df-badge h-4.5 shrink-0 px-1.5 text-[9.5px] font-medium"
+                        className="df-badge h-4.5 shrink-0 px-1.5 text-[11px] font-medium"
                         style={{ background: polMeta.bg, color: polMeta.color }}
                       >
                         {polMeta.label}
@@ -2262,16 +2450,11 @@ export const WorldPackStudio: React.FC<Props> = ({
                         <h2 className="text-base font-bold">
                           {isNewEntity ? '新设定词条' : entityDraft.comment}
                         </h2>
-                        <span
-                          className="rounded px-2 py-0.5 font-mono text-[10px]"
-                          style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
-                        >
-                          {entityDraft.id}
-                        </span>
+
                         {entityDirty && (
                           <span
                             className="df-pill h-5 px-2 text-[10px] font-medium"
-                            style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
+                            style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
                           >
                             未保存
                           </span>
@@ -2395,7 +2578,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                         <div className="px-3.5 pb-3.5 sm:px-4 sm:pb-4">
                           {matchedLiveChar.tombstone ? (
                             <div className="text-xs" style={{ color: 'var(--accent-danger)' }}>
-                              已故：{matchedLiveChar.tombstone}（已移出活体目录）
+                              已故：{matchedLiveChar.tombstone}（已移出角色与百科目录）
                             </div>
                           ) : (
                             matchedLiveChar.data && (
@@ -2444,7 +2627,16 @@ export const WorldPackStudio: React.FC<Props> = ({
                         </span>
                         <input
                           value={entityDraft.comment}
-                          onChange={(e) => setEntityDraft({ ...entityDraft, comment: e.target.value })}
+                          onChange={(event) => {
+                            const comment = event.target.value;
+                            setEntityDraft({
+                              ...entityDraft,
+                              comment,
+                              ...(isNewEntity && entityDraft.category === 'character' && !mvuManuallyEdited
+                                ? { mvuNames: comment.trim() ? [comment.trim()] : [] }
+                                : {}),
+                            });
+                          }}
                           className="df-input h-8 w-full px-3 text-xs"
                         />
                       </label>
@@ -2454,9 +2646,21 @@ export const WorldPackStudio: React.FC<Props> = ({
                         </span>
                         <DfSelect
                           value={entityDraft.category}
-                          onChange={(val) =>
-                            setEntityDraft({ ...entityDraft, category: val as EntityCategory })
-                          }
+                          onChange={(val) => {
+                            const category = val as EntityCategory;
+                            setEntityDraft({
+                              ...entityDraft,
+                              category,
+                              mvuNames:
+                                category === 'character'
+                                  ? entityDraft.mvuNames.length > 0
+                                    ? entityDraft.mvuNames
+                                    : entityDraft.comment.trim()
+                                      ? [entityDraft.comment.trim()]
+                                      : []
+                                  : [],
+                            });
+                          }}
                           size="sm"
                           className="w-full"
                           options={Object.entries(CATEGORY_LABELS).map(([k, label]) => ({
@@ -2519,7 +2723,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                         rows={12}
                         value={entityDraft.content}
                         onChange={(e) => setEntityDraft({ ...entityDraft, content: e.target.value })}
-                        className="df-input w-full p-3 font-mono text-xs leading-relaxed"
+                        className="df-input w-full p-3 text-xs leading-relaxed"
                       />
                     </label>
                   </section>
@@ -2547,7 +2751,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                             className="df-pill h-5 px-2 text-[10px] font-medium"
                             style={{ background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }}
                           >
-                            常驻易变红警
+                            常驻条件冲突警告
                           </span>
                         )}
                       </div>
@@ -2561,30 +2765,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                         className="space-y-4 border-t p-3.5 sm:p-5"
                         style={{ borderColor: 'var(--border-subtle)' }}
                       >
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                          <div className="flex flex-col gap-1.5">
-                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                              触发方式
-                            </span>
-                            <DfSelect
-                              value={entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')}
-                              onChange={(val) =>
-                                setEntityDraft({
-                                  ...entityDraft,
-                                  activationPolicy: val as ActivationPolicy,
-                                  constant: val === 'always',
-                                })
-                              }
-                              size="sm"
-                              className="w-full"
-                              options={[
-                                { value: 'always', label: '常驻生效' },
-                                { value: 'auto', label: '到达地点自动触发' },
-                                { value: 'semantic', label: '按剧情需要触发' },
-                              ]}
-                            />
-                          </div>
-
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                           <div className="flex flex-col gap-1.5">
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                               目录可见性
@@ -2634,7 +2815,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                                             region: region === '通用' ? undefined : region,
                                           })
                                         }
-                                        className="rounded px-1.5 py-0.5 text-[9.5px]"
+                                        className="rounded px-1.5 py-0.5 text-[11px]"
                                         style={{
                                           background: picked ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
                                           color: picked ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -2702,16 +2883,17 @@ export const WorldPackStudio: React.FC<Props> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-4">
                           <label className="flex flex-col gap-1.5">
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                               关联角色名（逗号分隔）
                             </span>
                             <CsvTextInput
                               values={entityDraft.mvuNames}
-                              onCommit={(next) =>
-                                setEntityDraft({ ...entityDraft, mvuNames: next || [] })
-                              }
+                              onCommit={(next) => {
+                                setMvuManuallyEdited(true);
+                                setEntityDraft({ ...entityDraft, mvuNames: next || [] });
+                              }}
                               className="df-input w-full px-3 py-1.5 text-xs"
                             />
                           </label>
@@ -2747,7 +2929,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                                 color:
                                   (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
                                   'auto'
-                                    ? '#8b5cf6'
+                                    ? 'var(--accent-primary)'
                                     : 'var(--text-muted)',
                               }}
                             >
@@ -2762,7 +2944,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                               style={
                                 (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
                                 'auto'
-                                  ? { borderColor: '#8b5cf6' }
+                                  ? { borderColor: 'var(--accent-primary)' }
                                   : undefined
                               }
                             />
@@ -2774,7 +2956,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                           style={
                             (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
                             'auto'
-                              ? { boxShadow: '0 0 0 1px #8b5cf6' }
+                              ? { boxShadow: '0 0 0 1px var(--accent-primary)' }
                               : undefined
                           }
                         >
@@ -2998,20 +3180,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           >
             <button
               type="button"
-              onClick={() => {
-                if (openingDirty && !window.confirm('当前开场白有未保存修改，确认放弃并新建开场白？')) return;
-                const fresh: WorldPackOpening = {
-                  id: `opening_${Date.now().toString(36)}`,
-                  title: '新开场白',
-                  description: '开局简介',
-                  content: '〔时空 · 地点 · 天气〕\n在这里书写开篇正文……',
-                };
-                setOpeningIsNew(true);
-                setSelectedOpeningId(fresh.id);
-                setOpeningDraft(fresh);
-                setOpeningNarrowPane('edit');
-                if (isMobile) setMobileOpeningView('detail');
-              }}
+              onClick={() => void startNewOpening()}
               className="df-btn-primary mb-3 w-full py-2 text-xs"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -3028,9 +3197,15 @@ export const WorldPackStudio: React.FC<Props> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         if ((selectedOpeningId !== op.id || openingIsNew) && openingDirty) {
-                          if (!window.confirm('当前开场白有未保存修改，确认放弃并切换？')) return;
+                          const confirmed = await confirm({
+                            title: '放弃开场白修改？',
+                            description: '当前开场白有未保存修改，确认放弃并切换？',
+                            confirmText: '放弃并切换',
+                            tone: 'danger',
+                          });
+                          if (!confirmed) return;
                         }
                         setOpeningIsNew(false);
                         setSelectedOpeningId(op.id);
@@ -3048,7 +3223,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                         </span>
                         {index === 0 && (
                           <span
-                            className="rounded px-1.5 py-0.5 text-[9px] font-medium"
+                            className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
                             style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
                           >
                             默认开局
@@ -3057,7 +3232,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                         {active && openingDirty && (
                           <span
                             className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ background: '#f59e0b' }}
+                            style={{ background: 'var(--log-warn)' }}
                             title="有未保存修改"
                           />
                         )}
@@ -3134,7 +3309,15 @@ export const WorldPackStudio: React.FC<Props> = ({
             )}
 
             <div className={isMobile ? 'flex-1 overflow-y-auto p-3' : ''}>
-              {openingDraft && (
+              {!openingDraft ? (
+                <div className="flex h-full min-h-64 flex-col items-center justify-center gap-3 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                  <p>从左侧选择一条开场白，或创建新的开篇。</p>
+                  <button type="button" onClick={() => void startNewOpening()} className="df-btn-primary px-4 py-2 text-xs">
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>新增开场白</span>
+                  </button>
+                </div>
+              ) : (
                 <div className="mx-auto max-w-6xl space-y-3">
                   {/* 窄屏 / 移动端紧凑编辑与实时预览切换 */}
                   <div className="flex items-center justify-between lg:hidden">
@@ -3167,7 +3350,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                     {openingDirty && (
                       <span
                         className="df-pill h-5 px-2 text-[10px] font-medium"
-                        style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
+                        style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
                       >
                         未保存
                       </span>
@@ -3193,7 +3376,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                           {openingDirty && (
                             <span
                               className="df-pill hidden h-5 px-2 text-[10px] font-medium lg:inline-flex"
-                              style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
+                              style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
                             >
                               未保存
                             </span>
@@ -3261,7 +3444,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                             background: openingRegionMatch.matched
                               ? 'var(--accent-secondary-soft)'
                               : 'rgba(245, 158, 11, 0.12)',
-                            color: openingRegionMatch.matched ? 'var(--accent-secondary)' : '#f59e0b',
+                            color: openingRegionMatch.matched ? 'var(--accent-secondary)' : 'var(--log-warn)',
                           }}
                         >
                           {openingRegionMatch.matched ? (
@@ -3385,15 +3568,15 @@ export const WorldPackStudio: React.FC<Props> = ({
                         <span className="truncate font-medium">{entry.name}</span>
                         {!entry.inLibrary && (
                           <span
-                            className="rounded px-1.5 py-0.5 text-[9px]"
-                            style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
+                            className="rounded px-1.5 py-0.5 text-[10.5px]"
+                            style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
                           >
                             未入库
                           </span>
                         )}
                       </span>
                       <span className="flex shrink-0 items-center gap-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                        {entry.autoCount > 0 && <Zap className="h-3 w-3" style={{ color: '#8b5cf6' }} />}
+                        {entry.autoCount > 0 && <Zap className="h-3 w-3" style={{ color: 'var(--accent-primary)' }} />}
                         {entry.count}
                       </span>
                     </button>
@@ -3453,17 +3636,15 @@ export const WorldPackStudio: React.FC<Props> = ({
                         className="df-segmented-item h-7 px-2.5 font-medium"
                         style={{ color: relViewMode === 'graph' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
                       >
-                        关系星图
+                        关联关系图
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => startNewRelation(relFocusName || '')}
-                      className="df-btn-primary h-8 px-3 text-[11px]"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      新增关系
-                    </button>
+                    {!relFocusName && (focusedRelations.length > 0 || (relViewMode === 'graph' && Boolean(relationCharacterIndex[0]))) && (
+                      <button type="button" onClick={() => startNewRelation()} className="df-btn-primary h-7 px-2.5 text-[11px]">
+                        <Plus className="h-3 w-3" />
+                        新增关系
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -3471,7 +3652,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                   <div className="df-card flex flex-wrap items-center justify-between gap-3 p-3.5">
                     <div>
                       <div className="flex flex-wrap items-center gap-2 font-semibold">
-                        <UserRound className="h-4 w-4" style={{ color: '#8b5cf6' }} />
+                        <UserRound className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
                         <span>{relFocusName}</span>
                         <span className="text-[10.5px] font-normal" style={{ color: 'var(--text-muted)' }}>
                           关联 {new Set(focusedRelations.flatMap((relation) => [relation.fromName, relation.toName]).filter((name) => name !== relFocusName)).size} 人
@@ -3522,8 +3703,14 @@ export const WorldPackStudio: React.FC<Props> = ({
                     }
                   />
                 ) : focusedRelations.length === 0 ? (
-                  <div className="df-card px-4 py-10 text-center text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                    当前筛选下没有关系。可点击「新增关系」建立第一条人物连接。
+                  <div className="df-card flex flex-col items-center gap-3 px-4 py-10 text-center text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                    <p>当前筛选下没有关系，可建立第一条人物连接。</p>
+                    {!relFocusName && (
+                      <button type="button" onClick={() => startNewRelation()} className="df-btn-primary h-7 px-2.5 text-[11px]">
+                        <Plus className="h-3 w-3" />
+                        新增关系
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-2.5 xl:grid-cols-2">
@@ -3549,7 +3736,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                             {relation.autoPull && (
                               <span
                                 className="rounded px-1.5 py-0.5 font-medium"
-                                style={{ background: 'rgba(139, 92, 246, 0.14)', color: '#8b5cf6' }}
+                                style={{ background: 'rgba(139, 92, 246, 0.14)', color: 'var(--accent-primary)' }}
                               >
                                 出场时自动拉起对方档案
                               </span>
@@ -3602,9 +3789,6 @@ export const WorldPackStudio: React.FC<Props> = ({
           initialStateDraft={initialStateDraft}
           onInitialStateChange={setInitialStateDraft}
           initialStateDirty={initialStateDirty}
-          savingInitialState={savingInitialState}
-          onSaveInitialState={() => void handleSaveInitialState()}
-          onDiscardInitialState={handleDiscardInitialState}
           jevConfigured={jevConfigured}
           visualRegions={visualRegions}
           onVisualAssetsSaved={async (updatedMeta) => {
@@ -3649,13 +3833,36 @@ export const WorldPackStudio: React.FC<Props> = ({
           enabledCapsCount={enabledCapsCount}
           mechanicsOpen={mechanicsOpen}
           onToggle={(key: MechanicsPanelKey) => setMechanicsOpen((prev) => ({ ...prev, [key]: !prev[key] }))}
-          onOpenWidgetEditor={(extension) => {
-            setMechanicsOpen((prev) => ({ ...prev, widgets: true }));
-            openWidgetEditor(extension);
+          onOpenWidgetEditor={async (extension) => {
+            if (await openWidgetEditor(extension)) {
+              setMechanicsOpen((prev) => ({ ...prev, widgets: true }));
+            }
           }}
           onDeleteWidget={(id) => void handleDeleteWidget(id)}
           onToast={showToast}
         />
+      )}
+
+      {((tab === 'entities' && entityDirty) || (tab === 'openings' && openingDirty)) && (
+        <div
+          data-testid="worldpack-draft-savebar"
+          className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
+          style={{ borderColor: 'var(--border-strong)' }}
+        >
+          <span className="font-medium" style={{ color: 'var(--text-main)' }}>
+            {tab === 'entities' ? '设定词条' : '开场白'}有未保存修改
+          </span>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={tab === 'entities' ? handleDiscardEntity : handleDiscardOpening} className="df-btn h-8 px-3 text-xs">
+              <RotateCcw className="h-3.5 w-3.5" />
+              放弃更改
+            </button>
+            <button type="button" onClick={() => void (tab === 'entities' ? handleSaveEntity() : handleSaveOpening())} disabled={savingEntity || savingOpening} className="df-btn-primary h-8 px-4 text-xs">
+              <Save className="h-3.5 w-3.5" />
+              校验并保存
+            </button>
+          </div>
+        </div>
       )}
 
       {/* 统一 metaDraft 吸底保存条（作品配置 & 机制与扩展共用，根治 BUG-3） */}
@@ -3666,7 +3873,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           style={{ borderColor: 'var(--border-strong)' }}
         >
           <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full" style={{ background: '#f59e0b' }} />
+            <span className="h-2 w-2 rounded-full" style={{ background: 'var(--log-warn)' }} />
             <span className="font-medium" style={{ color: 'var(--text-main)' }}>
               已修改：
               {[
@@ -3724,7 +3931,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                   {relDirty && (
                     <span
                       className="df-pill h-5 px-2 text-[10px] font-medium"
-                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
+                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
                     >
                       未保存
                     </span>
@@ -3893,7 +4100,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                   {metaDirty && (
                     <span
                       className="df-pill h-5 px-2 text-[10px] font-medium"
-                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
+                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
                     >
                       含未保存草稿预览
                     </span>
@@ -3951,7 +4158,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                   {widgetDirty && (
                     <span
                       className="df-pill h-5 px-2 text-[10px] font-medium"
-                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
+                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
                     >
                       未保存
                     </span>
@@ -4311,7 +4518,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                   )}
                   <div>
                     <div className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                      WorldPack 契约体检报告 · {lintReport.title}
+                      设定完整度检查报告 · {lintReport.title}
                     </div>
                     <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                       错误 {lintReport.errors.length} · 建议 {lintReport.warnings.length} · 提示{' '}
@@ -4338,7 +4545,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                       className="rounded-xl p-4 text-center text-xs font-medium"
                       style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
                     >
-                      全部 22 项静态契约体检均已通过，0 错误、0 警告！
+                      全部 22 项静态设定完整度检查均已通过，0 错误、0 警告！
                     </div>
                   )}
 
@@ -4357,7 +4564,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                         }}
                       >
                         <div className="flex flex-wrap items-center gap-1.5 font-semibold" style={{ color: 'var(--accent-danger)' }}>
-                          <span className="rounded px-1.5 py-0.5 font-mono text-[9.5px]" style={{ background: 'var(--bg-page)' }}>
+                          <span className="rounded px-1.5 py-0.5 font-mono text-[11px]" style={{ background: 'var(--bg-page)' }}>
                             {iss.code}
                           </span>
                           <span>{iss.targetLabel}</span>
@@ -4373,7 +4580,7 @@ export const WorldPackStudio: React.FC<Props> = ({
 
                 {lintReport.warnings.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-semibold" style={{ color: '#f59e0b' }}>
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--log-warn)' }}>
                       优化建议（不阻断保存，共 {lintReport.warnings.length} 项）
                     </div>
                     {lintReport.warnings.map((iss, idx) => (
@@ -4385,8 +4592,8 @@ export const WorldPackStudio: React.FC<Props> = ({
                           background: 'rgba(245, 158, 11, 0.08)',
                         }}
                       >
-                        <div className="flex flex-wrap items-center gap-1.5 font-semibold" style={{ color: '#f59e0b' }}>
-                          <span className="rounded px-1.5 py-0.5 font-mono text-[9.5px]" style={{ background: 'var(--bg-page)' }}>
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold" style={{ color: 'var(--log-warn)' }}>
+                          <span className="rounded px-1.5 py-0.5 font-mono text-[11px]" style={{ background: 'var(--bg-page)' }}>
                             {iss.code}
                           </span>
                           <span>{iss.targetLabel}</span>
@@ -4408,7 +4615,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                     {lintReport.infos.map((iss, idx) => (
                       <div key={`info_${idx}`} className="df-surface p-2.5 text-[11px]">
                         <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                          <span className="rounded px-1.5 py-0.5 font-mono text-[9.5px]" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
+                          <span className="rounded px-1.5 py-0.5 font-mono text-[11px]" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
                             {iss.code}
                           </span>
                           <span>{iss.targetLabel}</span>
@@ -4448,6 +4655,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           </div>,
           document.body,
         )}
+      {confirmDialog}
     </main>
   );
 };

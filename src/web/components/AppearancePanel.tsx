@@ -11,6 +11,7 @@ import {
 } from '../../shared/themes.js';
 import type { ThemePresetId, UiColorMode } from '../../shared/types.js';
 import type { ThemeTransitionOrigin } from '../theme.js';
+import { useEscapeKey } from './DialogModal.js';
 
 interface Props {
   open: boolean;
@@ -47,34 +48,22 @@ export const AppearancePanel: React.FC<Props> = ({
   const panelRef = useRef<HTMLDivElement>(null);
   const { colorMode } = theme;
 
+  useEscapeKey(onClose, open);
+
   useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') onClose();
+    if (!open || mode !== 'popover') return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (
+        target &&
+        (panelRef.current?.contains(target) || anchorRef?.current?.contains(target))
+      ) {
+        return;
+      }
+      onClose();
     };
-    document.addEventListener('keydown', onKeyDown);
-
-    if (mode === 'popover') {
-      const onPointerDown = (ev: MouseEvent) => {
-        const target = ev.target as Node | null;
-        if (
-          target &&
-          (panelRef.current?.contains(target) || anchorRef?.current?.contains(target))
-        ) {
-          return;
-        }
-        onClose();
-      };
-      document.addEventListener('mousedown', onPointerDown);
-      return () => {
-        document.removeEventListener('keydown', onKeyDown);
-        document.removeEventListener('mousedown', onPointerDown);
-      };
-    }
-
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
   }, [open, mode, onClose, anchorRef]);
 
   if (!open) return null;

@@ -3,21 +3,14 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Compass,
-  Copy,
   Cpu,
-  Database,
   Eye,
-  FileText,
-  Filter,
+  EyeOff,
   Image as ImageIcon,
   Keyboard,
-  Layers,
-  ListChecks,
   Moon,
   Palette,
   RefreshCw,
@@ -29,7 +22,6 @@ import {
   Sun,
   Type,
   XCircle,
-  Zap,
 } from 'lucide-react';
 import {
   PROSE_SCALE_META,
@@ -50,11 +42,12 @@ import type {
   UiColorMode,
   UiTerminology,
 } from '../../shared/types.js';
-import type {
-  UiAmbienceSettings,
-  UiFeatureSettings,
-  UiInputSettings,
-  UiScrollMode,
+import {
+  DEFAULT_UI_AMBIENCE,
+  type UiAmbienceSettings,
+  type UiFeatureSettings,
+  type UiInputSettings,
+  type UiScrollMode,
 } from '../../shared/ui-state.js';
 import {
   api,
@@ -69,12 +62,12 @@ import {
   type WorldPackListItem,
 } from '../api.js';
 import { DfSelect } from './DfSelect.js';
+import { DfSwitch } from './DfSwitch.js';
 import { LogsPanel } from './LogsPanel.js';
-import { TurnStateDiagnosticsPanel } from './TurnStateDiagnosticsPanel.js';
-import { TurnTracePanel } from './TurnTracePanel.js';
+import { TurnInspectContent } from './TurnInspectContent.js';
 import type { ThemeTransitionOrigin } from '../theme.js';
 
-export type SettingsTab = 'engine' | 'appearance' | 'diagnostics';
+export type SettingsTab = 'appearance' | 'chat' | 'engine' | 'diagnostics';
 
 export interface SettingsJumpRequest {
   tab: SettingsTab;
@@ -116,22 +109,93 @@ interface Props {
   onToast?: (msg: string) => void;
 }
 
-type InspectSubTab = 'trace' | 'entities' | 'memories' | 'state' | 'prompt';
-
 interface ModelDraftItem {
   baseUrl: string;
   model: string;
   apiKey: string;
-  timeoutMs: number;
+  timeoutSeconds: string;
   effort?: ReasoningEffort;
   fastEffort?: ReasoningEffort;
   protocol?: 'openai' | 'anthropic';
   disableThinking?: boolean;
-  reuseSiliconFlowKey?: boolean;
   copyKeyFrom?: ModelEndpointKey;
+  clearApiKey?: boolean;
 }
 
 const MODEL_KEYS: ModelEndpointKey[] = ['writer', 'logic', 'fastRewrite', 'jev', 'embedding', 'rerank'];
+
+const PROVIDER_URL_PRESETS = [
+  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1/chat/completions', embeddingUrl: 'https://api.openai.com/v1/embeddings', protocol: 'openai' as const },
+  { label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1/messages', protocol: 'anthropic' as const },
+  { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1/chat/completions', embeddingUrl: 'https://api.deepseek.com/v1/embeddings', protocol: 'openai' as const },
+  { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1/chat/completions', embeddingUrl: 'https://openrouter.ai/api/v1/embeddings', protocol: 'openai' as const },
+  { label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1/chat/completions', embeddingUrl: 'https://api.siliconflow.cn/v1/embeddings', rerankUrl: 'https://api.siliconflow.cn/v1/rerank', protocol: 'openai' as const },
+  { label: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1/chat/completions', embeddingUrl: 'http://127.0.0.1:11434/v1/embeddings', protocol: 'openai' as const },
+];
+
+const RETRIEVAL_QUICK_PRESETS: Array<{
+  id: 'balanced' | 'fast' | 'deep';
+  label: string;
+  description: string;
+  patch: Partial<EngineSettingsPayload['retrieval']>;
+}> = [
+  {
+    id: 'balanced',
+    label: '均衡推荐',
+    description: '兼顾速度、召回质量与长线细节',
+    patch: {
+      routerProvider: 'jev',
+      memoryRerankMode: 'tiered_auto',
+      queryRewriteMode: 'adaptive',
+      windowMinTurns: 6,
+      windowBatchSize: 6,
+      wideRerankCandidates: 80,
+      wideRerankTopN: 36,
+      rerankDocMaxChars: 1600,
+      jevCardMaxChars: 1200,
+      fullProseTopK: 6,
+      enableProseDrill: true,
+    },
+  },
+  {
+    id: 'fast',
+    label: '极速省流',
+    description: '缩短滑窗与候选池，优先响应速度',
+    patch: {
+      routerProvider: 'local_graph_fts',
+      memoryRerankMode: 'direct_jev_small_pool',
+      queryRewriteMode: 'rule_0ms',
+      windowMinTurns: 4,
+      windowBatchSize: 4,
+      smallPoolDirectJevLimit: 24,
+      wideRerankCandidates: 40,
+      wideRerankTopN: 20,
+      rerankDocMaxChars: 800,
+      jevCardMaxChars: 600,
+      fullProseTopK: 2,
+      enableProseDrill: false,
+    },
+  },
+  {
+    id: 'deep',
+    label: '深度长线回忆',
+    description: '扩大滑窗与召回池，强化远期原文细节',
+    patch: {
+      routerProvider: 'jev',
+      memoryRerankMode: 'hybrid_rerank_jev',
+      queryRewriteMode: 'fast_llm',
+      windowMinTurns: 8,
+      windowBatchSize: 8,
+      wideRerankPoolThreshold: 120,
+      wideRerankCandidates: 120,
+      wideRerankTopN: 38,
+      rerankDocMaxChars: 2400,
+      jevCardMaxChars: 2000,
+      fullProseTopK: 10,
+      enableProseDrill: true,
+    },
+  },
+];
 
 const RERANK_QUICK_PRESETS = [
   { label: 'Qwen3-Reranker-8B', model: 'Qwen/Qwen3-Reranker-8B', baseUrl: 'https://api.siliconflow.cn/v1/rerank' },
@@ -177,7 +241,7 @@ const FAST_REWRITE_QUICK_PRESETS: Array<{
 ];
 
 function buildModelDrafts(settings: EngineSettingsPayload | null): Record<ModelEndpointKey, ModelDraftItem> {
-  const empty = (): ModelDraftItem => ({ baseUrl: '', model: '', apiKey: '', timeoutMs: 30000 });
+  const empty = (): ModelDraftItem => ({ baseUrl: '', model: '', apiKey: '', timeoutSeconds: '30' });
   const out: Record<ModelEndpointKey, ModelDraftItem> = {
     writer: empty(),
     logic: empty(),
@@ -194,7 +258,7 @@ function buildModelDrafts(settings: EngineSettingsPayload | null): Record<ModelE
       baseUrl: info.baseUrl,
       model: info.model,
       apiKey: '',
-      timeoutMs: info.timeoutMs ?? 30000,
+      timeoutSeconds: String(Math.round((info.timeoutMs ?? 30000) / 1000)),
       effort: info.effort,
       fastEffort: info.fastEffort,
       protocol: info.protocol,
@@ -204,11 +268,80 @@ function buildModelDrafts(settings: EngineSettingsPayload | null): Record<ModelE
   return out;
 }
 
-const LAYER_META: Record<'L0_cold' | 'L0_l2_volumes' | 'L1_window' | 'L2_hot', { title: string; color: string }> = {
-  L0_cold: { title: 'L0 极冷基座', color: '#34d399' },
-  L0_l2_volumes: { title: 'L0 阶段卷宗', color: '#60a5fa' },
-  L1_window: { title: 'L1 近期滑窗', color: '#f59e0b' },
-  L2_hot: { title: 'L2 实时热区', color: '#f87171' },
+const RetrievalNumberInput: React.FC<{
+  value: number;
+  onCommit: (value: number) => void;
+  min: number;
+  max: number;
+  step?: number;
+  className?: string;
+}> = ({ value, onCommit, min, max, step = 1, className = '' }) => {
+  const [draft, setDraft] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (!focused) setDraft(String(value));
+  }, [focused, value]);
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        const parsed = Number(draft);
+        const next = draft.trim() && Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.round(parsed))) : value;
+        setDraft(String(next));
+        setFocused(false);
+        onCommit(next);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+      }}
+      className={`df-input h-8 w-full px-3 text-xs ${className}`}
+    />
+  );
+};
+
+const AppearanceLivePreview: React.FC<{
+  readingFont: ReadingFontOverride;
+  proseScale: ProseScalePreset;
+  ambience: UiAmbienceSettings;
+}> = ({ readingFont, proseScale, ambience }) => {
+  const scale = PROSE_SCALE_META[proseScale];
+  const fontFamily = READING_FONT_META[readingFont].family || 'var(--font-serif)';
+  return (
+    <div
+      className="relative isolate min-h-56 overflow-hidden rounded-2xl border p-3 sm:p-4"
+      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-app)' }}
+    >
+      {ambience.globalBackground && (
+        <div
+          className="absolute inset-0 -z-20 bg-cover bg-center"
+          style={{ backgroundImage: `url(${assetUrl(ambience.globalBackground)})`, filter: `blur(${ambience.backdropBlur}px)` }}
+        />
+      )}
+      <div className="absolute inset-0 -z-10" style={{ background: `rgba(0,0,0,${ambience.backdropDim / 100})` }} />
+      <div
+        className="df-card mx-auto max-w-xl p-4 sm:p-5"
+        style={{
+          background: `color-mix(in srgb, var(--bg-page) ${ambience.cardOpacity}%, transparent)`,
+          backdropFilter: `blur(${Math.max(0, ambience.backdropBlur / 2)}px)`,
+        }}
+      >
+        <div className="mb-2 text-[11px] font-medium" style={{ color: 'var(--accent-primary)' }}>阅读效果实时样例</div>
+        <div className="novel-prose" style={{ fontFamily, fontSize: scale.size, lineHeight: scale.lineHeight }}>
+          <p>雨夜巷口的灯一盏盏亮起来，水洼里倒映着匆匆走过的身影。</p>
+          <p>
+            “先找个地方避雨吧。”他压低声音，又补了一句，
+            {ambience.quoteHighlight ? <span className="df-quote-corner">「别走主街，那边太显眼。」</span> : '「别走主街，那边太显眼。」'}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
 };
 
 export const InspectorSettingsWorkspace: React.FC<Props> = ({
@@ -243,7 +376,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   onNotice,
   onToast,
 }) => {
-  const [tab, setTab] = useState<SettingsTab>('engine');
+  const [tab, setTab] = useState<SettingsTab>('appearance');
   const [diagSubTab, setDiagSubTab] = useState<'inspect' | 'logs'>('inspect');
   const [mobileInspectView, setMobileInspectView] = useState<'list' | 'detail'>('list');
   const [advancedRetrievalOpen, setAdvancedRetrievalOpen] = useState(false);
@@ -259,16 +392,20 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     embedding: false,
     rerank: false,
   });
+  const [visibleKeys, setVisibleKeys] = useState<Record<ModelEndpointKey, boolean>>({
+    writer: false,
+    logic: false,
+    fastRewrite: false,
+    jev: false,
+    embedding: false,
+    rerank: false,
+  });
 
   // Inspector state
   const [turnList, setTurnList] = useState<InspectableTurnItem[]>([]);
   const [selectedTurnId, setSelectedTurnId] = useState<string>('');
-  const [inspectSubTab, setInspectSubTab] = useState<InspectSubTab>('prompt');
   const [snapshot, setSnapshot] = useState<TurnInspectSnapshot | null>(null);
   const [snapLoading, setSnapLoading] = useState(false);
-  const [expandedSegments, setExpandedSegments] = useState<Record<number, boolean>>({});
-  const [promptFilter, setPromptFilter] = useState('');
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Settings & Model Health state
   const [retrievalDraft, setRetrievalDraft] = useState(settings?.retrieval || null);
@@ -360,10 +497,6 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
       .then((res) => {
         if (!mounted) return;
         setSnapshot(res.snapshot);
-        if (res.snapshot && res.snapshot.promptSegments.length > 0) {
-          const lastIdx = res.snapshot.promptSegments.length - 1;
-          setExpandedSegments({ [lastIdx]: true });
-        }
       })
       .finally(() => {
         if (mounted) setSnapLoading(false);
@@ -373,22 +506,18 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     };
   }, [activeSave?.meta.id, selectedTurnId, tab, diagSubTab]);
 
-  const copyText = (key: string, text: string) => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
-    });
-  };
-
   const buildPatchForModel = (k: ModelEndpointKey): ModelEndpointPatchPayload => {
     const d = modelDrafts[k];
+    const timeoutSeconds = Number(d.timeoutSeconds);
     const patch: ModelEndpointPatchPayload = {
       baseUrl: d.baseUrl.trim(),
       model: d.model.trim(),
-      timeoutMs: Number(d.timeoutMs) || undefined,
+      timeoutMs: Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
+        ? Math.max(3000, Math.min(600000, Math.round(timeoutSeconds * 1000)))
+        : undefined,
     };
-    if (d.apiKey.trim()) patch.apiKey = d.apiKey.trim();
-    if (d.reuseSiliconFlowKey) patch.reuseSiliconFlowKey = true;
+    if (d.clearApiKey) patch.clearApiKey = true;
+    else if (d.apiKey.trim()) patch.apiKey = d.apiKey.trim();
     if (d.copyKeyFrom) patch.copyKeyFrom = d.copyKeyFrom;
     if (k === 'logic') {
       if (d.effort) patch.effort = d.effort;
@@ -433,12 +562,12 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
       const cur = modelDrafts[k];
       const base = baselineModelDrafts[k];
       if (!cur || !base) continue;
-      const keyPending = Boolean(cur.apiKey.trim() || cur.reuseSiliconFlowKey || cur.copyKeyFrom);
+      const keyPending = Boolean(cur.apiKey.trim() || cur.copyKeyFrom || cur.clearApiKey);
       out[k] =
         keyPending ||
         cur.baseUrl.trim() !== base.baseUrl.trim() ||
         cur.model.trim() !== base.model.trim() ||
-        Number(cur.timeoutMs) !== Number(base.timeoutMs) ||
+        cur.timeoutSeconds !== base.timeoutSeconds ||
         (k === 'logic' && (cur.effort !== base.effort || cur.fastEffort !== base.fastEffort)) ||
         (k === 'fastRewrite' &&
           (cur.protocol !== base.protocol || Boolean(cur.disableThinking) !== Boolean(base.disableThinking)));
@@ -457,6 +586,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   }, [settings, retrievalDraft]);
 
   const hasEngineDirty = modelsDirty || retrievalDirty;
+  const actionGenerationEnabled = retrievalDraft?.enableOptions !== false;
 
   const handleSaveAllEngineSettings = async () => {
     if (!settings || !retrievalDraft || !hasEngineDirty) return;
@@ -551,26 +681,6 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     }
   };
 
-  const ls = snapshot?.layerSummary;
-  const layerBars = ls
-    ? [
-        { key: 'L0_cold' as const, tokens: ls.l0ColdEstTokens, chars: ls.l0ColdChars },
-        { key: 'L0_l2_volumes' as const, tokens: ls.l0VolumesEstTokens, chars: ls.l0VolumesChars },
-        { key: 'L1_window' as const, tokens: ls.l1WindowEstTokens, chars: ls.l1WindowChars },
-        { key: 'L2_hot' as const, tokens: ls.l2HotEstTokens, chars: ls.l2HotChars },
-      ]
-    : [];
-
-  const totalInputAll = snapshot
-    ? snapshot.tokenUsage.writerInputTokens +
-      snapshot.tokenUsage.writerCacheReadTokens +
-      snapshot.tokenUsage.writerCacheCreateTokens
-    : 0;
-  const cacheHitPct =
-    snapshot && totalInputAll > 0
-      ? Math.round((snapshot.tokenUsage.writerCacheReadTokens / totalInputAll) * 100)
-      : null;
-
   const diagSaveOptions = useMemo(() => {
     const workTitleMap = new Map<string, string>();
     for (const w of worldpacks) {
@@ -614,12 +724,13 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
         <div
           role="tablist"
           aria-label="系统设置分类"
-          className="df-hscroll flex items-center gap-1 px-3 sm:px-6"
+          className="df-hscroll flex w-full items-center gap-0.5 px-1 sm:w-auto sm:gap-1 sm:px-6"
         >
           {(
             [
-              ['engine', '模型与策略', Cpu],
               ['appearance', '阅读与外观', Palette],
+              ['chat', '聊天与偏好', Sparkles],
+              ['engine', '模型与记忆', Cpu],
               ['diagnostics', '系统诊断', Activity],
             ] as const
           ).map(([id, label, Icon]) => {
@@ -631,7 +742,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setTab(id)}
-                className="flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-3 text-xs transition-colors"
+                className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1 border-b-2 px-1 text-[11px] transition-colors sm:flex-none sm:justify-start sm:gap-1.5 sm:px-3 sm:text-xs"
                 style={{
                   borderColor: active ? 'var(--accent-primary)' : 'transparent',
                   color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -712,10 +823,10 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                           color: 'var(--text-muted)',
                         }
                   }
-                  title="查看本会话全部步骤报错与降级详情"
+                  title="查看本会话全部步骤异常与回退详情"
                 >
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  <span>报错/降级记录 ({noticeCount})</span>
+                  <span>异常与回退记录 ({noticeCount})</span>
                 </button>
               )}
             </div>
@@ -813,6 +924,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       )}
                     </div>
                   )}
+
                   {snapLoading ? (
                     <div className="flex flex-1 items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
                       正在加载回合诊断快照…
@@ -822,382 +934,11 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       请从左侧选择一个回合进行全透视诊断。
                     </div>
                   ) : (
-                    <>
-                      <div
-                        className="space-y-3 border-b p-3.5 text-xs sm:p-4"
-                        style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                      >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold">
-                        第 {snapshot.turnIndex} {terminology.turnUnit}诊断快照
-                      </span>
-                      <span
-                        className="df-pill h-5 px-2 text-[10px]"
-                        style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                      >
-                        {snapshot.directorMode === 'deep' ? (
-                          <Compass className="h-3 w-3 shrink-0" />
-                        ) : (
-                          <Zap className="h-3 w-3 shrink-0" />
-                        )}
-                        <span>{snapshot.directorMode === 'deep' ? '深谋导演' : '极速两段式'}</span>
-                      </span>
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        路由：{snapshot.routingMode}
-                        {snapshot.currentRegion ? `大区：${snapshot.currentRegion} · ` : ''} 记忆：{snapshot.memoryRerankMode} ({snapshot.memoryMethod})
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-                    <div className="df-surface p-2.5">
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>全管线耗时</div>
-                      <div className="mt-1 font-mono font-semibold">
-                        P0 {snapshot.timings.pass0Ms}ms · 首字 {(snapshot.timings.pass2FirstTokenMs / 1000).toFixed(1)}s · 总 {(snapshot.timings.pass2TotalMs / 1000).toFixed(1)}s
-                      </div>
-                    </div>
-                    <div className="df-surface p-2.5">
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>真实 Token 与 KV Cache</div>
-                      <div className="mt-1 font-mono font-semibold">
-                        入 {totalInputAll.toLocaleString()} · 出 {snapshot.tokenUsage.writerOutputTokens.toLocaleString()}
-                        {cacheHitPct !== null ? ` · 命中 ${cacheHitPct}%` : ''}
-                      </div>
-                    </div>
-                    <div className="df-surface p-2.5">
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>实体路由 / 记忆召回</div>
-                      <div className="mt-1 font-mono font-semibold">
-                        实体 {snapshot.activatedEntities.length} · 记忆 {snapshot.recalledMemories.length}/{snapshot.recalledMemories.length + snapshot.candidateMemories.length} · 边 {snapshot.relationsCount}
-                      </div>
-                    </div>
-                    <div className="df-surface p-2.5">
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>上下文预算（300K 红线）</div>
-                      <div className="mt-1 font-mono font-semibold">
-                        ~{(ls?.totalEstTokens || 0).toLocaleString()} tok ({(((ls?.totalEstTokens || 0) / 300000) * 100).toFixed(1)}%)
-                      </div>
-                    </div>
-                  </div>
-
-                  {ls && ls.totalEstTokens > 0 && (
-                    <div>
-                      <div className="flex h-3 w-full overflow-hidden rounded-full" style={{ background: 'var(--bg-app)' }}>
-                        {layerBars.map((b) => {
-                          const pct = (b.tokens / Math.max(1, ls.totalEstTokens)) * 100;
-                          if (pct <= 0) return null;
-                          return (
-                            <div
-                              key={b.key}
-                              style={{ width: `${pct}%`, background: LAYER_META[b.key].color }}
-                              title={`${LAYER_META[b.key].title}: ~${b.tokens} tok (${pct.toFixed(1)}%)`}
-                            />
-                          );
-                        })}
-                      </div>
-                      <div className="mt-1.5 flex flex-wrap gap-4 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                        {layerBars.map((b) => (
-                          <span key={b.key} className="flex items-center gap-1.5">
-                            <span className="inline-block h-2 w-2 rounded-full" style={{ background: LAYER_META[b.key].color }} />
-                            <span>
-                              {LAYER_META[b.key].title}: ~{b.tokens.toLocaleString()} tok
-                            </span>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
+                    <TurnInspectContent snapshot={snapshot} initialTab="prompt" turnUnit={terminology.turnUnit} />
                   )}
                 </div>
-
-                {/* 内层 Sub-tabs */}
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs sm:px-4"
-                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-panel)' }}
-                >
-                  <div className="df-hscroll flex gap-1">
-                    {(
-                      [
-                        ['prompt', `完整组装 Prompt (${snapshot.promptSegments.length}段)`, FileText],
-                        ['trace', `处理流程 (${(snapshot.trace || []).length}步)`, ListChecks],
-                        ['entities', `设定路由 (${snapshot.activatedEntities.length}/${snapshot.candidateEntities.length})`, Layers],
-                        ['memories', `记忆精排 (${snapshot.recalledMemories.length}/${snapshot.candidateMemories.length})`, Database],
-                        [
-                          'state',
-                          (snapshot.directiveEvaluations?.length ?? 0) > 0
-                            ? `状态与指令 (${snapshot.directiveEvaluations!.filter((d) => d.status === 'active').length}/${snapshot.directiveEvaluations!.length})`
-                            : '状态与指令',
-                          Filter,
-                        ],
-                      ] as const
-                    ).map(([id, label, Icon]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setInspectSubTab(id)}
-                        className="flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium"
-                        style={{
-                          background: inspectSubTab === id ? 'var(--accent-primary-soft)' : 'transparent',
-                          color: inspectSubTab === id ? 'var(--accent-primary)' : 'var(--text-muted)',
-                        }}
-                      >
-                        <Icon className="h-3.5 w-3.5" />
-                        <span>{label}</span>
-                      </button>
-                    ))}
-                  </div>
-
-                  {inspectSubTab === 'prompt' && snapshot.promptSegments.length > 0 && (
-                    <div className="flex items-center gap-2">
-                      <input
-                        value={promptFilter}
-                        onChange={(e) => setPromptFilter(e.target.value)}
-                        placeholder="过滤关键词…"
-                        className="df-input w-40 px-2.5 py-1 text-[11px]"
-                      />
-                      <button
-                        onClick={() => {
-                          const allOpen = snapshot.promptSegments.every((_, i) => expandedSegments[i]);
-                          const next: Record<number, boolean> = {};
-                          snapshot.promptSegments.forEach((_, i) => {
-                            next[i] = !allOpen;
-                          });
-                          setExpandedSegments(next);
-                        }}
-                        className="df-btn px-2.5 py-1 text-[11px]"
-                      >
-                        {snapshot.promptSegments.every((_, i) => expandedSegments[i]) ? '全部折叠' : '全部展开'}
-                      </button>
-                      <button
-                        onClick={() =>
-                          copyText(
-                            'all',
-                            snapshot.promptSegments.map((s) => `===== ${s.label} =====\n${s.content}`).join('\n\n'),
-                          )
-                        }
-                        className="df-btn-primary px-2.5 py-1 text-[11px]"
-                      >
-                        {copiedKey === 'all' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                        <span>{copiedKey === 'all' ? '已复制' : '复制完整 Prompt'}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-3.5 text-xs sm:p-5">
-                  {inspectSubTab === 'trace' && (
-                    <div className="space-y-3">
-                      {!snapshot.trace || snapshot.trace.length === 0 ? (
-                        <div style={{ color: 'var(--text-muted)' }}>该历史回合未记录分步轨迹。</div>
-                      ) : (
-                        <TurnTracePanel steps={snapshot.trace} />
-                      )}
-                    </div>
-                  )}
-
-                  {inspectSubTab === 'prompt' && (
-                    <div className="space-y-2.5">
-                      {snapshot.promptSegments
-                        .map((seg, idx) => ({ seg, idx }))
-                        .filter(({ seg }) =>
-                          promptFilter.trim()
-                            ? seg.label.toLowerCase().includes(promptFilter.toLowerCase()) ||
-                              seg.content.toLowerCase().includes(promptFilter.toLowerCase())
-                            : true,
-                        )
-                        .map(({ seg, idx }) => {
-                          const open = Boolean(expandedSegments[idx]);
-                          const meta = LAYER_META[seg.layer];
-                          return (
-                            <div key={idx} className="df-card overflow-hidden">
-                              <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-                                <button
-                                  onClick={() => setExpandedSegments((prev) => ({ ...prev, [idx]: !prev[idx] }))}
-                                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                >
-                                  {open ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
-                                  <span
-                                    className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                                    style={{ background: `${meta.color}22`, color: meta.color }}
-                                  >
-                                    {meta.title}
-                                  </span>
-                                  <span
-                                    className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]"
-                                    style={{
-                                      background:
-                                        seg.role === 'system'
-                                          ? 'rgba(96, 165, 250, 0.14)'
-                                          : seg.role === 'user'
-                                            ? 'var(--accent-primary-soft)'
-                                            : 'var(--accent-secondary-soft)',
-                                      color:
-                                        seg.role === 'system'
-                                          ? '#60a5fa'
-                                          : seg.role === 'user'
-                                            ? 'var(--accent-primary)'
-                                            : 'var(--accent-secondary)',
-                                    }}
-                                  >
-                                    {seg.role}
-                                  </span>
-                                  <span className="truncate font-semibold">{seg.label}</span>
-                                  {seg.cacheControl && (
-                                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px]" style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}>
-                                      KV Cache
-                                    </span>
-                                  )}
-                                </button>
-                                <div className="flex shrink-0 items-center gap-2 font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                                  <span>~{seg.estimatedTokens.toLocaleString()} tok</span>
-                                  <button
-                                    onClick={() => copyText(`s_${idx}`, seg.content)}
-                                    className="df-btn p-1"
-                                  >
-                                    {copiedKey === `s_${idx}` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                                  </button>
-                                </div>
-                              </div>
-                              {open && (
-                                <pre
-                                  className="max-h-[52vh] overflow-auto whitespace-pre-wrap break-words border-t p-4 font-mono text-[11px] leading-relaxed"
-                                  style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
-                                >
-                                  {seg.content}
-                                </pre>
-                              )}
-                            </div>
-                          );
-                        })}
-                    </div>
-                  )}
-
-                  {inspectSubTab === 'entities' && (
-                    <div className="space-y-5">
-                      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                        {snapshot.activatedEntities.map((e) => (
-                          <div
-                            key={e.id}
-                            className="df-card p-3.5"
-                            style={{ borderColor: 'var(--accent-secondary)', background: 'var(--accent-secondary-soft)' }}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold">
-                                {e.comment} <span className="font-normal opacity-70">[{e.category}]</span>
-                              </span>
-                              <span className="rounded px-1.5 py-0.5 font-mono text-[10px]" style={{ background: 'var(--bg-page)', color: 'var(--accent-secondary)' }}>
-                                {e.score.toFixed(3)}
-                              </span>
-                            </div>
-                            <div className="mt-1 text-[10.5px]" style={{ color: 'var(--accent-primary)' }}>
-                              {e.detailLevel ? `[${e.detailLevel}] ` : ''}
-                              {e.reason}
-                              {e.threshold !== undefined ? ` · 阈值 ${e.threshold}` : ''}
-                            </div>
-                            {e.cardPreview && (
-                              <div className="mt-1 line-clamp-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                                {e.cardPreview}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                      {snapshot.candidateEntities.length > 0 && (
-                        <div>
-                          <div className="mb-2 font-semibold" style={{ color: 'var(--text-muted)' }}>
-                            未激活高分候选（排查漏召回）
-                          </div>
-                          <div className="space-y-1.5">
-                            {snapshot.candidateEntities.map((e) => (
-                              <div key={e.id} className="df-surface flex items-center justify-between px-3 py-2">
-                                <span>
-                                  <strong>{e.comment}</strong>{' '}
-                                  <span style={{ color: 'var(--text-muted)' }}>[{e.category}] · {e.reason}</span>
-                                </span>
-                                <span className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                  {e.score.toFixed(3)}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {inspectSubTab === 'memories' && (
-                    <div className="space-y-5">
-                      <div className="space-y-2.5">
-                        {snapshot.recalledMemories.length === 0 ? (
-                          <div className="df-card py-8 text-center" style={{ color: 'var(--text-muted)' }}>
-                            本轮未注入远期剧情记忆（方式：{snapshot.memoryMethod}）。
-                          </div>
-                        ) : (
-                          snapshot.recalledMemories.map((m) => (
-                            <div
-                              key={m.memoryId}
-                              className="df-card p-3.5"
-                              style={{ borderColor: 'var(--accent-secondary)', background: 'var(--accent-secondary-soft)' }}
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-bold" style={{ color: 'var(--accent-primary)' }}>
-                                  第 {m.turnIndex} {terminology.turnUnit} · {m.eraDate} · {m.location}
-                                </span>
-                                <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
-                                  {m.deliveryMode === 'full_prose' && (
-                                    <span className="rounded px-1.5 py-0.5 font-sans font-semibold" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>
-                                      无损原稿直出
-                                    </span>
-                                  )}
-                                  {m.deliveryMode === 'snippet_card' && (
-                                    <span className="rounded px-1.5 py-0.5 font-sans" style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)' }}>
-                                      富卡+原段
-                                    </span>
-                                  )}
-                                  {m.rrfRank !== undefined && <span className="rounded px-1.5 py-0.5" style={{ background: 'var(--bg-page)' }}>RRF #{m.rrfRank}</span>}
-                                  {m.proseFtsRank !== undefined && <span className="rounded px-1.5 py-0.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}>原文FTS #{m.proseFtsRank}</span>}
-                                  {m.rerankScore !== undefined && <span className="rounded px-1.5 py-0.5" style={{ background: 'var(--bg-page)' }}>Rerank {m.rerankScore.toFixed(3)}</span>}
-                                  {m.jevScore !== undefined && <span className="rounded px-1.5 py-0.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-secondary)' }}>Jev {m.jevScore.toFixed(3)}</span>}
-                                </div>
-                              </div>
-                              <p className="mt-1.5 leading-relaxed">{m.summary}</p>
-                              <div className="mt-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>判定：{m.reason}</div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                      {snapshot.candidateMemories.length > 0 && (
-                        <div>
-                          <div className="mb-2 font-semibold" style={{ color: 'var(--text-muted)' }}>
-                            未入选候选池（{snapshot.candidateMemories.length}）
-                          </div>
-                          <div className="space-y-1.5">
-                            {snapshot.candidateMemories.map((m) => (
-                              <div key={m.memoryId} className="df-surface p-2.5">
-                                <div className="flex items-center justify-between">
-                                  <span className="font-medium">第 {m.turnIndex} {terminology.turnUnit} · {m.eraDate}</span>
-                                  <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                                    {m.jevScore !== undefined ? `Jev ${m.jevScore.toFixed(3)} · ` : ''}{m.reason}
-                                  </span>
-                                </div>
-                                <div className="mt-1 line-clamp-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>{m.summary}</div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {inspectSubTab === 'state' && (
-                    <TurnStateDiagnosticsPanel
-                      stateRelevanceDiagnostics={snapshot.stateRelevanceDiagnostics}
-                      directiveEvaluations={snapshot.directiveEvaluations}
-                    />
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-          )}
-        </div>
+              )}
+            </div>
           )}
           <div
             className="flex shrink-0 items-center justify-between gap-2 border-t px-4 py-1.5 text-[11px] sm:px-6"
@@ -1255,7 +996,6 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                     const expanded = expandedModels[k];
                     const updateDraft = (patch: Partial<ModelDraftItem>) =>
                       setModelDrafts((prev) => ({ ...prev, [k]: { ...prev[k], ...patch } }));
-                    const canReuseSfKey = k === 'fastRewrite' || k === 'embedding' || k === 'rerank';
 
                     if (compactCollapsible && !expanded) {
                       return (
@@ -1288,7 +1028,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             </span>
                             {isDirty && (
                               <span
-                                className="df-pill h-4.5 shrink-0 px-1.5 text-[9.5px] font-medium"
+                                className="df-pill h-4.5 shrink-0 px-1.5 text-[11px] font-medium"
                                 style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
                               >
                                 已修改
@@ -1363,7 +1103,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                               </span>
                               {isDirty && (
                                 <span
-                                  className="df-pill h-4.5 px-1.5 text-[9.5px] font-medium"
+                                  className="df-pill h-4.5 px-1.5 text-[11px] font-medium"
                                   style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
                                 >
                                   已修改
@@ -1381,6 +1121,62 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             >
                               {info.configured ? `已配置 ${info.maskedKey}` : '未配置密钥'}
                             </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>服务商快填：</span>
+                            {PROVIDER_URL_PRESETS.map((provider) => (
+                              <button
+                                key={provider.label}
+                                type="button"
+                                title={provider.label}
+                                onClick={() => updateDraft({
+                                  baseUrl: k === 'embedding'
+                                    ? provider.embeddingUrl || provider.baseUrl
+                                    : k === 'rerank'
+                                      ? provider.rerankUrl || provider.baseUrl
+                                      : provider.baseUrl,
+                                  ...(k === 'fastRewrite' ? { protocol: provider.protocol } : {}),
+                                })}
+                                className="rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors"
+                                style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}
+                              >
+                                {provider.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>复用配置：</span>
+                            <DfSelect
+                              value={draft.copyKeyFrom || ''}
+                              onChange={(value) => {
+                                if (!value) return;
+                                const source = value as ModelEndpointKey;
+                                updateDraft({
+                                  baseUrl: modelDrafts[source].baseUrl,
+                                  apiKey: '',
+                                  clearApiKey: false,
+                                  copyKeyFrom: source,
+                                });
+                              }}
+                              size="xs"
+                              variant="subtle"
+                              className="w-44"
+                              title="复用其他槽位的当前地址与密钥草稿"
+                              options={[
+                                { value: '', label: '选择其他槽位' },
+                                ...MODEL_KEYS.filter((key) => key !== k).map((key) => ({
+                                  value: key,
+                                  label: `${settings.models[key].role} [${key}]`,
+                                })),
+                              ]}
+                            />
+                            {draft.copyKeyFrom && (
+                              <span className="text-[11px]" style={{ color: 'var(--accent-primary)' }}>
+                                保存时复用 {draft.copyKeyFrom} 的地址与密钥
+                              </span>
+                            )}
                           </div>
 
                           {/* 高频快捷切换芯片：Reranker 8B/4B 与 查询改写多模型 */}
@@ -1426,9 +1222,8 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                                           baseUrl: modelDrafts.logic.baseUrl,
                                           protocol: 'anthropic',
                                           disableThinking: false,
-                                          timeoutMs: Math.max(45000, draft.timeoutMs),
+                                          timeoutSeconds: String(Math.max(45, Number(draft.timeoutSeconds) || 45)),
                                           copyKeyFrom: 'logic',
-                                          reuseSiliconFlowKey: false,
                                         });
                                       } else {
                                         updateDraft({
@@ -1436,7 +1231,6 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                                           baseUrl: p.baseUrl || draft.baseUrl,
                                           protocol: p.protocol,
                                           disableThinking: p.disableThinking,
-                                          reuseSiliconFlowKey: true,
                                           copyKeyFrom: undefined,
                                         });
                                       }
@@ -1466,14 +1260,18 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                               />
                             </label>
                             <label className="flex flex-col gap-1">
-                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>Timeout (ms)</span>
+                              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>超时（秒）</span>
                               <input
                                 type="number"
-                                min={3000}
-                                max={600000}
-                                step={1000}
-                                value={draft.timeoutMs}
-                                onChange={(e) => updateDraft({ timeoutMs: Number(e.target.value) || info.timeoutMs })}
+                                min={3}
+                                max={600}
+                                step={1}
+                                value={draft.timeoutSeconds}
+                                onChange={(e) => updateDraft({ timeoutSeconds: e.target.value })}
+                                onBlur={() => {
+                                  const seconds = Number(draft.timeoutSeconds);
+                                  updateDraft({ timeoutSeconds: String(Number.isFinite(seconds) && seconds > 0 ? Math.max(3, Math.min(600, Math.round(seconds))) : 30) });
+                                }}
                                 className="df-input h-8 w-full px-2.5 font-mono text-[11px]"
                               />
                             </label>
@@ -1491,46 +1289,47 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
 
                           <div className="flex items-end gap-2">
                             <label className="flex min-w-0 flex-1 flex-col gap-1">
-                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                                 API Key（留空保持当前密钥）
                               </span>
-                              <input
-                                type="password"
-                                autoComplete="off"
-                                value={draft.apiKey}
-                                onChange={(e) =>
-                                  updateDraft({
+                              <div className="relative">
+                                <input
+                                  type={visibleKeys[k] ? 'text' : 'password'}
+                                  autoComplete="off"
+                                  value={draft.apiKey}
+                                  onChange={(e) => updateDraft({
                                     apiKey: e.target.value,
-                                    reuseSiliconFlowKey: false,
+                                    clearApiKey: false,
                                     copyKeyFrom: undefined,
-                                  })
-                                }
-                                className="df-input h-8 w-full px-2.5 font-mono text-[11px]"
-                                placeholder={
-                                  draft.reuseSiliconFlowKey
-                                    ? '保存时将复用硅基流动 Key'
-                                    : draft.copyKeyFrom
-                                      ? `保存时将复用 ${draft.copyKeyFrom} Key`
-                                      : info.configured
-                                        ? `已配置 ${info.maskedKey}（留空不改）`
-                                        : '请输入 API Key'
-                                }
-                              />
+                                  })}
+                                  className="df-input h-8 w-full px-2.5 pr-9 font-mono text-[11px]"
+                                  placeholder={draft.copyKeyFrom
+                                    ? `保存时将复用 ${draft.copyKeyFrom} Key`
+                                    : info.configured
+                                      ? `已配置 ${info.maskedKey}（留空不改）`
+                                      : '请输入 API Key'}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setVisibleKeys((previous) => ({ ...previous, [k]: !previous[k] }))}
+                                  className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md"
+                                  style={{ color: 'var(--text-muted)' }}
+                                  title={visibleKeys[k] ? '隐藏密钥' : '显示密钥'}
+                                  aria-label={visibleKeys[k] ? '隐藏密钥' : '显示密钥'}
+                                >
+                                  {visibleKeys[k] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                                </button>
+                              </div>
                             </label>
-                            {canReuseSfKey && (
+                            {info.configured && !draft.clearApiKey && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  updateDraft({ apiKey: '', reuseSiliconFlowKey: true, copyKeyFrom: undefined })
-                                }
-                                className="df-btn h-8 shrink-0 px-2.5 text-[10.5px]"
-                                style={
-                                  draft.reuseSiliconFlowKey
-                                    ? { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
-                                    : undefined
-                                }
+                                onClick={() => updateDraft({ apiKey: '', copyKeyFrom: undefined, clearApiKey: true })}
+                                className="df-btn h-8 shrink-0 px-2.5 text-[11px]"
+                                style={{ color: 'var(--accent-danger)' }}
+                                title="保存后清除此槽位已配置的密钥"
                               >
-                                复用硅基 Key
+                                清除密钥
                               </button>
                             )}
                           </div>
@@ -1615,7 +1414,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             </span>
                           ) : (
                             <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                              超时 {(draft.timeoutMs / 1000).toFixed(0)}s · 尚未探测
+                              超时 {draft.timeoutSeconds || '30'}s · 尚未探测
                             </span>
                           )}
                           <button
@@ -1702,6 +1501,21 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                   <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                     默认保持高信噪比黄金区间，修改并通过底部保存条确认后下一回合立即生效
                   </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {RETRIEVAL_QUICK_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setRetrievalDraft((current) => current ? { ...current, ...preset.patch } : current)}
+                      className="rounded-xl border p-3 text-left transition-colors"
+                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}
+                    >
+                      <span className="block text-xs font-semibold" style={{ color: 'var(--accent-primary)' }}>{preset.label}</span>
+                      <span className="mt-1 block text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>{preset.description}</span>
+                    </button>
+                  ))}
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1844,125 +1658,93 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                         <label className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>滑窗下限 (Min)</span>
-                          <input
-                            type="number"
-                            min={2}
-                            max={16}
-                            value={retrievalDraft.windowMinTurns}
-                            onChange={(e) =>
-                              setRetrievalDraft({ ...retrievalDraft, windowMinTurns: Number(e.target.value) || 6 })
-                            }
-                            className="df-input h-8 w-full px-3 text-xs"
-                          />
+                          <RetrievalNumberInput
+                              value={retrievalDraft.windowMinTurns}
+                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, windowMinTurns: value })}
+                              min={2}
+                              max={16}
+                              step={1}
+                            />
                         </label>
                         <label className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>归档步长 (Batch)</span>
-                          <input
-                            type="number"
-                            min={2}
-                            max={16}
-                            value={retrievalDraft.windowBatchSize}
-                            onChange={(e) =>
-                              setRetrievalDraft({ ...retrievalDraft, windowBatchSize: Number(e.target.value) || 6 })
-                            }
-                            className="df-input h-8 w-full px-3 text-xs"
-                          />
+                          <RetrievalNumberInput
+                              value={retrievalDraft.windowBatchSize}
+                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, windowBatchSize: value })}
+                              min={2}
+                              max={16}
+                              step={1}
+                            />
                         </label>
                         <label className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>小池直投阈值</span>
-                          <input
-                            type="number"
-                            min={8}
-                            max={100}
-                            value={retrievalDraft.smallPoolDirectJevLimit}
-                            onChange={(e) =>
-                              setRetrievalDraft({ ...retrievalDraft, smallPoolDirectJevLimit: Number(e.target.value) || 36 })
-                            }
-                            className="df-input h-8 w-full px-3 text-xs"
-                          />
+                          <RetrievalNumberInput
+                              value={retrievalDraft.smallPoolDirectJevLimit}
+                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, smallPoolDirectJevLimit: value })}
+                              min={8}
+                              max={60}
+                              step={1}
+                            />
                         </label>
                         <label className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>宽漏斗开启池阈值</span>
-                          <input
-                            type="number"
-                            min={40}
-                            max={2000}
-                            value={retrievalDraft.wideRerankPoolThreshold ?? 160}
-                            onChange={(e) =>
-                              setRetrievalDraft({ ...retrievalDraft, wideRerankPoolThreshold: Number(e.target.value) || 160 })
-                            }
-                            className="df-input h-8 w-full px-3 text-xs"
-                          />
+                          <RetrievalNumberInput
+                              value={retrievalDraft.wideRerankPoolThreshold}
+                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, wideRerankPoolThreshold: value })}
+                              min={40}
+                              max={2000}
+                              step={1}
+                            />
                         </label>
                         <label className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>宽漏斗粗搜池 (RRF)</span>
-                          <input
-                            type="number"
-                            min={24}
-                            max={160}
-                            value={retrievalDraft.wideRerankCandidates ?? 80}
-                            onChange={(e) =>
-                              setRetrievalDraft({ ...retrievalDraft, wideRerankCandidates: Number(e.target.value) || 80 })
-                            }
-                            className="df-input h-8 w-full px-3 text-xs"
-                          />
+                          <RetrievalNumberInput
+                              value={retrievalDraft.wideRerankCandidates}
+                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, wideRerankCandidates: value })}
+                              min={24}
+                              max={160}
+                              step={1}
+                            />
                         </label>
                         <label className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>重排输出条数 (≤38)</span>
-                          <input
-                            type="number"
-                            min={12}
-                            max={38}
-                            value={retrievalDraft.wideRerankTopN ?? 36}
-                            onChange={(e) =>
-                              setRetrievalDraft({ ...retrievalDraft, wideRerankTopN: Math.min(38, Number(e.target.value) || 36) })
-                            }
-                            className="df-input h-8 w-full px-3 text-xs"
-                          />
+                          <RetrievalNumberInput
+                              value={retrievalDraft.wideRerankTopN}
+                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, wideRerankTopN: value })}
+                              min={12}
+                              max={38}
+                              step={1}
+                            />
                         </label>
                         <label className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Reranker 档案上限(字)</span>
-                          <input
-                            type="number"
-                            min={300}
-                            max={3000}
-                            step={100}
-                            value={retrievalDraft.rerankDocMaxChars ?? 1600}
-                            onChange={(e) =>
-                              setRetrievalDraft({ ...retrievalDraft, rerankDocMaxChars: Number(e.target.value) || 1600 })
-                            }
-                            className="df-input h-8 w-full px-3 text-xs"
-                          />
+                          <RetrievalNumberInput
+                              value={retrievalDraft.rerankDocMaxChars}
+                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, rerankDocMaxChars: value })}
+                              min={300}
+                              max={3000}
+                              step={100}
+                            />
                         </label>
                         <label className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>终审单卡上限(字)</span>
-                          <input
-                            type="number"
-                            min={300}
-                            max={2400}
-                            step={100}
-                            value={retrievalDraft.jevCardMaxChars ?? 1200}
-                            onChange={(e) =>
-                              setRetrievalDraft({ ...retrievalDraft, jevCardMaxChars: Number(e.target.value) || 1200 })
-                            }
-                            className="df-input h-8 w-full px-3 text-xs"
-                          />
+                          <RetrievalNumberInput
+                              value={retrievalDraft.jevCardMaxChars}
+                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, jevCardMaxChars: value })}
+                              min={300}
+                              max={2400}
+                              step={100}
+                            />
                         </label>
                         <label className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>核心无损原稿直出篇数</span>
-                          <input
-                            type="number"
-                            min={0}
-                            max={12}
-                            value={retrievalDraft.fullProseTopK ?? 6}
-                            onChange={(e) =>
-                              setRetrievalDraft({
-                                ...retrievalDraft,
-                                fullProseTopK: Math.max(0, Math.min(12, Number(e.target.value) || 0)),
-                              })
-                            }
-                            className="df-input h-8 w-full px-3 text-xs"
-                          />
+                          <RetrievalNumberInput
+                              value={retrievalDraft.fullProseTopK}
+                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, fullProseTopK: value })}
+                              min={0}
+                              max={12}
+                              step={1}
+                            />
                         </label>
                         <div className="flex flex-col gap-1.5">
                           <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>次相关原文钻取粒度</span>
@@ -1987,46 +1769,143 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* 统一吸底保存条（合并原 8 处保存按钮为单一入口） */}
-          {hasEngineDirty && (
-            <div
-              data-testid="settings-engine-savebar"
-              className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
-              style={{ borderColor: 'var(--border-strong)' }}
-            >
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full" style={{ background: '#f59e0b' }} />
-                <span className="font-medium">
-                  有未保存的系统设置改动
-                  {modelsDirty && retrievalDirty
-                    ? '（模型配置 + 检索策略）'
-                    : modelsDirty
-                      ? '（模型配置）'
-                      : '（检索策略）'}
-                </span>
+
+        </div>
+      )}
+
+      {/* ==================== TAB: 聊天与偏好 ==================== */}
+      {tab === 'chat' && (
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6">
+          <div className="mx-auto max-w-5xl space-y-5 text-xs sm:space-y-6">
+            {/* 3. 阅读滚动、快捷键与功能入口开关 */}
+            <section className="df-card space-y-4 p-4 sm:p-5">
+              <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                <Sparkles className="h-4 w-4" />
+                <span>阅读习惯与界面功能开关</span>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={savingEngine}
-                  onClick={handleDiscardEngineSettings}
-                  className="df-btn h-8 px-3 text-xs"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>放弃更改</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={savingEngine}
-                  onClick={() => void handleSaveAllEngineSettings()}
-                  className="df-btn-primary h-8 px-4 text-xs"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  <span>{savingEngine ? '保存中…' : '保存全部设置'}</span>
-                </button>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <div className="mb-2 text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                    新回合生成时的自动滚动方式
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                    {(
+                      [
+                        ['lock_turn_start', '锁在开头', '从新段起首慢慢看'],
+                        ['snap_start_on_done', '写完回顶', '完成后定位回新段开头'],
+                        ['follow_bottom', '跟随底部', '紧随最新文字滚动'],
+                      ] as Array<[UiScrollMode, string, string]>
+                    ).map(([id, label, tip]) => {
+                      const active = inputSettings.scrollMode === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          title={tip}
+                          onClick={() => onInputSettingsChange({ scrollMode: id })}
+                          className="rounded-xl p-2.5 text-left transition-colors"
+                          style={{
+                            background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+                            border: active ? '1px solid var(--border-strong)' : '1px solid transparent',
+                          }}
+                        >
+                          <div className="font-medium" style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}>
+                            {label}
+                          </div>
+                          <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                            {tip}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {!isMobile && (
+                  <div>
+                    <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      <Keyboard className="h-3.5 w-3.5" />
+                      <span>桌面端发送快捷键</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { val: false, label: 'Ctrl / Cmd + Enter 发送', desc: '回车直接换行，防误触推荐' },
+                        { val: true, label: 'Enter 直接发送', desc: 'Shift + Enter 换行' },
+                      ].map((item) => {
+                        const active = inputSettings.enterToSend === item.val;
+                        return (
+                          <button
+                            key={String(item.val)}
+                            type="button"
+                            onClick={() => onInputSettingsChange({ enterToSend: item.val })}
+                            className="rounded-xl p-2.5 text-left transition-colors"
+                            style={{
+                              background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+                              border: active ? '1px solid var(--border-strong)' : '1px solid transparent',
+                            }}
+                          >
+                            <div className="font-medium" style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}>
+                              {item.label}
+                            </div>
+                            <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                              {item.desc}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+
+              <div className="df-surface space-y-3 p-3.5">
+                <DfSwitch
+                  checked={actionGenerationEnabled}
+                  disabled={!settings || !retrievalDraft}
+                  onChange={(checked) => {
+                    if (retrievalDraft) setRetrievalDraft({ ...retrievalDraft, enableOptions: checked });
+                  }}
+                  label="生成每回行动建议"
+                  description="关闭后 AI 不再生成选项以提速省流；保存后在下一回合生效。"
+                />
+                <DfSwitch
+                  checked={inputSettings.showActionOptions}
+                  disabled={!actionGenerationEnabled}
+                  onChange={(checked) => onInputSettingsChange({ showActionOptions: checked })}
+                  label="显示建议行动选项"
+                  description={actionGenerationEnabled
+                    ? '在输入框上方展示后台生成的建议行动。'
+                    : '后台生成已关闭，前端选项暂不展示。'}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-x-6 gap-y-3 border-t pt-4 sm:grid-cols-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                <DfSwitch
+                  checked={ambience.quoteHighlight}
+                  onChange={(checked) => onAmbienceChange({ quoteHighlight: checked })}
+                  label="正文引用双色"
+                  description="双引号对白与「」词句使用柔和的双色区分。"
+                />
+                <DfSwitch
+                  checked={features.search}
+                  onChange={(checked) => onFeaturesChange({ search: checked })}
+                  label="显示全文检索入口"
+                />
+                <DfSwitch
+                  checked={features.bookmarks}
+                  onChange={(checked) => onFeaturesChange({ bookmarks: checked })}
+                  label="显示整回收藏入口"
+                />
+                <DfSwitch
+                  checked={features.copilot}
+                  onChange={(checked) => onFeaturesChange({ copilot: checked })}
+                  label="显示「灵感助手」入口"
+                  description="用于幕后剧情讨论与导演纸条协作。"
+                />
+              </div>
+            </section>
+          </div>
         </div>
       )}
 
@@ -2034,6 +1913,32 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
       {tab === 'appearance' && (
         <div className="flex-1 overflow-y-auto p-3 sm:p-6">
           <div className="mx-auto max-w-5xl space-y-5 text-xs sm:space-y-6">
+            <section className="df-card grid gap-4 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_300px]">
+              <AppearanceLivePreview readingFont={readingFont} proseScale={proseScale} ambience={ambience} />
+              <div className="flex flex-col justify-between gap-3 rounded-xl p-1">
+                <div>
+                  <h2 className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>先看效果，再调参数</h2>
+                  <p className="mt-1 text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    预览会实时响应背景、遮罩、模糊、卡片透明度、字体、字号与引用双色。模型与记忆设置不受影响。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="df-btn h-9 self-start px-3.5 text-xs"
+                  onClick={() => {
+                    onThemeOverrideChange('auto');
+                    onReadingFontChange('auto');
+                    onProseScaleChange('md');
+                    onAmbienceChange({ ...DEFAULT_UI_AMBIENCE });
+                    showToast('已恢复默认阅读外观');
+                  }}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  恢复默认阅读外观
+                </button>
+              </div>
+            </section>
+
             {/* 1. 界面外观、阅读字体与题材皮肤 */}
             <section className="df-card space-y-5 p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2051,7 +1956,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       color: themeOverride === 'auto' ? 'var(--accent-primary)' : 'var(--text-main)',
                     }}
                   >
-                    自动跟随世界包 ({themeOverride === 'auto' ? '已启用' : '点击恢复'})
+                    自动跟随作品 ({themeOverride === 'auto' ? '已启用' : '点击恢复'})
                   </button>
                   <button
                     type="button"
@@ -2062,9 +1967,11 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       })
                     }
                     className="df-btn h-8 px-3 text-xs"
+                    title={colorMode === 'dark' ? '切换浅色' : '切换暗夜'}
+                    aria-label={colorMode === 'dark' ? '切换浅色' : '切换暗夜'}
                   >
                     {colorMode === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                    <span>{colorMode === 'dark' ? '暗夜模式' : '浅色模式'}</span>
+                    <span>{colorMode === 'dark' ? '切换浅色' : '切换暗夜'}</span>
                   </button>
                 </div>
               </div>
@@ -2090,7 +1997,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                           <span>{tp.name}</span>
                           {isActiveAuto && (
                             <span
-                              className="df-pill h-4 px-1.5 text-[9.5px] font-medium"
+                              className="df-pill h-4 px-1.5 text-[11px] font-medium"
                               style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}
                             >
                               生效中
@@ -2276,149 +2183,60 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                 </label>
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                <input
-                  type="checkbox"
+              <div className="border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                <DfSwitch
                   checked={ambience.immersiveChrome}
-                  onChange={(e) => onAmbienceChange({ immersiveChrome: e.target.checked })}
+                  onChange={(checked) => onAmbienceChange({ immersiveChrome: checked })}
+                  label="聊天会话页全屏沉浸背景"
+                  description="侧栏、顶栏、输入框与沙盘使用通透毛玻璃；切换到管理页时自动恢复实底。"
                 />
-                <span>
-                  聊天会话页全屏沉浸背景（侧栏、顶栏、输入框与沙盘通透毛玻璃，切换管理页自动恢复实底）
-                </span>
-              </label>
-            </section>
-
-            {/* 3. 阅读滚动、快捷键与功能入口开关 */}
-            <section className="df-card space-y-4 p-4 sm:p-5">
-              <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                <Sparkles className="h-4 w-4" />
-                <span>阅读习惯与界面功能开关</span>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <div className="mb-2 text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    新回合生成时的自动滚动方式
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                    {(
-                      [
-                        ['lock_turn_start', '锁在开头', '从新段起首慢慢看'],
-                        ['snap_start_on_done', '写完回顶', '完成后定位回新段开头'],
-                        ['follow_bottom', '跟随底部', '紧随最新文字滚动'],
-                      ] as Array<[UiScrollMode, string, string]>
-                    ).map(([id, label, tip]) => {
-                      const active = inputSettings.scrollMode === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          title={tip}
-                          onClick={() => onInputSettingsChange({ scrollMode: id })}
-                          className="rounded-xl p-2.5 text-left transition-colors"
-                          style={{
-                            background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
-                            border: active ? '1px solid var(--border-strong)' : '1px solid transparent',
-                          }}
-                        >
-                          <div className="font-medium" style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}>
-                            {label}
-                          </div>
-                          <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                            {tip}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {!isMobile && (
-                  <div>
-                    <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      <Keyboard className="h-3.5 w-3.5" />
-                      <span>桌面端发送快捷键</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {[
-                        { val: false, label: 'Ctrl / Cmd + Enter 发送', desc: '回车直接换行，防误触推荐' },
-                        { val: true, label: 'Enter 直接发送', desc: 'Shift + Enter 换行' },
-                      ].map((item) => {
-                        const active = inputSettings.enterToSend === item.val;
-                        return (
-                          <button
-                            key={String(item.val)}
-                            type="button"
-                            onClick={() => onInputSettingsChange({ enterToSend: item.val })}
-                            className="rounded-xl p-2.5 text-left transition-colors"
-                            style={{
-                              background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
-                              border: active ? '1px solid var(--border-strong)' : '1px solid transparent',
-                            }}
-                          >
-                            <div className="font-medium" style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}>
-                              {item.label}
-                            </div>
-                            <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                              {item.desc}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap gap-5 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={ambience.quoteHighlight}
-                    onChange={(e) => onAmbienceChange({ quoteHighlight: e.target.checked })}
-                  />
-                  <span>正文引用文本柔和双色区分（双引号对白与「」词句着色）</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={inputSettings.showActionOptions}
-                    onChange={(e) => onInputSettingsChange({ showActionOptions: e.target.checked })}
-                  />
-                  <span>在输入框上方显示建议行动选项</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={features.search}
-                    onChange={(e) => onFeaturesChange({ search: e.target.checked })}
-                  />
-                  <span>显示聊天全文检索按钮</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={features.bookmarks}
-                    onChange={(e) => onFeaturesChange({ bookmarks: e.target.checked })}
-                  />
-                  <span>显示整回收藏功能</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={features.copilot}
-                    onChange={(e) => onFeaturesChange({ copilot: e.target.checked })}
-                  />
-                  <span className="inline-flex items-center gap-1">
-                    <Eye className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
-                    显示灵感助手（幕后剧情讨论）入口
-                  </span>
-                </label>
               </div>
             </section>
+
+
           </div>
         </div>
       )}
+    {/* 统一吸底保存条（合并原 8 处保存按钮为单一入口） */}
+    {hasEngineDirty && (
+      <div
+        data-testid="settings-engine-savebar"
+        className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
+        style={{ borderColor: 'var(--border-strong)' }}
+      >
+        <div className="flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full" style={{ background: '#f59e0b' }} />
+          <span className="font-medium">
+            有未保存的系统设置改动
+            {modelsDirty && retrievalDirty
+              ? '（模型配置 + 检索策略）'
+              : modelsDirty
+                ? '（模型配置）'
+                : '（检索策略）'}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={savingEngine}
+            onClick={handleDiscardEngineSettings}
+            className="df-btn h-8 px-3 text-xs"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>放弃更改</span>
+          </button>
+          <button
+            type="button"
+            disabled={savingEngine}
+            onClick={() => void handleSaveAllEngineSettings()}
+            className="df-btn-primary h-8 px-4 text-xs"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>{savingEngine ? '保存中…' : '保存全部设置'}</span>
+          </button>
+        </div>
+      </div>
+    )}
     </main>
   );
 };

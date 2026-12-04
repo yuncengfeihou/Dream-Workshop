@@ -9,6 +9,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
+import { z } from 'zod';
 import { computeAgeReport } from '../shared/calendar.js';
 import { summarizeStateEffects } from '../shared/state-effects.js';
 import { InitialStatePatchSchema, mergeInitialStatePatch } from '../shared/worldpack-initial-state.js';
@@ -1340,6 +1341,7 @@ app.get('/api/worldpacks', (c) => {
           author: meta.author,
           genre: meta.genre,
           tags: Array.isArray(meta.tags) ? meta.tags : [],
+          tagsExplicit: Array.isArray(meta.tags),
           createdAt,
           workKind: meta.workKind,
           protagonistName: meta.protagonistName,
@@ -3192,7 +3194,13 @@ app.post('/api/saves/:id/open-loops', async (c) => {
 
 app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
   const loopId = c.req.param('loopId');
-  const body = (await c.req.json()) as Partial<OpenLoopItem>;
+  const body = (await c.req.json()) as Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay'>> & {
+    owner?: string | null;
+    counterparty?: string | null;
+    dueHint?: string | null;
+    resolutionNote?: string | null;
+    triggerAfterDay?: number | null;
+  };
   return lifecycle.mutateContentInPlace({
     rawSaveId: c.req.param('id'),
     label: '更新伏笔事项',
@@ -3204,6 +3212,13 @@ app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
       const existing = curState.openLoops.find((l) => l.loopId === loopId);
       if (!existing) return c.json({ error: `OpenLoop not found: ${loopId}` }, 404);
 
+      const clearFields: Array<'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay'> = [];
+      if (body.owner === null || body.owner?.trim() === '') clearFields.push('owner');
+      if (body.counterparty === null || body.counterparty?.trim() === '') clearFields.push('counterparty');
+      if (body.dueHint === null || body.dueHint?.trim() === '') clearFields.push('dueHint');
+      if (body.resolutionNote === null || body.resolutionNote?.trim() === '') clearFields.push('resolutionNote');
+      if (body.triggerAfterDay === null) clearFields.push('triggerAfterDay');
+
       const inserted = store.appendDomainEvents(meta.headTurnId, [
         {
           source: 'user_edit',
@@ -3213,10 +3228,10 @@ app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
             kind: body.kind ?? existing.kind,
             title: body.title !== undefined ? body.title.trim() || existing.title : existing.title,
             detail: body.detail !== undefined ? body.detail.trim() || existing.detail : existing.detail,
-            owner: body.owner !== undefined ? body.owner.trim() || undefined : existing.owner,
+            owner: body.owner !== undefined ? body.owner?.trim() || undefined : existing.owner,
             counterparty:
-              body.counterparty !== undefined ? body.counterparty.trim() || undefined : existing.counterparty,
-            dueHint: body.dueHint !== undefined ? body.dueHint.trim() || undefined : existing.dueHint,
+              body.counterparty !== undefined ? body.counterparty?.trim() || undefined : existing.counterparty,
+            dueHint: body.dueHint !== undefined ? body.dueHint?.trim() || undefined : existing.dueHint,
             triggerAfterDay:
               body.triggerAfterDay !== undefined
                 ? typeof body.triggerAfterDay === 'number' && Number.isFinite(body.triggerAfterDay)
@@ -3226,7 +3241,8 @@ app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
             exactQuote: body.exactQuote !== undefined ? body.exactQuote.trim() || undefined : existing.exactQuote,
             status: body.status ?? existing.status,
             resolutionNote:
-              body.resolutionNote !== undefined ? body.resolutionNote.trim() || undefined : existing.resolutionNote,
+              body.resolutionNote !== undefined ? body.resolutionNote?.trim() || undefined : existing.resolutionNote,
+            ...(clearFields.length > 0 ? { clearFields } : {}),
           },
         },
       ]);
@@ -3421,6 +3437,32 @@ app.post('/api/saves/:id/turns/:turnId/resync-aftermath', async (c) => {
         degraded: finalRes.degraded,
         notices: finalRes.notices,
       });
+    },
+  });
+});
+
+app.patch('/api/saves/:id/volumes/:volumeId', async (c) => {
+  const volumeId = c.req.param('volumeId');
+  const parsed = z.object({
+    title: z.string().trim().min(1, '卷宗标题不能为空').max(120),
+    summaryText: z.string().trim().min(20, '卷宗摘要至少 20 字').max(20000),
+  }).safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || '卷宗参数无效' }, 400);
+  }
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: '编辑阶段卷宗',
+    drain: { kind: 'save_idle' },
+    abortCopilot: true,
+    validate: (store) => {
+      if (!store.getL2VolumeById(volumeId)) {
+        throw new SaveLifecycleHttpError(`L2 Volume not found: ${volumeId}`, 404);
+      }
+    },
+    run: (store) => {
+      const volume = store.updateL2Volume(volumeId, parsed.data);
+      return c.json({ ok: true, volume });
     },
   });
 });

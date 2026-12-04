@@ -1,4 +1,5 @@
 import React from 'react';
+import { DfSelect } from './DfSelect.js';
 import {
   Compass,
   Gauge,
@@ -97,7 +98,7 @@ function MeterListEditor(props: {
             <div key={idx} className="space-y-2 rounded-xl p-2.5 text-[11px]" style={{ background: 'var(--bg-panel)' }}>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>高级标识</span>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>高级标识</span>
                   <input
                     value={m.key}
                     onChange={(e) => updateAt(idx, { key: e.target.value.replace(/\s+/g, '_') })}
@@ -105,7 +106,7 @@ function MeterListEditor(props: {
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>显示名称</span>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>显示名称</span>
                   <input
                     value={m.label}
                     onChange={(e) => updateAt(idx, { label: e.target.value })}
@@ -113,7 +114,7 @@ function MeterListEditor(props: {
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>单位(可选)</span>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>单位(可选)</span>
                   <input
                     value={m.unit || ''}
                     onChange={(e) => updateAt(idx, { unit: e.target.value || undefined })}
@@ -122,7 +123,7 @@ function MeterListEditor(props: {
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>最小值</span>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>最小值</span>
                   <input
                     type="number"
                     value={m.min ?? ''}
@@ -131,7 +132,7 @@ function MeterListEditor(props: {
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>最大值</span>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>最大值</span>
                   <input
                     type="number"
                     value={m.max ?? ''}
@@ -140,7 +141,7 @@ function MeterListEditor(props: {
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
-                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>默认初值</span>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>默认初值</span>
                   <input
                     type="number"
                     value={m.defaultValue ?? ''}
@@ -153,15 +154,7 @@ function MeterListEditor(props: {
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-3">
-                  <select
-                    value={m.color || 'gold'}
-                    onChange={(e) => updateAt(idx, { color: e.target.value as CustomMeterDef['color'] })}
-                    className="df-input h-7 px-2 text-[10.5px]"
-                  >
-                    {COLOR_OPTIONS.map((c) => (
-                      <option key={c.value} value={c.value}>{c.label}</option>
-                    ))}
-                  </select>
+                  <DfSelect value={m.color || 'gold'} onChange={(next) => updateAt(idx, { color: next as CustomMeterDef['color'] })} options={[...COLOR_OPTIONS.map((c) => ({ value: c.value, label: c.label }))]} size="sm" />
                   <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
                     <input
                       type="checkbox"
@@ -239,19 +232,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
   const regions: WorldRegionDef[] = meta.regions || [];
 
   return (
-    <section className="df-card space-y-4 p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
-            <Sliders className="h-4 w-4" />
-            <span>玩法功能开关</span>
-          </div>
-          <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            未开启的功能不会进入 AI 上下文，也不占额度；按作品需要勾选即可。
-          </p>
-        </div>
-      </div>
-
+    <section className="space-y-4">
       {/* 7 项能力开关卡片 */}
       <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
         {[

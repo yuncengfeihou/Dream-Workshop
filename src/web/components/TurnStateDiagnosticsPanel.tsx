@@ -22,7 +22,7 @@ const DIRECTIVE_KIND_LABELS: Record<StoryDirectiveKind, string> = {
 
 const DIRECTIVE_LIFECYCLE_LABELS: Record<StoryDirectiveLifecycle, string> = {
   once: '一次性',
-  until_resolved: '待核销',
+  until_resolved: '待完成',
   persistent: '持续生效',
 };
 
@@ -41,7 +41,7 @@ const DIRECTIVE_STATUS_META: Record<
     color: 'var(--accent-primary)',
   },
   resolved: {
-    label: '已核销完结',
+    label: '已完结',
     bg: 'var(--bg-elevated)',
     color: 'var(--text-muted)',
   },

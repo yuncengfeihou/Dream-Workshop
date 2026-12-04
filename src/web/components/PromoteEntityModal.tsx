@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, BookPlus, Check, RefreshCw, Sparkles, X } from 'lucide-react';
 import type {
@@ -14,6 +14,7 @@ import type {
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { ApiHttpError, type PromoteEntityConflictInfo, type PromoteEntityPayload } from '../api.js';
 import { DfSelect } from './DfSelect.js';
+import { ConfirmDialog, useEscapeKey } from './DialogModal.js';
 
 export type PromoteEntityTarget =
   | {
@@ -96,11 +97,44 @@ export const PromoteEntityModal: React.FC<Props> = ({
         .filter(Boolean)
         .join('\n');
 
+  const regionsEnabled = resolveWorldCapabilities(worldPackMeta).regions;
+  const [initialDraft] = useState(() => ({
+    mode: 'save_only',
+    name: initName,
+    comment: initName,
+    aliasesText: '',
+    region: regionsEnabled ? initRegion : '',
+    shortHook: isWorldEntity
+      ? (target.entity.summary || '').slice(0, 26)
+      : (target.character.role || target.character.delta || '').slice(0, 26),
+    card: initCard,
+    content: initContent,
+    activationPolicy: isWorldEntity && target.entity.kind === 'rule'
+      ? regionsEnabled && Boolean(initRegion) ? 'auto' : 'always'
+      : 'semantic',
+    directoryVisibility: 'auto',
+    status: isWorldEntity ? target.entity.status : 'active',
+    owner: isWorldEntity ? target.entity.owner || '' : '',
+    count: isWorldEntity && target.entity.count !== undefined ? String(target.entity.count) : '',
+    tag: isWorldEntity ? target.entity.tag || '' : '',
+    role: !isWorldEntity ? target.character.role || '' : '',
+    tier: !isWorldEntity ? target.character.tier === 'minor' ? 'promoted' : target.character.tier : 'promoted',
+    lifeStatus: !isWorldEntity ? target.character.status : '活跃',
+    location: !isWorldEntity ? target.character.location || '' : '',
+    attitude: !isWorldEntity ? target.character.attitude || '' : '',
+    cseCore: !isWorldEntity ? target.character.cse?.core || '' : '',
+    cseAdaptive: !isWorldEntity ? target.character.cse?.adaptive || '' : '',
+    cseSituational: !isWorldEntity ? target.character.cse?.situational || '' : '',
+  }));
+
   const [mode, setMode] = useState<'save_only' | 'worldpack'>('save_only');
   const [name, setName] = useState(initName);
   const [comment, setComment] = useState(initName);
+  const [commentManuallyEdited, setCommentManuallyEdited] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
   const [aliasesText, setAliasesText] = useState('');
-  const [region, setRegion] = useState(initRegion);
+  const [region, setRegion] = useState(regionsEnabled ? initRegion : '');
   const [shortHook, setShortHook] = useState(
     isWorldEntity
       ? (target.entity.summary || '').slice(0, 26)
@@ -153,6 +187,22 @@ export const PromoteEntityModal: React.FC<Props> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [conflict, setConflict] = useState<PromoteEntityConflictInfo | null>(null);
 
+  useEffect(() => {
+    if (!commentManuallyEdited) setComment(name);
+  }, [commentManuallyEdited, name]);
+
+  const dirty = JSON.stringify({
+    mode, name, comment, aliasesText, region, shortHook, card, content,
+    activationPolicy, directoryVisibility, status, owner, count, tag,
+    role, tier, lifeStatus, location, attitude, cseCore, cseAdaptive, cseSituational,
+  }) !== JSON.stringify(initialDraft);
+  const requestClose = () => {
+    if (submitting) return;
+    if (dirty) setConfirmClose(true);
+    else onClose();
+  };
+  useEscapeKey(requestClose, !confirmClose);
+
   const declaredRegions = useMemo(
     () => (worldPackMeta.regions || []).map((r) => r.name).filter(Boolean),
     [worldPackMeta.regions],
@@ -166,7 +216,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
       name: name.trim(),
       comment: comment.trim() || name.trim(),
       aliases: splitAliases(aliasesText),
-      region: region.trim() || undefined,
+      region: regionsEnabled ? region.trim() || undefined : undefined,
       shortHook: shortHook.trim() || undefined,
       card: card.trim() || undefined,
       content: content.trim() || undefined,
@@ -196,13 +246,13 @@ export const PromoteEntityModal: React.FC<Props> = ({
     };
   };
 
-  const handleSubmit = async (onConflict: 'reject' | 'merge' = 'reject') => {
+  const handleSubmit = async (onConflict: 'reject' | 'merge' = target.alreadyInWorldPack ? 'merge' : 'reject') => {
     if (!name.trim()) {
       setErrorMsg('名称不能为空');
       return;
     }
     if (mode === 'worldpack' && (!card.trim() || !content.trim())) {
-      setErrorMsg('沉淀写回 WorldPack 百科库时，请填写「摘要」与「详卡正文」');
+      setErrorMsg('保存到作品百科时，请填写「摘要」与「详卡正文」');
       return;
     }
     setSubmitting(true);
@@ -224,9 +274,12 @@ export const PromoteEntityModal: React.FC<Props> = ({
   };
 
   return createPortal(
+    <>
     <div
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-3 sm:p-4"
-      onClick={() => !submitting && onClose()}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !submitting) requestClose();
+      }}
     >
       <div
         className="df-popover flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden text-xs"
@@ -241,20 +294,20 @@ export const PromoteEntityModal: React.FC<Props> = ({
               <Sparkles className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-primary)' }} />
               <span className="truncate">
                 {isWorldEntity
-                  ? `固化升格 · ${KIND_LABELS[target.entity.kind]}「${target.entity.name}」`
-                  : `固化升格 · 角色「${target.name}」`}
+                  ? `保存设定到百科 · ${KIND_LABELS[target.entity.kind]}「${target.entity.name}」`
+                  : `保存设定到百科 · 角色「${target.name}」`}
               </span>
             </div>
             <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
               {target.alreadyInWorldPack
                 ? '该条目已存在静态底卡，可继续强化本档实态或合并更新百科词条'
-                : '补全详卡以在本档深度生效，或直接沉淀进 WorldPack 百科库供后续新档复用'}
+                : '补全详卡以在本档深度生效，或直接沉淀进作品百科供后续新档复用'}
             </p>
           </div>
           <button
             type="button"
             disabled={submitting}
-            onClick={onClose}
+            onClick={requestClose}
             className="df-btn-ghost h-7 w-7 shrink-0 p-0"
           >
             <X className="h-3.5 w-3.5" />
@@ -284,7 +337,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
                 {mode === 'save_only' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />}
               </div>
               <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                写入本档事件树（可随回滚复原），不改动作品百科库
+                仅修改当前存档，可随回滚复原，不改动作品百科
               </div>
             </button>
             <button
@@ -306,7 +359,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
                   style={{ color: mode === 'worldpack' ? 'var(--accent-secondary)' : 'var(--text-main)' }}
                 >
                   <BookPlus className="h-3.5 w-3.5" />
-                  <span>沉淀写回 WorldPack</span>
+                  <span>收录到作品百科</span>
                 </span>
                 {mode === 'worldpack' && (
                   <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent-secondary)' }} />
@@ -356,24 +409,29 @@ export const PromoteEntityModal: React.FC<Props> = ({
           {/* 基础字段 */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>规范名称</span>
+              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>规范名称 *</span>
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="df-input h-8 px-2.5 text-xs"
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                所属大区{declaredRegions.length > 0 ? `（可选：${declaredRegions.join(' / ')}）` : ''}
-              </span>
-              <input
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
-                placeholder="留空表示通用/全区"
-                className="df-input h-8 px-2.5 text-xs"
-              />
-            </label>
+            {regionsEnabled && (
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>所属大区（可选）</span>
+                {declaredRegions.length > 0 ? (
+                  <DfSelect
+                    value={region}
+                    onChange={setRegion}
+                    size="sm"
+                    className="w-full"
+                    options={[{ value: '', label: '通用 / 全区' }, ...declaredRegions.map((item) => ({ value: item, label: item }))]}
+                  />
+                ) : (
+                  <input value={region} onChange={(event) => setRegion(event.target.value)} placeholder="留空表示通用/全区" className="df-input h-8 px-2.5 text-xs" />
+                )}
+              </label>
+            )}
           </div>
 
           {isWorldEntity ? (
@@ -387,25 +445,18 @@ export const PromoteEntityModal: React.FC<Props> = ({
                   options={WORLD_STATUS_OPTIONS}
                 />
               </div>
-              <label className="flex flex-col gap-1">
-                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>持有/归属者</span>
-                <input
-                  value={owner}
-                  onChange={(e) => setOwner(e.target.value)}
-                  placeholder="可选"
-                  className="df-input h-8 px-2 text-xs"
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>数量</span>
-                <input
-                  type="number"
-                  value={count}
-                  onChange={(e) => setCount(e.target.value)}
-                  placeholder="不限"
-                  className="df-input h-8 px-2 text-xs"
-                />
-              </label>
+              {target.entity.kind === 'item' && (
+                <>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>持有/归属者</span>
+                    <input value={owner} onChange={(event) => setOwner(event.target.value)} placeholder="可选" className="df-input h-8 px-2 text-xs" />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>数量</span>
+                    <input type="number" min={0} value={count} onChange={(event) => setCount(event.target.value)} placeholder="不限" className="df-input h-8 px-2 text-xs" />
+                  </label>
+                </>
+              )}
               <label className="flex flex-col gap-1">
                 <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>标签</span>
                 <input
@@ -471,7 +522,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>性格底色（Core）</span>
+                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>性格底色</span>
                   <input
                     value={cseCore}
                     onChange={(e) => setCseCore(e.target.value)}
@@ -479,7 +530,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>长期倾向（Adaptive）</span>
+                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>长期倾向</span>
                   <input
                     value={cseAdaptive}
                     onChange={(e) => setCseAdaptive(e.target.value)}
@@ -487,7 +538,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>当下心态（Situational）</span>
+                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>当下心态</span>
                   <input
                     value={cseSituational}
                     onChange={(e) => setCseSituational(e.target.value)}
@@ -498,74 +549,58 @@ export const PromoteEntityModal: React.FC<Props> = ({
             </>
           )}
 
-          {/* WorldPack 百科配置字段（模式为 worldpack 时展开） */}
+          {/* 作品百科配置字段 */}
           {mode === 'worldpack' && (
             <div className="df-surface space-y-2.5 p-3">
-              <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-secondary)' }}>
-                WorldPack 百科词条配置
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <label className="flex flex-col gap-1">
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>词条标题</span>
-                  <input
-                    value={comment}
-                    onChange={(e) => setComment(e.target.value)}
-                    className="df-input h-8 px-2 text-xs"
-                  />
-                </label>
-                <div className="flex flex-col gap-1">
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>触发策略</span>
-                  <DfSelect
-                    value={activationPolicy}
-                    onChange={(v) => setActivationPolicy(v as ActivationPolicy)}
-                    size="sm"
-                    options={[
-                      { value: 'semantic', label: '按剧情按需触发' },
-                      { value: 'auto', label: '自动触发（规则/地点）' },
-                      { value: 'always', label: '常驻 L0' },
-                    ]}
-                  />
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>词条标题 *</span>
+                <input
+                  value={comment}
+                  onChange={(event) => { setComment(event.target.value); setCommentManuallyEdited(true); }}
+                  className="df-input h-8 px-2 text-xs"
+                />
+              </label>
+              <button type="button" onClick={() => setAdvancedOpen((value) => !value)} className="text-[11px] font-medium hover:underline" style={{ color: 'var(--accent-primary)' }}>
+                {advancedOpen ? '收起高级设置' : '展开高级设置（别名、触发与可见性）'}
+              </button>
+              {advancedOpen && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>触发策略</span>
+                      <DfSelect value={activationPolicy} onChange={(value) => setActivationPolicy(value as ActivationPolicy)} size="sm" options={[
+                        { value: 'semantic', label: '按剧情按需触发' },
+                        { value: 'auto', label: '自动触发（规则/地点）' },
+                        { value: 'always', label: '每回必带' },
+                      ]} />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>目录可见性</span>
+                      <DfSelect value={directoryVisibility} onChange={(value) => setDirectoryVisibility(value as DirectoryVisibility)} size="sm" options={[
+                        { value: 'auto', label: '按大区显隐' },
+                        { value: 'always', label: '始终可见' },
+                        { value: 'hidden', label: '隐藏秘密' },
+                      ]} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>别名与称谓（逗号分隔）</span>
+                      <input value={aliasesText} onChange={(event) => setAliasesText(event.target.value)} placeholder="用于重名校验与语义命中" className="df-input h-8 px-2 text-xs" />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>一句话目录简述</span>
+                      <input value={shortHook} onChange={(event) => setShortHook(event.target.value)} placeholder="简洁定位" className="df-input h-8 px-2 text-xs" />
+                    </label>
+                  </div>
                 </div>
-                <div className="flex flex-col gap-1">
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>目录可见性</span>
-                  <DfSelect
-                    value={directoryVisibility}
-                    onChange={(v) => setDirectoryVisibility(v as DirectoryVisibility)}
-                    size="sm"
-                    options={[
-                      { value: 'auto', label: '按大区显隐' },
-                      { value: 'always', label: '始终可见' },
-                      { value: 'hidden', label: '隐藏秘密' },
-                    ]}
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <label className="flex flex-col gap-1">
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>别名与称谓（逗号分隔）</span>
-                  <input
-                    value={aliasesText}
-                    onChange={(e) => setAliasesText(e.target.value)}
-                    placeholder="用于重名校验与语义命中"
-                    className="df-input h-8 px-2 text-xs"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>一句话目录钩子</span>
-                  <input
-                    value={shortHook}
-                    onChange={(e) => setShortHook(e.target.value)}
-                    placeholder="15–25 字简洁定位"
-                    className="df-input h-8 px-2 text-xs"
-                  />
-                </label>
-              </div>
+              )}
             </div>
           )}
 
           <label className="flex flex-col gap-1">
             <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              {isWorldEntity ? '一句话摘要（summary / 词条 card）' : '简介摘要（词条 card）'}
+              {isWorldEntity ? '一句话摘要 *' : '简介摘要 *'}
             </span>
             <textarea
               rows={2}
@@ -577,7 +612,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
 
           <label className="flex flex-col gap-1">
             <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              {isWorldEntity ? '详卡正文 / 规则条款原文（detail / 词条 content）' : '详细人物设定（词条 content）'}
+              {isWorldEntity ? '详细设定 / 规则原文 *' : '详细人物设定 *'}
             </span>
             <textarea
               rows={5}
@@ -593,21 +628,31 @@ export const PromoteEntityModal: React.FC<Props> = ({
           className="flex items-center justify-end gap-2 border-t px-4 py-3"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <button type="button" disabled={submitting} onClick={onClose} className="df-btn-ghost h-8 px-3 text-xs">
+          <button type="button" disabled={submitting} onClick={requestClose} className="df-btn-ghost h-8 px-3 text-xs">
             取消
           </button>
           <button
             type="button"
             disabled={submitting || !name.trim()}
-            onClick={() => void handleSubmit('reject')}
+            onClick={() => void handleSubmit()}
             className="df-btn-primary h-8 gap-1.5 px-4 text-xs disabled:opacity-50"
           >
             {submitting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-            <span>{mode === 'worldpack' ? '校验并写入百科库' : '保存本档强化'}</span>
+            <span>{mode === 'worldpack' ? '保存到作品百科' : '保存本档强化'}</span>
           </button>
         </div>
       </div>
-    </div>,
+    </div>
+      <ConfirmDialog
+        open={confirmClose}
+        title="放弃未保存的设定？"
+        description="当前填写内容尚未保存，关闭后将丢失这些修改。"
+        confirmText="放弃修改"
+        tone="danger"
+        onClose={() => setConfirmClose(false)}
+        onConfirm={() => { setConfirmClose(false); onClose(); }}
+      />
+    </>,
     document.body,
   );
 };

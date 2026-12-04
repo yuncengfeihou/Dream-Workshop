@@ -36,6 +36,7 @@ export const NoticePopupStack: React.FC<PopupStackProps> = ({
   onResyncTurn,
 }) => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [minimized, setMinimized] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   if (notices.length === 0) return null;
@@ -45,14 +46,14 @@ export const NoticePopupStack: React.FC<PopupStackProps> = ({
     void navigator.clipboard?.writeText(txt).then(() => {
       setCopiedId(n.id);
       setTimeout(() => setCopiedId((cur) => (cur === n.id ? null : cur)), 1500);
-    });
+    }).catch(() => undefined);
   };
 
   return (
     <div
-      className="fixed right-4 top-16 z-50 flex max-h-[calc(100dvh-5rem)] w-[min(410px,calc(100vw-2rem))] flex-col gap-2.5 overflow-y-auto pr-0.5"
+      className="fixed right-4 top-16 z-[10070] flex max-h-[calc(100dvh-5rem)] w-[min(410px,calc(100vw-2rem))] flex-col gap-2.5 overflow-y-auto pr-0.5"
       role="region"
-      aria-label="引擎报错与降级通知"
+      aria-label="引擎异常提醒"
     >
       {notices.length > 1 && (
         <div className="flex justify-end">
@@ -77,6 +78,17 @@ export const NoticePopupStack: React.FC<PopupStackProps> = ({
         const isOpen = expanded[n.id] ?? isError;
         const accentColor = isError ? '#ef4444' : '#f59e0b';
         const badgeBg = isError ? 'rgba(239, 68, 68, 0.16)' : 'rgba(245, 158, 11, 0.16)';
+
+        if (!isError && minimized[n.id]) {
+          return (
+            <div key={n.id} className="df-popover flex items-center gap-2 rounded-xl px-3 py-2 text-[11px] shadow-lg" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}>
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" style={{ color: accentColor }} />
+              <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--text-secondary)' }}>{n.title}</span>
+              <button type="button" onClick={() => setMinimized((previous) => ({ ...previous, [n.id]: false }))} className="df-btn-ghost h-6 px-2 text-[10.5px]">展开</button>
+              <button type="button" onClick={() => onDismiss(n.id)} className="df-btn-ghost h-6 w-6 p-0" title="关闭此提示"><X className="h-3 w-3" /></button>
+            </div>
+          );
+        }
 
         return (
           <div
@@ -114,6 +126,16 @@ export const NoticePopupStack: React.FC<PopupStackProps> = ({
                   </p>
                 </div>
               </div>
+              {!isError && (
+                <button
+                  type="button"
+                  onClick={() => setMinimized((previous) => ({ ...previous, [n.id]: true }))}
+                  className="df-btn-ghost h-6 w-6 shrink-0 p-0"
+                  title="收起此提醒"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onDismiss(n.id)}
@@ -151,7 +173,7 @@ export const NoticePopupStack: React.FC<PopupStackProps> = ({
             )}
 
             <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
-              {n.turnId && onResyncTurn && !isError && n.stage.includes('Pass 3') && (
+              {n.turnId && onResyncTurn && n.stage.includes('Pass 3') && (
                 <button
                   type="button"
                   onClick={() => {

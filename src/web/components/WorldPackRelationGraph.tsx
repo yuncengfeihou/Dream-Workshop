@@ -48,7 +48,7 @@ export const WorldPackRelationGraph: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
         <div>
           <div className="font-semibold" style={{ color: 'var(--text-main)' }}>
-            {focusName} 的一跳关系星图
+            {focusName} 的关联关系图
           </div>
           <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
             实线表示出场时自动拉起对方档案；虚线表示仅提供关系说明。点击外圈人物可切换圆心。
@@ -59,7 +59,12 @@ export const WorldPackRelationGraph: React.FC<Props> = ({
           {model.neighbors.length > MAX_NODES ? ` · 星图显示前 ${MAX_NODES} 位，其余请切列表` : ''}
         </div>
       </div>
-      <svg viewBox="0 0 720 500" className="h-auto w-full" role="img" aria-label={`${focusName} 的人物关系星图`}>
+      {model.linked.length > 32 && (
+        <div className="border-b px-4 py-2 text-[11px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+          共 {model.linked.length} 条关系，图中显示前 32 条；完整列表可在下方编辑。
+        </div>
+      )}
+      <svg viewBox="0 0 720 500" className="max-h-[460px] h-auto w-full" role="img" aria-label={`${focusName} 的人物关联关系图`}>
         <defs>
           <marker
             id="relation-arrow"
@@ -70,7 +75,7 @@ export const WorldPackRelationGraph: React.FC<Props> = ({
             markerHeight="6"
             orient="auto-start-reverse"
           >
-            <path d="M 0 0 L 10 5 L 0 10 z" fill="#8b5cf6" />
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent-primary)" />
           </marker>
           <filter id="node-shadow" x="-50%" y="-50%" width="200%" height="200%">
             <feDropShadow dx="0" dy="3" stdDeviation="4" floodOpacity="0.16" />
@@ -111,7 +116,7 @@ export const WorldPackRelationGraph: React.FC<Props> = ({
                 y1={start.y}
                 x2={end.x}
                 y2={end.y}
-                stroke={relation.autoPull ? '#8b5cf6' : 'var(--border-strong)'}
+                stroke={relation.autoPull ? 'var(--accent-primary)' : 'var(--border-strong)'}
                 strokeWidth={relation.autoPull ? 2.4 : 1.6}
                 strokeDasharray={relation.autoPull ? undefined : '6 5'}
                 markerEnd={relation.autoPull ? 'url(#relation-arrow)' : undefined}
@@ -132,7 +137,7 @@ export const WorldPackRelationGraph: React.FC<Props> = ({
                   height={22}
                   rx={11}
                   fill="var(--bg-panel)"
-                  stroke={relation.autoPull ? '#8b5cf6' : 'var(--border-subtle)'}
+                  stroke={relation.autoPull ? 'var(--accent-primary)' : 'var(--border-subtle)'}
                 />
                 <text textAnchor="middle" dominantBaseline="central" fontSize="10.5" fill="var(--text-secondary)">
                   {label}
@@ -143,8 +148,8 @@ export const WorldPackRelationGraph: React.FC<Props> = ({
         })}
 
         <g filter="url(#node-shadow)">
-          <circle cx={CENTER.x} cy={CENTER.y} r={42} fill="#8b5cf6" />
-          <text x={CENTER.x} y={CENTER.y - 2} textAnchor="middle" fontSize="13" fontWeight="700" fill="#ffffff">
+          <circle cx={CENTER.x} cy={CENTER.y} r={42} fill="var(--accent-primary)" />
+          <text x={CENTER.x} y={CENTER.y - 2} textAnchor="middle" fontSize="13" fontWeight="700" fill="var(--accent-primary-contrast)">
             {truncateLabel(focusName, 7)}
           </text>
           <text x={CENTER.x} y={CENTER.y + 16} textAnchor="middle" fontSize="10" fill="rgba(255,255,255,.82)">
@@ -165,7 +170,7 @@ export const WorldPackRelationGraph: React.FC<Props> = ({
               onClick={() => onFocusNameChange(name)}
             >
               <title>{`${name}：${getShortHook(name) || '暂无简介'}，点击切换为圆心`}</title>
-              <circle r={30} fill="var(--bg-panel)" stroke={hasAuto ? '#8b5cf6' : 'var(--border-strong)'} strokeWidth={hasAuto ? 2.5 : 1.5} filter="url(#node-shadow)" />
+              <circle r={30} fill="var(--bg-panel)" stroke={hasAuto ? 'var(--accent-primary)' : 'var(--border-strong)'} strokeWidth={hasAuto ? 2.5 : 1.5} filter="url(#node-shadow)" />
               <text textAnchor="middle" y={4} fontSize="11.5" fontWeight="600" fill="var(--text-main)">
                 {truncateLabel(name, 7)}
               </text>

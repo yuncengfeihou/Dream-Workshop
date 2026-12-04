@@ -32,6 +32,7 @@ import type {
   WorldPackMeta,
 } from '../../shared/types.js';
 import { SandboxWidgetFrame, type WidgetHostActions } from './SandboxWidgetFrame.js';
+import { useEscapeKey } from './DialogModal.js';
 import {
   buildTelemetryMetrics,
   formatTelemetryMs,
@@ -53,7 +54,7 @@ export interface ExternalActionDraft {
   text?: string;
   /** 为 true 且非 forceReplace 时，仅在当前输入框为空时才写入 text（用于 stageTurnPayload 默认 overwriteText=false） */
   onlyIfEmpty?: boolean;
-  /** 外部通道（外置大脑等）填入导演纸条草稿 */
+  /** 外部通道（灵感助手等）填入导演纸条草稿 */
   directorNote?: string;
   /** true（默认）时在已有纸条后换行追加，false 时覆盖 */
   appendDirectorNote?: boolean;
@@ -319,22 +320,20 @@ export const ActionDock: React.FC<Props> = ({
       setActivePopoverExtId(null);
       setPopoverMenuOpen(false);
     };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        setSkillOpen(false);
-        setTelemetryOpen(false);
-        setDirectorMenuOpen(false);
-        setActivePopoverExtId(null);
-        setPopoverMenuOpen(false);
-      }
-    };
     document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
     };
   }, [skillOpen, telemetryOpen, directorMenuOpen, activePopoverExtId, popoverMenuOpen]);
+
+  useEscapeKey(() => {
+    setSkillOpen(false);
+    setTelemetryOpen(false);
+    setDirectorMenuOpen(false);
+    setActivePopoverExtId(null);
+    setPopoverMenuOpen(false);
+    setNoteOpen(false);
+  }, Boolean(skillOpen || telemetryOpen || directorMenuOpen || activePopoverExtId || popoverMenuOpen || noteOpen));
 
   useEffect(() => {
     if (!streaming) return;
@@ -652,14 +651,14 @@ export const ActionDock: React.FC<Props> = ({
                     onDraftChange?.({ text: opt.actionText, directorNote });
                     setTimeout(() => textareaRef.current?.focus(), 20);
                   }}
-                  onDoubleClick={() => handleSend(opt.actionText)}
+                  onDoubleClick={() => { if (!isMobile) handleSend(opt.actionText); }}
                   className="df-action-chip inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11.5px] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
                   style={{
                     background: 'var(--bg-page)',
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--text-main)',
                   }}
-                  title={`${opt.actionText}\n（单击填入微调，双击直接发送）`}
+                  title={`${opt.actionText}\n（单击填入微调${isMobile ? '' : '，双击直接发送'}）`}
                 >
                   <span
                     className="text-[10.5px] font-medium leading-none"
@@ -734,7 +733,7 @@ export const ActionDock: React.FC<Props> = ({
                   key={slot.extensionId}
                   className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium"
                   style={toneStyle}
-                  title={slot.extensionContext?.content || `${slot.extensionTitle} 已暂存本回合载荷`}
+                  title={slot.extensionContext?.content || `${slot.extensionTitle} 已暂存本回合内容`}
                 >
                   <Puzzle className="h-3 w-3 shrink-0" />
                   <span className="max-w-[200px] truncate leading-none">{labelText}</span>
@@ -1000,7 +999,7 @@ export const ActionDock: React.FC<Props> = ({
                         : 'transparent',
                     color: activeSkill ? 'var(--accent-secondary)' : 'var(--text-secondary)',
                   }}
-                  title="显式发动世界技能（未勾选时引擎硬锁绝不擅自扣除受保护资源）"
+                  title="主动使用技能（未选择时不会自动消耗受保护资源）"
                 >
                   <Sparkles
                     className="h-3.5 w-3.5 shrink-0"
@@ -1133,7 +1132,7 @@ export const ActionDock: React.FC<Props> = ({
                     background: telemetryOpen ? 'var(--bg-elevated)' : 'transparent',
                     color: telemetryOpen ? 'var(--accent-primary)' : 'var(--text-muted)',
                   }}
-                  title={telemetryTooltip ? `${telemetryTooltip}（点击查看上下文分层与耗时详情）` : '查看上下文与耗时遥测'}
+                  title={telemetryTooltip ? `${telemetryTooltip}（点击查看上下文分层与耗时详情）` : '查看上下文与耗时详情'}
                 >
                   <Activity className="h-3 w-3 shrink-0" />
                   <span className="df-tabular leading-none">
@@ -1295,7 +1294,7 @@ export const ActionDock: React.FC<Props> = ({
               <div className="mb-2 flex items-center justify-between px-1">
                 <span className="flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--text-main)' }}>
                   <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-                  显式发动技能
+                  主动使用技能
                 </span>
                 <button
                   type="button"
@@ -1403,7 +1402,7 @@ export const ActionDock: React.FC<Props> = ({
             </div>
           )}
 
-          {/* 上下文与生成遥测毛玻璃浮层（挂于主卡直系子级，避免被 df-hscroll 裁剪） */}
+          {/* 上下文与生成详情浮层（挂于主卡直系子级，避免被横向滚动区裁剪） */}
           {telemetryOpen && telemetry.hasAnything && onOpenInspect && (
             <div
               ref={telemetryPopoverRef}
@@ -1415,7 +1414,7 @@ export const ActionDock: React.FC<Props> = ({
                   style={{ color: 'var(--text-main)' }}
                 >
                   <Activity className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-                  最新回合上下文与遥测
+                  最新回合上下文与生成详情
                 </span>
                 <button
                   type="button"

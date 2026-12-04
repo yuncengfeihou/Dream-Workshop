@@ -1066,6 +1066,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     exactQuote: z.string().optional(),
     status: OpenLoopStatusSchema.default('open'),
     resolutionNote: z.string().optional(),
+    clearFields: z.array(z.enum(['owner', 'counterparty', 'dueHint', 'resolutionNote', 'triggerAfterDay'])).optional(),
   }),
   z.object({
     type: z.literal('FACT_LEARNED'),
@@ -1073,6 +1074,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     summary: z.string().min(1),
     visibility: z.enum(['private', 'local', 'public']).default('local'),
     knownBy: z.array(z.string()).default([]),
+    replaceKnowers: z.boolean().optional(),
     quote: z.string().optional(),
   }),
 ]);

@@ -22,7 +22,7 @@ export const WorldPackVisualAssetsSection: React.FC<Props> = ({
   onSaved,
   onError,
   onToast,
-  emptyRegionHint = '该作品暂未配置大区名称，可在「机制与扩展 → 能力开关」或词条中设置大区后绑定对应背景。',
+  emptyRegionHint = '该作品暂未配置大区名称，可在「机制与扩展 → 玩法功能开关 → 大区 / 副本清单」中设置大区后绑定对应背景。',
 }) => {
   const [busyKey, setBusyKey] = useState<string | null>(null);
 

@@ -63,6 +63,7 @@ export interface UiFeatureSettings {
 }
 
 export type UiShelfViewMode = 'grid' | 'list';
+export type UiShelfSortBy = 'recent' | 'created' | 'title' | 'turns';
 
 export interface UiShelfGroup {
   id: string;
@@ -73,11 +74,16 @@ export interface UiShelfGroup {
 
 export interface UiShelfSettings {
   mobileViewMode: UiShelfViewMode;
+  desktopViewMode: UiShelfViewMode;
+  sortBy: UiShelfSortBy;
+  pinnedWorldPackIds: string[];
   groups: UiShelfGroup[];
 }
 
 export interface UiStateDocument {
   version: 1;
+  /** 上次打开的存档；启动时优先恢复，失效时回退到最近存档 */
+  activeSaveId: string | null;
   theme: UiThemePref;
   ambience: UiAmbienceSettings;
   input: UiInputSettings;
@@ -87,6 +93,7 @@ export interface UiStateDocument {
 }
 
 export interface UiStatePatch {
+  activeSaveId?: string | null;
   theme?: Partial<{
     themePreset: ThemePresetId | 'auto';
     colorMode: UiColorMode | null;
@@ -165,17 +172,21 @@ export const DEFAULT_UI_FEATURES: UiFeatureSettings = {
 
 export const DEFAULT_UI_SHELF: UiShelfSettings = {
   mobileViewMode: 'grid',
+  desktopViewMode: 'grid',
+  sortBy: 'recent',
+  pinnedWorldPackIds: [],
   groups: [],
 };
 
 export function createDefaultUiState(): UiStateDocument {
   return {
     version: 1,
+    activeSaveId: null,
     theme: { ...DEFAULT_UI_THEME_PREF },
     ambience: { ...DEFAULT_UI_AMBIENCE },
     input: { ...DEFAULT_UI_INPUT },
     features: { ...DEFAULT_UI_FEATURES },
-    shelf: { mobileViewMode: 'grid', groups: [] },
+    shelf: { ...DEFAULT_UI_SHELF, pinnedWorldPackIds: [], groups: [] },
     updatedAt: Date.now(),
   };
 }
@@ -204,6 +215,12 @@ function clampInt(raw: unknown, min: number, max: number, fallback: number): num
 function safeString(raw: unknown, maxLen: number): string | undefined {
   if (typeof raw !== 'string') return undefined;
   return raw.slice(0, maxLen);
+}
+
+function sanitizeActiveSaveId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const id = raw.trim();
+  return /^[a-zA-Z0-9_-]{1,160}$/.test(id) ? id : null;
 }
 
 export function sanitizeDraftText(raw: unknown): string {
@@ -278,6 +295,20 @@ function sanitizeFeatures(raw: unknown): UiFeatureSettings {
 function sanitizeShelf(raw: unknown): UiShelfSettings {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const mobileViewMode: UiShelfViewMode = src.mobileViewMode === 'list' ? 'list' : 'grid';
+  const desktopViewMode: UiShelfViewMode = src.desktopViewMode === 'list' ? 'list' : 'grid';
+  const sortBy: UiShelfSortBy = src.sortBy === 'created' || src.sortBy === 'title' || src.sortBy === 'turns' ? src.sortBy : 'recent';
+  const pinnedWorldPackIds: string[] = [];
+  const seenPinned = new Set<string>();
+  if (Array.isArray(src.pinnedWorldPackIds)) {
+    for (const value of src.pinnedWorldPackIds) {
+      if (typeof value !== 'string') continue;
+      const id = value.trim();
+      if (!/^[a-zA-Z0-9_\-\u4e00-\u9fa5]{1,80}$/.test(id) || seenPinned.has(id)) continue;
+      seenPinned.add(id);
+      pinnedWorldPackIds.push(id);
+      if (pinnedWorldPackIds.length >= 60) break;
+    }
+  }
   const rawGroups = Array.isArray(src.groups) ? src.groups : [];
   const groups: UiShelfGroup[] = [];
   const seenGroupIds = new Set<string>();
@@ -307,13 +338,14 @@ function sanitizeShelf(raw: unknown): UiShelfSettings {
       createdAt: clampInt(g.createdAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
     });
   }
-  return { mobileViewMode, groups };
+  return { mobileViewMode, desktopViewMode, sortBy, pinnedWorldPackIds, groups };
 }
 
 export function sanitizeUiState(raw: unknown): UiStateDocument {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
     version: 1,
+    activeSaveId: sanitizeActiveSaveId(src.activeSaveId),
     theme: sanitizeTheme(src.theme),
     ambience: sanitizeAmbience(src.ambience),
     input: sanitizeInput(src.input),
@@ -328,16 +360,24 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
   const now = Date.now();
   const next: UiStateDocument = {
     ...current,
+    activeSaveId: current.activeSaveId,
     theme: { ...current.theme },
     ambience: { ...current.ambience },
     input: { ...current.input },
     features: { ...current.features },
     shelf: {
       mobileViewMode: current.shelf.mobileViewMode,
+      desktopViewMode: current.shelf.desktopViewMode,
+      sortBy: current.shelf.sortBy,
+      pinnedWorldPackIds: [...current.shelf.pinnedWorldPackIds],
       groups: current.shelf.groups.map((g) => ({ ...g, worldPackIds: [...g.worldPackIds] })),
     },
     updatedAt: now,
   };
+
+  if (src.activeSaveId !== undefined) {
+    next.activeSaveId = src.activeSaveId === null ? null : sanitizeActiveSaveId(src.activeSaveId) ?? next.activeSaveId;
+  }
 
   if (src.theme && typeof src.theme === 'object') {
     const t = src.theme;
@@ -400,6 +440,9 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
   if (src.shelf && typeof src.shelf === 'object') {
     next.shelf = sanitizeShelf({
       mobileViewMode: src.shelf.mobileViewMode !== undefined ? src.shelf.mobileViewMode : next.shelf.mobileViewMode,
+      desktopViewMode: src.shelf.desktopViewMode !== undefined ? src.shelf.desktopViewMode : next.shelf.desktopViewMode,
+      sortBy: src.shelf.sortBy !== undefined ? src.shelf.sortBy : next.shelf.sortBy,
+      pinnedWorldPackIds: src.shelf.pinnedWorldPackIds !== undefined ? src.shelf.pinnedWorldPackIds : next.shelf.pinnedWorldPackIds,
       groups: src.shelf.groups !== undefined ? src.shelf.groups : next.shelf.groups,
     });
   }

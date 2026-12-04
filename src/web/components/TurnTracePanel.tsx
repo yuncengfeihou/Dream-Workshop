@@ -216,7 +216,7 @@ export const TurnTracePanel: React.FC<Props> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
-                          className="rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none"
+                          className="rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none"
                           style={{ background: `${grp.color}22`, color: grp.color }}
                         >
                           {grp.label}

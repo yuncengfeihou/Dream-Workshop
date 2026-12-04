@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { DfSelect } from './DfSelect.js';
 import { Calendar, ChevronDown, ChevronRight, Flag, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import type {
@@ -106,35 +107,24 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange, charact
   };
 
   return (
-    <section className="df-card space-y-4 p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
-            <ShieldAlert className="h-4 w-4" />
-            <span>剧情触发器与多结局（{directives.length}）</span>
-          </div>
-          <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            满足条件时自动触发事件、切换阶段或进入结局；同一互斥结局组只会触发优先级最高的一条。
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
           <button type="button" onClick={() => addPresetDirective('scheduled_event')} className="df-btn h-7 px-2.5 text-[11px]">
             <Calendar className="h-3 w-3" />
-            <span>+ 日程/任务</span>
+            <span>日程/任务</span>
           </button>
           <button type="button" onClick={() => addPresetDirective('condition_rule')} className="df-btn h-7 px-2.5 text-[11px]">
             <ShieldAlert className="h-3 w-3" />
-            <span>+ 规则/阈值</span>
+            <span>规则/阈值</span>
           </button>
           <button type="button" onClick={() => addPresetDirective('stage_shift')} className="df-btn h-7 px-2.5 text-[11px]">
             <Sparkles className="h-3 w-3" />
-            <span>+ 阶段跃迁</span>
+            <span>阶段跃迁</span>
           </button>
           <button type="button" onClick={() => addPresetDirective('ending')} className="df-btn-primary h-7 px-2.5 text-[11px]">
             <Flag className="h-3 w-3" />
-            <span>+ 多结局分支</span>
+            <span>多结局分支</span>
           </button>
-        </div>
       </div>
 
       {directives.length === 0 ? (
@@ -165,6 +155,7 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange, charact
                       return next;
                     })
                   }
+                  aria-expanded={expanded}
                   className="flex min-w-0 flex-1 items-start gap-2 text-left"
                 >
                   <span className="mt-0.5" style={{ color: 'var(--accent-primary)' }}>
@@ -250,27 +241,11 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange, charact
                 </label>
                 <label className={`flex flex-col gap-1 ${advancedIndices.has(idx) ? 'sm:col-span-3' : 'sm:col-span-4'}`}>
                   <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>触发器类别</span>
-                  <select
-                    value={dir.kind}
-                    onChange={(e) => updateAt(idx, { kind: e.target.value as StoryDirectiveKind })}
-                    className="df-input h-8 px-2 text-xs"
-                  >
-                    {KIND_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value}>{o.label}</option>
-                    ))}
-                  </select>
+                  <DfSelect value={dir.kind} onChange={(next) => updateAt(idx, { kind: next as StoryDirectiveKind })} options={[...KIND_OPTIONS.map((o) => ({ value: o.value, label: o.label }))]} size="sm" className="text-xs" />
                 </label>
                 <label className={`flex flex-col gap-1 ${advancedIndices.has(idx) ? 'sm:col-span-3' : 'sm:col-span-4'}`}>
                   <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>触发方式</span>
-                  <select
-                    value={dir.lifecycle}
-                    onChange={(e) => updateAt(idx, { lifecycle: e.target.value as StoryDirectiveLifecycle })}
-                    className="df-input h-8 px-2 text-xs"
-                  >
-                    {LIFECYCLE_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value}>{o.label}</option>
-                    ))}
-                  </select>
+                  <DfSelect value={dir.lifecycle} onChange={(next) => updateAt(idx, { lifecycle: next as StoryDirectiveLifecycle })} options={[...LIFECYCLE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))]} size="sm" className="text-xs" />
                 </label>
               </div>
 
