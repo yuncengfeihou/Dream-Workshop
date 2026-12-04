@@ -2,7 +2,7 @@
 
 > **更新时间**：2026-12-04 ｜ **当前版本**：`DreamForge v0.9.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 3`；**零 SQLite Schema 变更**）
 > **服务状态**：已按用户要求执行 `pnpm run server:restart`，`http://127.0.0.1:3789` 最近独立核验 `GET /api/health` HTTP 200、`ok:true`、`DreamForge v0.9.0`，监听 PID `28156`，控制台日志统一写入 `logs/server-console*.log`。
-> **Git 状态**：分支 `main`，工作树包含第三方 UX-1–UX-6 重构、主审 10 项 P1 + 移动书架搜索修复 + 书架封面/列表点击遮挡补修 + 刷新后作品选择持久化补修及文档归档改动，**尚未提交**；新增 4 个未跟踪共享文件为既有预期交付。
+> **Git 状态**：分支 `main`，第三方 UX-1–UX-6 重构、主审 10 项 P1 + 移动书架搜索修复 + 书架封面/列表点击遮挡补修 + 刷新后作品选择持久化补修及文档归档改动均已提交并推送到 `origin/main`；4 个新增共享文件已纳入提交，工作树干净。
 > **激活阶段**：UX-1–UX-6 已封板归档；本轮已完成「刷新后作品选择回退默认作品」修复、全量离线门禁与浏览器刷新复验。
 > **契约与方案同步**：已复核并同步。本轮仅扩展全局 `ui-state.activeSaveId`，无新增上下文/WorldPack/Schema 契约，`CONTEXT_AND_WORLDPACK_CONTRACT.md` 无需改动；`ARCHITECTURE.md` 已同步 UI 状态真源，既有活跃方案状态前缀不受影响。
 
@@ -10,7 +10,7 @@
 
 ## 1. 立即执行清单（Next Action）
 
-- [ ] **按需提交 Git**：先检查 `git diff --check` 与 `git status --short`，确认无个人密钥/存档后再提交；用户未要求本轮提交。
+- [√] **Git 提交与推送**：已完成，远端 `origin/main` 与本地一致。
 - [ ] **按需真模型 Live 抽检**：若需补强，使用 `VACUUM INTO` 热备副本 + 隔离临时 `data/`，严禁写真实存档。
 - [ ] **按需完整 Playwright 专项**：仅当需要严格 `console/pageerror` 计数、精确 `scrollWidth` 或数据不足场景时另建 sanctioned 测试环境；当前项目未安装 Playwright，严禁擅自新增依赖。
 - [ ] **核心大文件拆分规划评审（后续）**：[\[未开工\]造梦工坊核心大文件渐进式模块化拆分规划方案.md](./docs/design/[未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md) 仍待用户拍板。
