@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { ResolvedTerminology } from '../../shared/themes.js';
 import {
   ArrowUpRight,
   BookMarked,
@@ -35,7 +36,6 @@ import type {
   OpenLoopItem,
   PipelineNotice,
   StoredDomainEvent,
-  UiTerminology,
   WorldPackMeta,
 } from '../../shared/types.js';
 import { api, type PromoteEntityPayload } from '../api.js';
@@ -75,7 +75,7 @@ interface Props {
     summaryText: string;
   }>;
   recentFloorMemories: FloorMemoryRecord[];
-  terminology: Required<UiTerminology>;
+  terminology: ResolvedTerminology;
   widgetSnapshot?: DreamForgeWidgetSnapshot;
   widgetHostActions?: WidgetHostActions;
   onToggleEvent: (eventId: string, enabled: boolean) => void;

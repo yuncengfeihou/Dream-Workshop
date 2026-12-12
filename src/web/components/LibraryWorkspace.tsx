@@ -152,7 +152,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
   const [createTitle, setCreateTitle] = useState('');
   const [createGenre, setCreateGenre] = useState('');
   const [createProtagonist, setCreateProtagonist] = useState('');
-  const [createCompanion, setCreateCompanion] = useState('');
   const [createTagsText, setCreateTagsText] = useState('');
 
   // 封面与场景背景弹窗
@@ -332,7 +331,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
           wp.subtitle.toLowerCase().includes(q) ||
           wp.genre.toLowerCase().includes(q) ||
           wp.protagonistName.toLowerCase().includes(q) ||
-          (wp.companionName || '').toLowerCase().includes(q) ||
           groupName.toLowerCase().includes(q) ||
           tags.some((t) => t.toLowerCase().includes(q))
         );
@@ -366,22 +364,18 @@ export const LibraryWorkspace: React.FC<Props> = ({
       ).slice(0, 20);
       const selectedTpl =
         WORLDPACK_TEMPLATES.find((t) => t.id === createTemplateId) || WORLDPACK_TEMPLATES[0];
-      const showCompanion =
-        createTemplateId === 'romance_multi_ending' || createTemplateId === 'rpg_tabletop';
       const { id } = await api.createWorldPack({
         templateId: createTemplateId,
         title: createTitle.trim(),
         genre: createGenre.trim(),
         tags,
         protagonistName: createProtagonist.trim(),
-        ...(showCompanion && createCompanion.trim() ? { companionName: createCompanion.trim() } : {}),
       });
       setCreateOpen(false);
       setCreateTemplateId('blank');
       setCreateTitle('');
       setCreateGenre('');
       setCreateProtagonist('');
-      setCreateCompanion('');
       setCreateTagsText('');
       await onRefresh();
       pushSuccess(`已按「${selectedTpl.name}」创建作品`);
@@ -921,8 +915,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
             </div>
           )}
           <div className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            {wp.protagonistName}
-            {wp.companionName ? ` × ${wp.companionName}` : ''} · {progressText}
+            {[wp.protagonistName, progressText].filter(Boolean).join(' · ')}
           </div>
           <div className="truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
             {stats?.saveCount ?? 0} 个存档 · {lastActiveText}
@@ -1970,12 +1963,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                         <button
                           key={tpl.id}
                           type="button"
-                          onClick={() => {
-                            setCreateTemplateId(tpl.id);
-                            if (tpl.id !== 'romance_multi_ending' && tpl.id !== 'rpg_tabletop') {
-                              setCreateCompanion('');
-                            }
-                          }}
+                          onClick={() => setCreateTemplateId(tpl.id)}
                           data-template-id={tpl.id}
                           className="rounded-xl border p-3 text-left transition-all"
                           style={{
@@ -2021,8 +2009,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
                 {(() => {
                   const selectedTpl =
                     WORLDPACK_TEMPLATES.find((t) => t.id === createTemplateId) || WORLDPACK_TEMPLATES[0];
-                  const showCompanion =
-                    createTemplateId === 'romance_multi_ending' || createTemplateId === 'rpg_tabletop';
                   return (
                     <div className="space-y-2.5">
                       <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
@@ -2055,18 +2041,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
                           placeholder="主角名（可选，默认「主角」）"
                           className="df-input h-9 w-full px-3 text-xs"
                         />
-                        {showCompanion && (
-                          <input
-                            value={createCompanion}
-                            onChange={(e) => setCreateCompanion(e.target.value)}
-                            placeholder={
-                              createTemplateId === 'romance_multi_ending'
-                                ? '核心攻略对象名（留空默认「林知夏」）'
-                                : '同行队友名（留空默认「艾琳」）'
-                            }
-                            className="df-input h-9 w-full px-3 text-xs"
-                          />
-                        )}
                       </div>
                     </div>
                   );

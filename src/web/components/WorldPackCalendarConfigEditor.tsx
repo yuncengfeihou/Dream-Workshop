@@ -33,46 +33,39 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>主角外观最小年龄</span>
+          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>主角外观最小年龄（可选）</span>
           <input
             type="number"
             min={0}
             value={config.protagonistAppearance?.minAge ?? ''}
             onChange={(event) => {
               const raw = event.target.value;
+              const minAge = raw === '' ? 0 : Math.max(0, Number(raw) || 0);
               const note = config.protagonistAppearance?.note || '';
               if (raw === '' && !note.trim()) {
                 patch({ protagonistAppearance: undefined });
-                return;
+              } else {
+                patch({ protagonistAppearance: { minAge, note } });
               }
-              patch({
-                protagonistAppearance: {
-                  minAge: raw !== '' ? Math.max(0, Number(raw) || 0) : 0,
-                  note,
-                },
-              });
             }}
+            placeholder="留空不锁定外观下限"
             className="df-input h-8 px-2.5 text-xs"
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>外观年龄说明</span>
+          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>主角外观年龄说明（可选）</span>
           <input
             value={config.protagonistAppearance?.note || ''}
             onChange={(event) => {
               const note = event.target.value;
-              const minAge = config.protagonistAppearance?.minAge || 0;
-              if (!note.trim() && minAge <= 0) {
+              const minAge = config.protagonistAppearance?.minAge ?? 0;
+              if (!note.trim() && !minAge) {
                 patch({ protagonistAppearance: undefined });
-                return;
+              } else {
+                patch({ protagonistAppearance: { minAge, note } });
               }
-              patch({
-                protagonistAppearance: {
-                  minAge,
-                  note,
-                },
-              });
             }}
+            placeholder="如：外貌恒定停留在双十年华"
             className="df-input h-8 px-2.5 text-xs"
           />
         </label>

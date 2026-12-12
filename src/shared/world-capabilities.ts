@@ -215,7 +215,7 @@ export function resolveTargetCharBounds(params: {
   const presetMin = presetSpec?.targetMinChars;
   const minChars = presetMin && presetMin > 0
     ? Math.max(50, Math.round(presetMin))
-    : Math.max(50, Math.round(wpMin || writerPresetMinChars || 1200));
+    : Math.max(50, Math.round(wpMin > 0 ? wpMin : writerPresetMinChars || 1200));
   const rawMax = writerPresetMaxChars ?? presetSpec?.targetMaxChars ?? wpMax;
   const maxChars = typeof rawMax === 'number' && rawMax > 0 ? Math.max(minChars, Math.round(rawMax)) : undefined;
   return { minChars, maxChars };

@@ -544,7 +544,7 @@ export async function runChroniclerAndOptions(params: {
   const charCanonicalizer = new EntityCanonicalizer({ entities: allEntities, state });
   const weCanonicalizer = new WorldEntityCanonicalizer({ entities: allEntities, state });
   const cleanProseText = sanitizeProseForPrompt(proseText, textRules ?? getGlobalTextRules());
-  const presetVars = { protagonist: meta.protagonistName, companion: meta.companionName };
+  const presetVars = { protagonist: meta.protagonistName };
   const optionsPreset = presetEngine.compileForAgent(preset, 'options', presetVars);
   const dims =
     meta.narrativeGuidance.optionDimensions.length > 0
@@ -1857,7 +1857,6 @@ export async function repairProseWithCritic(params: {
   const cfg = getEngineConfig();
   const criticPreset = params.presetEngine.compileForAgent(params.preset, 'critic', {
     protagonist: params.meta.protagonistName,
-    companion: params.meta.companionName,
   });
   const alertText = params.alerts.map((a) => `- [${a.label}]（置信度 ${Math.round(a.score * 100)}%）`).join('\n');
   const nails = params.meta.narrativeGuidance.safetyNailsDefault.join('；');

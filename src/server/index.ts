@@ -14,6 +14,15 @@ import { computeAgeReport } from '../shared/calendar.js';
 import { summarizeStateEffects } from '../shared/state-effects.js';
 import { InitialStatePatchSchema, mergeInitialStatePatch } from '../shared/worldpack-initial-state.js';
 import { lintWorldPack } from '../shared/worldpack-linter.js';
+import {
+  WorldPackEntityInputSchema,
+  WorldPackEntityPatchSchema,
+  WorldPackJsonImportSchema,
+  WorldPackMetaPatchSchema,
+  WorldPackOpeningInputSchema,
+  WorldPackRelationInputSchema,
+  TextTransformRuleSchema,
+} from '../shared/worldpack-schemas.js';
 import { applyTextRules, mergeTextRules } from '../shared/text-rules.js';
 import {
   cleanEntityDisplayName,
@@ -42,6 +51,7 @@ import {
   type DirectiveStateEntry,
   type DirectorMode,
   type DomainEventPayload,
+  type EntityTriggers,
   type FloorMemoryRecord,
   type LifeStatus,
   type LiveWorldState,
@@ -50,6 +60,7 @@ import {
   type OpenLoopItem,
   type PipelineNotice,
   type PresetModule,
+  type PresetSlot,
   type ProseDrillMode,
   type QueryRewriteMode,
   type ReasoningEffort,
@@ -109,6 +120,7 @@ import {
   evaluateEntityAccess,
   normalizeRegionName,
 } from './engine/context/entity-gate.js';
+import { renderConstantLore } from './engine/context/entity-renderer.js';
 import { computeSaveLiveDiagnostics } from './engine/context/live-diagnostics.js';
 import {
   validateAndNormalizeActionIntent,
@@ -123,6 +135,7 @@ import {
   TurnAbortedError,
 } from './engine/orchestrator.js';
 import { buildLiveScopedDirectory, resolveCurrentRegion, resolveStickyCurrentRegion } from './engine/pass0-compiler.js';
+import { buildPass2WriterRulesText } from './engine/pass2-writer.js';
 import {
   parseManualStateInstruction,
   rebuildL2VolumeById,
@@ -159,12 +172,13 @@ import {
 } from './logger.js';
 import {
   buildDefaultNativePreset,
+  isMainPresetSlot,
   PRESET_SCHEMA_VERSION,
   PresetEngine,
   PresetImportValidationError,
 } from './preset/preset-engine.js';
 
-export const ENGINE_VERSION = 'v0.9.0';
+export const ENGINE_VERSION = 'v0.10.0';
 
 export interface CreateAppOptions {
   savesDir?: string;
@@ -476,7 +490,14 @@ function alignInitialStateWithMeta(
   return initialState;
 }
 
-function normalizeWorldPackEntityInput<T extends Partial<WorldPackEntity>>(raw: T): T {
+type WorldPackEntityInput = Omit<Partial<WorldPackEntity>, 'region' | 'triggers' | 'maxPhase' | 'physiologyAnchor'> & {
+  region?: string | null;
+  triggers?: EntityTriggers | null;
+  maxPhase?: number | string | null;
+  physiologyAnchor?: string | null;
+};
+
+function normalizeWorldPackEntityInput<T extends WorldPackEntityInput>(raw: T): T {
   const out = { ...raw };
   if ('region' in out) {
     const r = out.region as string | null | undefined;
@@ -545,6 +566,13 @@ function closeWorldPackCaches(id: string): void {
     }
   }
   canonRagCache.delete(safe);
+}
+
+function formatZodIssues(error: z.ZodError): Array<{ path: string; message: string }> {
+  return error.issues.map((issue) => ({
+    path: issue.path.join('.'),
+    message: issue.message,
+  }));
 }
 
 function sanitizeWorkTags(raw: unknown): string[] {
@@ -961,21 +989,56 @@ app.get('/api/settings', (c) => {
   });
 });
 
+function validateRetrievalPatch(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return '检索配置必须是有效的 JSON 对象';
+  }
+  const patch = raw as Record<string, unknown>;
+  for (const key of ['enableGraphPpr', 'enableAgenticEscapeHatch']) {
+    if (patch[key] !== undefined && typeof patch[key] !== 'boolean') {
+      return '检索布尔开关必须是 boolean';
+    }
+  }
+  return null;
+}
+
 app.patch('/api/settings', async (c) => {
-  const body = (await c.req.json()) as {
+  const rawBody = await c.req.json().catch(() => null);
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return c.json({ error: '请求体必须是有效的 JSON 对象' }, 400);
+  }
+  const body = rawBody as {
     retrieval?: Partial<EngineRetrievalConfig>;
     logicEffort?: ReasoningEffort;
     logicFastEffort?: ReasoningEffort;
     models?: Partial<Record<ModelEndpointKey, ModelEndpointPatch>>;
-    globalTextRules?: TextTransformRule[];
+    globalTextRules?: unknown;
   };
+  if (body.retrieval !== undefined) {
+    const retrievalError = validateRetrievalPatch(body.retrieval);
+    if (retrievalError) return c.json({ error: retrievalError }, 400);
+  }
+  let validatedRules: TextTransformRule[] | undefined;
+  if (body.globalTextRules !== undefined) {
+    const parsedRules = z.array(TextTransformRuleSchema).safeParse(body.globalTextRules);
+    if (!parsedRules.success) {
+      return c.json(
+        {
+          error: '全局文本规则格式不正确',
+          issues: formatZodIssues(parsedRules.error),
+        },
+        400,
+      );
+    }
+    validatedRules = parsedRules.data;
+  }
   const updated = updateEngineSettings(
     {
       retrieval: body.retrieval,
       logicEffort: body.logicEffort,
       logicFastEffort: body.logicFastEffort,
       models: body.models,
-      globalTextRules: body.globalTextRules,
+      globalTextRules: validatedRules,
     },
     true,
   );
@@ -1000,7 +1063,10 @@ app.get('/api/settings/retrieval', (c) => {
 });
 
 app.patch('/api/settings/retrieval', async (c) => {
-  const body = (await c.req.json()) as Partial<EngineRetrievalConfig>;
+  const rawBody = await c.req.json().catch(() => null);
+  const validationError = validateRetrievalPatch(rawBody);
+  if (validationError) return c.json({ error: validationError }, 400);
+  const body = rawBody as Partial<EngineRetrievalConfig>;
   const updated = updateRetrievalConfig(body, true);
   return c.json({ retrieval: updated });
 });
@@ -1085,7 +1151,6 @@ app.post('/api/worldpacks', async (c) => {
     genre?: string;
     tags?: string[];
     protagonistName?: string;
-    companionName?: string;
   };
   const id = makeLocalId('wp');
   const templateId: WorldPackTemplateId = isWorldPackTemplateId(body.templateId)
@@ -1099,7 +1164,6 @@ app.post('/api/worldpacks', async (c) => {
     genre: String(body.genre || ''),
     tags: Array.isArray(body.tags) ? sanitizeWorkTags(body.tags) : undefined,
     protagonistName: String(body.protagonistName || ''),
-    companionName: body.companionName ? String(body.companionName) : undefined,
   });
   const fp = path.join(worldPacksDir, `${id}.worldpack.sqlite`);
   const store = new WorldPackStore(fp);
@@ -1164,7 +1228,7 @@ app.get('/api/worldpacks/:id/export-json', (c) => {
   const wp = openWorldPack(id);
   const payload = {
     format: 'dreamforge-worldpack-json',
-    version: 1,
+    version: 2,
     exportedAt: Date.now(),
     meta: wp.getMeta(),
     initialState: wp.getInitialState(),
@@ -1179,6 +1243,188 @@ app.get('/api/worldpacks/:id/export-json', (c) => {
     'content-disposition': `attachment; filename="${safeAscii}.worldpack.json"; filename*=UTF-8''${utf8Name}.worldpack.json`,
     'cache-control': 'no-store',
   });
+});
+
+function sanitizeJsonAssetRefInScope(raw: unknown, expectedScope: string): string | undefined {
+  if (!expectedScope || typeof raw !== 'string') return undefined;
+  const value = raw.trim();
+  if (!value || value.includes('\\')) return undefined;
+  const parts = value.split('/');
+  if (parts.length !== 2) return undefined;
+  const [scope, file] = parts;
+  if (scope !== expectedScope || !ASSET_FILE_RE.test(file) || !ASSET_EXT_MIME[assetExt(file)]) {
+    return undefined;
+  }
+  const fp = resolveAssetPath(scope, file);
+  if (!fp || !fs.existsSync(fp)) return undefined;
+  return `${scope}/${file}`;
+}
+
+function cloneJsonAssetRefToScope(raw: string, targetScope: string): string | undefined {
+  const parts = raw.split('/');
+  if (parts.length !== 2) return undefined;
+  const [oldScope, file] = parts;
+  const srcFp = resolveAssetPath(oldScope, file);
+  if (!srcFp || !fs.existsSync(srcFp)) return undefined;
+  if (oldScope === targetScope) return raw;
+  const dstFp = resolveAssetPath(targetScope, file);
+  if (!dstFp) return undefined;
+  fs.mkdirSync(path.dirname(dstFp), { recursive: true });
+  fs.copyFileSync(srcFp, dstFp);
+  return `${targetScope}/${file}`;
+}
+
+app.post('/api/worldpacks/import-json', async (c) => {
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = WorldPackJsonImportSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: 'WorldPack JSON 格式不正确',
+        issues: formatZodIssues(parsed.error),
+      },
+      400,
+    );
+  }
+
+  const data = parsed.data;
+  const requestedId = data.meta.id?.trim() || '';
+  const sourceScope = requestedId ? sanitizeAssetScope(requestedId) : '';
+  const baseId = safeWorldPackKey(requestedId) || makeLocalId('wp');
+  let id = baseId;
+  while (fs.existsSync(path.join(worldPacksDir, `${id}.worldpack.sqlite`))) {
+    id = `${baseId}_import_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
+  }
+
+  const uiConfig = data.meta.uiConfig ? structuredClone(data.meta.uiConfig) : undefined;
+  if (uiConfig) {
+    const cover = sanitizeJsonAssetRefInScope(uiConfig.coverAsset, sourceScope);
+    if (cover) uiConfig.coverAsset = cover;
+    else delete uiConfig.coverAsset;
+    const ambient = sanitizeJsonAssetRefInScope(uiConfig.ambientAsset, sourceScope);
+    if (ambient) uiConfig.ambientAsset = ambient;
+    else delete uiConfig.ambientAsset;
+    if (uiConfig.regionAssets) {
+      const regionAssets: Record<string, string> = {};
+      for (const [region, asset] of Object.entries(uiConfig.regionAssets)) {
+        const valid = sanitizeJsonAssetRefInScope(asset, sourceScope);
+        if (valid) regionAssets[region] = valid;
+      }
+      if (Object.keys(regionAssets).length > 0) uiConfig.regionAssets = regionAssets;
+      else delete uiConfig.regionAssets;
+    }
+  }
+
+  const meta: WorldPackMeta = {
+    ...data.meta,
+    id,
+    schemaVersion: 3,
+    createdAt: Date.now(),
+    ...(uiConfig ? { uiConfig } : {}),
+  };
+  const initialState = alignInitialStateWithMeta(structuredClone(data.initialState), meta);
+  const entities: WorldPackEntity[] = data.entities.map((entity) => ({
+    ...entity,
+    constant: entity.constant ?? entity.activationPolicy === 'always',
+    region: entity.region?.trim() || undefined,
+    triggers: entity.triggers ?? undefined,
+    physiologyAnchor: entity.physiologyAnchor?.trim() || undefined,
+  }));
+  const openings: WorldPackOpening[] = data.openings.map((opening) => ({
+    ...opening,
+    initialLocation: opening.initialLocation?.trim() || undefined,
+    initialWeather: opening.initialWeather?.trim() || undefined,
+  }));
+  const report = lintWorldPack({
+    meta,
+    initialState,
+    entities,
+    relations: data.relations,
+    openings,
+  });
+  if (!report.ok) {
+    return c.json(
+      {
+        error: `WorldPack 未通过契约体检：${report.errors.map((issue) => issue.message).join('；')}`,
+        issues: report.errors.map((issue) => ({ path: issue.targetId, message: issue.message })),
+        report,
+      },
+      400,
+    );
+  }
+
+  const targetScope = sanitizeAssetScope(id);
+  if (meta.uiConfig && sourceScope && targetScope !== sourceScope) {
+    if (meta.uiConfig.coverAsset) {
+      const cloned = cloneJsonAssetRefToScope(meta.uiConfig.coverAsset, targetScope);
+      if (cloned) meta.uiConfig.coverAsset = cloned;
+      else delete meta.uiConfig.coverAsset;
+    }
+    if (meta.uiConfig.ambientAsset) {
+      const cloned = cloneJsonAssetRefToScope(meta.uiConfig.ambientAsset, targetScope);
+      if (cloned) meta.uiConfig.ambientAsset = cloned;
+      else delete meta.uiConfig.ambientAsset;
+    }
+    if (meta.uiConfig.regionAssets) {
+      const clonedRegions: Record<string, string> = {};
+      for (const [region, asset] of Object.entries(meta.uiConfig.regionAssets)) {
+        const cloned = cloneJsonAssetRefToScope(asset, targetScope);
+        if (cloned) clonedRegions[region] = cloned;
+      }
+      if (Object.keys(clonedRegions).length > 0) meta.uiConfig.regionAssets = clonedRegions;
+      else delete meta.uiConfig.regionAssets;
+    }
+  }
+
+  const temp = path.join(tmpDir, `import-json-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.worldpack.sqlite`);
+  try {
+    const store = new WorldPackStore(temp);
+    try {
+      store.writeBundle({
+        meta,
+        initialState,
+        openings,
+        entities,
+        relations: data.relations,
+      });
+    } finally {
+      store.close();
+    }
+    const finalPath = path.join(worldPacksDir, `${id}.worldpack.sqlite`);
+    try {
+      fs.copyFileSync(temp, finalPath, fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        return c.json({ error: '目标作品 ID 已存在，请修改 meta.id 后重试' }, 409);
+      }
+      throw err;
+    }
+    return c.json(
+      {
+        id,
+        meta,
+        stats: {
+          entities: entities.length,
+          openings: openings.length,
+          relations: data.relations.length,
+        },
+      },
+      201,
+    );
+  } catch (err) {
+    return c.json({ error: `导入失败：${err instanceof Error ? err.message : String(err)}` }, 400);
+  } finally {
+    for (const suffix of ['', '-wal', '-shm']) {
+      const fp = `${temp}${suffix}`;
+      if (fs.existsSync(fp)) {
+        try {
+          fs.unlinkSync(fp);
+        } catch {
+          // ignore temp cleanup failure
+        }
+      }
+    }
+  }
 });
 
 app.get('/api/worldpacks/:id/export', (c) => {
@@ -1349,7 +1595,6 @@ app.get('/api/worldpacks', (c) => {
           createdAt,
           workKind: meta.workKind,
           protagonistName: meta.protagonistName,
-          companionName: meta.companionName,
           entityCount: entities.length,
           relationCount: relations.length,
           hasReferenceCanon: openOptionalReferenceCanon(id) !== null,
@@ -1461,15 +1706,21 @@ app.get('/api/worldpacks/:id/meta', (c) => {
 
 app.put('/api/worldpacks/:id/meta', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
-  const body = (await c.req.json()) as Partial<WorldPackMeta>;
-  const meta = wp.updateMeta(body);
+  const parsed = WorldPackMetaPatchSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: '作品配置格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  }
+  const meta = wp.updateMeta(parsed.data as unknown as Partial<WorldPackMeta>);
   return c.json({ meta });
 });
 
 app.patch('/api/worldpacks/:id/meta', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
-  const body = (await c.req.json()) as Partial<WorldPackMeta>;
-  const meta = wp.updateMeta(body);
+  const parsed = WorldPackMetaPatchSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: '作品配置格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  }
+  const meta = wp.updateMeta(parsed.data as unknown as Partial<WorldPackMeta>);
   return c.json({ meta });
 });
 
@@ -1548,11 +1799,17 @@ app.get('/api/worldpacks/:id/entities', (c) => {
 
 app.post('/api/worldpacks/:id/entities', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
-  const rawBody = (await c.req.json()) as Partial<WorldPackEntity>;
-  const body = normalizeWorldPackEntityInput(rawBody);
-  if (!body.comment?.trim()) return c.json({ error: '实体标题 comment 不能为空' }, 400);
+  const parsed = WorldPackEntityInputSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: '词条格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  }
+  const body = normalizeWorldPackEntityInput(parsed.data);
   const id = body.id?.trim() || `ent_${crypto.randomBytes(4).toString('hex')}`;
   const activationPolicy: ActivationPolicy = body.activationPolicy || (body.constant ? 'always' : 'semantic');
+  const content = body.content || '';
+  if (activationPolicy === 'always' && !content.trim()) {
+    return c.json({ error: '常驻词条 content 不能为空' }, 400);
+  }
   const entity: WorldPackEntity = {
     id,
     comment: body.comment.trim(),
@@ -1564,7 +1821,7 @@ app.post('/api/worldpacks/:id/entities', async (c) => {
     aliases: Array.isArray(body.aliases) ? body.aliases : [],
     keywords: Array.isArray(body.keywords) ? body.keywords : [],
     card: body.card || '',
-    content: body.content || '',
+    content,
     canonArcHints: Array.isArray(body.canonArcHints) ? body.canonArcHints : [],
     constant: activationPolicy === 'always',
     activationPolicy,
@@ -1572,7 +1829,7 @@ app.post('/api/worldpacks/:id/entities', async (c) => {
     shortHook: body.shortHook || '',
     region: body.region || undefined,
     attachedLocations: Array.isArray(body.attachedLocations) ? body.attachedLocations : [],
-    triggers: body.triggers,
+    triggers: body.triggers ?? undefined,
     priority: Number(body.priority ?? 100),
     physiologyAnchor: body.physiologyAnchor || undefined,
   };
@@ -1584,36 +1841,32 @@ app.put('/api/worldpacks/:id/entities/:entityId', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
   const entityId = c.req.param('entityId');
   const existing = wp.getEntity(entityId);
-  const rawBody = (await c.req.json()) as Partial<WorldPackEntity>;
-  const body = normalizeWorldPackEntityInput(rawBody);
+  if (!existing) return c.json({ error: 'Entity not found' }, 404);
+  const parsed = WorldPackEntityPatchSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: '词条格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  }
+  const body = normalizeWorldPackEntityInput(parsed.data);
+  const activationPolicy: ActivationPolicy = body.activationPolicy || existing.activationPolicy || (existing.constant ? 'always' : 'semantic');
+  const content = body.content ?? existing.content;
+  if (activationPolicy === 'always' && !content.trim()) {
+    return c.json({ error: '常驻词条 content 不能为空' }, 400);
+  }
   const merged: WorldPackEntity = {
-    ...(existing || {
-      id: entityId,
-      comment: '未命名实体',
-      category: 'character',
-      entityScope: 'single',
-      minPhase: 1,
-      maxPhase: null,
-      mvuNames: [],
-      aliases: [],
-      keywords: [],
-      card: '',
-      content: '',
-      canonArcHints: [],
-      constant: false,
-      activationPolicy: 'semantic',
-      directoryVisibility: 'auto',
-      shortHook: '',
-      attachedLocations: [],
-      priority: 100,
-    }),
+    ...existing,
     ...body,
     id: entityId,
+    comment: body.comment?.trim() || existing.comment,
+    content,
+    constant: activationPolicy === 'always',
+    activationPolicy,
+    maxPhase: 'maxPhase' in body ? (body.maxPhase ?? null) : existing.maxPhase,
+    region: 'region' in body ? (body.region?.trim() ? body.region.trim() : undefined) : existing.region,
+    physiologyAnchor: 'physiologyAnchor' in body
+      ? (body.physiologyAnchor?.trim() ? body.physiologyAnchor.trim() : undefined)
+      : existing.physiologyAnchor,
+    triggers: 'triggers' in body ? (body.triggers ?? undefined) : existing.triggers,
   };
-  if (!merged.comment?.trim()) {
-    return c.json({ error: '实体标题 comment 不能为空' }, 400);
-  }
-  merged.comment = merged.comment.trim();
   const saved = wp.upsertEntity(merged);
   return c.json({ entity: saved });
 });
@@ -1632,10 +1885,11 @@ app.get('/api/worldpacks/:id/relations', (c) => {
 
 app.post('/api/worldpacks/:id/relations', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
-  const body = (await c.req.json()) as Partial<WorldPackRelation>;
-  if (!body.fromName?.trim() || !body.toName?.trim()) {
-    return c.json({ error: '关系双方 fromName / toName 不能为空' }, 400);
+  const parsed = WorldPackRelationInputSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: '关系格式不正确', issues: formatZodIssues(parsed.error) }, 400);
   }
+  const body = parsed.data;
   const rel: WorldPackRelation = {
     id: body.id?.trim() || `rel_${crypto.randomBytes(4).toString('hex')}`,
     fromName: body.fromName.trim(),
@@ -1651,10 +1905,14 @@ app.post('/api/worldpacks/:id/relations', async (c) => {
 app.put('/api/worldpacks/:id/relations/:relationId', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
   const relationId = c.req.param('relationId');
-  const body = (await c.req.json()) as Partial<WorldPackRelation>;
-  if (!body.fromName?.trim() || !body.toName?.trim()) {
-    return c.json({ error: '关系双方 fromName / toName 不能为空' }, 400);
+  if (!wp.listRelations().some((relation) => relation.id === relationId)) {
+    return c.json({ error: 'Relation not found' }, 404);
   }
+  const parsed = WorldPackRelationInputSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: '关系格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  }
+  const body = parsed.data;
   const rel: WorldPackRelation = {
     id: relationId,
     fromName: body.fromName.trim(),
@@ -1701,10 +1959,11 @@ app.put('/api/worldpacks/:id/openings/reorder', async (c) => {
 
 app.post('/api/worldpacks/:id/openings', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
-  const body = (await c.req.json()) as Partial<WorldPackOpening>;
-  if (!body.title?.trim() || !body.content?.trim()) {
-    return c.json({ error: '开场白标题与正文不能为空' }, 400);
+  const parsed = WorldPackOpeningInputSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: '开场白格式不正确', issues: formatZodIssues(parsed.error) }, 400);
   }
+  const body = parsed.data;
   const opening: WorldPackOpening = {
     id: body.id?.trim() || `opening_${crypto.randomBytes(4).toString('hex')}`,
     title: body.title.trim(),
@@ -1719,10 +1978,14 @@ app.post('/api/worldpacks/:id/openings', async (c) => {
 app.put('/api/worldpacks/:id/openings/:openingId', async (c) => {
   const wp = openWorldPack(c.req.param('id'));
   const openingId = c.req.param('openingId');
-  const body = (await c.req.json()) as Partial<WorldPackOpening>;
-  if (!body.title?.trim() || !body.content?.trim()) {
-    return c.json({ error: '开场白标题与正文不能为空' }, 400);
+  if (!wp.listOpenings().some((opening) => opening.id === openingId)) {
+    return c.json({ error: 'Opening not found' }, 404);
   }
+  const parsed = WorldPackOpeningInputSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: '开场白格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  }
+  const body = parsed.data;
   const opening: WorldPackOpening = {
     id: openingId,
     title: body.title.trim(),
@@ -2202,16 +2465,54 @@ app.post('/api/worldpacks/:id/simulate', async (c) => {
 
 // ==================== Multi-Agent Presets (PresetDocument v3 三段去固化写作预设与规则台) ====================
 
+const PresetModuleInputSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().trim().min(1, '模块名称不能为空'),
+  group: z.string().trim().min(1).optional(),
+  kind: z.enum(['toggle', 'radio']).optional(),
+  radioGroup: z.string().trim().min(1).optional(),
+  enabled: z.boolean().optional(),
+  slot: z.enum(['system_top', 'before_history', 'after_history', 'post_action', 'director', 'options', 'critic']).optional(),
+  syncToDirector: z.boolean().optional(),
+  thinkingCheck: z.string().trim().max(240).optional(),
+  order: z.number().finite().optional(),
+  content: z.string().optional(),
+  sourceIdentifier: z.string().optional(),
+});
+
+const PresetModulePatchSchema = PresetModuleInputSchema.partial().extend({
+  radioGroup: z.string().trim().nullable().optional(),
+  thinkingCheck: z.string().trim().max(240).nullable().optional(),
+});
+const PresetMetaPatchSchema = z.object({
+  name: z.string().trim().min(1).optional(),
+  description: z.string().optional(),
+  textRules: z.array(TextTransformRuleSchema).optional(),
+});
+const PresetSpecPatchSchema = z.object({
+  targetMinChars: z.number().finite().min(50).max(50000).optional(),
+  targetMaxChars: z.number().finite().min(50).max(100000).nullable().optional(),
+});
+const PresetReorderSchema = z.object({ orderedModuleIds: z.array(z.string().min(1)) });
+const PresetCopySchema = z.object({
+  sourcePresetId: z.string().trim().min(1),
+  moduleIds: z.array(z.string().min(1)).min(1),
+  targetGroup: z.string().trim().min(1).optional(),
+  targetSlot: z.enum(['system_top', 'before_history', 'after_history', 'post_action', 'director', 'options', 'critic']).optional(),
+});
+
 app.get('/api/presets', (c) => {
   return c.json({ presets: presetEngine.list() });
 });
 
 app.post('/api/presets', async (c) => {
-  const body = (await c.req.json()) as {
-    name?: string;
-    description?: string;
-    cloneFromId?: string;
-  };
+  const parsed = z.object({
+    name: z.string().trim().min(1).optional(),
+    description: z.string().optional(),
+    cloneFromId: z.string().trim().min(1).optional(),
+  }).safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: '预设格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  const body = parsed.data;
   const base =
     (body.cloneFromId ? presetEngine.get(body.cloneFromId) : null) || buildDefaultNativePreset();
   const cloned = structuredClone(base);
@@ -2258,12 +2559,9 @@ app.get('/api/presets/:id/export', (c) => {
 });
 
 app.patch('/api/presets/:id', async (c) => {
-  const body = (await c.req.json()) as {
-    name?: string;
-    description?: string;
-    textRules?: TextTransformRule[];
-  };
-  const updated = presetEngine.patchMeta(c.req.param('id'), body);
+  const parsed = PresetMetaPatchSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: '预设格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  const updated = presetEngine.patchMeta(c.req.param('id'), parsed.data);
   return c.json({ preset: updated });
 });
 
@@ -2278,19 +2576,88 @@ app.delete('/api/presets/:id', (c) => {
 app.get('/api/presets/:id/preview', (c) => {
   const doc = presetEngine.get(c.req.param('id'));
   if (!doc) return c.json({ error: 'Preset not found' }, 404);
-  const protagonist = c.req.query('protagonist') || '主角';
-  const companion = c.req.query('companion') || '';
-  const compiled = presetEngine.compileAllAgentsPreview(doc, { protagonist, companion });
+  const worldPackId = c.req.query('worldPackId')?.trim();
+  let worldContextPreview: {
+    worldPackId: string;
+    worldPackTitle: string;
+    protagonistName: string;
+    writerRulesText: string;
+    writerRulesEstTokens: number;
+    constantLoreText: string;
+    constantLoreCount: number;
+    constantLoreEstTokens: number;
+    antiComplianceDefault: string;
+    storyPhasesEnabled: boolean;
+    constantEntities: Array<{
+      id: string;
+      comment: string;
+      category: string;
+      priority: number;
+      estTokens: number;
+      preview: string;
+    }>;
+    safetyNailsDefault: string[];
+  } | undefined;
+  let protagonist = c.req.query('protagonist') || '主角';
+  if (worldPackId) {
+    try {
+      const wp = openWorldPack(safeWorldPackKey(worldPackId));
+      const meta = wp.getMeta();
+      const entities = wp.listEntities();
+      const constantList = entities
+        .filter((e) => (e.constant || e.activationPolicy === 'always') && !hasVolatileCondition(e.triggers))
+        .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
+      protagonist = c.req.query('protagonist') || meta.protagonistName || '主角';
+      const writerRulesText = buildPass2WriterRulesText(meta);
+      const constantLoreText = renderConstantLore(constantList);
+      worldContextPreview = {
+        worldPackId: meta.id,
+        worldPackTitle: meta.title,
+        protagonistName: meta.protagonistName,
+        writerRulesText,
+        writerRulesEstTokens: estimateTokens(writerRulesText),
+        constantLoreText,
+        constantLoreCount: constantList.length,
+        constantLoreEstTokens: estimateTokens(constantLoreText),
+        antiComplianceDefault: meta.narrativeGuidance?.antiComplianceDefault?.trim() || '',
+        storyPhasesEnabled: resolveWorldCapabilities(meta).storyPhases,
+        constantEntities: constantList.map((e) => ({
+          id: e.id,
+          comment: e.comment,
+          category: e.category,
+          priority: e.priority,
+          estTokens: estimateTokens(`### ${e.comment}\n${e.content}`),
+          preview: e.content.slice(0, 140),
+        })),
+        safetyNailsDefault: meta.narrativeGuidance?.safetyNailsDefault || [],
+      };
+    } catch {
+      // optional preview enhancement; ignore missing worldpack
+    }
+  }
+  const compiled = presetEngine.compileAllAgentsPreview(doc, { protagonist });
   const enrich = (item: (typeof compiled)['writer']) => ({
     ...item,
+    systemTopEstTokens: estimateTokens(item.systemTopText),
     beforeHistoryEstTokens: estimateTokens(item.beforeHistoryText),
     afterHistoryEstTokens: estimateTokens(item.afterHistoryText),
     postActionEstTokens: estimateTokens(item.postActionText),
   });
   return c.json({
     presetId: doc.id,
-    vars: { protagonist, companion },
+    vars: { protagonist },
     thinkingChecks: compiled.writer.thinkingChecks,
+    lengthVars: compiled.writer.lengthVars,
+    ...(worldContextPreview ? { worldContextPreview } : {}),
+    slots: {
+      system_top: compiled.writer.slotTexts.system_top,
+      before_history: compiled.writer.slotTexts.before_history,
+      after_history: compiled.writer.slotTexts.after_history,
+      post_action: compiled.writer.slotTexts.post_action,
+      director: compiled.director.slotTexts.director,
+      options: compiled.options.slotTexts.options,
+      critic: compiled.critic.slotTexts.critic,
+    },
     agents: {
       writer: enrich(compiled.writer),
       director: enrich(compiled.director),
@@ -2301,12 +2668,10 @@ app.get('/api/presets/:id/preview', (c) => {
 });
 
 app.post('/api/presets/:id/modules', async (c) => {
-  const body = (await c.req.json()) as Partial<PresetModule>;
-  if (!body.name?.trim()) return c.json({ error: '模块名称不能为空' }, 400);
-  const placement =
-    body.placement === 'after_history' || body.placement === 'post_action'
-      ? body.placement
-      : 'before_history';
+  const parsed = PresetModuleInputSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: '预设模块格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  const body = parsed.data;
+  const slot: PresetSlot = body.slot || 'before_history';
   const kind = body.kind === 'radio' ? 'radio' : 'toggle';
   const mod: PresetModule = {
     id: body.id?.trim() || `mod_${crypto.randomBytes(4).toString('hex')}`,
@@ -2315,9 +2680,9 @@ app.post('/api/presets/:id/modules', async (c) => {
     kind,
     ...(kind === 'radio' && body.radioGroup?.trim() ? { radioGroup: body.radioGroup.trim() } : {}),
     enabled: body.enabled ?? true,
-    targetAgent: body.targetAgent || 'writer',
-    placement,
-    ...(body.thinkingCheck?.trim() ? { thinkingCheck: body.thinkingCheck.trim() } : {}),
+    slot,
+    ...(body.syncToDirector && isMainPresetSlot(slot) ? { syncToDirector: true } : {}),
+    ...(body.thinkingCheck?.trim() && isMainPresetSlot(slot) ? { thinkingCheck: body.thinkingCheck.trim() } : {}),
     order: Number.isFinite(Number(body.order)) ? Number(body.order) : 900,
     content: body.content || '',
   };
@@ -2326,33 +2691,20 @@ app.post('/api/presets/:id/modules', async (c) => {
 });
 
 app.post('/api/presets/:id/modules/reorder', async (c) => {
-  const body = (await c.req.json()) as { orderedModuleIds?: string[] };
-  if (!Array.isArray(body?.orderedModuleIds)) {
-    return c.json({ error: 'orderedModuleIds 必须是数组' }, 400);
-  }
-  const updated = presetEngine.reorderModules(c.req.param('id'), body.orderedModuleIds);
+  const parsed = PresetReorderSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'orderedModuleIds 必须是非空字符串数组', issues: formatZodIssues(parsed.error) }, 400);
+  const updated = presetEngine.reorderModules(c.req.param('id'), parsed.data.orderedModuleIds);
   return c.json({ preset: updated });
 });
 
 app.post('/api/presets/:id/modules/copy-from', async (c) => {
-  const body = (await c.req.json()) as {
-    sourcePresetId?: string;
-    moduleIds?: string[];
-    targetGroup?: string;
-    targetPlacement?: 'before_history' | 'after_history' | 'post_action';
-  };
-  if (!body?.sourcePresetId?.trim() || !Array.isArray(body?.moduleIds) || body.moduleIds.length === 0) {
-    return c.json({ error: '请指定 sourcePresetId 与至少 1 条待复制的 moduleIds' }, 400);
-  }
+  const parsed = PresetCopySchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: '复制模块参数不正确', issues: formatZodIssues(parsed.error) }, 400);
+  const body = parsed.data;
   try {
     const result = presetEngine.copyModulesFrom(c.req.param('id'), body.sourcePresetId.trim(), body.moduleIds, {
       targetGroup: body.targetGroup?.trim() || undefined,
-      targetPlacement:
-        body.targetPlacement === 'before_history' ||
-        body.targetPlacement === 'after_history' ||
-        body.targetPlacement === 'post_action'
-          ? body.targetPlacement
-          : undefined,
+      targetSlot: body.targetSlot,
     });
     return c.json(result);
   } catch (err) {
@@ -2361,22 +2713,15 @@ app.post('/api/presets/:id/modules/copy-from', async (c) => {
 });
 
 app.patch('/api/presets/:id/modules/:moduleId', async (c) => {
-  const body = (await c.req.json()) as Partial<
-    Pick<
-      PresetModule,
-      | 'enabled'
-      | 'targetAgent'
-      | 'placement'
-      | 'group'
-      | 'kind'
-      | 'radioGroup'
-      | 'thinkingCheck'
-      | 'order'
-      | 'content'
-      | 'name'
-    >
-  >;
-  const updated = presetEngine.patchModule(c.req.param('id'), c.req.param('moduleId'), body);
+  const parsed = PresetModulePatchSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: '预设模块格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  const { radioGroup, thinkingCheck, ...rest } = parsed.data;
+  const patchPayload = {
+    ...rest,
+    ...(radioGroup !== undefined ? { radioGroup: radioGroup ?? '' } : {}),
+    ...(thinkingCheck !== undefined ? { thinkingCheck: thinkingCheck ?? '' } : {}),
+  };
+  const updated = presetEngine.patchModule(c.req.param('id'), c.req.param('moduleId'), patchPayload);
   return c.json({ preset: updated });
 });
 
@@ -2386,8 +2731,9 @@ app.delete('/api/presets/:id/modules/:moduleId', (c) => {
 });
 
 app.patch('/api/presets/:id/spec', async (c) => {
-  const body = (await c.req.json()) as { targetMinChars?: number; targetMaxChars?: number | null };
-  const updated = presetEngine.patchSpec(c.req.param('id'), body);
+  const parsed = PresetSpecPatchSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: '篇幅规格格式不正确', issues: formatZodIssues(parsed.error) }, 400);
+  const updated = presetEngine.patchSpec(c.req.param('id'), parsed.data);
   return c.json({ preset: updated });
 });
 
@@ -3970,7 +4316,6 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
             attachedLocations: nextAttachedLocations,
             triggers: nextTriggers,
             priority: conflictEntity?.priority ?? 60,
-            physiologyAnchor: conflictEntity?.physiologyAnchor,
           };
           const lintOrResp = validatePromoteDraftLint(draftEntity, Boolean(conflictEntity));
           if (lintOrResp instanceof Response) return lintOrResp;

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ResolvedTerminology } from '../../shared/themes.js';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -30,7 +31,6 @@ import type {
   OpenLoopKind,
   OpenLoopStatus,
   PipelineNotice,
-  UiTerminology,
 } from '../../shared/types.js';
 import {
   api,
@@ -63,7 +63,7 @@ interface Props {
   onSwitchSave?: (saveId: string) => void;
   onJumpToPlay?: () => void;
   onJumpToTurnInPlay?: (turnIndex: number) => void;
-  terminology: Required<UiTerminology>;
+  terminology: ResolvedTerminology;
   resyncingTurnId?: string | null;
   onSaveMutated: () => Promise<void>;
   onResyncTurn?: (turnId: string) => Promise<void>;

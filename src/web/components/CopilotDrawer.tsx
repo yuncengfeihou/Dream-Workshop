@@ -41,7 +41,6 @@ interface Props {
   timelineRevision: number;
   saveTitle?: string;
   protagonistName?: string;
-  companionName?: string;
   totalTurns: number;
   isCompactViewport?: boolean;
   isMobile?: boolean;
@@ -109,7 +108,6 @@ export const CopilotDrawer: React.FC<Props> = ({
   timelineRevision,
   saveTitle,
   protagonistName,
-  companionName,
   totalTurns,
   isCompactViewport = false,
   isMobile = false,
@@ -168,12 +166,8 @@ export const CopilotDrawer: React.FC<Props> = ({
   );
 
   const scopeText = useMemo(() => {
-    const character =
-      protagonistName && companionName
-        ? `${protagonistName} × ${companionName}`
-        : protagonistName || companionName || '';
-    return [saveTitle, character, `第 ${totalTurns} 回`].filter(Boolean).join(' · ');
-  }, [saveTitle, protagonistName, companionName, totalTurns]);
+    return [saveTitle, protagonistName, `第 ${totalTurns} 回`].filter(Boolean).join(' · ');
+  }, [saveTitle, protagonistName, totalTurns]);
 
   /** 超出最近 16 条有效问答的旧消息：仍在本机可见，但不会随下一轮发送 */
   const outOfWindowIds = useMemo(() => {

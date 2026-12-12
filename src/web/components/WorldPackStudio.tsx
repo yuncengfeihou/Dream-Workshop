@@ -80,7 +80,7 @@ import { WorldPackMechanicsPanel, type MechanicsPanelKey } from './WorldPackMech
 import { WorldPackRelationGraph } from './WorldPackRelationGraph.js';
 import { WorldPackSimulatorPanel } from './WorldPackSimulatorPanel.js';
 
-export type WorldPackStudioTab = 'entities' | 'openings' | 'relations' | 'config' | 'mechanics';
+export type WorldPackStudioTab = 'entities' | 'relations' | 'openings' | 'config' | 'mechanics';
 
 interface Props {
   headerLeading?: React.ReactNode;
@@ -88,6 +88,7 @@ interface Props {
   onTabChange?: (tab: WorldPackStudioTab) => void;
   registerDirtyCheck?: (fn: (() => string | null) | null) => void;
   isMobile?: boolean;
+  onMobileSubViewChange?: (active: boolean) => void;
   worldpacks: WorldPackListItem[];
   saves?: SaveListItem[];
   preferredWorldPackId?: string | null;
@@ -168,19 +169,13 @@ function normalizeStyleFingerprintSlice(meta: WorldPackMeta) {
   const sf = meta.styleFingerprint;
   return {
     ...sf,
+    targetMinChars: sf.targetMinChars ?? null,
     targetMaxChars: sf.targetMaxChars ?? null,
-    dialogueMedianChars: sf.dialogueMedianChars ?? null,
-    noColonRatioTarget: sf.noColonRatioTarget ?? null,
   };
 }
 
 function normalizeCalendarConfigSlice(meta: WorldPackMeta) {
   const cal = meta.calendarConfig;
-  const app = cal.protagonistAppearance;
-  const normalizedApp =
-    app && (app.note?.trim() || (app.minAge ?? 0) > 0)
-      ? { minAge: Math.max(0, Number(app.minAge) || 0), note: app.note || '' }
-      : null;
   const child = cal.childTracker;
   const normalizedChild =
     child && child.characterName?.trim()
@@ -188,8 +183,15 @@ function normalizeCalendarConfigSlice(meta: WorldPackMeta) {
       : null;
   return {
     ...cal,
+    protagonistAppearance:
+      cal.protagonistAppearance &&
+      (cal.protagonistAppearance.note?.trim() || Number(cal.protagonistAppearance.minAge) > 0)
+        ? {
+            minAge: Math.max(0, Number(cal.protagonistAppearance.minAge) || 0),
+            note: cal.protagonistAppearance.note?.trim() || '',
+          }
+        : null,
     fallbackRuleText: cal.fallbackRuleText?.trim() ? cal.fallbackRuleText : null,
-    protagonistAppearance: normalizedApp,
     childTracker: normalizedChild,
   };
 }
@@ -197,8 +199,17 @@ function normalizeCalendarConfigSlice(meta: WorldPackMeta) {
 /**
  * Tab 4「作品配置」专属切片（含外观称谓与主题，不含 showAgeClock 与机制扩展）
  */
+function normalizeTerminologySlice(term?: Record<string, string | undefined>) {
+  const keys = ['turnUnit', 'submitAction', 'saveUnit', 'newSaveAction', 'exportAction', 'sandboxTitle', 'appName', 'prologueLabel', 'playLabel', 'libraryLabel', 'worldLabel', 'presetLabel', 'memoryLabel', 'inspectorLabel', 'actionPromptPrefix', 'streamingLabel', 'overviewTab', 'charactersTab', 'memoryTab', 'canonTab'] as const;
+  const out: Record<string, string | null> = {};
+  for (const k of keys) {
+    const val = term?.[k]?.trim();
+    out[k] = val ? val : null;
+  }
+  return out;
+}
+
 function extractConfigMetaSlice(meta: WorldPackMeta) {
-  const term = meta.uiConfig?.terminology;
   return {
     title: meta.title,
     subtitle: meta.subtitle,
@@ -206,29 +217,20 @@ function extractConfigMetaSlice(meta: WorldPackMeta) {
     genre: meta.genre,
     tags: meta.tags,
     protagonistName: meta.protagonistName,
-    companionName: meta.companionName ?? '',
-    protagonistProfile: meta.protagonistProfile,
-    companionProfile: meta.companionProfile ?? '',
     headerFormatHint: meta.headerFormatHint,
-    storyFramework: meta.storyFramework,
-    systemRules: meta.systemRules ?? '',
-    sandboxRules: meta.sandboxRules,
-    companionArcGuidance: meta.companionArcGuidance ?? '',
-    narrativeGuidance: meta.narrativeGuidance,
+    narrativeGuidance: {
+      ...meta.narrativeGuidance,
+      antiComplianceDefault: meta.narrativeGuidance.antiComplianceDefault?.trim()
+        ? meta.narrativeGuidance.antiComplianceDefault.trim()
+        : null,
+    },
     styleFingerprint: normalizeStyleFingerprintSlice(meta),
     guardrailRules: meta.guardrailRules,
     uiConfig: {
       themePreset: meta.uiConfig?.themePreset,
       defaultColorMode: meta.uiConfig?.defaultColorMode,
       fontPreset: meta.uiConfig?.fontPreset,
-      terminology: {
-        turnUnit: term?.turnUnit ?? '',
-        submitAction: term?.submitAction ?? '',
-        saveUnit: term?.saveUnit ?? '',
-        newSaveAction: term?.newSaveAction ?? '',
-        exportAction: term?.exportAction ?? '',
-        sandboxTitle: term?.sandboxTitle ?? '',
-      },
+      terminology: normalizeTerminologySlice(meta.uiConfig?.terminology as Record<string, string | undefined> | undefined),
     },
   };
 }
@@ -253,6 +255,22 @@ function extractMechanicsMetaSlice(meta: WorldPackMeta) {
   };
 }
 
+function replaceMechanicsMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
+  const { showAgeClock, ...saved } = extractMechanicsMetaSlice(savedMeta);
+  return {
+    ...meta,
+    ...saved,
+    calendarConfig: saved.calendarConfig as unknown as WorldPackMeta['calendarConfig'],
+    uiConfig: {
+      ...(meta.uiConfig || {}),
+      sidebarLayout: {
+        ...(meta.uiConfig?.sidebarLayout || {}),
+        showAgeClock,
+      },
+    },
+  };
+}
+
 /**
  * 仅提取「作品配置」与「机制与扩展」表单所拥有的字段切片，
  * 严格隔离 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets，
@@ -274,14 +292,15 @@ function extractMetaFormSlice(meta: WorldPackMeta): Partial<WorldPackMeta> {
     phaseNames: mech.phaseNames,
     customModules: mech.customModules,
     storyDirectives: mech.storyDirectives,
-    styleFingerprint: cfg.styleFingerprint as unknown as WorldPackMeta['styleFingerprint'],
+        styleFingerprint: cfg.styleFingerprint as unknown as WorldPackMeta['styleFingerprint'],
+        narrativeGuidance: cfg.narrativeGuidance as unknown as WorldPackMeta['narrativeGuidance'],
     uiConfig: {
       ...cfg.uiConfig,
       sidebarLayout: {
         ...(meta.uiConfig?.sidebarLayout || {}),
         showAgeClock: meta.uiConfig?.sidebarLayout?.showAgeClock,
       },
-    },
+    } as unknown as WorldPackMeta['uiConfig'],
   };
 }
 
@@ -351,6 +370,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   onTabChange,
   registerDirtyCheck,
   isMobile = false,
+  onMobileSubViewChange,
   worldpacks,
   saves = [],
   preferredWorldPackId,
@@ -384,7 +404,9 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [mobileEntityView, setMobileEntityView] = useState<'list' | 'detail'>('list');
   const [mobileOpeningView, setMobileOpeningView] = useState<'list' | 'detail'>('list');
   const [mobileRelationView, setMobileRelationView] = useState<'index' | 'detail'>('index');
+  const [mobileMechanicsView, setMobileMechanicsView] = useState<'list' | 'detail'>('list');
   const [openingNarrowPane, setOpeningNarrowPane] = useState<'edit' | 'preview'>('edit');
+  const [openingLocationExpanded, setOpeningLocationExpanded] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   // 实体表单折叠态
@@ -392,14 +414,8 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [entityRelationsExpanded, setEntityRelationsExpanded] = useState(false);
   const [liveCharExpanded, setLiveCharExpanded] = useState(true);
 
-  // 机制与扩展：4 块默认折叠的手风琴卡（零套娃子 Tab）
-  const [mechanicsOpen, setMechanicsOpen] = useState<Record<'caps' | 'modules' | 'directives' | 'skills' | 'widgets', boolean>>({
-    caps: false,
-    modules: false,
-    directives: false,
-    skills: false,
-    widgets: false,
-  });
+  // 玩法机制：桌面 Master-Detail 当前面板；移动端列表 / 二级详情
+  const [mechanicsActivePanel, setMechanicsActivePanel] = useState<MechanicsPanelKey>('caps');
 
   // 抽屉态：试演台 & 扩展微件宽幅工作台
   const [simulatorOpen, setSimulatorOpen] = useState(false);
@@ -411,6 +427,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     setMobileEntityView('list');
     setMobileOpeningView('list');
     setMobileRelationView('index');
+    setMobileMechanicsView('list');
   }, [selectedWpId]);
 
   useEffect(() => {
@@ -421,6 +438,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     setMobileEntityView('list');
     setMobileOpeningView('list');
     setMobileRelationView('index');
+    setMobileMechanicsView('list');
   }, [tab]);
 
   useEffect(() => {
@@ -589,6 +607,10 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   }, [hasAlwaysVolatileWarning]);
 
+  useEffect(() => {
+    setOpeningLocationExpanded(false);
+  }, [selectedOpeningId, openingIsNew]);
+
   const runLintCheck = useCallback(
     async (
       wpId: string,
@@ -728,7 +750,6 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (!detail) return [];
     const set = new Set<string>();
     if (detail.meta.protagonistName?.trim()) set.add(detail.meta.protagonistName.trim());
-    if (detail.meta.companionName?.trim()) set.add(detail.meta.companionName.trim());
     for (const e of detail.entities) {
       if (e.category !== 'character') continue;
       for (const n of e.mvuNames || []) {
@@ -846,9 +867,9 @@ export const WorldPackStudio: React.FC<Props> = ({
         : widgetDirty
           ? '自定义微件'
           : configMetaDirty
-            ? '作品配置'
+            ? '作品档案'
             : mechanicsMetaDirty
-              ? '机制与扩展'
+              ? '玩法机制'
               : initialStateDirty
                 ? '开局初始状态'
                 : null;
@@ -954,10 +975,8 @@ export const WorldPackStudio: React.FC<Props> = ({
         ...entityDraft,
         constant: entityDraft.activationPolicy === 'always',
         region: entityDraft.region?.trim() ? entityDraft.region.trim() : null,
-        physiologyAnchor: entityDraft.physiologyAnchor?.trim()
-          ? entityDraft.physiologyAnchor.trim()
-          : null,
         triggers: entityDraft.triggers ?? null,
+        physiologyAnchor: entityDraft.physiologyAnchor?.trim() ? entityDraft.physiologyAnchor.trim() : null,
       };
       const preLint = await runLintCheck(targetWpId, {
         ...(metaDirty && metaDraft ? { meta: extractMetaFormSlice(metaDraft) } : {}),
@@ -1017,6 +1036,20 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (saved) setEntityDraft(structuredClone(saved));
   };
 
+  const handleMobileEntityBack = async () => {
+    if (entityDirty) {
+      const confirmed = await confirm({
+        title: '放弃词条修改？',
+        description: '当前词条有未保存修改，确认放弃并返回列表？',
+        confirmText: '放弃并返回',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+      handleDiscardEntity();
+    }
+    setMobileEntityView('list');
+  };
+
   const handleDeleteEntity = async () => {
     if (!entityDraft || !selectedWpId || isNewEntity) return;
     const confirmed = await confirm({
@@ -1069,9 +1102,14 @@ export const WorldPackStudio: React.FC<Props> = ({
     setIsNewEntity(false);
     setSelectedEntityId(entity.id);
     setEntityDraft(structuredClone(entity));
-    skipMobileResetRef.current = true;
+    if (isMobile) {
+      skipMobileResetRef.current = true;
+      setMobileEntityView('detail');
+      setMobileOpeningView('list');
+      setMobileRelationView('index');
+      setMobileMechanicsView('list');
+    }
     setTab('entities');
-    if (isMobile) setMobileEntityView('detail');
   };
 
   const startNewRelation = (fromName = '') => {
@@ -1183,9 +1221,18 @@ export const WorldPackStudio: React.FC<Props> = ({
     const targetWpId = selectedWpId;
     setSavingOpening(true);
     try {
+      const openingPayload = {
+        ...openingDraft,
+        initialLocation: openingDraft.initialLocation?.trim() ? openingDraft.initialLocation.trim() : null,
+        initialWeather: openingDraft.initialWeather?.trim() ? openingDraft.initialWeather.trim() : null,
+      };
       const preLint = await runLintCheck(targetWpId, {
         ...(metaDirty && metaDraft ? { meta: extractMetaFormSlice(metaDraft) } : {}),
-        opening: openingDraft,
+        opening: {
+          ...openingDraft,
+          initialLocation: openingPayload.initialLocation || undefined,
+          initialWeather: openingPayload.initialWeather || undefined,
+        },
       });
       if (seq !== wpLoadSeqRef.current) return;
       if (preLint && !preLint.ok) {
@@ -1198,8 +1245,8 @@ export const WorldPackStudio: React.FC<Props> = ({
         return;
       }
       const res = openingIsNew
-        ? await api.createWorldPackOpening(targetWpId, openingDraft)
-        : await api.updateWorldPackOpening(targetWpId, openingDraft.id, openingDraft);
+        ? await api.createWorldPackOpening(targetWpId, openingPayload)
+        : await api.updateWorldPackOpening(targetWpId, openingDraft.id, openingPayload);
       if (seq !== wpLoadSeqRef.current) return;
       const savedOp = res.opening;
       setOpeningIsNew(false);
@@ -1237,6 +1284,20 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
     const saved = detail?.openings.find((opening) => opening.id === selectedOpeningId);
     if (saved) setOpeningDraft(structuredClone(saved));
+  };
+
+  const handleMobileOpeningBack = async () => {
+    if (openingDirty) {
+      const confirmed = await confirm({
+        title: '放弃开场白修改？',
+        description: '当前开场白有未保存修改，确认放弃并返回列表？',
+        confirmText: '放弃并返回',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+      handleDiscardOpening();
+    }
+    setMobileOpeningView('list');
   };
 
   const startNewOpening = async () => {
@@ -1332,85 +1393,17 @@ export const WorldPackStudio: React.FC<Props> = ({
       const protagonistRename =
         oldProtName && oldProtName !== nextProtName ? { from: oldProtName, to: nextProtName } : null;
 
-      const oldCompName = (detail.meta.companionName || '').trim();
-      const nextCompName = (metaDraft.companionName || '').trim();
-      const companionRename =
-        oldCompName !== nextCompName && oldCompName ? { from: oldCompName, to: nextCompName } : null;
-
-      const textFields = [
-        'protagonistProfile',
-        'companionProfile',
-        'systemRules',
-        'companionArcGuidance',
-        'storyFramework',
-        'sandboxRules',
-      ] as const;
-
-      const renamePairs = [
-        ...(protagonistRename ? [protagonistRename] : []),
-        ...(companionRename && companionRename.to ? [companionRename] : []),
-      ];
-      const needsTextSync = renamePairs.some((rename) =>
-        textFields.some((field) => String(slicePatch[field] || '').includes(rename.from)),
-      );
       const nextInitialState = initialStateDraft
         ? structuredClone(initialStateDraft)
         : structuredClone(detail.initialState);
-      const needsProtInitialSync = Boolean(
-        protagonistRename && nextInitialState.protagonist.name === protagonistRename.from,
-      );
-      const needsCompInitialSync = Boolean(
-        companionRename && nextInitialState.characters[companionRename.from],
-      );
-      const needsInitialStateSync = needsProtInitialSync || needsCompInitialSync;
-      const clearingCompanion = Boolean(companionRename && !companionRename.to);
-      const clearCompanionProfile = clearingCompanion && Boolean(metaDraft.companionProfile);
-
-      const needsRenamePrompt = needsTextSync || needsInitialStateSync || clearCompanionProfile;
-      const shouldSync =
-        !needsRenamePrompt ||
-        (await confirm({
-          title: clearingCompanion ? '清空同伴相关设定？' : '同步人物名改动？',
-          description: clearingCompanion
-            ? '核心同伴名已清空，是否同时清空同伴底稿与开局初始人物？'
-            : '检测到旧人物名仍出现在底稿或开局初始状态中，是否一并同步替换？',
-          confirmText: clearingCompanion ? '一并清空' : '同步替换',
-        }));
-      if (shouldSync) {
-        for (const rename of renamePairs) {
-          for (const field of textFields) {
-            slicePatch[field] = replaceLiteralAll(slicePatch[field], rename.from, rename.to);
-          }
-          if (nextInitialState.protagonist.name === rename.from) {
-            nextInitialState.protagonist.name = rename.to;
-          }
-          if (nextInitialState.characters[rename.from]) {
-            const existing = nextInitialState.characters[rename.from];
-            const rebuilt: typeof nextInitialState.characters = {};
-            for (const [k, v] of Object.entries(nextInitialState.characters)) {
-              rebuilt[k === rename.from ? rename.to : k] = k === rename.from ? existing : v;
-            }
-            nextInitialState.characters = rebuilt;
-          }
-        }
-        if (clearingCompanion) {
-          slicePatch.companionProfile = '';
-          if (companionRename) {
-            delete nextInitialState.characters[companionRename.from];
-          }
-        }
-      }
-
-      const shouldSaveInitialState =
-        (shouldSync && (needsInitialStateSync || initialStateDirty)) ||
-        Boolean(options?.saveInitialState && initialStateDirty);
+      const shouldSaveInitialState = initialStateDirty || Boolean(options?.saveInitialState && initialStateDirty);
 
       // 防止取消联动同步时，随后保存的旧 initialState.protagonist.name 把刚改好的 meta.protagonistName 反向覆盖回旧名
       if (protagonistRename && shouldSaveInitialState && nextInitialState.protagonist.name === protagonistRename.from) {
         nextInitialState.protagonist.name = nextProtName;
       }
 
-      const shouldSaveMeta = metaDirty || Boolean(protagonistRename || companionRename) || clearCompanionProfile;
+      const shouldSaveMeta = metaDirty || Boolean(protagonistRename);
       let warningCount = 0;
       let latestMeta = metaDraft;
       if (shouldSaveMeta) {
@@ -1493,6 +1486,26 @@ export const WorldPackStudio: React.FC<Props> = ({
     setMetaDraft(structuredClone(detail.meta));
     if (initialStateDirty) setInitialStateDraft(structuredClone(detail.initialState));
     showToast('已放弃未保存的工坊配置改动');
+  };
+
+  const handleDiscardMechanics = () => {
+    if (!detail) return;
+    setMetaDraft((prev) => (prev ? replaceMechanicsMetaSlice(prev, detail.meta) : prev));
+    showToast('已放弃未保存的玩法机制改动');
+  };
+
+  const handleMobileMechanicsBack = async () => {
+    if (mechanicsMetaDirty) {
+      const confirmed = await confirm({
+        title: '放弃玩法机制修改？',
+        description: '当前玩法机制有未保存修改，确认放弃并返回列表？',
+        confirmText: '放弃并返回',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+      handleDiscardMechanics();
+    }
+    setMobileMechanicsView('list');
   };
 
   const persistUiExtensions = async (
@@ -1698,6 +1711,15 @@ export const WorldPackStudio: React.FC<Props> = ({
     return detail.relations.filter((relation) => names.has(relation.fromName) || names.has(relation.toName));
   }, [detail, entityDraft]);
 
+  const isSimpleAlwaysEntity = Boolean(
+    entityDraft &&
+      entityDraft.category !== 'character' &&
+      (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always',
+  );
+  const showOpeningLocation = Boolean(
+    (metaDraft ? resolveWorldCapabilities(metaDraft).regions : false) || (detail?.openings.length ?? 0) >= 2,
+  );
+
   const openingRegionMatch = useMemo(() => {
     const effectiveMeta = metaDraft || detail?.meta;
     if (!openingDraft || !effectiveMeta || !resolveWorldCapabilities(effectiveMeta).regions) return null;
@@ -1722,11 +1744,11 @@ export const WorldPackStudio: React.FC<Props> = ({
     count?: number;
     dirty?: boolean;
   }> = [
-    { id: 'entities', label: '词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
+    { id: 'entities', label: '设定词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
+    { id: 'relations', label: '人物关系', icon: GitFork, count: detail?.relations.length, dirty: relDirty },
     { id: 'openings', label: '开场白', icon: BookOpen, count: detail?.openings.length, dirty: openingDirty },
-    { id: 'relations', label: '关系', icon: GitFork, count: detail?.relations.length, dirty: relDirty },
-    { id: 'config', label: '作品配置', icon: Palette, dirty: configMetaDirty || initialStateDirty },
-    { id: 'mechanics', label: '机制与扩展', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
+    { id: 'config', label: '作品档案', icon: Palette, dirty: configMetaDirty || initialStateDirty },
+    { id: 'mechanics', label: '玩法机制', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
   ];
 
   const activeTabDirtyLabel =
@@ -1737,11 +1759,11 @@ export const WorldPackStudio: React.FC<Props> = ({
         : tab === 'relations' && relDirty
           ? '人物关系'
           : tab === 'config' && configMetaDirty
-            ? '作品配置'
+            ? '作品档案'
             : tab === 'config' && initialStateDirty
               ? '开局初始状态'
               : tab === 'mechanics' && mechanicsMetaDirty
-                ? '机制与扩展'
+                ? '玩法机制'
                 : tab === 'mechanics' && widgetDirty
                   ? '自定义微件'
                   : null;
@@ -1810,6 +1832,9 @@ export const WorldPackStudio: React.FC<Props> = ({
       if (isMobile) {
         skipMobileResetRef.current = true;
         setMobileEntityView('detail');
+        setMobileOpeningView('list');
+        setMobileRelationView('index');
+        setMobileMechanicsView('list');
       }
       setTab('entities');
       return;
@@ -1825,7 +1850,10 @@ export const WorldPackStudio: React.FC<Props> = ({
         setRelViewMode('cards');
         if (isMobile) {
           skipMobileResetRef.current = true;
+          setMobileEntityView('list');
+          setMobileOpeningView('list');
           setMobileRelationView('detail');
+          setMobileMechanicsView('list');
         }
         setTab('relations');
         return;
@@ -1854,7 +1882,10 @@ export const WorldPackStudio: React.FC<Props> = ({
         }
         if (isMobile) {
           skipMobileResetRef.current = true;
+          setMobileEntityView('list');
           setMobileOpeningView('detail');
+          setMobileRelationView('index');
+          setMobileMechanicsView('list');
         }
         setTab('openings');
         return;
@@ -1902,7 +1933,14 @@ export const WorldPackStudio: React.FC<Props> = ({
       (issue.code === 'DUPLICATE_ID' && issue.targetId === '自定义模块(customModules)') ||
       (issue.code === 'DUPLICATE_ID' && issue.targetId === '账本桶(buckets)')
     ) {
-      setMechanicsOpen((prev) => ({ ...prev, modules: true }));
+      setMechanicsActivePanel('modules');
+      if (isMobile) {
+        skipMobileResetRef.current = true;
+        setMobileEntityView('list');
+        setMobileOpeningView('list');
+        setMobileRelationView('index');
+        setMobileMechanicsView('detail');
+      }
       setTab('mechanics');
       focusEditor('data-module-editor-id', issue.targetId);
       return;
@@ -1912,7 +1950,14 @@ export const WorldPackStudio: React.FC<Props> = ({
       ((issue.code === 'DUPLICATE_ID' || issue.code === 'UNKNOWN_REGION') && matchDirective) ||
       (issue.code === 'DUPLICATE_ID' && issue.targetId === '剧情指令(storyDirectives)')
     ) {
-      setMechanicsOpen((prev) => ({ ...prev, directives: true }));
+      setMechanicsActivePanel('directives');
+      if (isMobile) {
+        skipMobileResetRef.current = true;
+        setMobileEntityView('list');
+        setMobileOpeningView('list');
+        setMobileRelationView('index');
+        setMobileMechanicsView('detail');
+      }
       setTab('mechanics');
       focusEditor('data-directive-editor-id', issue.targetId);
       return;
@@ -1925,7 +1970,14 @@ export const WorldPackStudio: React.FC<Props> = ({
       (issue.code === 'DUPLICATE_ID' && matchMeter) ||
       (issue.code === 'DUPLICATE_ID' && issue.targetId.includes('指标'))
     ) {
-      setMechanicsOpen((prev) => ({ ...prev, caps: true }));
+      setMechanicsActivePanel('caps');
+      if (isMobile) {
+        skipMobileResetRef.current = true;
+        setMobileEntityView('list');
+        setMobileOpeningView('list');
+        setMobileRelationView('index');
+        setMobileMechanicsView('detail');
+      }
       setTab('mechanics');
       return;
     }
@@ -1968,13 +2020,28 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const enabledCapsCount = metaDraft ? countEnabledCapabilities(metaDraft) : 0;
   const resolvedCaps = metaDraft ? resolveWorldCapabilities(metaDraft) : null;
+  const mobileSubViewActive = isMobile && (
+    (tab === 'entities' && mobileEntityView === 'detail') ||
+    (tab === 'openings' && mobileOpeningView === 'detail') ||
+    (tab === 'relations' && mobileRelationView === 'detail') ||
+    (tab === 'mechanics' && mobileMechanicsView === 'detail') ||
+    Boolean(relEditing) ||
+    widgetDrawerOpen ||
+    simulatorOpen
+  );
+
+  useEffect(() => {
+    onMobileSubViewChange?.(mobileSubViewActive);
+  }, [mobileSubViewActive, onMobileSubViewChange]);
+
+  useEffect(() => () => onMobileSubViewChange?.(false), [onMobileSubViewChange]);
 
   return (
     <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* 行 1：统一工坊页头（分区切换 + 作品选择器 + 体检/试演/更多） */}
       <div
         className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:flex-nowrap sm:px-4"
-        style={{ borderColor: 'var(--border-subtle)' }}
+        style={{ borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {headerLeading}
@@ -2120,7 +2187,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         role="tablist"
         aria-label="作品编辑页签"
         className="df-hscroll flex shrink-0 items-center gap-0.5 border-b px-3 sm:px-4"
-        style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+        style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
       >
         {studioTabs.map((t) => {
           const Icon = t.icon;
@@ -2401,24 +2468,26 @@ export const WorldPackStudio: React.FC<Props> = ({
             className={`${
               isMobile
                 ? mobileEntityView === 'detail'
-                  ? 'flex min-w-0 flex-1 flex-col overflow-hidden'
+                  ? 'fixed inset-0 z-[80] flex min-w-0 flex-1 flex-col overflow-hidden'
                   : 'hidden'
                 : 'flex-1 overflow-y-auto p-6'
             }`}
+            style={isMobile && mobileEntityView === 'detail' ? { background: 'var(--bg-panel)' } : undefined}
           >
             {isMobile && mobileEntityView === 'detail' && (
               <div
-                className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
+                className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
                 style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                data-testid="mobile-entity-editor-bar"
               >
                 <button
                   type="button"
-                  onClick={() => setMobileEntityView('list')}
-                  className="df-btn-ghost h-8 gap-1 px-2 text-xs"
-                  style={{ color: 'var(--accent-primary)' }}
+                  onClick={() => void handleMobileEntityBack()}
+                  className="df-btn-ghost h-8 min-w-[64px] gap-1 px-2 text-xs"
+                  style={{ color: entityDirty ? 'var(--accent-danger)' : 'var(--accent-primary)' }}
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>返回列表</span>
+                  <span>{entityDirty ? '放弃' : '返回'}</span>
                 </button>
                 <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
                   {entityDraft ? (isNewEntity ? '新设定词条' : entityDraft.comment) : '词条详情'}
@@ -2446,7 +2515,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                   {/* 头部操作条 */}
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className={`flex-wrap items-center gap-2 ${isMobile ? 'hidden' : 'flex'}`}>
                         <h2 className="text-base font-bold">
                           {isNewEntity ? '新设定词条' : entityDraft.comment}
                         </h2>
@@ -2460,7 +2529,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                           </span>
                         )}
                       </div>
-                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <div className={`${isMobile ? '' : 'mt-2'} flex flex-wrap items-center gap-2`}>
                         <div className="df-segmented text-[11px]">
                           {(['always', 'auto', 'semantic'] as ActivationPolicy[]).map((policy) => {
                             const meta = POLICY_LABELS[policy];
@@ -2671,44 +2740,48 @@ export const WorldPackStudio: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="flex flex-col gap-1.5">
-                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                          一句话简介（供目录快速展示）
-                        </span>
-                        <input
-                          value={entityDraft.shortHook || ''}
-                          onChange={(e) => setEntityDraft({ ...entityDraft, shortHook: e.target.value })}
-                          placeholder="15–25 字简述人物或地点特征"
-                          className="df-input w-full px-3 py-1.5 text-xs"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1.5">
-                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                          外貌特征锚点（可选）
-                        </span>
-                        <input
-                          value={entityDraft.physiologyAnchor || ''}
-                          onChange={(e) =>
-                            setEntityDraft({ ...entityDraft, physiologyAnchor: e.target.value || undefined })
-                          }
-                          placeholder="如：银发无须、左臂机械义肢…"
-                          className="df-input w-full px-3 py-1.5 text-xs"
-                        />
-                      </label>
-                    </div>
+                    {!isSimpleAlwaysEntity && (
+                      <>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <label className="flex flex-col gap-1.5">
+                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                              一句话简介（供目录快速展示）
+                            </span>
+                            <input
+                              value={entityDraft.shortHook || ''}
+                              onChange={(e) => setEntityDraft({ ...entityDraft, shortHook: e.target.value })}
+                              placeholder="15–25 字简述人物或地点特征"
+                              className="df-input w-full px-3 py-1.5 text-xs"
+                            />
+                          </label>
+                          {entityDraft.category === 'character' && (
+                            <label className="flex flex-col gap-1.5">
+                              <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                                生理体征/外观锚点（可选，防年龄漂移）
+                              </span>
+                              <input
+                                value={entityDraft.physiologyAnchor || ''}
+                                onChange={(e) => setEntityDraft({ ...entityDraft, physiologyAnchor: e.target.value })}
+                                placeholder="例如：童颜幼齿，身高一米四"
+                                className="df-input w-full px-3 py-1.5 text-xs"
+                              />
+                            </label>
+                          )}
+                        </div>
 
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                        摘要说明（中相关时注入）
-                      </span>
-                      <textarea
-                        rows={3}
-                        value={entityDraft.card}
-                        onChange={(e) => setEntityDraft({ ...entityDraft, card: e.target.value })}
-                        className="df-input w-full p-3 text-xs leading-relaxed"
-                      />
-                    </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                            摘要说明（中相关时注入）
+                          </span>
+                          <textarea
+                            rows={3}
+                            value={entityDraft.card}
+                            onChange={(e) => setEntityDraft({ ...entityDraft, card: e.target.value })}
+                            className="df-input w-full p-3 text-xs leading-relaxed"
+                          />
+                        </label>
+                      </>
+                    )}
 
                     <label className="block space-y-1">
                       <div className="flex items-center justify-between">
@@ -2883,6 +2956,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                           </div>
                         </div>
 
+                        {!isSimpleAlwaysEntity && (
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-4">
                           <label className="flex flex-col gap-1.5">
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -2950,6 +3024,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                             />
                           </label>
                         </div>
+                        )}
 
                         <div
                           className="space-y-2 rounded-xl transition-colors"
@@ -3106,6 +3181,9 @@ export const WorldPackStudio: React.FC<Props> = ({
                                   setRelFocusName(entityDraft.mvuNames[0] || entityDraft.comment);
                                   if (isMobile) {
                                     skipMobileResetRef.current = true;
+                                    setMobileEntityView('list');
+                                    setMobileOpeningView('list');
+                                    setMobileMechanicsView('list');
                                     setMobileRelationView('detail');
                                   }
                                   setTab('relations');
@@ -3145,6 +3223,9 @@ export const WorldPackStudio: React.FC<Props> = ({
                               });
                               if (isMobile) {
                                 skipMobileResetRef.current = true;
+                                setMobileEntityView('list');
+                                setMobileOpeningView('list');
+                                setMobileMechanicsView('list');
                                 setMobileRelationView('detail');
                               }
                               setTab('relations');
@@ -3165,7 +3246,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         </div>
       )}
 
-      {/* ==================== TAB 2: 开场白 ==================== */}
+      {/* ==================== TAB: 开场白 ==================== */}
       {tab === 'openings' && detail && (
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div
@@ -3273,24 +3354,26 @@ export const WorldPackStudio: React.FC<Props> = ({
             className={`${
               isMobile
                 ? mobileOpeningView === 'detail'
-                  ? 'flex min-w-0 flex-1 flex-col overflow-hidden'
+                  ? 'fixed inset-0 z-[80] flex min-w-0 flex-1 flex-col overflow-hidden'
                   : 'hidden'
                 : 'flex-1 overflow-y-auto p-6'
             }`}
+            style={isMobile && mobileOpeningView === 'detail' ? { background: 'var(--bg-panel)' } : undefined}
           >
             {isMobile && mobileOpeningView === 'detail' && (
               <div
-                className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
+                className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
                 style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                data-testid="mobile-opening-editor-bar"
               >
                 <button
                   type="button"
-                  onClick={() => setMobileOpeningView('list')}
-                  className="df-btn-ghost h-8 gap-1 px-2 text-xs"
-                  style={{ color: 'var(--accent-primary)' }}
+                  onClick={() => void handleMobileOpeningBack()}
+                  className="df-btn-ghost h-8 min-w-[64px] gap-1 px-2 text-xs"
+                  style={{ color: openingDirty ? 'var(--accent-danger)' : 'var(--accent-primary)' }}
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>返回列表</span>
+                  <span>{openingDirty ? '放弃' : '返回'}</span>
                 </button>
                 <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
                   {openingDraft ? (openingIsNew ? '新建开场白' : openingDraft.title) : '编辑开场白'}
@@ -3347,14 +3430,27 @@ export const WorldPackStudio: React.FC<Props> = ({
                         实时预览
                       </button>
                     </div>
-                    {openingDirty && (
-                      <span
-                        className="df-pill h-5 px-2 text-[10px] font-medium"
-                        style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
-                      >
-                        未保存
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {openingDirty && (
+                        <span
+                          className="df-pill h-5 px-2 text-[10px] font-medium"
+                          style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
+                        >
+                          未保存
+                        </span>
+                      )}
+                      {!openingIsNew && detail.openings.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteOpening(openingDraft.id)}
+                          className="df-btn h-7 px-2.5 text-xs"
+                          style={{ color: 'var(--accent-danger)' }}
+                          aria-label="删除开场白"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-2">
@@ -3363,7 +3459,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                         openingNarrowPane === 'preview' ? 'hidden lg:block' : ''
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className={`items-center justify-between gap-2 ${isMobile ? 'hidden' : 'flex'}`}>
                         <div className="flex items-center gap-2">
                           <div className="flex flex-wrap items-center gap-2">
                             <h3 className="text-sm font-bold">
@@ -3419,42 +3515,60 @@ export const WorldPackStudio: React.FC<Props> = ({
                         placeholder="一句话引导简介"
                         className="df-input w-full px-3 py-1.5 text-xs"
                       />
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          value={openingDraft.initialLocation || ''}
-                          onChange={(e) =>
-                            setOpeningDraft({ ...openingDraft, initialLocation: e.target.value || undefined })
-                          }
-                          placeholder="初始地点（可选）"
-                          className="df-input px-3 py-1.5 text-xs"
-                        />
-                        <input
-                          value={openingDraft.initialWeather || ''}
-                          onChange={(e) =>
-                            setOpeningDraft({ ...openingDraft, initialWeather: e.target.value || undefined })
-                          }
-                          placeholder="初始天气（可选）"
-                          className="df-input px-3 py-1.5 text-xs"
-                        />
-                      </div>
-                      {openingRegionMatch && (
-                        <div
-                          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px]"
-                          style={{
-                            background: openingRegionMatch.matched
-                              ? 'var(--accent-secondary-soft)'
-                              : 'rgba(245, 158, 11, 0.12)',
-                            color: openingRegionMatch.matched ? 'var(--accent-secondary)' : 'var(--log-warn)',
-                          }}
-                        >
-                          {openingRegionMatch.matched ? (
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                          ) : (
-                            <AlertTriangle className="h-3.5 w-3.5" />
+                      {showOpeningLocation && (
+                        <div className="space-y-2">
+                          <button
+                            type="button"
+                            onClick={() => setOpeningLocationExpanded((value) => !value)}
+                            aria-expanded={openingLocationExpanded}
+                            className="df-btn-ghost h-7 gap-1 px-2 text-[11px]"
+                            style={{ color: 'var(--accent-primary)' }}
+                          >
+                            {openingLocationExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                            覆盖开局地点（可选）
+                          </button>
+                          {openingLocationExpanded && (
+                            <>
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <input
+                                  value={openingDraft.initialLocation || ''}
+                                  onChange={(e) =>
+                                    setOpeningDraft({ ...openingDraft, initialLocation: e.target.value || undefined })
+                                  }
+                                  placeholder="初始地点（可选）"
+                                  className="df-input px-3 py-1.5 text-xs"
+                                />
+                                <input
+                                  value={openingDraft.initialWeather || ''}
+                                  onChange={(e) =>
+                                    setOpeningDraft({ ...openingDraft, initialWeather: e.target.value || undefined })
+                                  }
+                                  placeholder="初始天气（可选，如：细雨微寒）"
+                                  className="df-input px-3 py-1.5 text-xs"
+                                />
+                              </div>
+                              {openingRegionMatch && (
+                                <div
+                                  className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px]"
+                                  style={{
+                                    background: openingRegionMatch.matched
+                                      ? 'var(--accent-secondary-soft)'
+                                      : 'rgba(245, 158, 11, 0.12)',
+                                    color: openingRegionMatch.matched ? 'var(--accent-secondary)' : 'var(--log-warn)',
+                                  }}
+                                >
+                                  {openingRegionMatch.matched ? (
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <AlertTriangle className="h-3.5 w-3.5" />
+                                  )}
+                                  {openingRegionMatch.matched
+                                    ? `归属大区：${openingRegionMatch.region}`
+                                    : '未匹配已登记大区，保存前体检可能拦截'}
+                                </div>
+                              )}
+                            </>
                           )}
-                          {openingRegionMatch.matched
-                            ? `归属大区：${openingRegionMatch.region}`
-                            : '未匹配已登记大区，保存前体检可能拦截'}
                         </div>
                       )}
                       <textarea
@@ -3494,7 +3608,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         </div>
       )}
 
-      {/* ==================== TAB 3: 关系 ==================== */}
+      {/* ==================== TAB: 关系 ==================== */}
       {tab === 'relations' && detail && (
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <aside
@@ -3589,21 +3703,32 @@ export const WorldPackStudio: React.FC<Props> = ({
             className={`${
               isMobile
                 ? mobileRelationView === 'detail'
-                  ? 'flex min-w-0 flex-1 flex-col overflow-hidden'
+                  ? 'fixed inset-0 z-[80] flex min-w-0 flex-1 flex-col overflow-hidden'
                   : 'hidden'
                 : 'flex-1 overflow-y-auto p-3 sm:p-6'
             }`}
+            style={isMobile && mobileRelationView === 'detail' ? { background: 'var(--bg-panel)' } : undefined}
           >
             {isMobile && mobileRelationView === 'detail' && (
-              <button
-                type="button"
-                onClick={() => setMobileRelationView('index')}
-                className="df-btn-ghost h-9 shrink-0 items-center gap-1 px-3 text-xs"
-                style={{ color: 'var(--accent-primary)' }}
+              <div
+                className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
+                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                data-testid="mobile-relation-detail-bar"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                返回人物索引
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileRelationView('index')}
+                  className="df-btn-ghost h-8 min-w-[64px] gap-1 px-2 text-xs"
+                  style={{ color: 'var(--accent-primary)' }}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  返回
+                </button>
+                <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
+                  {relFocusName ? `${relFocusName} 的关系` : '全部人物关系'}
+                </span>
+                <span className="min-w-[64px]" />
+              </div>
             )}
             <div className={isMobile ? 'flex-1 overflow-y-auto p-3' : ''}>
               <div className="mx-auto max-w-6xl space-y-4 text-xs">
@@ -3821,6 +3946,10 @@ export const WorldPackStudio: React.FC<Props> = ({
           onError={pushError}
           onToast={showToast}
           onOpenTextRules={onOpenTextRules}
+          onOpenEntities={() => {
+            setEntPolicy('always');
+            void handleSwitchTab('entities');
+          }}
         />
       )}
 
@@ -3831,11 +3960,18 @@ export const WorldPackStudio: React.FC<Props> = ({
           meta={metaDraft}
           onChange={setMetaDraft}
           enabledCapsCount={enabledCapsCount}
-          mechanicsOpen={mechanicsOpen}
-          onToggle={(key: MechanicsPanelKey) => setMechanicsOpen((prev) => ({ ...prev, [key]: !prev[key] }))}
+          activePanel={mechanicsActivePanel}
+          onActivePanelChange={setMechanicsActivePanel}
+          isMobile={isMobile}
+          mobileView={mobileMechanicsView}
+          onMobileViewChange={setMobileMechanicsView}
+          dirty={mechanicsMetaDirty}
+          saving={savingMeta || savingInitialState}
+          onSave={() => void handleSaveMeta({ saveInitialState: initialStateDirty })}
+          onDiscard={() => void handleMobileMechanicsBack()}
           onOpenWidgetEditor={async (extension) => {
             if (await openWidgetEditor(extension)) {
-              setMechanicsOpen((prev) => ({ ...prev, widgets: true }));
+              setMechanicsActivePanel('widgets');
             }
           }}
           onDeleteWidget={(id) => void handleDeleteWidget(id)}
@@ -3843,7 +3979,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         />
       )}
 
-      {((tab === 'entities' && entityDirty) || (tab === 'openings' && openingDirty)) && (
+      {!mobileSubViewActive && ((tab === 'entities' && entityDirty) || (tab === 'openings' && openingDirty)) && (
         <div
           data-testid="worldpack-draft-savebar"
           className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
@@ -3866,7 +4002,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       )}
 
       {/* 统一 metaDraft 吸底保存条（作品配置 & 机制与扩展共用，根治 BUG-3） */}
-      {(tab === 'config' || tab === 'mechanics') && (metaDirty || initialStateDirty) && metaDraft && detail && (
+      {!mobileSubViewActive && (tab === 'config' || tab === 'mechanics') && (metaDirty || initialStateDirty) && metaDraft && detail && (
         <div
           data-testid="worldpack-meta-savebar"
           className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
@@ -3913,7 +4049,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         detail &&
         createPortal(
           <div
-            className="fixed inset-0 z-[78] flex justify-end bg-black/55 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[90] flex justify-end bg-black/55 backdrop-blur-[1px]"
             onClick={closeRelationEditor}
           >
             <div
@@ -3921,9 +4057,37 @@ export const WorldPackStudio: React.FC<Props> = ({
               style={{ borderColor: 'var(--border-subtle)' }}
               onClick={(event) => event.stopPropagation()}
             >
+              {isMobile && (
+                <div
+                  className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
+                  style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                  data-testid="mobile-relation-editor-bar"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void closeRelationEditor()}
+                    className="df-btn-ghost h-8 min-w-[64px] gap-1 px-2 text-xs"
+                    style={{ color: relDirty ? 'var(--accent-danger)' : 'var(--accent-primary)' }}
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>{relDirty ? '放弃' : '返回'}</span>
+                  </button>
+                  <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
+                    {relIsNew ? '新建人物关系' : '编辑人物关系'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={savingRelation}
+                    onClick={() => void handleSaveRelation()}
+                    className="df-btn-primary h-8 min-w-[64px] px-3 text-xs disabled:opacity-45"
+                  >
+                    {savingRelation ? '保存中' : '保存'}
+                  </button>
+                </div>
+              )}
               <div
-                className="flex items-center justify-between gap-2 border-b px-4 py-3"
-                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                className="items-center justify-between gap-2 border-b px-4 py-3"
+                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', display: isMobile ? 'none' : 'flex' }}
               >
                 <div className="flex items-center gap-2">
                   <GitFork className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
@@ -4039,39 +4203,43 @@ export const WorldPackStudio: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div>
-                  {!relIsNew && (
-                    <button
-                      type="button"
-                      disabled={savingRelation}
-                      onClick={() => void handleDeleteRelation(relEditing.id)}
-                      className="df-btn h-8 px-3 text-xs"
-                      style={{ color: 'var(--accent-danger)' }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      删除关系
-                    </button>
+              {(!isMobile || !relIsNew) && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div>
+                    {!relIsNew && (
+                      <button
+                        type="button"
+                        disabled={savingRelation}
+                        onClick={() => void handleDeleteRelation(relEditing.id)}
+                        className="df-btn h-8 px-3 text-xs"
+                        style={{ color: 'var(--accent-danger)' }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        删除关系
+                      </button>
+                    )}
+                  </div>
+                  {!isMobile && (
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={closeRelationEditor} className="df-btn h-8 px-3 text-xs">
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingRelation}
+                        onClick={() => void handleSaveRelation()}
+                        className="df-btn-primary h-8 px-4 text-xs"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        {savingRelation ? '保存中…' : '保存关系'}
+                      </button>
+                    </div>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
-                  <button type="button" onClick={closeRelationEditor} className="df-btn h-8 px-3 text-xs">
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingRelation}
-                    onClick={() => void handleSaveRelation()}
-                    className="df-btn-primary h-8 px-4 text-xs"
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    {savingRelation ? '保存中…' : '保存关系'}
-                  </button>
-                </div>
-              </div>
+              )}
             </div>
           </div>,
           document.body,
@@ -4082,7 +4250,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         detail &&
         createPortal(
           <div
-            className="fixed inset-0 z-[75] flex justify-end bg-black/55 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[85] flex justify-end bg-black/55 backdrop-blur-[1px]"
             onClick={() => setSimulatorOpen(false)}
           >
             <div
@@ -4138,7 +4306,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         widgetDraft &&
         createPortal(
           <div
-            className="fixed inset-0 z-[76] flex justify-end bg-black/55 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[90] flex justify-end bg-black/55 backdrop-blur-[1px]"
             onClick={closeWidgetDrawer}
           >
             <div

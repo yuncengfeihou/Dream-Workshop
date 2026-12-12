@@ -143,6 +143,8 @@ export function buildSharedContextFrame(params: {
     }
   }
 
+  constantEntities.sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
+
   const textRules = mergeTextRules(getGlobalTextRules(), presetTextRules, wpMeta.textRules);
 
   return {

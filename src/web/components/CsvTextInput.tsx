@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 export function splitCsvValues(raw: string): string[] {
   return Array.from(
@@ -9,6 +9,12 @@ export function splitCsvValues(raw: string): string[] {
         .filter(Boolean),
     ),
   );
+}
+
+function sameCsvValues(left?: string[], right?: string[]): boolean {
+  const a = left || [];
+  const b = right || [];
+  return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
 /**
@@ -26,14 +32,21 @@ export const CsvTextInput: React.FC<{
   const joined = (values || []).join(', ');
   const [draft, setDraft] = useState(joined);
   const [focused, setFocused] = useState(false);
+  const lastEmittedValuesRef = useRef<string[] | undefined>(values);
 
   useEffect(() => {
-    if (!focused) setDraft(joined);
-  }, [joined, focused]);
+    if (!sameCsvValues(values, lastEmittedValuesRef.current)) {
+      setDraft(joined);
+      lastEmittedValuesRef.current = values;
+    } else if (!focused) {
+      setDraft(joined);
+    }
+  }, [values, joined, focused]);
 
   const commitNormalized = () => {
     const parsed = splitCsvValues(draft);
-    onCommit(parsed.length ? parsed : undefined);
+    lastEmittedValuesRef.current = parsed;
+    onCommit(parsed);
     setDraft(parsed.join(', '));
   };
 
@@ -45,7 +58,9 @@ export const CsvTextInput: React.FC<{
         const nextRaw = e.target.value;
         setDraft(nextRaw);
         const parsed = splitCsvValues(nextRaw);
-        onCommit(parsed.length ? parsed : undefined);
+        const emitted = parsed.length ? parsed : undefined;
+        lastEmittedValuesRef.current = emitted;
+        onCommit(emitted);
       }}
       onBlur={() => {
         setFocused(false);

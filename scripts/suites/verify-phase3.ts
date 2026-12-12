@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_NEUTRAL_TERMINOLOGY, resolveUiTheme, THEME_PRESETS } from '../../src/shared/themes.js';
+import { DEFAULT_TERMINOLOGY, resolveUiTheme, THEME_PRESETS } from '../../src/shared/themes.js';
 import type { LiveWorldState, WorldPackEntity, WorldPackMeta, WorldPackOpening } from '../../src/shared/types.js';
 import { ENGINE_SETTINGS_PATH, PRESETS_DIR, PROJECT_ROOT, SAVES_DIR, UI_STATE_PATH, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
@@ -75,29 +75,29 @@ async function main() {
   // 2a. 无 uiConfig 的现代/原创卡 → 默认 modern_neutral + 中性术语
   const neutralTheme = resolveUiTheme(undefined);
   assert.equal(neutralTheme.presetId, 'modern_neutral');
-  assert.equal(neutralTheme.terminology.turnUnit, DEFAULT_NEUTRAL_TERMINOLOGY.turnUnit);
+  assert.equal(neutralTheme.terminology.turnUnit, DEFAULT_TERMINOLOGY.turnUnit);
   assert.equal(neutralTheme.terminology.submitAction, '发送');
   assert.equal(neutralTheme.terminology.saveUnit, '存档');
 
-  // 2b. 《姜大人》WorldPack → 自动切换 classic_ink + 古风术语
+  // 2b. 作品切换配色皮肤，并按需合并可选 terminology 称谓覆写
   const jdWp = new WorldPackStore(path.join(WORLDPACKS_DIR, 'jiang_daren.worldpack.sqlite'));
   const jdMeta = jdWp.getMeta();
   jdWp.close();
   const jdTheme = resolveUiTheme(jdMeta.uiConfig);
   assert.equal(jdTheme.presetId, 'classic_ink', '《姜大人》应自动加载 classic_ink 皮肤');
-  assert.equal(jdTheme.terminology.turnUnit, '回');
-  assert.equal(jdTheme.terminology.submitAction, '续卷');
-  assert.equal(jdTheme.terminology.saveUnit, '书卷');
+  assert.equal(jdTheme.terminology.turnUnit, jdMeta.uiConfig?.terminology?.turnUnit?.trim() || DEFAULT_TERMINOLOGY.turnUnit);
+  assert.equal(jdTheme.terminology.submitAction, jdMeta.uiConfig?.terminology?.submitAction?.trim() || DEFAULT_TERMINOLOGY.submitAction);
+  assert.equal(jdTheme.terminology.saveUnit, jdMeta.uiConfig?.terminology?.saveUnit?.trim() || DEFAULT_TERMINOLOGY.saveUnit);
 
-  // 2c. 赛博测试卡 + 用户手动覆写测试
+  // 2c. 赛博测试卡（含部分自定义术语覆写）+ 用户手动覆写测试
   const cyberTheme = resolveUiTheme({
     themePreset: 'cyber_terminal',
-    terminology: { turnUnit: '节', submitAction: '执行指令' },
+    terminology: { turnUnit: '周期' },
   });
   assert.equal(cyberTheme.presetId, 'cyber_terminal');
-  assert.equal(cyberTheme.terminology.turnUnit, '节');
-  assert.equal(cyberTheme.terminology.submitAction, '执行指令');
-  assert.equal(cyberTheme.terminology.saveUnit, '存档'); // 未覆写项自动回落中性词
+  assert.equal(cyberTheme.terminology.turnUnit, '周期');
+  assert.equal(cyberTheme.terminology.submitAction, DEFAULT_TERMINOLOGY.submitAction);
+  assert.equal(cyberTheme.terminology.saveUnit, DEFAULT_TERMINOLOGY.saveUnit);
 
   const userForcedTheme = resolveUiTheme(jdMeta.uiConfig, {
     themePreset: 'parchment_fantasy',
@@ -131,12 +131,7 @@ async function main() {
     genre: '赛博朋克',
     workKind: 'original',
     protagonistName: '林栖',
-    companionName: 'K-09',
     headerFormatHint: '〔2099-11-04 · 地点 · 天气〕',
-    storyFramework: '近未来都市开放调查。',
-    protagonistProfile: '林栖，独立信息掮客。',
-    companionProfile: 'K-09，自主战术义体。',
-    sandboxRules: '保持现代赛博世界观。',
     calendarConfig: { daysPerYear: 365, benchmarks: [{ name: 'K-09', baseAge: 24 }], generationMilestones: [] },
     capabilities: {
       storyPhases: true,
@@ -152,18 +147,15 @@ async function main() {
     uiConfig: {
       themePreset: 'cyber_terminal',
       defaultColorMode: 'dark',
-      terminology: { turnUnit: '节', submitAction: '发送指令', saveUnit: '档案' },
     },
     narrativeGuidance: {
-      antiComplianceDefault: '保持角色独立意志',
       safetyNailsDefault: [],
       optionDimensions: ['调查', '交涉'],
-      scriptStateLabels: ['自由调查'],
     },
     phaseNames: { 1: '第一阶段·雾夜' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 900, bannedClichés: [], actionRepeatBlacklist: [] },
+    styleFingerprint: { targetMinChars: 900, actionRepeatBlacklist: [] },
   };
   const tempInitState: LiveWorldState = {
     world: {
@@ -200,7 +192,6 @@ async function main() {
       description: '赛博开局',
       content: '〔2099-11-04 · 下城九区·旧港酒馆 · 酸雨〕\n全息招牌在雨幕里滋滋作响。',
       initialLocation: '下城九区·旧港酒馆',
-      initialWeather: '酸雨',
     },
   ];
   const tempEntities: WorldPackEntity[] = [
@@ -243,6 +234,7 @@ async function main() {
 
   let createdSaveId = '';
   let createdPresetId = '';
+  let createdImportedWpId = '';
 
   try {
     await waitForHealth(baseUrl);
@@ -350,6 +342,30 @@ async function main() {
       `${baseUrl}/api/worldpacks/${tempWpId}`,
     );
     assert.equal(wpDetail.entities.length, 1);
+
+    // v0.10：JSON 导出/导入链路必须保留 v2 传输格式并生成新 ID，绝不覆盖源作品。
+    const exportedForImport = await reqJson<{
+      format: string;
+      version: number;
+      meta: WorldPackMeta;
+      initialState: LiveWorldState;
+      openings: WorldPackOpening[];
+      entities: WorldPackEntity[];
+    }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
+    assert.equal(exportedForImport.format, 'dreamforge-worldpack-json');
+    assert.equal(exportedForImport.version, 2);
+    const jsonImportRes = await fetch(`${baseUrl}/api/worldpacks/import-json`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(exportedForImport),
+    });
+    assert.equal(jsonImportRes.status, 201, 'POST /api/worldpacks/import-json 合法包必须返回 201');
+    const jsonImported = (await jsonImportRes.json()) as { id: string; stats: { entities: number } };
+    createdImportedWpId = jsonImported.id;
+    assert.notEqual(createdImportedWpId, tempWpId, '同 ID JSON 导入不得覆盖源作品');
+    assert.equal(jsonImported.stats.entities, exportedForImport.entities.length);
+    await reqJson(`${baseUrl}/api/worldpacks/${createdImportedWpId}`, { method: 'DELETE' });
+    createdImportedWpId = '';
 
     const updatedMeta = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
       method: 'PATCH',
@@ -557,37 +573,51 @@ async function main() {
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${newEnt.entity.id}`, { method: 'DELETE' });
 
     // 3.3 Presets CRUD + Compile Preview
-    const newPreset = await reqJson<{ preset: { id: string; name: string } }>(`${baseUrl}/api/presets`, {
+    const newPreset = await reqJson<{ preset: { id: string; name: string; schemaVersion: number } }>(`${baseUrl}/api/presets`, {
       method: 'POST',
       body: JSON.stringify({ name: 'P3 验证预设' }),
     });
     createdPresetId = newPreset.preset.id;
+    assert.equal(newPreset.preset.schemaVersion, 4, '新建预设必须为 Preset v4');
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}/spec`, {
       method: 'PATCH',
       body: JSON.stringify({ targetMinChars: 1100 }),
     });
-    const addModRes = await reqJson<{ preset: { modules: Array<{ id: string; name: string }> } }>(
+    const addModRes = await reqJson<{ preset: { modules: Array<{ id: string; name: string; slot: string }> } }>(
       `${baseUrl}/api/presets/${createdPresetId}/modules`,
       {
         method: 'POST',
         body: JSON.stringify({
           name: '赛博冷硬旁白',
           group: '主文风与体裁',
-          targetAgent: 'writer',
-          placement: 'before_history',
-          content: '保持 {{protagonist}} 与 {{companion}} 的干脆冷幽默。',
+          slot: 'before_history',
+          content: '保持 {{protagonist}} 的干脆冷幽默。',
         }),
       },
     );
     const addedMod = addModRes.preset.modules.find((m) => m.name === '赛博冷硬旁白')!;
     assert.ok(addedMod);
-    const previewRes = await reqJson<{ agents: { writer: { beforeHistoryText: string } } }>(
-      `${baseUrl}/api/presets/${createdPresetId}/preview?protagonist=${encodeURIComponent('林栖')}&companion=${encodeURIComponent('K-09')}`,
+    assert.equal(addedMod.slot, 'before_history', 'v4 模块必须使用一维 slot');
+    const previewRes = await reqJson<{
+      lengthVars: { lengthRangeText: string };
+      slots: Record<string, string>;
+      agents: {
+        writer: { beforeHistoryText: string; slotTexts: Record<string, string> };
+        options: { beforeHistoryText: string };
+        critic: { beforeHistoryText: string };
+      };
+    }>(
+      `${baseUrl}/api/presets/${createdPresetId}/preview?protagonist=${encodeURIComponent('林栖')}`,
     );
     assert.ok(
       previewRes.agents.writer.beforeHistoryText.includes('林栖') &&
-        previewRes.agents.writer.beforeHistoryText.includes('K-09'),
+        !previewRes.agents.writer.beforeHistoryText.includes('{{protagonist}}'),
     );
+    assert.ok(previewRes.slots.before_history.includes('赛博冷硬旁白'), 'preview 必须暴露 v4 五槽编译结果');
+    assert.equal(previewRes.agents.writer.slotTexts.options, '', 'writer 不得编译 options 后台槽');
+    assert.equal(typeof previewRes.agents.options.beforeHistoryText, 'string');
+    assert.equal(typeof previewRes.agents.critic.beforeHistoryText, 'string');
+    assert.ok(previewRes.lengthVars.lengthRangeText.includes('1100'), 'preview 必须返回动态篇幅宏结果');
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}/modules/${addedMod.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}`, { method: 'DELETE' });
     createdPresetId = '';
@@ -814,6 +844,12 @@ async function main() {
 
     for (const ext of ['', '-wal', '-shm']) {
       if (fs.existsSync(tempWpPath + ext)) fs.unlinkSync(tempWpPath + ext);
+    }
+    if (createdImportedWpId) {
+      const importedPath = path.join(WORLDPACKS_DIR, `${createdImportedWpId}.worldpack.sqlite`);
+      for (const ext of ['', '-wal', '-shm']) {
+        if (fs.existsSync(importedPath + ext)) fs.unlinkSync(importedPath + ext);
+      }
     }
     if (createdSaveId) {
       const sp = path.join(SAVES_DIR, `${createdSaveId}.sqlite`);

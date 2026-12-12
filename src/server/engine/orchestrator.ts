@@ -628,6 +628,7 @@ async function generateTurnFromParent(
     recentTurns: windowTurns,
     actionIntent,
     allEntities: allWpEntities,
+    constantEntities: frame.constantEntities,
     currentRegion: compiled.currentRegion,
     canonicalizeName: (n) => runtimeCanonicalizer.canonicalizeName(n),
     worldExtensionContextText,

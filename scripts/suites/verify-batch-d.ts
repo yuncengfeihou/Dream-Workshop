@@ -7,6 +7,21 @@ import type { LiveWorldState, WorldPackEntity, WorldPackMeta } from '../../src/s
 import type { WorldPackLintReport } from '../../src/shared/worldpack-linter.js';
 import { WORLDPACK_TEMPLATES, type WorldPackTemplateId } from '../../src/shared/worldpack-templates.js';
 
+async function unlinkIfExistsWithRetry(filePath: string): Promise<void> {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    if (!fs.existsSync(filePath)) return;
+    try {
+      fs.unlinkSync(filePath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') throw err;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+}
+
 async function waitForHealth(baseUrl: string, timeoutMs = 15000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -98,7 +113,20 @@ async function main() {
         0,
         `模板 ${tpl.id} 存在 lint warning: ${report.warnings.map((w) => w.message).join('；')}`,
       );
-      console.log(`  ✓ 模板 [${tpl.id}] (${tpl.name}) 创建成功且 18 项体检 0 error / 0 warn`);
+      const detail = await reqJson<{ meta: WorldPackMeta; entities: WorldPackEntity[] }>(
+        `${baseUrl}/api/worldpacks/${created.id}`,
+      );
+      const coreIds = ['ent_core_protagonist', 'ent_core_world', 'ent_core_rules'];
+      for (const coreId of coreIds) {
+        const core = detail.entities.find((entity) => entity.id === coreId);
+        assert.ok(core, `模板 ${tpl.id} 必须包含常驻核心词条 ${coreId}`);
+        assert.equal(core.activationPolicy, 'always', `模板 ${tpl.id} 的 ${coreId} 必须为 always`);
+        assert.equal(core.card, '', `模板 ${tpl.id} 的 ${coreId} 不得依赖摘要 card`);
+        assert.ok(core.content.trim(), `模板 ${tpl.id} 的 ${coreId} 必须有完整正文 content`);
+      }
+      assert.equal('protagonistProfile' in detail.meta, false, `模板 ${tpl.id} 不得残留 protagonistProfile`);
+      assert.equal('sandboxRules' in detail.meta, false, `模板 ${tpl.id} 不得残留 sandboxRules`);
+      console.log(`  ✓ 模板 [${tpl.id}] (${tpl.name}) 创建成功且 18 项体检 0 error / 0 warn，3 条 always 核心词条齐全`);
     }
     console.log('✅ [1/4] D-1 全部 5 套声明式开局脚手架模板通过！\n');
 
@@ -469,14 +497,12 @@ async function main() {
     await new Promise((r) => setTimeout(r, 400));
     for (const sid of createdSaveIds) {
       for (const ext of ['', '-wal', '-shm']) {
-        const fp = path.join(SAVES_DIR, `${sid}.sqlite${ext}`);
-        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+        await unlinkIfExistsWithRetry(path.join(SAVES_DIR, `${sid}.sqlite${ext}`));
       }
     }
     for (const wpId of createdWpIds) {
       for (const ext of ['.worldpack.sqlite', '.worldpack.sqlite-wal', '.worldpack.sqlite-shm']) {
-        const fp = path.join(WORLDPACKS_DIR, `${wpId}${ext}`);
-        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+        await unlinkIfExistsWithRetry(path.join(WORLDPACKS_DIR, `${wpId}${ext}`));
       }
     }
   }

@@ -486,11 +486,9 @@ export interface ExplicitSkillDef {
 }
 
 export interface NarrativeGuidanceConfig {
-  antiComplianceDefault: string;
+  antiComplianceDefault?: string;
   safetyNailsDefault: string[];
   optionDimensions: string[];
-  scriptStateLabels: string[];
-  worldTickGuidance?: string;
   chroniclerExtraRules?: string;
   oocPlaceholder?: string;
   actionPlaceholder?: string;
@@ -667,7 +665,6 @@ export interface DreamForgeWidgetSnapshot {
     subtitle: string;
     genre: string;
     protagonistName: string;
-    companionName?: string;
     capabilities?: WorldPackCapabilities;
     meters: CustomMeterDef[];
     characterMetrics?: CustomMeterDef[];
@@ -725,14 +722,7 @@ export interface WorldPackMeta {
   workKind: 'adaptation' | 'original';
   capabilities?: WorldPackCapabilities;
   protagonistName: string;
-  companionName?: string;
   headerFormatHint: string;
-  storyFramework: string;
-  protagonistProfile: string;
-  companionProfile?: string;
-  systemRules?: string;
-  sandboxRules: string;
-  companionArcGuidance?: string;
   calendarConfig: CalendarConfig;
   meters: CustomMeterDef[];
   characterMetrics?: CustomMeterDef[];
@@ -751,12 +741,9 @@ export interface WorldPackMeta {
   sceneChoicesByPhase: Record<string, Record<string, { desc: string; entries: string[] }>>;
   guardrailRules: GuardrailRule[];
   styleFingerprint: {
-    targetMinChars: number;
+    targetMinChars?: number;
     targetMaxChars?: number;
-    dialogueMedianChars?: number;
-    noColonRatioTarget?: number;
-    bannedClichés: string[];
-    actionRepeatBlacklist: string[];
+    actionRepeatBlacklist?: string[];
   };
 }
 
@@ -1193,6 +1180,9 @@ export interface TurnInspectMemoryDetail {
   rrfRank?: number;
   rrfScore?: number;
   proseFtsRank?: number;
+  conjunctiveRank?: number;
+  graphPprRank?: number;
+  escapeHatchHit?: boolean;
   rerankScore?: number;
   jevScore?: number;
   reason: string;
@@ -1477,12 +1467,11 @@ export interface CopilotMessageRecord {
   createdAt: number;
 }
 
-// ==================== Multi-Agent Preset Router & PresetDocument v3 ====================
+// ==================== Multi-Agent Preset Router & PresetDocument v4 ====================
 
-export type PresetTargetAgent = 'director' | 'writer' | 'options' | 'critic';
-export type PresetPlacement = 'before_history' | 'after_history' | 'post_action';
-/** 仅用于前端展示分区，由 (targetAgent, placement) 100% 实时派生，严禁持久化在 PresetModule 中 */
-export type PresetUiSectionKey = 'beforeStatic' | 'afterContext' | 'postAction' | 'backendGuidance';
+export type PresetSlot = 'system_top' | 'before_history' | 'after_history' | 'post_action' | 'director' | 'options' | 'critic';
+/** 仅用于前端展示分区，由 PresetModule.slot 100% 实时派生，严禁持久化在 PresetModule 中 */
+export type PresetUiSectionKey = 'systemTop' | 'beforeStatic' | 'afterContext' | 'postAction' | 'backendGuidance';
 
 export interface NarrativeSpec {
   /** 引擎唯一硬逻辑消费字段：单轮正文目标下限与可选上限（resolveTargetCharBounds / Pass 1 篇幅钳制） */
@@ -1498,10 +1487,10 @@ export interface PresetModule {
   kind: 'toggle' | 'radio';
   radioGroup?: string;
   enabled: boolean;
-  /** writer=主笔专属 | director=主笔与深谋导演共享（极速/深谋均生效） | options=选项生成 | critic=护栏质检 */
-  targetAgent: PresetTargetAgent;
-  /** 注入位置：before_history(L0极冷吃缓存) | after_history(L2背景热区) | post_action(L2临笔锚定) */
-  placement: PresetPlacement;
+  /** 单一正交槽位：主笔四段位置（system_top / before_history / after_history / post_action），或 director / options / critic 后台专属 */
+  slot: PresetSlot;
+  /** 仅主笔前/中/后四段模块可勾选；开启后深谋导演共享同一模块 */
+  syncToDirector?: boolean;
   /** 可选：该模块启用时自动聚合进落笔前自检清单的一句话检查点（按 order 排序） */
   thinkingCheck?: string;
   order: number;

@@ -20,7 +20,7 @@ import type {
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import type { MemoryL2Volume } from '../db/save-store.js';
 import { evaluateEntityAccess } from './context/entity-gate.js';
-import { renderFullEntityCard } from './context/entity-renderer.js';
+import { renderConstantLore, renderFullEntityCard } from './context/entity-renderer.js';
 import { buildWorldExtensionContextText } from './context/user-state-validation.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import {
@@ -96,6 +96,19 @@ export interface AssembledPass2Prompt {
   mergedRules: ReturnType<typeof mergeTextRules>;
 }
 
+export function buildPass2WriterRulesText(meta: Pick<WorldPackMeta, 'headerFormatHint'>): string {
+  const writerRuleLines: string[] = [
+    '1. 严格遵循下方世界观设定、写作预设与导演节拍完成本轮创作。',
+    '2. 只输出纯净正文（除非下方临笔区显式要求特定思考协议标签），严禁输出 `<UpdateVariable>`、`<JSONPatch>`、`<mirror_options>`、`<mirror_status>`、`<content>` 或任何状态栏数据块（全部状态结算、记忆归档与行动选项均由后台独立引擎自动完成）。',
+  ];
+  if (meta.headerFormatHint) {
+    writerRuleLines.push(
+      `${writerRuleLines.length + 1}. 开篇定场条：第一行固定落极简定场条 \`${meta.headerFormatHint}\`（随最新实况落笔），随后直接切入正文。`,
+    );
+  }
+  return writerRuleLines.join('\n');
+}
+
 /**
  * 纯函数式组装 Pass 2 主笔 6 层完整 Prompt 与分片遥测（供实时生成、透视镜与千轮 Token 曲线压测单一真源共用）
  */
@@ -123,101 +136,54 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
   });
   const presetVars = {
     protagonist: meta.protagonistName,
-    companion: meta.companionName,
     targetMinCharsOverride: charBounds.minChars,
     targetMaxCharsOverride: charBounds.maxChars,
   };
-  const writerPreset = presetEngine.compileForAgent(preset, 'writer', presetVars);
+  const coldWriterPreset = presetEngine.compileForAgent(preset, 'writer', presetVars);
   const isTurbo = directorSheet.generatedBy === 'turbo_deterministic';
-  // 无论 turbo 还是 deep，恒定编译 directorPreset 使 L0 beforeHistoryText 永驻 systemBlocks[0]（杜绝切导演击穿 100K+ 前缀缓存）
-  const directorPreset = presetEngine.compileForAgent(preset, 'director', presetVars);
+  const hotMinChars = directorSheet.targetMinChars || charBounds.minChars;
+  const hotWriterPreset = presetEngine.compileForAgent(preset, 'writer', {
+    ...presetVars,
+    targetMinCharsOverride: hotMinChars,
+  });
+  const writerPreset = {
+    ...coldWriterPreset,
+    afterHistoryText: hotWriterPreset.afterHistoryText,
+    postActionText: hotWriterPreset.postActionText,
+    slotTexts: {
+      ...coldWriterPreset.slotTexts,
+      after_history: hotWriterPreset.slotTexts.after_history,
+      post_action: hotWriterPreset.slotTexts.post_action,
+    },
+    targetMinChars: hotWriterPreset.targetMinChars,
+    ...(hotWriterPreset.targetMaxChars !== undefined ? { targetMaxChars: hotWriterPreset.targetMaxChars } : {}),
+    lengthVars: hotWriterPreset.lengthVars,
+  };
   const mergedRules = mergeTextRules(getGlobalTextRules(), preset.textRules, meta.textRules);
 
   // ==================== Layer 0：不可变极冷前缀（纯静态世界公理 + always 常驻静底卡 + 原生预设 L0） ====================
   const effectiveAllEntities = params.allEntities ?? [...constantEntities, ...demotedAlwaysEntities];
-  const constantLoreText = constantEntities
-    .filter(
-      (e) =>
-        evaluateEntityAccess(e, state, compiled.currentRegion, {
-          purpose: 'constant',
-          meta,
-          allEntities: effectiveAllEntities,
-        }).allowed,
-    )
-    .map((e) => `### ${e.comment}\n${e.content}`)
-    .join('\n\n');
+  const constantLoreText = renderConstantLore(
+    constantEntities.filter((e) =>
+      evaluateEntityAccess(e, state, compiled.currentRegion, {
+        purpose: 'constant',
+        meta,
+        allEntities: effectiveAllEntities,
+      }).allowed,
+    ),
+  );
 
-  // L0 篇幅规则由 <narrative_spec> 单源表达；L2 临笔动态字数标尺仅在 <pre_write_checklist> 校标一次
-  const baseMinChars = charBounds.minChars;
-  const maxChars = charBounds.maxChars;
-  const formatLengthRule = (minC: number) =>
-    maxChars
-      ? `本轮正文控制在约 **${minC}–${maxChars} 汉字**，以实景细节与人物互动自然成篇，绝不注水。`
-      : `本轮正文不少于 **${minC} 汉字**（上不封顶），通过扎实推进连续小幕与实景细节自然写厚，绝不靠空洞写景或长篇汇报独白凑字。`;
-  const hotLengthInstruction = formatLengthRule(directorSheet.targetMinChars || baseMinChars);
+  const coldSections: string[] = [wrapXmlSection('writer_rules', buildPass2WriterRulesText(meta))];
 
-  // 仅当 WorldPack 自身显式声明对白指纹时补充一次，不再跨预设重复拼接
-  const dialogueMedian = meta.styleFingerprint.dialogueMedianChars;
-  const noColonRatio = meta.styleFingerprint.noColonRatioTarget;
-  const dialogueSpecParts: string[] = [];
-  if (dialogueMedian) dialogueSpecParts.push(`人物台词简练有张力（单句中位约 ${dialogueMedian} 字）`);
-  if (noColonRatio) {
-    dialogueSpecParts.push(
-      `${Math.round(noColonRatio * 100)}% 以上台词优先直接引号起句或极短动作加逗号衔接，避免连续冒号播音腔`,
-    );
+  if (writerPreset.systemTopText) {
+    coldSections.push(wrapXmlSection('system_top_preset', writerPreset.systemTopText));
   }
 
-  const writerRuleLines: string[] = [
-    '1. 严格遵循下方世界观设定、写作预设与导演节拍完成本轮创作。',
-    '2. 只输出纯净正文（除非下方临笔区显式要求特定思考协议标签），严禁输出 `<UpdateVariable>`、`<JSONPatch>`、`<mirror_options>`、`<mirror_status>`、`<content>` 或任何状态栏数据块（全部状态结算、记忆归档与行动选项均由后台独立引擎自动完成）。',
-  ];
-  if (meta.headerFormatHint) {
-    writerRuleLines.push(
-      `${writerRuleLines.length + 1}. 开篇定场条：第一行固定落极简定场条 \`${meta.headerFormatHint}\`（随最新实况落笔），随后直接切入正文。`,
-    );
-  }
-  if (dialogueSpecParts.length > 0) {
-    writerRuleLines.push(
-      `${writerRuleLines.length + 1}. 世界包对白指纹：${dialogueSpecParts.join('；')}。`,
-    );
-  }
-
-  const coldSections: string[] = [wrapXmlSection('writer_rules', writerRuleLines.join('\n'))];
-
-  if (meta.systemRules) {
-    coldSections.push(wrapXmlSection('system_rules', meta.systemRules));
-  }
-  if (meta.storyFramework) {
-    coldSections.push(wrapXmlSection('story_framework', meta.storyFramework));
-  }
-  if (meta.protagonistProfile) {
-    coldSections.push(
-      wrapXmlSection('protagonist_blueprint', meta.protagonistProfile, { name: meta.protagonistName }),
-    );
-  }
-  if (meta.companionProfile) {
-    coldSections.push(
-      wrapXmlSection('companion_blueprint', meta.companionProfile, {
-        name: meta.companionName || '重要同伴',
-      }),
-    );
-  }
-  const worldAxiomParts: string[] = [];
-  if (meta.sandboxRules) worldAxiomParts.push(meta.sandboxRules);
-  if (meta.companionArcGuidance) worldAxiomParts.push(meta.companionArcGuidance);
-  if (constantLoreText) worldAxiomParts.push(`常驻底卡（always）：\n${constantLoreText}`);
-  if (worldAxiomParts.length > 0) {
-    coldSections.push(wrapXmlSection('world_axioms', worldAxiomParts.join('\n\n')));
-  }
+  if (constantLoreText) coldSections.push(wrapXmlSection('constant_lore', constantLoreText));
 
   if (writerPreset.beforeHistoryText) {
     coldSections.push(wrapXmlSection('narrative_spec_and_style', writerPreset.beforeHistoryText));
   }
-  // 全部静态导演与人物心理公理恒定合入 L0 极冷前缀，turbo/deep 切换 100% 稳吃前缀缓存
-  if (directorPreset.beforeHistoryText) {
-    coldSections.push(wrapXmlSection('drama_principles', directorPreset.beforeHistoryText));
-  }
-
   const systemBlocks: SystemTextBlock[] = [{ text: coldSections.join('\n'), cache: true }];
 
   // ==================== Layer 1：Append-Only 不可变 L2 阶段卷宗 ====================
@@ -336,12 +302,13 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
 
   const hotPerturbationParts: string[] = [];
   if (writerPreset.afterHistoryText) hotPerturbationParts.push(writerPreset.afterHistoryText);
-  if (isTurbo && directorPreset.afterHistoryText) hotPerturbationParts.push(directorPreset.afterHistoryText);
   const hotPerturbationsBlock =
     hotPerturbationParts.length > 0
       ? wrapXmlSection('hot_perturbations', hotPerturbationParts.join('\n\n'))
       : '';
 
+  const antiComplianceLine =
+    directorSheet.antiComplianceNotes.join('；') || meta.narrativeGuidance.antiComplianceDefault?.trim() || '';
   const directorBlock = wrapXmlSection(
     'director_beats',
     `- 本轮总纲：${directorSheet.sceneSummary}
@@ -354,8 +321,9 @@ ${directorSheet.beats
         b.characterAgendas.length > 0 ? `\n    角色动机：${b.characterAgendas.join('；')}` : ''
       }`,
   )
-  .join('\n')}${showSkillDecisionLine ? `\n- 显式技能与资源裁决：${skillInstructionLine}` : ''}
-- 反顺从独立意志提醒：${directorSheet.antiComplianceNotes.join('；') || meta.narrativeGuidance.antiComplianceDefault}
+  .join('\n')}${showSkillDecisionLine ? `\n- 显式技能与资源裁决：${skillInstructionLine}` : ''}${
+      antiComplianceLine ? `\n- 反顺从独立意志提醒：${antiComplianceLine}` : ''
+    }
 - 必须严守的红线与禁词钉子：${Array.from(new Set([...directorSheet.safetyNails, ...compiled.overusedMotifs])).join('；') || '严守世界公理与信息差隔离'}
 - 结尾收束交权点：${directorSheet.handoffHook}`,
     { mode: isTurbo ? 'turbo' : 'deep' },
@@ -368,12 +336,10 @@ ${directorSheet.beats
         }）`
       : '';
 
-  // 临笔区（L2 极热尾部）：1 行本轮动态篇幅标尺 + 预设 post_action 临笔锚定模块（含 {{thinking_checklist}} 聚合自检）
-  const postActionParts: string[] = [
-    `${hotLengthInstruction}${meta.headerFormatHint ? ` 首行落定场条 \`${meta.headerFormatHint}\`。` : ''}`,
-  ];
+  // 临笔区（L2 极热尾部）：预设 post_action 临笔锚定模块（含可编辑篇幅宏与 {{thinking_checklist}} 聚合自检）
+  const postActionParts: string[] = [];
+  if (meta.headerFormatHint) postActionParts.push(`首行落定场条 \`${meta.headerFormatHint}\`。`);
   if (writerPreset.postActionText) postActionParts.push(writerPreset.postActionText);
-  if (isTurbo && directorPreset.postActionText) postActionParts.push(directorPreset.postActionText);
   const checklistContent = postActionParts.join('\n\n');
 
   const bridgeSummary = formatWindowBridgeSummary(gapBridgeTurns || [], mergedRules);

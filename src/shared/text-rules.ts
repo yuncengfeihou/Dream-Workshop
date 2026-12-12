@@ -12,7 +12,7 @@ import type {
  * - for_display: 流式安全地将标签/模式映射为内置语义组件或样式隔离 sandbox_html 模板，导出 Markdown 自动降级
  */
 
-export const DEFAULT_GLOBAL_TEXT_RULES: TextTransformRule[] = [
+export const SYSTEM_BUILTIN_CLEANUP_RULES: ReadonlyArray<TextTransformRule> = Object.freeze([
   {
     id: 'global_strip_think_tags',
     name: '清除模型泄漏思考块 (<think>/<thinking>/<thought>/<Thoughtchain>/<reasoning>)',
@@ -149,6 +149,11 @@ export const DEFAULT_GLOBAL_TEXT_RULES: TextTransformRule[] = [
     order: 9,
     source: 'global',
   },
+] as TextTransformRule[]).map((rule) => Object.freeze(rule));
+
+export const DEFAULT_GLOBAL_TEXT_RULES: TextTransformRule[] = [];
+
+export const TEXT_RULE_COMPONENT_TEMPLATES: TextTransformRule[] = [
   {
     id: 'global_prompt_hide_ornament',
     name: '回灌前隐藏纯装饰块 (<df-ornament>)',
@@ -250,17 +255,21 @@ export function mergeTextRules(
   presetRules?: TextTransformRule[],
   worldPackRules?: TextTransformRule[],
 ): TextTransformRule[] {
+  const builtinIds = new Set(SYSTEM_BUILTIN_CLEANUP_RULES.map((rule) => rule.id));
   const byId = new Map<string, TextTransformRule>();
   const feed = (list: TextTransformRule[] | undefined, source: 'global' | 'preset' | 'worldpack') => {
     for (const r of list || []) {
-      if (!r || !r.id) continue;
+      if (!r || !r.id || builtinIds.has(r.id)) continue;
       byId.set(r.id, { ...r, source: r.source || source });
     }
   };
   feed(globalRules, 'global');
   feed(presetRules, 'preset');
   feed(worldPackRules, 'worldpack');
-  return [...byId.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  return [
+    ...SYSTEM_BUILTIN_CLEANUP_RULES.map((rule) => ({ ...rule })),
+    ...[...byId.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100)),
+  ];
 }
 
 const REGEX_CACHE_MAX = 256;
@@ -312,7 +321,7 @@ export function applyTextRules(
   if (!text) return '';
   let out = text.replace(/\r\n/g, '\n');
   let firstClosedThinkIndex = -1;
-  const active = rules.filter((r) => r.enabled && r.scope === scope);
+  const active = mergeTextRules(rules).filter((r) => r.enabled && r.scope === scope);
   for (const r of active) {
     const re = compileRegexSafe(r.pattern, r.flags || 'gm');
     if (!re) continue;

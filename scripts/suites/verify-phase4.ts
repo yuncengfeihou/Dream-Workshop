@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   DEFAULT_GLOBAL_TEXT_RULES,
   degradeProseToMarkdown,
+  mergeTextRules,
   parseDisplayBlocks,
+  TEXT_RULE_COMPONENT_TEMPLATES,
 } from '../../src/shared/text-rules.js';
 import { buildThemeCssVars, resolveUiTheme } from '../../src/shared/themes.js';
 import type {
@@ -13,6 +17,7 @@ import type {
   WorldPackMeta,
   WorldPackOpening,
   WorldPackUiExtension,
+  TextTransformRule,
 } from '../../src/shared/types.js';
 import {
   buildWidgetSnapshot,
@@ -22,6 +27,7 @@ import {
 import { getExternalPaths, PROJECT_ROOT, SAVES_DIR, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
+import { ProseRenderer } from '../../src/web/components/ProseRenderer.js';
 
 function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
   const out: string[] = [];
@@ -35,6 +41,21 @@ function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
     }
   }
   return out;
+}
+
+async function unlinkIfExistsWithRetry(filePath: string): Promise<void> {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    if (!fs.existsSync(filePath)) return;
+    try {
+      fs.unlinkSync(filePath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') throw err;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
 }
 
 async function waitForHealth(baseUrl: string, timeoutMs = 15000): Promise<void> {
@@ -160,6 +181,62 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   assert.ok(!md.includes('<intel_phone'), '导出 Markdown 绝不可残留原始微件标签');
   assert.ok(md.includes('通讯终端来讯') && md.includes('线人K') && md.includes('C-12 集装箱'));
 
+  // v0.10：显式组件模板规则必须覆盖 7 种 DisplayBlock，且 React 渲染与 Markdown 降级均不残留原始标签。
+  const extraComponentRules: TextTransformRule[] = [
+    {
+      id: 'test_system_callout',
+      name: '系统提示',
+      enabled: true,
+      scope: 'for_display',
+      pattern: '<system_callout>([\\s\\S]*?)<\\/system_callout>',
+      flags: 'gi',
+      component: 'system_callout',
+      componentConfig: { bodyTemplate: '$1' },
+      order: 60,
+    },
+    {
+      id: 'test_sandbox_html',
+      name: '沙盒标题',
+      enabled: true,
+      scope: 'for_display',
+      pattern: '<sandbox_html title="([^"]*)">([\\s\\S]*?)<\\/sandbox_html>',
+      flags: 'gi',
+      component: 'sandbox_html',
+      componentConfig: { titleTemplate: '$1', htmlTemplate: '$2' },
+      order: 70,
+    },
+  ];
+  const componentRules = mergeTextRules([...TEXT_RULE_COMPONENT_TEMPLATES, ...extraComponentRules]);
+  const componentProse = [
+    '<df-ornament>场景横幅</df-ornament>',
+    '<system_callout>系统提示正文</system_callout>',
+    '<info_card title="情报卡" subtitle="副标题">卡片正文</info_card>',
+    '<chat speaker="通讯气泡">气泡正文</chat>',
+    '<letter title="信笺标题">信笺正文</letter>',
+    '<collapsible title="折叠附录">折叠正文</collapsible>',
+    '<sandbox_html title="沙盒标题"><strong>沙盒正文</strong></sandbox_html>',
+  ].join('\n');
+  const componentBlocks = parseDisplayBlocks(componentProse, componentRules, [], false, []);
+  assert.deepEqual(
+    componentBlocks.map((block) => block.type),
+    ['scene_banner', 'system_callout', 'info_card', 'chat_bubble', 'letter', 'collapsible', 'sandbox_html'],
+    'Phase4: 7 种组件模板必须全部解析为对应 DisplayBlock',
+  );
+  const renderedComponents = renderToStaticMarkup(React.createElement(ProseRenderer, {
+    prose: componentProse,
+    textRules: componentRules,
+    quoteHighlight: false,
+  }));
+  for (const marker of ['场景横幅', '系统提示正文', '情报卡', '通讯气泡', '信笺标题', '折叠附录', '沙盒标题', '沙盒正文']) {
+    assert.ok(renderedComponents.includes(marker), `Phase4: ProseRenderer 必须渲染组件内容「${marker}」`);
+  }
+  assert.ok(renderedComponents.includes('<iframe'), 'Phase4: sandbox_html 必须渲染隔离 iframe');
+  const componentMd = degradeProseToMarkdown(componentProse, componentRules);
+  assert.ok(!/<\/?(?:df-ornament|system_callout|info_card|chat|letter|collapsible|sandbox_html)\b/.test(componentMd));
+  for (const marker of ['系统提示正文', '卡片正文', '气泡正文', '信笺正文', '折叠正文', '沙盒正文']) {
+    assert.ok(componentMd.includes(marker), `Phase4: Markdown 降级必须保留组件正文「${marker}」`);
+  }
+
   // SDK srcDoc 编译与 XSS </script> 转义验证
   const cyberTheme = resolveUiTheme({ themePreset: 'cyber_terminal', defaultColorMode: 'dark' });
   const cssVars = buildThemeCssVars(cyberTheme);
@@ -203,9 +280,6 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     workKind: 'original',
     protagonistName: '林栖',
     headerFormatHint: '〔时间 · 地点 · 天气〕',
-    storyFramework: '',
-    protagonistProfile: '',
-    sandboxRules: '',
     calendarConfig: { daysPerYear: 365, benchmarks: [], generationMilestones: [] },
     capabilities: { entityMetrics: { protagonist: true } },
     meters: [{ key: 'credits', label: '信用点', unit: 'CR', min: 0, max: 1000, color: 'gold' }],
@@ -213,15 +287,13 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     explicitSkills: [],
     uiExtensions: [modernPhone, inlinePhone],
     narrativeGuidance: {
-      antiComplianceDefault: '',
       safetyNailsDefault: [],
       optionDimensions: [],
-      scriptStateLabels: [],
     },
     phaseNames: { 1: '第一阶段' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 800, bannedClichés: [], actionRepeatBlacklist: [] },
+    styleFingerprint: { targetMinChars: 800, actionRepeatBlacklist: [] },
   };
   const snap = buildWidgetSnapshot({
     saveId: 'sv1',
@@ -274,7 +346,6 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     uiConfig: {
       themePreset: 'cyber_terminal',
       defaultColorMode: 'dark',
-      terminology: { turnUnit: '节', submitAction: '发送指令', saveUnit: '档案' },
     },
     explicitSkills: [
       {
@@ -316,7 +387,6 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
       description: '含 inline_widget <intel_phone> 标签的现代终端开场',
       content: sampleProse,
       initialLocation: '下城九区·旧港安全屋',
-      initialWeather: '酸雨',
     },
   ];
   tempWp.writeBundle({
@@ -473,12 +543,12 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     await new Promise((r) => setTimeout(r, 400));
 
     for (const ext of ['', '-wal', '-shm']) {
-      if (fs.existsSync(tempWpPath + ext)) fs.unlinkSync(tempWpPath + ext);
+      await unlinkIfExistsWithRetry(tempWpPath + ext);
     }
     if (createdSaveId) {
       const sp = path.join(SAVES_DIR, `${createdSaveId}.sqlite`);
       for (const ext of ['', '-wal', '-shm']) {
-        if (fs.existsSync(sp + ext)) fs.unlinkSync(sp + ext);
+        await unlinkIfExistsWithRetry(sp + ext);
       }
     }
   }

@@ -238,6 +238,13 @@ export function renderFullEntityCard(
   return `${header}\n${overlayBlock}${entity.content}${hintBlock}`;
 }
 
+export function renderConstantLore(entities: WorldPackEntity[]): string {
+  return [...entities]
+    .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id))
+    .map((e) => `### ${e.comment}\n${e.content}`)
+    .join('\n\n');
+}
+
 export function renderSummaryEntityCard(
   entity: WorldPackEntity,
   state: LiveWorldState,
@@ -503,6 +510,20 @@ export function reconcileDeepDirectorCast(params: {
   const p0Set = new Set(compiled.presentCharacterHints);
   const sameSet =
     p1List.length === compiled.presentCharacterHints.length && p1List.every((n) => p0Set.has(n));
+  const hasInvalidActivatedCharacter = compiled.activatedEntities.some((ent) => {
+    if (ent.category !== 'character') return false;
+    const names = ent.entityScope === 'group'
+      ? [...ent.mvuNames, ...ent.aliases]
+      : ent.mvuNames.length > 0
+        ? ent.mvuNames
+        : ent.aliases.slice(0, 1);
+    return !names.some((name) => evaluateCharacterPresence(name, state, compiled.currentRegion, {
+      meta,
+      allEntities,
+      charEntityByName: charEntByName,
+      unlockHiddenLore,
+    }).allowed);
+  });
 
   // 检查是否即使集合一致，也有在场角色在 P0 仍为 summary/未激活（如深谋保留但之前仅为 summary）
   const needsUpgradeCheck = p1List.some((name) => {
@@ -516,7 +537,7 @@ export function reconcileDeepDirectorCast(params: {
     return Boolean(ent && compiled.entityDetailLevels[ent.id] !== 'full');
   });
 
-  if (sameSet && !needsUpgradeCheck) {
+  if (sameSet && !needsUpgradeCheck && !hasInvalidActivatedCharacter) {
     return compiled;
   }
 
@@ -531,6 +552,34 @@ export function reconcileDeepDirectorCast(params: {
     compiled.entityDiagnostics.map((d) => [d.id, { ...d }]),
   );
   const cseLinkedSet = new Set<string>(compiled.cseLinkedNames || []);
+
+  // 深谋同步是实体准入的最后一道闸：语义路由可能把已故、跨区或门槛未满足的角色纳入候选，
+  // 即使它们从未进入 P0 在场名单，也必须在这里统一剔除，避免旁路复活。
+  for (const [id, ent] of Array.from(activatedMap.entries())) {
+    if (ent.category !== 'character') continue;
+    const names = ent.entityScope === 'group'
+      ? [...ent.mvuNames, ...ent.aliases]
+      : ent.mvuNames.length > 0
+        ? ent.mvuNames
+        : ent.aliases.slice(0, 1);
+    const allowed = names.some((name) => evaluateCharacterPresence(name, state, compiled.currentRegion, {
+      meta,
+      allEntities,
+      charEntityByName: charEntByName,
+      unlockHiddenLore,
+    }).allowed);
+    if (allowed) continue;
+    activatedMap.delete(id);
+    detailLevelMap.delete(id);
+    routingScores[id] = 0;
+    const diag = diagById.get(id);
+    if (diag) {
+      diag.activated = false;
+      diag.detailLevel = undefined;
+      diag.score = 0;
+      diag.reason = 'rejected_by_deep_director_access';
+    }
+  }
 
   // 1. 处理被深谋移出在场名单的 P0 角色
   for (const oldName of p0Set) {

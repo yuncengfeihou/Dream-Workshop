@@ -20,8 +20,7 @@ import type {
   PipelineNotice,
   PresetDocument,
   PresetModule,
-  PresetPlacement,
-  PresetTargetAgent,
+  PresetSlot,
   ProseDrillMode,
   ProseSearchResult,
   QueryRewriteMode,
@@ -60,7 +59,6 @@ export interface WorldPackListItem {
   createdAt: number;
   workKind: 'adaptation' | 'original';
   protagonistName: string;
-  companionName?: string;
   entityCount: number;
   relationCount: number;
   hasReferenceCanon: boolean;
@@ -214,6 +212,8 @@ export interface RetrievalSettingsState {
   windowMinTurns: number;
   windowBatchSize: number;
   enableProseDrill: boolean;
+  enableGraphPpr: boolean;
+  enableAgenticEscapeHatch: boolean;
 }
 
 export interface MaskedModelInfo {
@@ -262,14 +262,26 @@ export interface ModelProbeResult {
   message: string;
 }
 
+export type PresetPreviewAgent = 'writer' | 'director' | 'options' | 'critic';
+
+export interface PresetLengthVars {
+  targetMinChars: number;
+  targetMaxChars?: number;
+  lengthRangeText: string;
+}
+
 export interface PresetAgentPreview {
+  systemTopText: string;
   beforeHistoryText: string;
   afterHistoryText: string;
   postActionText: string;
+  slotTexts: Record<PresetSlot, string>;
   thinkingChecks: string[];
   activeCount: number;
   targetMinChars: number;
   targetMaxChars?: number;
+  lengthVars: PresetLengthVars;
+  systemTopEstTokens: number;
   beforeHistoryEstTokens: number;
   afterHistoryEstTokens: number;
   postActionEstTokens: number;
@@ -317,6 +329,7 @@ export interface PromoteEntityPayload {
   lifeStatus?: LifeStatus;
   location?: string;
   attitude?: string;
+  physiologyAnchor?: string;
   cseCore?: string;
   cseAdaptive?: string;
   cseSituational?: string;
@@ -419,10 +432,10 @@ export const api = {
     id: string,
     draft?: {
       meta?: Partial<WorldPackMeta>;
-      entity?: Omit<Partial<WorldPackEntity>, 'region' | 'physiologyAnchor' | 'triggers'> & {
+      entity?: Omit<Partial<WorldPackEntity>, 'region' | 'triggers' | 'physiologyAnchor'> & {
         region?: string | null;
-        physiologyAnchor?: string | null;
         triggers?: EntityTriggers | null;
+        physiologyAnchor?: string | null;
       };
       opening?: WorldPackOpening;
       relation?: WorldPackRelation;
@@ -459,10 +472,10 @@ export const api = {
   },
   createWorldPackEntity: (
     id: string,
-    entity: Omit<Partial<WorldPackEntity>, 'region' | 'physiologyAnchor' | 'triggers'> & {
+    entity: Omit<Partial<WorldPackEntity>, 'region' | 'triggers' | 'physiologyAnchor'> & {
       region?: string | null;
-      physiologyAnchor?: string | null;
       triggers?: EntityTriggers | null;
+      physiologyAnchor?: string | null;
     },
   ) =>
     req<{ entity: WorldPackEntity }>(`/api/worldpacks/${encodeURIComponent(id)}/entities`, {
@@ -472,10 +485,10 @@ export const api = {
   updateWorldPackEntity: (
     id: string,
     entityId: string,
-    entity: Omit<Partial<WorldPackEntity>, 'region' | 'physiologyAnchor' | 'triggers'> & {
+    entity: Omit<Partial<WorldPackEntity>, 'region' | 'triggers' | 'physiologyAnchor'> & {
       region?: string | null;
-      physiologyAnchor?: string | null;
       triggers?: EntityTriggers | null;
+      physiologyAnchor?: string | null;
     },
   ) =>
     req<{ entity: WorldPackEntity }>(
@@ -508,12 +521,25 @@ export const api = {
       `/api/worldpacks/${encodeURIComponent(id)}/relations/${encodeURIComponent(relationId)}`,
       { method: 'DELETE' },
     ),
-  createWorldPackOpening: (id: string, opening: Partial<WorldPackOpening>) =>
+  createWorldPackOpening: (
+    id: string,
+    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather'>> & {
+      initialLocation?: string | null;
+      initialWeather?: string | null;
+    },
+  ) =>
     req<{ opening: WorldPackOpening }>(`/api/worldpacks/${encodeURIComponent(id)}/openings`, {
       method: 'POST',
       body: JSON.stringify(opening),
     }),
-  updateWorldPackOpening: (id: string, openingId: string, opening: Partial<WorldPackOpening>) =>
+  updateWorldPackOpening: (
+    id: string,
+    openingId: string,
+    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather'>> & {
+      initialLocation?: string | null;
+      initialWeather?: string | null;
+    },
+  ) =>
     req<{ opening: WorldPackOpening }>(
       `/api/worldpacks/${encodeURIComponent(id)}/openings/${encodeURIComponent(openingId)}`,
       {
@@ -543,8 +569,7 @@ export const api = {
     genre?: string;
     tags?: string[];
     protagonistName?: string;
-    companionName?: string;
-  }) =>
+    }) =>
     req<{ id: string; meta: WorldPackMeta; templateId?: WorldPackTemplateId }>('/api/worldpacks', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -562,6 +587,15 @@ export const api = {
       headers: {},
     });
   },
+  importWorldPackJson: (rawJson: unknown) =>
+    req<{
+      id: string;
+      meta: WorldPackMeta;
+      stats: { entities: number; openings: number; relations: number };
+    }>('/api/worldpacks/import-json', {
+      method: 'POST',
+      body: JSON.stringify(rawJson),
+    }),
   uploadAsset: async (scope: string, file: File) => {
     const form = new FormData();
     form.append('file', file);
@@ -613,8 +647,8 @@ export const api = {
       Pick<
         PresetModule,
         | 'enabled'
-        | 'targetAgent'
-        | 'placement'
+        | 'slot'
+        | 'syncToDirector'
         | 'group'
         | 'kind'
         | 'radioGroup'
@@ -648,7 +682,7 @@ export const api = {
       sourcePresetId: string;
       moduleIds: string[];
       targetGroup?: string;
-      targetPlacement?: PresetPlacement;
+      targetSlot?: PresetSlot;
     },
   ) =>
     req<{ preset: PresetDocument; copiedIds: string[] }>(
@@ -658,16 +692,29 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  previewPresetCompile: (presetId: string, vars?: { protagonist?: string; companion?: string }) => {
+  previewPresetCompile: (presetId: string, vars?: { protagonist?: string; worldPackId?: string }) => {
     const qs = new URLSearchParams();
     if (vars?.protagonist) qs.set('protagonist', vars.protagonist);
-    if (vars?.companion) qs.set('companion', vars.companion);
+    if (vars?.worldPackId) qs.set('worldPackId', vars.worldPackId);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return req<{
       presetId: string;
-      vars: { protagonist: string; companion: string };
+      vars: { protagonist: string };
       thinkingChecks: string[];
-      agents: Record<PresetTargetAgent, PresetAgentPreview>;
+      lengthVars: PresetLengthVars;
+      slots: Record<PresetSlot, string>;
+      agents: Record<PresetPreviewAgent, PresetAgentPreview>;
+      worldContextPreview?: {
+        worldPackId: string;
+        worldPackTitle: string;
+        writerRulesText: string;
+        writerRulesEstTokens: number;
+        constantLoreText: string;
+        constantLoreCount: number;
+        constantLoreEstTokens: number;
+        antiComplianceDefault: string;
+        storyPhasesEnabled: boolean;
+      } | null;
     }>(`/api/presets/${encodeURIComponent(presetId)}/preview${suffix}`);
   },
   exportPreset: (presetId: string) =>

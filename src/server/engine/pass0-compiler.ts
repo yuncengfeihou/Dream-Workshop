@@ -72,6 +72,8 @@ import {
   EntityCanonicalizer,
   WorldEntityCanonicalizer,
 } from './entity-canonicalizer.js';
+import { buildAliasGroups } from './recall-primitives.js';
+import { runAgenticEscapeHatch, shouldTriggerEscapeHatch } from './recall-escape-hatch.js';
 import { TurnTrace } from './turn-trace.js';
 
 export {
@@ -592,6 +594,7 @@ export function buildLiveScopedDirectory(params: {
       e.category === 'rule'
     ) {
       const matched = findLiveWorldEntityForStatic(e);
+      if ((e.constant || e.activationPolicy === 'always') && !matched) continue;
       if (matched) {
         coveredWorldKeys.add(matched.key);
         if (matched.we.status !== 'active') continue;
@@ -605,6 +608,7 @@ export function buildLiveScopedDirectory(params: {
       else if (e.category === 'rule') ruleLines.push(line);
       else placeAndInstLines.push(line);
     } else if (e.category === 'event') {
+      if ((e.constant || e.activationPolicy === 'always') && !findLiveWorldEntityForStatic(e)) continue;
       activeEventLines.push(`- ${cleanEntityDisplayName(e)}：${e.shortHook || e.card.slice(0, 28)}`);
     }
   }
@@ -853,6 +857,18 @@ export async function runPass0Compiler(params: {
     if (!access.allowed) continue;
     eligible.push(e);
   }
+  const aliasSourceEntities = [...eligible];
+  for (const entity of allEntities) {
+    if (!(entity.constant || entity.activationPolicy === 'always')) continue;
+    const access = evaluateEntityAccess(entity, state, currentRegion, {
+      purpose: 'constant',
+      meta,
+      allEntities,
+      unlockHiddenLore,
+    });
+    if (access.allowed && !aliasSourceEntities.includes(entity)) aliasSourceEntities.push(entity);
+  }
+  const aliasGroups = buildAliasGroups(aliasSourceEntities, state);
 
   const prevTurnId = prevTurnRecord?.id;
   // 外置大脑不沿用主笔上一回的实体路由惯性，避免旧正文尾压过戏外提问
@@ -1098,6 +1114,7 @@ export async function runPass0Compiler(params: {
     let baseSelected: FloorMemoryRecord[] = [];
     let baseMethod = 'none_needed';
     let baseDiagnostics: TurnInspectMemoryDetail[] = [];
+    const escapeHatchSnippetsByTurnId = new Map<string, string[]>();
 
     const isSmallPoolDirect = isSmallPoolDirectEligible && eligibleMemoriesAll.length > 0;
 
@@ -1146,6 +1163,9 @@ export async function runPass0Compiler(params: {
         rrfScore: number;
         rrfRank: number;
         proseFtsRank?: number;
+        conjunctiveRank?: number;
+        graphPprRank?: number;
+        singleFloor?: boolean;
       }>;
       if (shouldInvokeLlmRewrite && rewrittenQueries && rewrittenQueries.length > 1) {
         const subSurfaces = rewrittenQueries.map((q) => `${q}\n地点：${state.world.location}`);
@@ -1186,6 +1206,10 @@ export async function runPass0Compiler(params: {
           finalLimit: candidateLimit,
           options: {
             preferredRegion: caps.regions && currentRegion ? currentRegion : undefined,
+            aliasGroups,
+            entitySurfaceSpans: aliasGroups.entitySurfaceSpans,
+            protagonistName: state.protagonist.name || meta.protagonistName,
+            enableGraphPpr: retrievalCfg.enableGraphPpr,
           },
         });
       } else {
@@ -1209,6 +1233,10 @@ export async function runPass0Compiler(params: {
           {
             ftsPriorityText: ftsPrioritySurface,
             preferredRegion: caps.regions && currentRegion ? currentRegion : undefined,
+            aliasGroups,
+            entitySurfaceSpans: aliasGroups.entitySurfaceSpans,
+            protagonistName: state.protagonist.name || meta.protagonistName,
+            enableGraphPpr: retrievalCfg.enableGraphPpr,
           },
         );
       }
@@ -1226,7 +1254,14 @@ export async function runPass0Compiler(params: {
       const candidateMeta = new Map(
         detailedCandidates.map((c) => [
           c.record.turnId,
-          { rrfRank: c.rrfRank, rrfScore: c.rrfScore, proseFtsRank: c.proseFtsRank },
+          {
+            rrfRank: c.rrfRank,
+            rrfScore: c.rrfScore,
+            proseFtsRank: c.proseFtsRank,
+            conjunctiveRank: c.conjunctiveRank,
+            graphPprRank: c.graphPprRank,
+            singleFloor: c.singleFloor,
+          },
         ]),
       );
 
@@ -1318,6 +1353,82 @@ export async function runPass0Compiler(params: {
           `${reranked.method} → 选中 ${reranked.selected.length}/${detailedCandidates.length} 条`,
           describeSelected(reranked.diagnostics),
         );
+      }
+      const maxJevScore = Math.max(0, ...reranked.diagnostics.map((diagnostic) => diagnostic.jevScore ?? 0));
+      const round1JevScores = new Map(reranked.diagnostics.map((diagnostic) => [diagnostic.turnId, diagnostic.jevScore ?? 0]));
+      if (shouldTriggerEscapeHatch({
+        enableAgenticEscapeHatch: retrievalCfg.enableAgenticEscapeHatch,
+        eligibleMemoryCount,
+        smallPoolDirectJevLimit: retrievalCfg.smallPoolDirectJevLimit,
+        needsLongTermRecall: needsLongTermRecall !== false,
+        fastRewriteConfig: getEngineConfig().fastRewrite,
+        jevFailed: Boolean(reranked.jevFailed),
+        baseSelectedCount: baseSelected.length,
+        maxJevScore,
+        mode: copilotMode ? 'copilot' : 'turn',
+        actionText: actionIntent.text,
+      })) {
+        const ehStep = trace.begin('p0.escape_hatch', 'pass0', '逃生舱补查', '快模型规划补查探测…');
+        const escaped = await runAgenticEscapeHatch({
+          saveStore,
+          headTurnId,
+          l1WindowTurnIds,
+          userInput: actionIntent.text,
+          focusEntities,
+          aliasGroups,
+          eraDate: state.world.eraDate,
+          location: state.world.location,
+          headTurnIndex: prevTurnRecord?.turnIndex ?? 0,
+          l2Volumes: saveStore.getLineageL2Volumes(headTurnId),
+          round1Top5Failed: reranked.diagnostics.filter((diagnostic) => !diagnostic.selected).slice(0, 5),
+          queryContext: cleanMemoryQueryContext,
+          baseSelectedTurnIds: new Set(baseSelected.map((memory) => memory.turnId)),
+          lowScoreTurnIds: new Set(reranked.diagnostics
+            .filter((diagnostic) => (diagnostic.jevScore ?? 0) < 0.35)
+            .map((diagnostic) => diagnostic.turnId)),
+          round1JevScores,
+          sanitizeForPrompt,
+          jevCardMaxChars: retrievalCfg.jevCardMaxChars,
+          signal: params.signal,
+        });
+        const selectedIds = new Set(baseSelected.map((memory) => memory.turnId));
+        for (const memory of escaped.recovered) {
+          if (selectedIds.has(memory.turnId)) continue;
+          selectedIds.add(memory.turnId);
+          baseSelected.push(memory);
+          const snippets = escaped.snippetsByTurnId.get(memory.turnId);
+          if (snippets?.length) escapeHatchSnippetsByTurnId.set(memory.turnId, snippets);
+          const score = escaped.jevScores.get(memory.turnId) ?? 0;
+          const existing = baseDiagnostics.find((diagnostic) => diagnostic.turnId === memory.turnId);
+          if (existing) {
+            existing.selected = true;
+            existing.escapeHatchHit = true;
+            existing.jevScore = score;
+            existing.reason = 'agentic_escape_hatch(recovered)';
+          } else {
+            baseDiagnostics.push({
+              memoryId: memory.id,
+              turnId: memory.turnId,
+              turnIndex: memory.turnIndex,
+              eraDate: memory.eraDate,
+              location: memory.location,
+              summary: memory.summary,
+              selected: true,
+              escapeHatchHit: true,
+              jevScore: score,
+              reason: 'agentic_escape_hatch(recovered)',
+            });
+          }
+        }
+        if (escaped.degraded) {
+          ehStep.degraded(`补查降级：${escaped.error || 'unknown_error'}`, escaped.error, [
+            `探测 ${escaped.probeCount} 条 · 候选 ${escaped.candidateCount} 条 · 耗时 ${escaped.latencyMs}ms`,
+          ]);
+        } else {
+          ehStep.done(`补查复核恢复 ${escaped.recovered.length} 条记忆`, [
+            `探测 ${escaped.probeCount} 条 · 候选 ${escaped.candidateCount} 条 · 耗时 ${escaped.latencyMs}ms`,
+          ]);
+        }
       }
     }
 
@@ -1445,6 +1556,14 @@ export async function runPass0Compiler(params: {
           proseSnippetsByTurnId.set(item.turnId, list);
         }
       }
+    }
+
+    for (const memory of finalSelected) {
+      if (fullProseByTurnId.has(memory.turnId)) continue;
+      const focused = escapeHatchSnippetsByTurnId.get(memory.turnId);
+      if (!focused?.length) continue;
+      const existing = proseSnippetsByTurnId.get(memory.turnId) || [];
+      proseSnippetsByTurnId.set(memory.turnId, [...new Set([...focused, ...existing])]);
     }
 
     for (const d of baseDiagnostics) {
@@ -1857,10 +1976,6 @@ export async function runPass0Compiler(params: {
     }
   };
 
-  if (meta.companionName && state.characters[meta.companionName]?.status === '活跃') {
-    const compEnt = entityByMvuName.get(meta.companionName);
-    addByCue(meta.companionName, compEnt?.aliases || [], compEnt);
-  }
   for (const e of allEntities) {
     if (e.category !== 'character') continue;
     if (e.activationPolicy !== 'always' && !e.constant) continue;

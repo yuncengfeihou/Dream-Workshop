@@ -1,7 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_GLOBAL_TEXT_RULES } from '../shared/text-rules.js';
+import {
+  DEFAULT_GLOBAL_TEXT_RULES,
+  SYSTEM_BUILTIN_CLEANUP_RULES,
+} from '../shared/text-rules.js';
+
+const BUILTIN_CLEANUP_RULE_IDS = new Set(SYSTEM_BUILTIN_CLEANUP_RULES.map((r) => r.id));
+
+function stripBuiltinCleanupRules(rules: TextTransformRule[]): TextTransformRule[] {
+  return rules
+    .filter((r) => !BUILTIN_CLEANUP_RULE_IDS.has(r.id))
+    .map((r) => ({ ...r, source: 'global' as const }));
+}
 import type {
   MemoryRerankMode,
   ProseDrillMode,
@@ -106,6 +117,8 @@ export interface EngineRetrievalConfig {
   windowMinTurns: number;
   windowBatchSize: number;
   enableProseDrill: boolean;
+  enableGraphPpr: boolean;
+  enableAgenticEscapeHatch: boolean;
 }
 
 export interface EngineConfig {
@@ -180,6 +193,7 @@ export function getEngineConfigVersion(): number {
 
 export function invalidateEngineConfigCache(): void {
   cachedConfig = null;
+  cachedGlobalTextRules = null;
   configVersion += 1;
 }
 
@@ -272,6 +286,8 @@ export function getEngineConfig(): EngineConfig {
     windowMinTurns: Math.max(2, Number(pick('WINDOW_MIN_TURNS', '6')) || 6),
     windowBatchSize: Math.max(2, Number(pick('WINDOW_BATCH_SIZE', '6')) || 6),
     enableProseDrill: pick('ENABLE_PROSE_DRILL', 'true').toLowerCase() !== 'false',
+    enableGraphPpr: pick('ENABLE_GRAPH_PPR', 'true').toLowerCase() !== 'false',
+    enableAgenticEscapeHatch: pick('ENABLE_AGENTIC_ESCAPE_HATCH', 'true').toLowerCase() !== 'false',
   };
 
   const writerBaseUrl = pm.writer?.baseUrl?.trim() || pick('WRITER_BASE_URL', 'https://maas-api.cn-huabei-1.xf-yun.com/anthropic/v1/messages');
@@ -377,11 +393,13 @@ export function getEngineConfig(): EngineConfig {
       windowMinTurns: persistedRetrieval.windowMinTurns ?? baseRetrieval.windowMinTurns,
       windowBatchSize: persistedRetrieval.windowBatchSize ?? baseRetrieval.windowBatchSize,
       enableProseDrill: persistedRetrieval.enableProseDrill ?? baseRetrieval.enableProseDrill,
+      enableGraphPpr: persistedRetrieval.enableGraphPpr ?? baseRetrieval.enableGraphPpr,
+      enableAgenticEscapeHatch: persistedRetrieval.enableAgenticEscapeHatch ?? baseRetrieval.enableAgenticEscapeHatch,
     },
   };
 
   if (Array.isArray(persisted.globalTextRules)) {
-    cachedGlobalTextRules = persisted.globalTextRules;
+    cachedGlobalTextRules = stripBuiltinCleanupRules(persisted.globalTextRules);
   }
 
   return cachedConfig;
@@ -395,7 +413,7 @@ export function getGlobalTextRules(): TextTransformRule[] {
 
 export function updateGlobalTextRules(rules: TextTransformRule[], persist = true): TextTransformRule[] {
   getEngineConfig();
-  cachedGlobalTextRules = rules.map((r) => ({ ...r, source: 'global' }));
+  cachedGlobalTextRules = stripBuiltinCleanupRules(rules);
   if (persist) {
     const cur = readPersistedSettings();
     writePersistedSettings({ ...cur, globalTextRules: cachedGlobalTextRules });
@@ -443,6 +461,12 @@ export function updateRetrievalConfig(
   }
   if (typeof patch.enableProseDrill === 'boolean') {
     cfg.retrieval.enableProseDrill = patch.enableProseDrill;
+  }
+  if (typeof patch.enableGraphPpr === 'boolean') {
+    cfg.retrieval.enableGraphPpr = patch.enableGraphPpr;
+  }
+  if (typeof patch.enableAgenticEscapeHatch === 'boolean') {
+    cfg.retrieval.enableAgenticEscapeHatch = patch.enableAgenticEscapeHatch;
   }
   if (persist) {
     const cur = readPersistedSettings();
@@ -543,7 +567,7 @@ export function updateEngineSettings(
     nextModels.logic = { ...(nextModels.logic || {}), fastEffort: patch.logicFastEffort };
   }
   if (Array.isArray(patch.globalTextRules)) {
-    cachedGlobalTextRules = patch.globalTextRules.map((r) => ({ ...r, source: 'global' }));
+    cachedGlobalTextRules = stripBuiltinCleanupRules(patch.globalTextRules);
   }
 
   if (persist) {
@@ -555,16 +579,23 @@ export function updateEngineSettings(
       models: nextModels,
       ...(cachedGlobalTextRules ? { globalTextRules: cachedGlobalTextRules } : {}),
     });
+    // 立即热刷新配置缓存并递增版本号（自动复位所有短时熔断器，无需重启服务端）
+    invalidateEngineConfigCache();
+    const reloaded = getEngineConfig();
+
+    return {
+      retrieval: { ...reloaded.retrieval },
+      logicEffort: reloaded.logic.effort,
+      logicFastEffort: reloaded.logic.fastEffort,
+      globalTextRules: getGlobalTextRules(),
+    };
   }
 
-  // 立即热刷新配置缓存并递增版本号（自动复位所有短时熔断器，无需重启服务端）
-  invalidateEngineConfigCache();
-  const reloaded = getEngineConfig();
-
+  configVersion += 1;
   return {
-    retrieval: { ...reloaded.retrieval },
-    logicEffort: reloaded.logic.effort,
-    logicFastEffort: reloaded.logic.fastEffort,
+    retrieval: { ...cfg.retrieval },
+    logicEffort: cfg.logic.effort,
+    logicFastEffort: cfg.logic.fastEffort,
     globalTextRules: getGlobalTextRules(),
   };
 }

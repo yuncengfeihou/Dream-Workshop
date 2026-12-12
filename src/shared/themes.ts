@@ -52,7 +52,7 @@ export interface ThemePresetDefinition {
   light: ThemePalette;
 }
 
-export const DEFAULT_NEUTRAL_TERMINOLOGY: Required<UiTerminology> = {
+export const DEFAULT_TERMINOLOGY = {
   appName: '造梦工坊',
   turnUnit: '章',
   prologueLabel: '序幕',
@@ -73,7 +73,9 @@ export const DEFAULT_NEUTRAL_TERMINOLOGY: Required<UiTerminology> = {
   charactersTab: '角色',
   memoryTab: '记忆',
   canonTab: '典籍',
-};
+} as const;
+
+export type ResolvedTerminology = Required<UiTerminology>;
 
 const CLEAN_UI_SANS =
   '"Inter", "Noto Sans SC", "Source Han Sans CN", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif';
@@ -438,7 +440,7 @@ export interface ResolvedUiTheme {
   preset: ThemePresetDefinition;
   palette: ThemePalette;
   fonts: (typeof FONT_PRESET_STACKS)[UiFontPreset];
-  terminology: Required<UiTerminology>;
+  terminology: ResolvedTerminology;
 }
 
 export function resolveUiTheme(
@@ -498,10 +500,15 @@ export function resolveUiTheme(
     proseLineHeight: userOverride?.proseScale ? scaleMeta.lineHeight : baseFonts.proseLineHeight,
   };
 
-  const terminology: Required<UiTerminology> = {
-    ...DEFAULT_NEUTRAL_TERMINOLOGY,
-    ...(uiConfig?.terminology || {}),
-  };
+  const terminology: ResolvedTerminology = { ...DEFAULT_TERMINOLOGY };
+  if (uiConfig?.terminology) {
+    for (const key of Object.keys(DEFAULT_TERMINOLOGY) as Array<keyof ResolvedTerminology>) {
+      const val = uiConfig.terminology[key];
+      if (typeof val === 'string' && val.trim()) {
+        terminology[key] = val.trim();
+      }
+    }
+  }
 
   return {
     presetId,

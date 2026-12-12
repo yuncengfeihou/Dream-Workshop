@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { DfSelect } from './DfSelect.js';
 import {
   Compass,
@@ -50,6 +50,7 @@ function MeterListEditor(props: {
   onChange: (next: CustomMeterDef[]) => void;
 }) {
   const { title, subtitle, meters, onChange } = props;
+  const [advancedOpen, setAdvancedOpen] = useState<Record<number, boolean>>({});
 
   const updateAt = (idx: number, patch: Partial<CustomMeterDef>) => {
     const next = [...meters];
@@ -96,29 +97,12 @@ function MeterListEditor(props: {
         <div className="space-y-2">
           {meters.map((m, idx) => (
             <div key={idx} className="space-y-2 rounded-xl p-2.5 text-[11px]" style={{ background: 'var(--bg-panel)' }}>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>高级标识</span>
-                  <input
-                    value={m.key}
-                    onChange={(e) => updateAt(idx, { key: e.target.value.replace(/\s+/g, '_') })}
-                    className="df-input h-7 px-2 font-mono text-[11px]"
-                  />
-                </label>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <label className="flex flex-col gap-0.5">
                   <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>显示名称</span>
                   <input
                     value={m.label}
                     onChange={(e) => updateAt(idx, { label: e.target.value })}
-                    className="df-input h-7 px-2 text-[11px]"
-                  />
-                </label>
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>单位(可选)</span>
-                  <input
-                    value={m.unit || ''}
-                    onChange={(e) => updateAt(idx, { unit: e.target.value || undefined })}
-                    placeholder="如 HP/%"
                     className="df-input h-7 px-2 text-[11px]"
                   />
                 </label>
@@ -153,43 +137,83 @@ function MeterListEditor(props: {
                 </label>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-3">
-                  <DfSelect value={m.color || 'gold'} onChange={(next) => updateAt(idx, { color: next as CustomMeterDef['color'] })} options={[...COLOR_OPTIONS.map((c) => ({ value: c.value, label: c.label }))]} size="sm" />
-                  <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
-                    <input
-                      type="checkbox"
-                      checked={m.allowChroniclerDecrease !== false}
-                      onChange={(e) => updateAt(idx, { allowChroniclerDecrease: e.target.checked })}
-                    />
-                    <span>允许剧情自动扣减</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
-                    <input
-                      type="checkbox"
-                      checked={m.showInPrompt !== false}
-                      onChange={(e) => updateAt(idx, { showInPrompt: e.target.checked })}
-                    />
-                    <span>写正文时展示给 AI</span>
-                  </label>
-                </div>
-                <div className="flex flex-1 items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAdvancedOpen((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                  className="df-btn-ghost h-7 px-2 text-[10.5px]"
+                  aria-expanded={Boolean(advancedOpen[idx])}
+                >
+                  {advancedOpen[idx] ? '收起高级项' : '更多高级项'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange(meters.filter((_, i) => i !== idx));
+                    setAdvancedOpen((prev) => {
+                      const next: Record<number, boolean> = {};
+                      for (const [k, v] of Object.entries(prev)) {
+                        const ki = Number(k);
+                        if (ki < idx && v) next[ki] = true;
+                        else if (ki > idx && v) next[ki - 1] = true;
+                      }
+                      return next;
+                    });
+                  }}
+                  className="df-btn-ghost h-7 w-7 shrink-0 p-0"
+                  style={{ color: 'var(--accent-danger)' }}
+                  title="删除此指标"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {advancedOpen[idx] && (
+                <div className="space-y-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>高级标识</span>
+                      <input
+                        value={m.key}
+                        onChange={(e) => updateAt(idx, { key: e.target.value.replace(/\s+/g, '_') })}
+                        className="df-input h-7 px-2 font-mono text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>单位（可选）</span>
+                      <input
+                        value={m.unit || ''}
+                        onChange={(e) => updateAt(idx, { unit: e.target.value || undefined })}
+                        placeholder="如 HP/%"
+                        className="df-input h-7 px-2 text-[11px]"
+                      />
+                    </label>
+                    <DfSelect value={m.color || 'gold'} onChange={(next) => updateAt(idx, { color: next as CustomMeterDef['color'] })} options={[...COLOR_OPTIONS.map((c) => ({ value: c.value, label: c.label }))]} size="sm" />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
+                      <input
+                        type="checkbox"
+                        checked={m.allowChroniclerDecrease !== false}
+                        onChange={(e) => updateAt(idx, { allowChroniclerDecrease: e.target.checked })}
+                      />
+                      <span>允许剧情自动扣减</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
+                      <input
+                        type="checkbox"
+                        checked={m.showInPrompt !== false}
+                        onChange={(e) => updateAt(idx, { showInPrompt: e.target.checked })}
+                      />
+                      <span>写正文时展示给 AI</span>
+                    </label>
+                  </div>
                   <input
                     value={m.description || ''}
                     onChange={(e) => updateAt(idx, { description: e.target.value || undefined })}
                     placeholder="什么时候会增减的说明（可选）"
-                    className="df-input h-7 min-w-[140px] flex-1 px-2 text-[10.5px]"
+                    className="df-input h-7 w-full px-2 text-[10.5px]"
                   />
-                  <button
-                    type="button"
-                    onClick={() => onChange(meters.filter((_, i) => i !== idx))}
-                    className="df-btn-ghost h-7 w-7 shrink-0 p-0"
-                    style={{ color: 'var(--accent-danger)' }}
-                    title="删除此指标"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
                 </div>
-              </div>
+              )}
             </div>
           ))}
         </div>

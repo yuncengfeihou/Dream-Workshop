@@ -41,10 +41,44 @@ import {
   type SaveUiStateRecord,
 } from '../../shared/ui-state.js';
 import { projectWorldState, type ProjectStateContext, type ProjectStateMetaInput } from '../engine/state-projector.js';
+import { buildConjunctiveFtsQueries, type AliasGroupIndex } from '../engine/recall-primitives.js';
+import {
+  RecallGraphCache,
+  applySafeTailDiversity,
+  buildStatisticalPmiGraph,
+  runTwoStepHeteroPpr,
+  type MemoryGraphRow,
+} from '../engine/recall-graph.js';
 import { runSchemaInitWithVersionGuard, SAVE_SCHEMA_VERSION } from './schema-version.js';
 import { bufferToFloat32, cosineSimilarity, float32ToBuffer } from '../llm/embedding.js';
 
 export type MemoryL1Record = FloorMemoryRecord;
+
+const recallGraphCache = new RecallGraphCache(4);
+
+export function clearRecallGraphCache(): void {
+  recallGraphCache.clear();
+}
+
+interface LineageRecallOptions {
+  disableProseFts?: boolean;
+  maxFtsBigrams?: number;
+  preferredRegion?: string;
+  aliasGroups?: AliasGroupIndex;
+  entitySurfaceSpans?: string[];
+  protagonistName?: string;
+  enableGraphPpr?: boolean;
+}
+
+interface LineageRecallCandidate {
+  record: FloorMemoryRecord;
+  rrfScore: number;
+  rrfRank: number;
+  proseFtsRank?: number;
+  conjunctiveRank?: number;
+  graphPprRank?: number;
+  singleFloor?: boolean;
+}
 
 export function getDomainEventLayer(source: StoredDomainEvent['source']): 0 | 1 | 2 {
   if (source === 'system_rule') return 0;
@@ -2786,6 +2820,44 @@ export class SaveStore {
     return this.getFloorMemoriesByTurnIds(ids);
   }
 
+  public getArchivedMemoriesForProbe(
+    targetTurnId: string,
+    excludeRecentTurnIds: Set<string>,
+  ): FloorMemoryRecord[] {
+    const ids = this.getLineageTurnIds(targetTurnId)
+      .filter((turn) => turn.turnIndex > 0 && !excludeRecentTurnIds.has(turn.id))
+      .map((turn) => turn.id);
+    return this.getFloorMemoriesByTurnIds(ids).sort((a, b) => a.turnIndex - b.turnIndex);
+  }
+
+  public getLineageProseForTurns(
+    targetTurnId: string,
+    turnIds?: string[],
+    excludeRecentTurnIds?: Set<string>,
+  ): Map<string, { turnIndex: number; userInput: string; proseText: string }> {
+    const result = new Map<string, { turnIndex: number; userInput: string; proseText: string }>();
+    const requested = turnIds ? new Set(turnIds) : undefined;
+    if (requested?.size === 0) return result;
+    const deleted = this.db.prepare("SELECT turn_id FROM memory_l1 WHERE source = 'user_deleted'")
+      .all() as Array<{ turn_id: string }>;
+    const deletedIds = new Set(deleted.map((row) => row.turn_id));
+    const allowed = this.getLineageTurnIds(targetTurnId).filter((turn) =>
+      turn.turnIndex > 0 && !excludeRecentTurnIds?.has(turn.id) &&
+      !deletedIds.has(turn.id) && (!requested || requested.has(turn.id)));
+    if (allowed.length === 0) return result;
+    const rows = this.queryInChunks(allowed.map((turn) => turn.id), (chunk, placeholders) =>
+      this.db.prepare(`SELECT id, turn_index, user_input, prose_text FROM turns WHERE id IN (${placeholders})`)
+        .all(...chunk) as Array<{ id: string; turn_index: number; user_input: string; prose_text: string }>);
+    for (const row of rows) {
+      result.set(row.id, {
+        turnIndex: Number(row.turn_index),
+        userInput: row.user_input,
+        proseText: row.prose_text,
+      });
+    }
+    return result;
+  }
+
   /**
    * #7 无状态单回合多子查询批量检索：
    * 单回合内只读取一次血统节点 ID、4096 维向量 BLOB 与精简实体行，循环完成所有子查询 4 路 RRF 融合后即刻释放，
@@ -2804,12 +2876,8 @@ export class SaveStore {
     }>;
     focusEntities?: string[];
     finalLimit: number;
-    options?: {
-      disableProseFts?: boolean;
-      maxFtsBigrams?: number;
-      preferredRegion?: string;
-    };
-  }): Array<{ record: FloorMemoryRecord; rrfScore: number; rrfRank: number; proseFtsRank?: number }> {
+    options?: LineageRecallOptions;
+  }): LineageRecallCandidate[] {
     const {
       targetTurnId,
       excludeRecentTurnIds,
@@ -2835,16 +2903,6 @@ export class SaveStore {
 
     const maxBigrams = options?.maxFtsBigrams ?? 112;
     const regionByTurnId = new Map<string, string>();
-    if (preferredRegion) {
-      const regRows = this.db
-        .prepare("SELECT turn_id, region FROM memory_l1 WHERE region IS NOT NULL AND source != 'user_deleted'")
-        .all() as Array<{ turn_id: string; region: string }>;
-      for (const rr of regRows) {
-        if (allowedTurnIds.has(rr.turn_id) && rr.region) {
-          regionByTurnId.set(rr.turn_id, rr.region);
-        }
-      }
-    }
     const anyEmbedding = queries.some((q) => q.queryEmbedding && q.queryEmbedding.length > 0);
     const cachedVectors = new Map<string, Float32Array>();
     if (anyEmbedding) {
@@ -2859,40 +2917,56 @@ export class SaveStore {
     }
 
     const focusSet = new Set(focusEntities);
+    const graphRows: MemoryGraphRow[] = [];
+    const memoryMetaByTurnId = new Map<string, MemoryGraphRow>();
     const cachedEntityRows: Array<{
       turnId: string;
       turnIndex: number;
       hit: number;
       hasCommitments: boolean;
     }> = [];
-    if (focusSet.size > 0) {
-      const entRows = this.db
-        .prepare(
-          "SELECT turn_id, turn_index, entities_json, mentioned_entities_json, commitments_json FROM memory_l1 WHERE source != 'user_deleted'",
-        )
-        .all() as Array<{
+    const memoryRows = this.db.prepare(
+      "SELECT turn_id, turn_index, entities_json, mentioned_entities_json, locations_json, arc_tag, commitments_json, summary, region FROM memory_l1 WHERE source != 'user_deleted'",
+    ).all() as Array<{
         turn_id: string;
         turn_index: number;
         entities_json: string;
         mentioned_entities_json: string;
+        locations_json: string;
+        arc_tag: string | null;
         commitments_json: string;
+        summary: string;
+        region: string | null;
       }>;
-      for (const r of entRows) {
-        if (!allowedTurnIds.has(r.turn_id)) continue;
-        const present = JSON.parse(r.entities_json || '[]') as string[];
-        const mentioned = JSON.parse(r.mentioned_entities_json || '[]') as string[];
-        const commits = JSON.parse(r.commitments_json || '[]') as string[];
-        let hit = 0;
-        for (const p of present) if (focusSet.has(p)) hit += 2;
-        for (const m of mentioned) if (focusSet.has(m)) hit += 1;
-        if (hit > 0) {
-          cachedEntityRows.push({
-            turnId: r.turn_id,
-            turnIndex: Number(r.turn_index || 0),
-            hit,
-            hasCommitments: commits.length > 0,
-          });
-        }
+    for (const row of memoryRows) {
+      if (!allowedTurnIds.has(row.turn_id)) continue;
+      const present = JSON.parse(row.entities_json || '[]') as string[];
+      const mentioned = JSON.parse(row.mentioned_entities_json || '[]') as string[];
+      const commits = JSON.parse(row.commitments_json || '[]') as string[];
+      if (row.region) regionByTurnId.set(row.turn_id, row.region);
+      const graphRow: MemoryGraphRow = {
+        turnId: row.turn_id,
+        turnIndex: Number(row.turn_index || 0),
+        presentEntities: present,
+        mentionedEntities: mentioned,
+        locations: JSON.parse(row.locations_json || '[]') as string[],
+        arcTag: row.arc_tag || '',
+        commitments: commits,
+        summary: row.summary,
+      };
+      graphRows.push(graphRow);
+      memoryMetaByTurnId.set(row.turn_id, graphRow);
+      if (focusSet.size === 0) continue;
+      let hit = 0;
+      for (const name of present) if (focusSet.has(name)) hit += 2;
+      for (const name of mentioned) if (focusSet.has(name)) hit += 1;
+      if (hit > 0) {
+        cachedEntityRows.push({
+          turnId: row.turn_id,
+          turnIndex: graphRow.turnIndex,
+          hit,
+          hasCommitments: commits.length > 0,
+        });
       }
     }
 
@@ -2929,8 +3003,20 @@ export class SaveStore {
 
     const mergedMap = new Map<
       string,
-      { bestRank: number; sumRrf: number; bestProseFtsRank?: number }
+      {
+        bestRank: number;
+        sumRrf: number;
+        bestProseFtsRank?: number;
+        bestConjunctiveRank?: number;
+        bestVecSim?: number;
+        graphPprRank?: number;
+        singleFloor?: boolean;
+      }
     >();
+    const isSingleFloor = (conjunctive?: number, prose?: number, vector?: number) =>
+      (conjunctive !== undefined && conjunctive <= 5) ||
+      (prose !== undefined && prose <= 3) ||
+      (vector !== undefined && vector >= 0.72);
 
     for (const q of queries) {
       const rrfScores = new Map<string, number>();
@@ -2942,10 +3028,36 @@ export class SaveStore {
       const ftsLimit = Math.max(80, q.limit * 2);
       const vecLimit = Math.max(64, q.limit * 2);
       const entLimit = Math.max(32, q.limit);
+      const conjunctiveRanks = new Map<string, number>();
+      const originalPriorityText = q.ftsPriorityText || q.queryText;
+      const enrichedAliases: string[] = [];
+      const aliasKeys = new Set<string>();
+      const registerAliasKey = (term: string) => {
+        const key = term.trim().toLowerCase();
+        if (key) aliasKeys.add(key);
+      };
+      for (const entity of focusEntities) registerAliasKey(entity);
+      const priorityLower = originalPriorityText.toLowerCase();
+      for (const term of options?.aliasGroups?.termToGroup.keys() || []) {
+        if (term.length >= 2 && priorityLower.includes(term)) registerAliasKey(term);
+      }
+      let enrichedLower = originalPriorityText.toLowerCase();
+      for (const key of aliasKeys) {
+        const group = options?.aliasGroups?.termToGroup.get(key) || [];
+        let added = 0;
+        for (const alias of group) {
+          if (added >= 4) break;
+          if (enrichedLower.includes(alias.toLowerCase())) continue;
+          enrichedAliases.push(alias);
+          enrichedLower += ` ${alias.toLowerCase()}`;
+          added += 1;
+        }
+      }
+      const enrichedPriorityText = [originalPriorityText, ...enrichedAliases].join(' ');
 
       // 路 1：FloorMemory FTS5（SQL CTE 血统前置过滤，杜绝旁支挤出当前分支命中）
       const l1Bigrams = extractFtsBigrams(
-        q.ftsPriorityText || q.queryText,
+        enrichedPriorityText,
         q.ftsPriorityText ? q.queryText : '',
         maxBigrams,
       );
@@ -2971,7 +3083,7 @@ export class SaveStore {
 
       // 路 4：turns_prose_fts 原始正文全文索引（SQL CTE 血统前置过滤）
       if (!options?.disableProseFts) {
-        const proseBigrams = extractFtsBigrams(q.ftsPriorityText || q.queryText, '', maxBigrams);
+        const proseBigrams = extractFtsBigrams(enrichedPriorityText, '', maxBigrams);
         if (proseBigrams.length > 0) {
           const proseFtsQuery = proseBigrams.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
           try {
@@ -2993,6 +3105,44 @@ export class SaveStore {
           }
         }
       }
+
+      // 精确 AND 只补充高置信命中，原有 OR 通道始终保留。
+      const conjunctive = buildConjunctiveFtsQueries({
+        text: originalPriorityText,
+        focusEntities,
+        aliasGroups: options?.aliasGroups,
+        protagonistName: options?.protagonistName,
+      });
+      const runConjunctive = (
+        stmt: ReturnType<DatabaseSync['prepare']>,
+        weight: number,
+        prose: boolean,
+      ) => {
+        if (!conjunctive.primaryQuery) return;
+        const queries = [conjunctive.primaryQuery];
+        if (conjunctive.fallbackTwoGroupQuery) queries.push(conjunctive.fallbackTwoGroupQuery);
+        for (const query of queries) {
+          try {
+            const rows = stmt.all(targetTurnId, query, ...excludeIds, 24) as Array<{ turn_id: string }>;
+            let rank = 0;
+            for (const row of rows) {
+              if (!allowedTurnIds.has(row.turn_id)) continue;
+              rank += 1;
+              addRrf(row.turn_id, rank, weight);
+              conjunctiveRanks.set(row.turn_id, Math.min(conjunctiveRanks.get(row.turn_id) ?? Infinity, rank));
+              if (prose) {
+                proseFtsRanks.set(row.turn_id, Math.min(proseFtsRanks.get(row.turn_id) ?? Infinity, rank));
+              }
+            }
+            if (rank > 0) break;
+          } catch {
+            // Malformed FTS syntax only disables this supplemental channel; the OR channels remain intact.
+            break;
+          }
+        }
+      };
+      runConjunctive(l1FtsStmt, 1.35, false);
+      if (!options?.disableProseFts) runConjunctive(proseFtsStmt, 1.30, true);
 
       // 路 2：4096 维语义向量余弦检索（复用本回合已加载向量；跳过异维旧向量并记录告警）
       const vecSimMap = new Map<string, number>();
@@ -3034,14 +3184,24 @@ export class SaveStore {
         overlapList.slice(0, entLimit).forEach((item, idx) => addRrf(item.turnId, idx + 1, 0.75));
       }
 
-      const sortedEntries = [...rrfScores.entries()]
+      const allSortedEntries = [...rrfScores.entries()]
         .map(([tid, score]) => {
           const boost =
             preferredRegion && regionByTurnId.get(tid) === preferredRegion ? 1.12 : 1;
           return [tid, score * boost] as [string, number];
         })
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, q.limit);
+        .sort((a, b) => b[1] - a[1]);
+      const sortedEntries = allSortedEntries.slice(0, q.limit);
+      const sortedIds = new Set(sortedEntries.map(([tid]) => tid));
+      const scoreByTurn = new Map(allSortedEntries);
+      // 强单路命中先于子查询截断保留，避免低 RRF 的精确深埋回永久丢失。
+      const strongIds = new Set([...conjunctiveRanks.keys(), ...proseFtsRanks.keys(), ...vecSimMap.keys()]
+        .filter((tid) => isSingleFloor(conjunctiveRanks.get(tid), proseFtsRanks.get(tid), vecSimMap.get(tid))));
+      for (const tid of strongIds) {
+        if (sortedIds.has(tid)) continue;
+        sortedEntries.push([tid, scoreByTurn.get(tid) || 0]);
+        sortedIds.add(tid);
+      }
 
       // 兜底补充紧邻滑窗外的最近记忆条
       if (sortedEntries.length < Math.min(8, allowedTurnIds.size)) {
@@ -3064,12 +3224,18 @@ export class SaveStore {
         const rrfRank = idx + 1 + rankOffset;
         const scaledScore = rawScore * weightScale;
         const proseRank = proseFtsRanks.get(tid);
+        const conjunctiveRank = conjunctiveRanks.get(tid);
+        const vecSim = vecSimMap.get(tid);
+        const singleFloor = isSingleFloor(conjunctiveRank, proseRank, vecSim);
         const prev = mergedMap.get(tid);
         if (!prev) {
           mergedMap.set(tid, {
             bestRank: rrfRank,
             sumRrf: scaledScore,
             bestProseFtsRank: proseRank,
+            bestConjunctiveRank: conjunctiveRank,
+            bestVecSim: vecSim,
+            singleFloor,
           });
         } else {
           prev.bestRank = Math.min(prev.bestRank, rrfRank);
@@ -3078,13 +3244,73 @@ export class SaveStore {
             prev.bestProseFtsRank =
               prev.bestProseFtsRank !== undefined ? Math.min(prev.bestProseFtsRank, proseRank) : proseRank;
           }
+          if (conjunctiveRank !== undefined) {
+            prev.bestConjunctiveRank = prev.bestConjunctiveRank !== undefined
+              ? Math.min(prev.bestConjunctiveRank, conjunctiveRank)
+              : conjunctiveRank;
+          }
+          if (vecSim !== undefined) prev.bestVecSim = Math.max(prev.bestVecSim || 0, vecSim);
+          if (singleFloor) prev.singleFloor = true;
         }
       });
     }
 
-    const rankedPool = [...mergedMap.entries()].sort(
+    const stageOnePool = [...mergedMap.entries()].sort(
       (a, b) => a[1].bestRank - b[1].bestRank || b[1].sumRrf - a[1].sumRrf,
     );
+    if (options?.enableGraphPpr !== false && mergedMap.size > 0) {
+      const saveMeta = this.db.prepare('SELECT id, content_revision FROM save_meta LIMIT 1')
+        .get() as { id: string; content_revision: number } | undefined;
+      if (saveMeta) {
+        const excludeKey = [...excludeRecentTurnIds].sort().join(',');
+        const cacheKey = `${saveMeta.id}::${targetTurnId}::${saveMeta.content_revision}::${excludeKey}::${options?.protagonistName || ''}`;
+        let graph = recallGraphCache.get(cacheKey);
+        if (!graph) {
+          const protagonistKey = options?.protagonistName?.trim().toLowerCase() || '';
+          graph = buildStatisticalPmiGraph(graphRows, {
+            protagonistName: options?.protagonistName,
+            excludeEntityNames: protagonistKey ? options?.aliasGroups?.termToGroup.get(protagonistKey) : undefined,
+          }) || undefined;
+          if (graph) recallGraphCache.set(cacheKey, graph);
+        }
+        if (graph) {
+          const seedTurns = stageOnePool.filter(([, meta]) => meta.sumRrf > 0).slice(0, 6)
+            .map(([turnId, meta]) => ({ turnId, score: meta.sumRrf }));
+          for (const ppr of runTwoStepHeteroPpr({ graph, seedTurns, focusEntities, damping: 0.65, topK: 24 })) {
+            const weight = 0.60 / (60 + ppr.rank);
+            const existing = mergedMap.get(ppr.turnId);
+            if (existing) {
+              existing.sumRrf += weight;
+              existing.graphPprRank = ppr.rank;
+            } else {
+              mergedMap.set(ppr.turnId, {
+                bestRank: Math.min(finalLimit, Math.max(13, Math.floor(finalLimit * 0.45) + ppr.rank)),
+                sumRrf: weight,
+                graphPprRank: ppr.rank,
+              });
+            }
+          }
+        }
+      }
+    }
+    const rankedBeforeDiversity = [...mergedMap.entries()].sort(
+      (a, b) => a[1].bestRank - b[1].bestRank || b[1].sumRrf - a[1].sumRrf,
+    );
+    const diversified = applySafeTailDiversity(rankedBeforeDiversity, ([tid, meta]) => {
+      const row = memoryMetaByTurnId.get(tid);
+      return {
+      summary: row?.summary || '',
+      presentEntities: row?.presentEntities || [],
+      arcTag: row?.arcTag,
+      commitments: row?.commitments,
+      singleFloor: meta.singleFloor,
+      score: meta.sumRrf,
+      };
+    }, { mode: 'rerank_soft' });
+    const rankedPool = [
+      ...diversified.slice(0, 12),
+      ...diversified.slice(12).sort((a, b) => (b.adjustedScore ?? 0) - (a.adjustedScore ?? 0)),
+    ].map((entry) => entry.item);
     const finalEntries = rankedPool.slice(0, finalLimit);
 
     // 温和同区保底：开启 regions 时保留最多 2 条有分同区记忆（替换末尾跨区条），绝不硬屏蔽跨区追忆
@@ -3107,7 +3333,7 @@ export class SaveStore {
         for (const candidate of extraSameReg) {
           while (
             replaceIdx >= 0 &&
-            regionByTurnId.get(finalEntries[replaceIdx][0]) === preferredRegion
+            (regionByTurnId.get(finalEntries[replaceIdx][0]) === preferredRegion || finalEntries[replaceIdx][1].singleFloor)
           ) {
             replaceIdx -= 1;
           }
@@ -3119,10 +3345,25 @@ export class SaveStore {
       }
     }
 
+    // 精确强命中最后保送，最多 6 条，且绝不挤掉已有强命中或同区保底槽。
+    if (rankedPool.length > finalLimit) {
+      const selectedIds = new Set(finalEntries.map(([tid]) => tid));
+      const rescued = rankedPool.slice(finalLimit).filter(([tid, meta]) => meta.singleFloor && !selectedIds.has(tid)).slice(0, 6);
+      for (const candidate of rescued) {
+        let replaceIdx = finalEntries.length - 1;
+        while (replaceIdx >= 0 && (
+          finalEntries[replaceIdx][1].singleFloor || regionByTurnId.get(finalEntries[replaceIdx][0]) === preferredRegion
+        )) replaceIdx -= 1;
+        if (replaceIdx < 0) break;
+        finalEntries[replaceIdx] = candidate;
+        selectedIds.add(candidate[0]);
+      }
+    }
+
     const memByTurnId = new Map(
       this.getFloorMemoriesByTurnIds(finalEntries.map(([tid]) => tid)).map((m) => [m.turnId, m]),
     );
-    const results: Array<{ record: FloorMemoryRecord; rrfScore: number; rrfRank: number; proseFtsRank?: number }> = [];
+    const results: LineageRecallCandidate[] = [];
     for (const [tid, meta] of finalEntries) {
       const record = memByTurnId.get(tid);
       if (record) {
@@ -3131,6 +3372,9 @@ export class SaveStore {
           rrfScore: Number(meta.sumRrf.toFixed(5)),
           rrfRank: results.length + 1,
           proseFtsRank: meta.bestProseFtsRank,
+          conjunctiveRank: meta.bestConjunctiveRank,
+          graphPprRank: meta.graphPprRank,
+          singleFloor: meta.singleFloor,
         });
       }
     }
@@ -3144,15 +3388,8 @@ export class SaveStore {
     limit = 24,
     queryEmbedding?: Float32Array | null,
     focusEntities: string[] = [],
-    options?: {
-      /** 优先置顶喂给 FTS5 的高信号文本（玩家本轮输入 + 改写子查询 + 焦点人名），彻底避免被日期/近两回剧情挤出截断窗 */
-      ftsPriorityText?: string;
-      /** 可选停用第 4 路 turns_prose_fts（仅用于 A/B 评测对照） */
-      disableProseFts?: boolean;
-      maxFtsBigrams?: number;
-      preferredRegion?: string;
-    },
-  ): Array<{ record: FloorMemoryRecord; rrfScore: number; rrfRank: number; proseFtsRank?: number }> {
+    options?: LineageRecallOptions & { ftsPriorityText?: string },
+  ): LineageRecallCandidate[] {
     return this.searchLineageMemoriesBatch({
       targetTurnId,
       excludeRecentTurnIds,
@@ -3170,6 +3407,9 @@ export class SaveStore {
         disableProseFts: options?.disableProseFts,
         maxFtsBigrams: options?.maxFtsBigrams,
         preferredRegion: options?.preferredRegion,
+        aliasGroups: options?.aliasGroups,
+        entitySurfaceSpans: options?.entitySurfaceSpans,
+        protagonistName: options?.protagonistName,
       },
     });
   }

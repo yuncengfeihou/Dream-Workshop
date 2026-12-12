@@ -139,6 +139,7 @@ export const App: React.FC = () => {
   const [importingHeaderSave, setImportingHeaderSave] = useState(false);
   const headerSaveImportRef = useRef<HTMLInputElement>(null);
   const [studioSection, setStudioSection] = useState<StudioSection>('world');
+  const [studioMobileSubViewActive, setStudioMobileSubViewActive] = useState(false);
   const [switchingOpening, setSwitchingOpening] = useState(false);
   const isMobile = viewportWidth < 768;
   const [directorMode, setDirectorMode] = useState<DirectorMode>('turbo');
@@ -2199,7 +2200,7 @@ export const App: React.FC = () => {
     () => noticeHistory.some((n) => n.level === 'error'),
     [noticeHistory],
   );
-  const showMobileBottomNav = isMobile && (workspace !== 'play' || mobileNavOpen);
+  const showMobileBottomNav = isMobile && !studioMobileSubViewActive && (workspace !== 'play' || mobileNavOpen);
 
   const currentWorkPackId = activeSave?.worldPackMeta.id ?? null;
 
@@ -2975,6 +2976,7 @@ export const App: React.FC = () => {
             onPresetTabChange={setStudioPresetTab}
             registerDirtyGuard={registerStudioDirtyGuard}
             isMobile={isMobile}
+            onMobileSubViewChange={setStudioMobileSubViewActive}
             worldpacks={worldpacks}
             saves={saves}
             preferredWorldPackId={studioWorldPackId}

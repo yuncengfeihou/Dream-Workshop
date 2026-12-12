@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ResolvedTerminology } from '../../shared/themes.js';
 import {
   Activity,
   Check,
@@ -28,7 +29,6 @@ import type {
   LiveWorldState,
   TurnOptionsItem,
   TurnRecord,
-  UiTerminology,
   WorldPackMeta,
 } from '../../shared/types.js';
 import { SandboxWidgetFrame, type WidgetHostActions } from './SandboxWidgetFrame.js';
@@ -81,7 +81,7 @@ interface Props {
   aftermathStage?: string;
   stageMessage: string;
   directorMode: DirectorMode;
-  terminology: Required<UiTerminology>;
+  terminology: ResolvedTerminology;
   externalDraft?: ExternalActionDraft | null;
   draftSeed?: { saveId: string; revision?: number; text: string; directorNote: string } | null;
   onDraftChange?: (patch: { text: string; directorNote: string }) => void;

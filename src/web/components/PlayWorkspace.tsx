@@ -10,7 +10,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import type { ResolvedUiTheme } from '../../shared/themes.js';
+import type { ResolvedTerminology, ResolvedUiTheme } from '../../shared/themes.js';
 import type {
   ActionExtensionBadge,
   ActionExtensionContextItem,
@@ -29,7 +29,6 @@ import type {
   TurnRecord,
   TurnTraceStep,
   UiColorMode,
-  UiTerminology,
 } from '../../shared/types.js';
 import type { UiAmbienceSettings, UiScrollMode } from '../../shared/ui-state.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
@@ -103,7 +102,7 @@ interface Props {
   onSwitchOpening: (openingId: string) => Promise<void>;
   onOpenNewSave: (worldPackId?: string) => void;
   mergedDisplayRules: TextTransformRule[];
-  terminology: Required<UiTerminology>;
+  terminology: ResolvedTerminology;
   colorMode: UiColorMode;
   onSubmitTurn: (intent: ActionIntent) => Promise<{ ok: boolean; error?: string }>;
   onAbortTurn?: () => void;
@@ -1686,7 +1685,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 timelineRevision={activeSave.meta.timelineRevision}
                 saveTitle={activeSave.meta.title}
                 protagonistName={activeSave.state.protagonist.name}
-                companionName={activeSave.worldPackMeta.companionName}
                 totalTurns={activeSave.totalTurns}
                 isCompactViewport={isCompactViewport}
                 isMobile={isMobile}
@@ -1704,7 +1702,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 timelineRevision={activeSave.meta.timelineRevision}
                 saveTitle={activeSave.meta.title}
                 protagonistName={activeSave.state.protagonist.name}
-                companionName={activeSave.worldPackMeta.companionName}
                 totalTurns={activeSave.totalTurns}
                 isCompactViewport={isCompactViewport}
                 isMobile={isMobile}

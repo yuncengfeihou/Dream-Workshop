@@ -26,7 +26,7 @@ import {
   type GapBridgeTurnItem,
 } from '../llm/retrieval.js';
 import { evaluateEntityAccess, resolveCurrentRegion } from './context/entity-gate.js';
-import { renderFullEntityCard } from './context/entity-renderer.js';
+import { renderConstantLore, renderFullEntityCard } from './context/entity-renderer.js';
 import type { CompiledTurnContext } from './pass0-compiler.js';
 
 /**
@@ -129,48 +129,20 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
   const effectiveAllEntities = params.allEntities ?? [...constantEntities, ...demotedAlwaysEntities];
   const copilotRegion =
     compiled?.currentRegion || resolveCurrentRegion(state.world.location, meta, effectiveAllEntities);
-  const constantLoreText = constantEntities
-    .filter(
-      (e) =>
-        evaluateEntityAccess(e, state, copilotRegion, {
-          purpose: 'constant',
-          meta,
-          allEntities: effectiveAllEntities,
-          unlockHiddenLore,
-        }).allowed,
-    )
-    .map((e) => `### ${e.comment}\n${e.content}`)
-    .join('\n\n');
+  const constantLoreText = renderConstantLore(
+    constantEntities.filter((e) =>
+      evaluateEntityAccess(e, state, copilotRegion, {
+        purpose: 'constant',
+        meta,
+        allEntities: effectiveAllEntities,
+        unlockHiddenLore,
+      }).allowed,
+    ),
+  );
   const coldSections: string[] = [
     wrapXmlSection('copilot_role', buildCopilotRolePrompt(persona, unlockHiddenLore)),
   ];
-  if (meta.systemRules) {
-    coldSections.push(wrapXmlSection('system_rules', sanitize(meta.systemRules)));
-  }
-  if (meta.storyFramework) {
-    coldSections.push(wrapXmlSection('story_framework', sanitize(meta.storyFramework)));
-  }
-  if (meta.protagonistProfile) {
-    coldSections.push(
-      wrapXmlSection('protagonist_blueprint', sanitize(meta.protagonistProfile), {
-        name: meta.protagonistName,
-      }),
-    );
-  }
-  if (meta.companionProfile) {
-    coldSections.push(
-      wrapXmlSection('companion_blueprint', sanitize(meta.companionProfile), {
-        name: meta.companionName || '重要同伴',
-      }),
-    );
-  }
-  const worldAxiomParts: string[] = [];
-  if (meta.sandboxRules) worldAxiomParts.push(sanitize(meta.sandboxRules));
-  if (meta.companionArcGuidance) worldAxiomParts.push(sanitize(meta.companionArcGuidance));
-  if (constantLoreText) worldAxiomParts.push(`常驻底卡（always）：\n${sanitize(constantLoreText)}`);
-  if (worldAxiomParts.length > 0) {
-    coldSections.push(wrapXmlSection('world_axioms', worldAxiomParts.join('\n\n')));
-  }
+  if (constantLoreText) coldSections.push(wrapXmlSection('constant_lore', constantLoreText));
   if (preset?.name) {
     coldSections.push(
       wrapXmlSection(

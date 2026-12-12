@@ -355,13 +355,16 @@ export function lintWorldPack(input: {
     entityIdSet.add(e.id);
 
     // 1. EMPTY_ENTITY_TEXT (error)
-    if (!e.card?.trim() || !e.content?.trim()) {
+    const isAlways = e.constant || e.activationPolicy === 'always';
+    if (!e.content?.trim() || (!isAlways && !e.card?.trim())) {
       pushIssue({
         code: 'EMPTY_ENTITY_TEXT',
         severity: 'error',
         targetId: e.id,
         targetLabel: e.comment,
-        message: `实体「${e.comment}」缺少 card 摘要或 content 详卡正文`,
+        message: isAlways
+          ? `常驻词条「${e.comment}」缺少 content 正文`
+          : `实体「${e.comment}」缺少 card 摘要或 content 详卡正文`,
       });
     }
 
@@ -480,7 +483,6 @@ export function lintWorldPack(input: {
   const bucketKeySet = new Set((meta.buckets || []).map((b) => b.key));
   const staticCharNames = new Set<string>([
     meta.protagonistName,
-    ...(meta.companionName ? [meta.companionName] : []),
     ...Object.keys(initialState.characters || {}),
   ]);
   const staticFactionNames = new Set<string>();
@@ -909,7 +911,6 @@ export function lintWorldPack(input: {
   // 6. DANGLING_RELATION_NAME (warn)
   const knownRelNames = new Set<string>([
     meta.protagonistName,
-    ...(meta.companionName ? [meta.companionName] : []),
     ...Object.keys(initialState.characters || {}),
   ]);
   for (const e of entities) {

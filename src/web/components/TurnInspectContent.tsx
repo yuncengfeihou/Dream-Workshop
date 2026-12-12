@@ -337,6 +337,9 @@ export const TurnInspectContent: React.FC<Props> = ({
                           {memory.deliveryMode === 'snippet_card' && <span className="df-badge h-5 px-1.5 font-sans" style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)' }}>富卡+原段</span>}
                           {memory.rrfRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)' }}>RRF #{memory.rrfRank}</span>}
                           {memory.proseFtsRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}>原文FTS #{memory.proseFtsRank}</span>}
+                          {memory.conjunctiveRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}>精确AND #{memory.conjunctiveRank}</span>}
+                          {memory.graphPprRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-secondary)' }}>图谱PPR #{memory.graphPprRank}</span>}
+                          {memory.escapeHatchHit && <span className="df-badge h-5 px-1.5 font-sans" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>逃生舱补查</span>}
                           {memory.rerankScore !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)' }}>Rerank {memory.rerankScore.toFixed(3)}</span>}
                           {memory.jevScore !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-secondary)' }}>Jev {memory.jevScore.toFixed(3)}</span>}
                         </div>
@@ -358,6 +361,9 @@ export const TurnInspectContent: React.FC<Props> = ({
                         <span className="font-medium">第 {memory.turnIndex} {turnUnit} · {memory.eraDate} · {memory.location}</span>
                         <div className="df-tabular flex flex-wrap gap-1.5 font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                           {memory.rrfRank !== undefined && <span>RRF #{memory.rrfRank}</span>}
+                          {memory.conjunctiveRank !== undefined && <span>精确AND #{memory.conjunctiveRank}</span>}
+                          {memory.graphPprRank !== undefined && <span>图谱PPR #{memory.graphPprRank}</span>}
+                          {memory.escapeHatchHit && <span>逃生舱补查</span>}
                           {memory.rerankScore !== undefined && <span>Rerank {memory.rerankScore.toFixed(3)}</span>}
                           {memory.jevScore !== undefined && <span>Jev {memory.jevScore.toFixed(3)}</span>}
                           <span>({memory.reason})</span>

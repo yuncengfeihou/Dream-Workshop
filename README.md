@@ -1,6 +1,6 @@
 # 造梦工坊 · DreamForge
 
-> 面向**长篇小说改编**与**纯原创设定集**的本地自研 AI 交互文游独立引擎（当前版本：**`v0.8.0`**，`SAVE_SCHEMA_VERSION = 8`）。
+> 面向**长篇小说改编**与**纯原创设定集**的本地自研 AI 交互文游独立引擎（当前版本：**`v0.10.0`**，`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 3` / `PRESET_SCHEMA_VERSION = 4`）。
 
 造梦工坊采用 **Pass 0–3 多段式管线 + SQLite Event Sourcing（单根单链线性时间线 + `VACUUM INTO` 独立分叉）+ 6 层千轮上下文与记忆 Harness**，将状态投影、长程记忆召回、导演调度与纯文学流式正文写作彻底解耦，摆脱传统单 Pass 角色卡的宏胶水与上下文腐烂问题。
 
@@ -18,9 +18,9 @@
 - **WorldPack v3 与静态契约体检**：
   - 支持多区地理、一实体一行基因静底卡、动态 CSE 三层演变、`triggers` 防剧透门控与 `worldpack-linter` 静态校验；
   - 可选离线编译原著/设定集为只读考据库（`*.canon.sqlite`），供人类在侧边栏按需查字典，运行时绝不自动注入。
-- **原生四层叙事预设（`NarrativeProfile v2`）与三作用域文本管线**：
-  - `spec` / `writerCraft` / `dramaPrinciples` / `hotEntropy` 四层结构，支持导入外部预设并栈平衡净化；
-  - `on_store` / `for_prompt` / `for_display` 三作用域文本规则，安全降级导出 Markdown。
+- **原生五槽写作预设（`PresetDocument v4`）与三作用域文本管线**：
+  - `before_history / after_history / post_action / options / critic` 单维槽位，支持导演同步、单选全关与可编辑 `{{length_range_text}}` 篇幅模块；
+  - 12 条引擎内建清理规则不可被用户覆盖，5 个组件模板与 7 种展示组件支持安全渲染及 Markdown 降级。
 - **多工作区前端与强隔离沙盒微件**：
   - 书架、游玩台（含外置大脑 Copilot 陪聊）、世界百科工坊、预设与规则台、记忆与分支档案室、回合透视镜与 6 路模型热配置台；
   - 内置 4 套明暗自适应主题皮肤与 `sandbox="allow-scripts"` iframe 微件槽 `DreamForgeUI` SDK。
@@ -99,7 +99,7 @@ pnpm run build            # 前端构建 + TS 校验
 pnpm run lint:worldpack   # WorldPack 静态契约体检
 pnpm run test:lifecycle   # v0.6.0 生命周期加固并发与负例对抗测试 (H-1–H-12)
 pnpm run test:rollback    # 线性时间线物理回滚、重续与物理分叉对抗测试 (R-T1–R-T9)
-pnpm run test:invariants  # 上下文生命周期数学不变量对抗测试 (T1–T14)
+pnpm run test:invariants  # 上下文生命周期与世界包契约对抗测试 (T1–T44)
 pnpm run test:v2          # 记忆分区、线性时间线与审查修复回归套件
 pnpm run test:phase3      # 全栈 CRUD、主题与零作品硬编码审计
 pnpm run test:phase4      # 沙盒 iframe 安全审计与微件协议校验

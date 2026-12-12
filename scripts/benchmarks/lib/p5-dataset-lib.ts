@@ -1806,7 +1806,6 @@ export async function buildAndPersist1000TurnSave(params: {
   const opening = openings[0];
   const initialState = worldPack.getInitialState();
   if (opening?.initialLocation) initialState.world.location = opening.initialLocation;
-  if (opening?.initialWeather) initialState.world.weather = opening.initialWeather;
 
   const store = new SaveStore(dbPath);
   try {

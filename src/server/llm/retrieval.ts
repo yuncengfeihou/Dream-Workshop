@@ -9,6 +9,7 @@ import type {
 } from '../../shared/types.js';
 import { getEngineConfig, getEngineConfigVersion } from '../config.js';
 import { callJevBatch, type JevQuestion } from './jev.js';
+import { applySafeTailDiversity } from '../engine/recall-graph.js';
 
 let rerankCircuitOpenUntil = 0;
 let rerankCircuitConfigVersion = -1;
@@ -394,7 +395,14 @@ export async function rerankMemories(params: {
   jevCardMaxChars?: number;
   /** 第 4 路 turns_prose_fts 高排名命中的 0ms 原文片段（透传给 Reranker 与 Jev，彻底防止摘要漏记的深埋微细节被重排误杀） */
   proseHitSnippetByTurnId?: Map<string, string>;
-  candidateMeta?: Map<string, { rrfRank?: number; rrfScore?: number; proseFtsRank?: number }>;
+  candidateMeta?: Map<string, {
+    rrfRank?: number;
+    rrfScore?: number;
+    proseFtsRank?: number;
+    conjunctiveRank?: number;
+    graphPprRank?: number;
+    singleFloor?: boolean;
+  }>;
   signal?: AbortSignal;
 }): Promise<{
   selected: FloorMemoryRecord[];
@@ -413,7 +421,14 @@ export async function rerankMemories(params: {
   const threshold = params.threshold ?? 0.55;
   const mode: MemoryRerankMode = params.mode ?? retCfg.memoryRerankMode;
   const metaMap =
-    params.candidateMeta ?? new Map<string, { rrfRank?: number; rrfScore?: number; proseFtsRank?: number }>();
+    params.candidateMeta ?? new Map<string, {
+      rrfRank?: number;
+      rrfScore?: number;
+      proseFtsRank?: number;
+      conjunctiveRank?: number;
+      graphPprRank?: number;
+      singleFloor?: boolean;
+    }>();
 
   const wideCandCap = params.wideRerankCandidates ?? retCfg.wideRerankCandidates ?? 80;
   const wideTopN = Math.min(38, params.wideRerankTopN ?? retCfg.wideRerankTopN ?? 36);
@@ -528,6 +543,8 @@ export async function rerankMemories(params: {
         rrfRank: meta?.rrfRank,
         rrfScore: meta?.rrfScore,
         proseFtsRank: meta?.proseFtsRank,
+        conjunctiveRank: meta?.conjunctiveRank,
+        graphPprRank: meta?.graphPprRank,
         rerankScore: rerankScores.get(m.turnId),
         jevScore: jevScores.get(m.turnId),
         reason: reasons.get(m.turnId) || (selected ? 'selected' : 'filtered'),
@@ -602,7 +619,13 @@ export async function rerankMemories(params: {
 
   // 无 Jev/Reranker 降级保底（防止无终审盲搜灌入无关噪声）
   const fallbackCap = explicitTopK !== undefined ? Math.min(8, explicitTopK) : 8;
-  const fallback = stage2Pool.slice(0, fallbackCap);
+  const fallback = applySafeTailDiversity(stage2Pool, (memory) => ({
+    summary: memory.summary,
+    presentEntities: memory.presentEntities,
+    arcTag: memory.arcTag,
+    commitments: memory.commitments,
+    singleFloor: metaMap.get(memory.turnId)?.singleFloor,
+  }), { mode: 'fallback_filter' }).slice(0, fallbackCap).map((entry) => entry.item);
   const selectedSet = new Set(fallback.map((m) => m.turnId));
   for (const m of fallback) reasons.set(m.turnId, 'fts_fallback_selected');
   return {

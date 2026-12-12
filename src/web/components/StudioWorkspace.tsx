@@ -25,6 +25,7 @@ interface Props {
   onPresetTabChange: (tab: PresetStudioTab) => void;
   registerDirtyGuard?: (fn: (() => string | null) | null) => void;
   isMobile?: boolean;
+  onMobileSubViewChange?: (active: boolean) => void;
   // WorldPackStudio props
   worldpacks: WorldPackListItem[];
   saves?: SaveListItem[];
@@ -61,6 +62,7 @@ export const StudioWorkspace: React.FC<Props> = ({
   onPresetTabChange,
   registerDirtyGuard,
   isMobile = false,
+  onMobileSubViewChange,
   worldpacks,
   saves = [],
   preferredWorldPackId,
@@ -162,6 +164,7 @@ export const StudioWorkspace: React.FC<Props> = ({
           onTabChange={onWorldTabChange}
           registerDirtyCheck={registerChildDirty}
           isMobile={isMobile}
+          onMobileSubViewChange={onMobileSubViewChange}
           worldpacks={worldpacks}
           saves={saves}
           preferredWorldPackId={preferredWorldPackId}
@@ -199,6 +202,7 @@ export const StudioWorkspace: React.FC<Props> = ({
           onTabChange={onPresetTabChange}
           registerDirtyCheck={registerChildDirty}
           isMobile={isMobile}
+          onMobileSubViewChange={onMobileSubViewChange}
           presets={presets}
           preferredPresetId={preferredPresetId}
           onSelectedPresetChange={onSelectedPresetChange}

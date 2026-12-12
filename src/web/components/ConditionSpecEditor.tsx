@@ -370,7 +370,7 @@ const AtomicConditionFields: React.FC<{
                 scope: defaultScope,
                 target:
                   defaultScope === 'character'
-                    ? meta.companionName || ''
+                    ? ''
                     : defaultScope === 'module'
                       ? metricModules[0]?.id || ''
                       : undefined,

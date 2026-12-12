@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
-> **引擎版本**：`DreamForge v0.9.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 2` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 3`，服务端口 `127.0.0.1:3789`）  
-> **当前状态**：**`DreamForge v0.9.0` 全站前端 UI 重构（UX-1–UX-6）与系统设置减负重构（Batch 1–5）均已完成并封板归档**——系统设置两页、阅读/行为快捷面板、默认启用项收口、writer effort 与检索档位真实高亮均已落地；最终 `verify:all` 全绿，服务运行于 `127.0.0.1:3789`，`/api/health` 返回 HTTP 200 `DreamForge v0.9.0`。
+> **引擎版本**：`DreamForge v0.10.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 3` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 4`，服务端口 `127.0.0.1:3789`）
+> **当前状态**：**`DreamForge v0.10.0` 创作工坊重构、七槽上下文顺序编排与回归字段恢复已完成验证**——WorldPack v3 常驻词条化（并保留 5 项高价值可选字段）、Preset v4 七槽统一上下文顺序流（含 `system_top` / `director` 槽位与完整版默认预设）、内建清理规则与组件模板（含 `<df-ornament>` 防回灌隐藏）、严格 JSON 导入、玩法机制 Master-Detail 与移动端全屏二级编辑均已落地。
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -20,7 +20,7 @@
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
     │   ├── [未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md # 【规划草案】前后端 6 个超大文件低风险渐进拆分蓝图（待下会话拍板）
-    │   └── archive/                           # 【已完成方案历史归档（11 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │   └── archive/                           # 【已完成方案历史归档（13 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
     │       ├── [已完成]上下文与记忆架构优化方案与反过度设计审计.md
     │       ├── [已完成]造梦工坊v0.5线性时间线与回合聚合重构方案.md
     │       ├── [已完成]造梦工坊v0.6上下文生命周期原子化工程加固方案.md
@@ -31,7 +31,9 @@
     │       ├── [已完成]造梦工坊全站缺陷修复精确方案（创作工坊、正则预设与上下文生命周期）.md
     │       ├── [已完成]造梦工坊世界包工坊减负、隐形上下文补全与交互升级方案.md
     │       ├── [已完成]造梦工坊全站前端UI美学、交互减负与系统设置剧情档案重构方案.md
-    │       └── [已完成]造梦工坊系统设置减负、外观行为快捷面板与模型设置重构方案.md
+    │       ├── [已完成]造梦工坊系统设置减负、外观行为快捷面板与模型设置重构方案.md
+    │       ├── [已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md
+    │       └── [已完成]造梦工坊记忆召回算法与精确检索升维方案.md
     └── reports/
         └── archive/                           # 【阶段主验收与基准报告归档（5 份）】（早期 v0.4.x / v0.5.0 中间报告已入 Git 历史清理）
             ├── Phase5首轮压测报告与二轮记忆架构升维方案.md
@@ -58,9 +60,10 @@
 | `pnpm run test:v2` | [verify-memory-v2.ts](../scripts/suites/verify-memory-v2.ts) | ~5s / 无模型费 | 当前 Schema v8 守卫、`#1–#9`、隐患 `A–E`、Batch 6A/6B/6C + Batch 7 + v0.4.7 审查修复 + 互斥锁 **19/19** |
 | `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
 | `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
-| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~5s / 无主笔费 | **核心契约对抗测试 T1–T44**（v0.8 新增 T32–T34；v0.9 新增 T35–T38；全站缺陷修复新增 T39–T44：覆盖 `auto_channel`/Copilot 竞态与清洗/短回合 `repair`/小池与软删 FTS/内嵌微件自闭合与命名捕获组/流式控制标签边界/预设 v3 覆盖/世界包清空与导入安全/22 项 Linter） |
+| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~5s / 无主笔费 | **核心契约对抗测试 T1–T44**（覆盖 `auto_channel`/Copilot 竞态与清洗/短回合 `repair`/小池与软删 FTS/内嵌微件自闭合与命名捕获组/流式控制标签边界/Preset v4 五槽与篇幅宏/WorldPack v3 常驻词条同源与 JSON 导入安全/22 项 Linter） |
 | `pnpm run test:batch-d` | [verify-batch-d.ts](../scripts/suites/verify-batch-d.ts) | ~4s / 无模型费 | **v0.7 Batch D 全栈体验闭环验收**：5 套开局模板创建与 0 error/warn 体检、确定性 `state-events` 微调与模块休眠/指令核销、实体/NPC 固化升格与 409 重名防线/显式 `merge`、`POST /api/worldpacks/:id/lint` 无副作用草稿预检 |
 | `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **22 项**静态契约体检门禁（原有 8 项 + Batch C 新增 10 项 + v0.8 新增 3 项 `EFFECT_*` + FIX-1.1 新增 1 项 `UNREACHABLE_AUTO_ENTITY`；含能力配置矛盾、悬空指标/模块/指令、`always` 易变条件 error、`DIRECTIVE_CYCLE` DFS 检环；`error=0` 方可通过） |
+| `pnpm run upgrade:assets` | [upgrade-local-assets-v3.ts](../scripts/suites/upgrade-local-assets-v3.ts) | ~2s / 无 API | 本地 WorldPack v2→v3 离线升级：先 `VACUUM INTO` 备份至 `data/backups/pre-v010-*`，将旧静态长文本与生理锚点无损迁入常驻词条后重铸数据库；不读写真实存档 |
 
 ### 2. 分阶段全量套件（含真实 LLM 主笔/场记调用）
 
@@ -68,10 +71,10 @@
 | :--- | :--- | :--- |
 | `pnpm run test:phase1` | [verify-phase1.ts](../scripts/suites/verify-phase1.ts) | P1.0–P1.5（`4→8`/`6→12` 分区、别名归一化、乐观锁、L2 归档、21 轮实跑 + 润色重场记；可加 `-- --skip-live-writer` 跳过主笔） |
 | `pnpm run test:phase2` | [verify-phase2.ts](../scripts/suites/verify-phase2.ts) | WorldPack v3、32 核心文件 0 硬编码、NarrativeProfile v2、三作用域规则、RouterProvider、纯原创科幻卡实跑 |
-| `pnpm run test:phase3` | [verify-phase3.ts](../scripts/suites/verify-phase3.ts) | 64 文件 0 硬编码、4 套主题皮肤切换、全套 REST CRUD、模型连通体检端点 |
-| `pnpm run test:phase4` | [verify-phase4.ts](../scripts/suites/verify-phase4.ts) | 64 文件 0 硬编码、iframe 沙盒审计、SDK 编译、DAG 投影、ST 原有资产零污染 |
-| `pnpm run test:phase5` | [verify-phase5.ts](../scripts/suites/verify-phase5.ts) | 64 文件 0 硬编码 + `tiered_auto/adaptive` + 1000 轮三线高潮/隐喻/10 负例 + 千轮真主笔校准（可加 `-- --skip-live-writer`） |
-| `pnpm run playtest` | [smoke-playtest.ts](../scripts/suites/smoke-playtest.ts) | 5 轮端到端极速实机冒烟测试 |
+| `pnpm run test:phase3` | [verify-phase3.ts](../scripts/suites/verify-phase3.ts) | 105 文件 0 硬编码、4 套主题皮肤切换、全套 REST CRUD、WorldPack JSON v2 导入、Preset v4 CRUD/Preview、模型连通体检端点 |
+| `pnpm run test:phase4` | [verify-phase4.ts](../scripts/suites/verify-phase4.ts) | 105 文件 0 硬编码、iframe 沙盒审计、SDK 编译、7 种组件 React 渲染与 Markdown 降级、DAG 投影、ST 原有资产零污染 |
+| `pnpm run test:phase5` | [verify-phase5.ts](../scripts/suites/verify-phase5.ts) | 105 文件 0 硬编码 + `tiered_auto/adaptive` + 1000 轮三线高潮/隐喻/10 负例 + 千轮真主笔校准（可加 `-- --skip-live-writer`） |
+| `pnpm run playtest` | [smoke-playtest.ts](../scripts/suites/smoke-playtest.ts) | 单轮隔离实机冒烟：真实存档只读 `VACUUM INTO` + 临时 `data/`，验证主笔流式与真实场记闭合，源存档零修改 |
 
 ### 3. AI 源码上下文导出
 
@@ -240,3 +243,31 @@
 - **验证证据**：Batch 1–4 与两级面板重构后 `pnpm run verify:all` 均退出码 0（`T1–T44`、Batch D 4/4、H-1–H-12、R-T1–R-T9、19/19、Phase 3 4/4、Phase 4 5/5、Vite 7.90s）；真实 `step-5` 主笔分别以 `default` 与 `high` effort 流式返回非空正文（2 字，968ms / 571ms）；桌面 `1440×900` 与移动 `390×844` 一二级面板、下拉 Portal/Escape 返回、模型页 effort 脏态/放弃、检索高亮/自定义均实测通过，精确 `scrollWidth` 分别为 1440 / 390。
 - **运行证据**：已清理仓库内临时截图目录并加入 `.gitignore`（截图不入库）；当前服务 PID `11980`，`GET /api/health` HTTP 200 `DreamForge v0.9.0`，日志位于 `logs/server-console*.log`。
 - **未覆盖项**：为避免写入真实资产与偏好，未执行背景二进制文件的实际上传/落盘（已核验隐藏 file input、上传按钮与 API 合同）；未跑真实模型「保存并测连通」全链路、Copilot 流式与多标签并发；内置浏览器未做严格 `console/pageerror/requestfailed` 全量监听。
+
+---
+
+## 十七、v0.10.0 创作工坊极简重构与上下文统一词条化（Batch 1–6 & 独立主审 · 已验收归档）
+
+- **方案**：[[已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md](./design/archive/[已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md)（已完成 Batch 1–6 实施及独立主审问题修复并归档）。
+- **正式契约**：[CONTEXT_AND_WORLDPACK_CONTRACT.md](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 第 4.7 节与 [ARCHITECTURE.md](../ARCHITECTURE.md) 已同步至 `DreamForge v0.10.0`；`SAVE_SCHEMA_VERSION = 8` / `CANON_SCHEMA_VERSION = 1` 零变更，`WORLDPACK_SCHEMA_VERSION = 3` / `PRESET_SCHEMA_VERSION = 4`。
+- **核心交付**：
+  1. **WorldPack v3 常驻词条化**：删除 6 块旧静态长文本、同伴名、生理锚点、开局天气与作品术语覆写；5 套模板及本地世界包升级为 `always` 核心词条，Pass 1 / Pass 2 / Copilot 同源通过 `evaluateEntityAccess(..., purpose: 'constant')` 按 `priority DESC, id ASC` 渲染 `<constant_lore>`（且三者保留原始换行与结构逐字节一致），非人物常驻词条不重复进入活体目录。
+  2. **Preset v4 五槽顺序流**：`targetAgent × placement` 收敛为单维 `slot + syncToDirector?`；默认预设恢复 `{{thinking_checklist}}` 注入并保持 23 条高内聚模块，单回篇幅成为可编辑模块并支持 `{{length_range_text}}`；导演同步模块只由 Pass 1 编译，Pass 2 不再重复注入。
+  3. **文本规则与 API 合同底座**：12 条防泄漏规则固化为不可变 `SYSTEM_BUILTIN_CLEANUP_RULES`（配置读写与 `/api/settings` 同步剔除冗余内置 ID 并做 Zod 校验），默认全局规则清空；保留三作用域、7 种展示组件与 `sandbox_html`，补齐严格 WorldPack JSON v2 导入与同 ID 碰撞资产隔离克隆。
+  4. **创作工坊减负与移动端体验**：作品档案收敛为 5 区块，玩法机制改为桌面 Master-Detail / 移动列表-详情；修复预设槽位锚点顺序、移动端抽屉控件（常驻开关/删除/单选同组/导航解锁）与跨标签跳转换屏问题。
+- **自动化与资产证据**：最新 `pnpm run verify:all` 退出码 0（`tsc --noEmit`、`lint:worldpack` 0 error、`T1–T44`、Batch D 4/4、H-1–H-12、R-T1–R-T9、19/19、Phase 3 4/4、Phase 4 5/5、Vite build 全部通过）；`git diff --check` 退出码 0；`src/` 递归红线扫描仅余 `widget-sdk.ts` 注释说明，无代码违规。
+- **补丁后实机与双端证据（2026-12-05）**：`pnpm run playtest` 退出码 0（真实 `step-5` 681 个流式分片、1793 字、首字 41164ms；Pass 3 8 事件、dropped=0、5 个选项；FloorMemory/血统断言通过，源存档头回合、时间线与内容版本零变化）。Playwright 桌面 `1440×900` 与移动 `390×844` 真实交互走查通过：作品五页签、常驻词条筛选/编辑、人物关系卡片/SVG 图/编辑抽屉、玩法机制 Master-Detail/移动列表详情、预设四类提示词预览、模块编辑抽屉、正文排版与净化及 12 条规则实时测试台均正常；双端 `scrollWidth` 分别为 1440 / 390、原生 `<select>` 为 0、无 `+38` 虚增，截图位于 `data/playwright-v010-recheck/`。
+- **运行证据**：最新 `pnpm run build` 通过（`index-Ddt9gQZq.css` 177.22 kB、`index-CguC_aH9.js` 1,296.57 kB，gzip 337.15 kB）；`pnpm run server:restart` 验收后已以独立后台守护进程拉起 `DreamForge v0.10.0`（`PID=16976`），本轮复验后再次核验 `GET http://127.0.0.1:3789/api/health` 返回 HTTP 200（`ok: true`），日志位于 `logs/server-console*.log`。
+- **透明边界**：未修改真实存档、`mirror-daan.preset.json` 或 `data/worldpacks/*.worldpack.sqlite`；浏览器工具在全新页面加载阶段记录 1 个无栈 `PlaywrightError: stop`，无对应 `console error`、`requestfailed` 或业务 4xx/5xx，未判定为产品缺陷。背景二进制上传、真实「保存并测连通」、Copilot 流式与多标签并发仍未覆盖。
+
+---
+
+## 十八、记忆召回算法与精确检索升维（Batch 1–4 · 已验收归档）
+
+- **方案**：[[已完成]造梦工坊记忆召回算法与精确检索升维方案.md](./design/archive/[已完成]造梦工坊记忆召回算法与精确检索升维方案.md)（Batch 1–4、五问自检、R1/V1–V3 全部 `[√]` 验收归档）。
+- **核心交付**：
+  1. **确定性检索原语（[`recall-primitives.ts`](../src/server/engine/recall-primitives.ts)）**：桶隔离（`character` vs `other`）别名组展开 `buildAliasGroups`、FTS5 短语安全化 `toFtsPhrase`、`stripEntitySpans` 实体词剥离（含主角过滤）、补充精确 `AND` 查询生成器、时间分桶均衡抽样、`±3` 行聚焦原文切片与精确回溯意图正则。
+  2. **统计 PMI + 2 步异构 PPR 与安全护栏（[`recall-graph.ts`](../src/server/engine/recall-graph.ts)）**：`N>=6` 门控与 Hub 抑制（`2 <= df <= floor(0.65N)`）的 PMI 共现图（Top-8 行归一化）、2 步传播与 `(saveId, headTurnId, contentRevision, excludeKey)` 4 槽 LRU 缓存、第 5 路图扩散 RRF 融合、`singleFloor` 截断前保底直通与 `#13+` 位安全尾部去重。
+  3. **1-Shot 工具补查逃生舱（[`recall-escape-hatch.ts`](../src/server/engine/recall-escape-hatch.ts)）**：6 重触发门控、严格禁思考模型与严禁回退 `logic`、`parseProbes` 轻量归一化 + Zod 校验、`grep_prose / list_character_timeline / inspect_turn_range` 探测（补齐正文聚焦/首尾节选）及单批 `Jev` 终审合并，全程锁死父血统并排除窗内及 `user_deleted` 回合。
+  4. **配置、接口与 UI 同步**：`enableGraphPpr` 与 `enableAgenticEscapeHatch` 默认开启并同步至三档预设（`极速省流` 保留图谱、`关闭逃生舱`）、`PATCH /api/settings(/retrieval)` 布尔校验（非法返回 400）及透视镜新徽章。
+- **验证证据**：`pnpm run verify:all` 全绿（含 `T1–T49`、`verify-memory-v2` 22 项、`lint:worldpack`、`test:phase3/4`、`vite build`）；`pnpm run bench:r2 -- --ablation-only` 真模型千轮消融实证 48 题全面守住 `pureR16 100.0%` / `arcRAll 100.0%` / `ndcg12 0.999` / `T_latest 10/10` / `B_buried 100.0%` / `negFP 0/10` / `needleHit 38/38`（中位延迟 8117ms→7282ms），专项组实现别名 `A1` `0→1`、隔离副本跨弧 `graph_off 0 → graph_on 1` 及纯本地降级 `D4` `0→1`；桌面 `1440×900` 与移动 `390×844` UI 走查 0 报错。

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ResolvedTerminology } from '../../shared/themes.js';
 import {
   Activity,
   AlertTriangle,
@@ -24,7 +25,6 @@ import type {
   ReasoningEffort,
   RouterProviderKind,
   TurnInspectSnapshot,
-  UiTerminology,
 } from '../../shared/types.js';
 import {
   api,
@@ -62,7 +62,7 @@ interface Props {
   onOpenNoticeHistory?: () => void;
   jumpRequest: SettingsJumpRequest | null;
   settings: EngineSettingsPayload | null;
-  terminology: Required<UiTerminology>;
+  terminology: ResolvedTerminology;
   onSettingsUpdated: (next: EngineSettingsPayload) => void;
   onNotice?: (notice: PipelineNotice) => void;
   onToast?: (msg: string) => void;
@@ -108,6 +108,8 @@ const RETRIEVAL_QUICK_PRESETS: Array<{
       fullProseTopK: 6,
       proseDrillMode: 'rich_900',
       enableProseDrill: true,
+      enableGraphPpr: true,
+      enableAgenticEscapeHatch: true,
     },
   },
   {
@@ -129,6 +131,8 @@ const RETRIEVAL_QUICK_PRESETS: Array<{
       fullProseTopK: 2,
       proseDrillMode: 'compact_320',
       enableProseDrill: false,
+      enableGraphPpr: true,
+      enableAgenticEscapeHatch: false,
     },
   },
   {
@@ -150,6 +154,8 @@ const RETRIEVAL_QUICK_PRESETS: Array<{
       fullProseTopK: 10,
       proseDrillMode: 'rich_900',
       enableProseDrill: true,
+      enableGraphPpr: true,
+      enableAgenticEscapeHatch: true,
     },
   },
 ];
@@ -1552,6 +1558,22 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       onChange={(e) => setRetrievalDraft({ ...retrievalDraft, enableProseDrill: e.target.checked })}
                     />
                     <span>自动补全远期回忆原文片段（提高长线细节连贯性）</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={retrievalDraft.enableGraphPpr}
+                      onChange={(e) => setRetrievalDraft({ ...retrievalDraft, enableGraphPpr: e.target.checked })}
+                    />
+                    <span>启用统计图谱扩散（PMI + 2步 PPR，增强跨事件弧隐性因果召回）</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={retrievalDraft.enableAgenticEscapeHatch}
+                      onChange={(e) => setRetrievalDraft({ ...retrievalDraft, enableAgenticEscapeHatch: e.target.checked })}
+                    />
+                    <span>启用疑难回溯逃生舱（常规回合 0ms 跳过，精确回溯漏召时 1-Shot 工具补查）</span>
                   </label>
                 </div>
 

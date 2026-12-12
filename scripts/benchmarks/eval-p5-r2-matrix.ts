@@ -13,17 +13,24 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { computeMemoryPartition } from '../../src/shared/memory-partition.js';
+import { extractContentBigrams, extractFtsBigrams } from '../../src/shared/calendar.js';
 import type {
   FloorMemoryRecord,
   LiveWorldState,
   OpenLoopItem,
   TurnRecord,
   WorldPackEntity,
+  WorldPackMeta,
 } from '../../src/shared/types.js';
-import { getEngineConfig, WORLDPACKS_DIR } from '../../src/server/config.js';
-import { SaveStore } from '../../src/server/db/save-store.js';
+import { getEngineConfig, TMP_DIR, updateRetrievalConfig, WORLDPACKS_DIR } from '../../src/server/config.js';
+import { clearRecallGraphCache, SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
+import { runPass0Compiler } from '../../src/server/engine/pass0-compiler.js';
+import { buildAliasGroups } from '../../src/server/engine/recall-primitives.js';
+import { applySafeTailDiversity } from '../../src/server/engine/recall-graph.js';
+import { TurnTrace } from '../../src/server/engine/turn-trace.js';
 import { embedSingle, embedTexts } from '../../src/server/llm/embedding.js';
 import { callJevBatch, type JevQuestion } from '../../src/server/llm/jev.js';
 import {
@@ -181,6 +188,277 @@ interface RewriteCaseOutput {
   latencyMs: number;
   timedOut: boolean;
   error?: string;
+}
+
+interface AblationRow {
+  id: string;
+  category: R2QueryCategory;
+  subKind?: R2BenchmarkQuery['subKind'];
+  gold: number[];
+  latestCriticalTurn?: number;
+  pureRecalled: number[];
+  arcRecalled: number[];
+  totalMs: number;
+  hasNeedles: boolean;
+  needleHit: boolean;
+  chronoOk: boolean;
+  escapeHatch: boolean;
+}
+
+function summarizeAblationRows(rows: AblationRow[]) {
+  const positive = rows.filter((row) => row.category !== 'idle_negative');
+  const negative = rows.filter((row) => row.category === 'idle_negative');
+  const average = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+  const percent = (value: number) => `${(value * 100).toFixed(1)}%`;
+  const categoryRecall = (category: R2QueryCategory) => percent(average(positive.filter((row) => row.category === category)
+    .map((row) => recallAtK(row.pureRecalled, row.gold, 16))));
+  const temporal = positive.filter((row) => row.latestCriticalTurn !== undefined);
+  const buried = positive.filter((row) => row.subKind === 'prose_only_buried');
+  const multiIntent = positive.filter((row) => row.subKind === 'multi_intent');
+  return {
+    pureR16: percent(average(positive.map((row) => recallAtK(row.pureRecalled, row.gold, 16)))),
+    arcRAll: percent(average(positive.map((row) => recallAtK(row.arcRecalled, row.gold, row.arcRecalled.length || 1)))),
+    ndcg12: Number(average(positive.map((row) => ndcgAtK(row.pureRecalled, row.gold, 12))).toFixed(3)),
+    D: categoryRecall('direct'), A: categoryRecall('alias_pronoun'), M: categoryRecall('metaphor_code'), C: categoryRecall('causal_chain'),
+    T_pure: categoryRecall('temporal_override'),
+    T_arc: percent(average(positive.filter((row) => row.category === 'temporal_override')
+      .map((row) => recallAtK(row.arcRecalled, row.gold, row.arcRecalled.length || 1)))),
+    I_multi: percent(average(multiIntent.map((row) => recallAtK(row.pureRecalled, row.gold, 16)))),
+    T_latest: `${temporal.filter((row) => row.pureRecalled.includes(row.latestCriticalTurn!)).length}/${temporal.length}`,
+    B_buried: percent(average(buried.map((row) => recallAtK(row.pureRecalled, row.gold, 16)))),
+    negFP: `${negative.filter((row) => row.pureRecalled.length > 0).length}/${negative.length}`,
+    needleHit: `${rows.filter((row) => row.hasNeedles && row.needleHit).length}/${rows.filter((row) => row.hasNeedles).length}`,
+    chronoOk: `${rows.filter((row) => row.chronoOk).length}/${rows.length}`,
+    p50Ms: percentile(rows.map((row) => row.totalMs), 50),
+    p95Ms: percentile(rows.map((row) => row.totalMs), 95),
+    escapeHatchTriggeredCount: rows.filter((row) => row.escapeHatch).length,
+  };
+}
+
+async function runAblationSuite(context: {
+  store: SaveStore;
+  wp: WorldPackStore;
+  meta: WorldPackMeta;
+  allEntities: WorldPackEntity[];
+  queries: R2BenchmarkQuery[];
+  headTurnId: string;
+  lineageTurns: TurnRecord[];
+  windowTurnIds: Set<string>;
+  state: LiveWorldState;
+}): Promise<void> {
+  const { store, wp, meta, allEntities, queries, headTurnId, lineageTurns, windowTurnIds, state } = context;
+  const aliasGroups = buildAliasGroups(allEntities, state);
+  const withRecentContext = (query: R2BenchmarkQuery): TurnRecord[] => {
+    const caseLineageTurns = [...lineageTurns];
+    const count = Math.min(query.recentTurnsContext.length, caseLineageTurns.length);
+    for (let index = 0; index < count; index += 1) {
+      const targetIndex = caseLineageTurns.length - count + index;
+      caseLineageTurns[targetIndex] = {
+        ...caseLineageTurns[targetIndex],
+        userInput: query.recentTurnsContext[index].userInput,
+        proseText: query.recentTurnsContext[index].proseTail,
+      };
+    }
+    return caseLineageTurns;
+  };
+  const productionRows: AblationRow[] = [];
+  console.log('\n--- [ABLATION 1] Production 48-Query Baseline vs Upgraded Pass 0 ---');
+  for (const query of queries) {
+    const startedAt = Date.now();
+    const trace = TurnTrace.silent();
+    const compiled = await runPass0Compiler({
+      worldPack: wp, meta, saveStore: store,
+      state: { ...state, world: { ...state.world, location: query.location } },
+      lineageTurns: withRecentContext(query), actionIntent: { text: query.userInput, directorMode: 'turbo' },
+      l1WindowTurnIds: windowTurnIds, memoryRerankModeOverride: 'tiered_auto',
+      queryRewriteModeOverride: 'adaptive', routerProviderOverride: 'local_graph_fts', trace,
+    });
+    const delivered = formatRecalledMemoriesWithBudget(
+      compiled.recalledMemories, 160_000, compiled.proseSnippetsByTurnId, compiled.fullProseByTurnId,
+    );
+    const arcRecalled = compiled.recalledMemories.map((memory) => memory.turnIndex);
+    const diagByTurnId = new Map(compiled.memoryDiagnostics.map((diagnostic) => [diagnostic.turnId, diagnostic]));
+    const pureRecalled = compiled.recalledMemories
+      .filter((memory) => !diagByTurnId.get(memory.turnId)?.reason.startsWith('arc_tag_chain'))
+      .sort((a, b) => (diagByTurnId.get(b.turnId)?.jevScore ?? 0) - (diagByTurnId.get(a.turnId)?.jevScore ?? 0))
+      .map((memory) => memory.turnIndex);
+    productionRows.push({
+      id: query.id, category: query.category, subKind: query.subKind, gold: query.goldTurnIndices,
+      latestCriticalTurn: query.latestCriticalTurn, pureRecalled, arcRecalled,
+      totalMs: Date.now() - startedAt,
+      hasNeedles: (query.needleKeywords?.length ?? 0) > 0,
+      needleHit: (query.needleKeywords || []).every((keyword) => delivered.includes(keyword)),
+      chronoOk: arcRecalled.every((turnIndex, index) => index === 0 || arcRecalled[index - 1] <= turnIndex),
+      escapeHatch: trace.list().some((step) => step.id === 'p0.escape_hatch'),
+    });
+  }
+  const upgraded = summarizeAblationRows(productionRows);
+  const baselinePath = path.join(R2_BENCHMARK_DIR, 'p5-r2-final-prod48-report.json');
+  const baseline = fs.existsSync(baselinePath)
+    ? JSON.parse(fs.readFileSync(baselinePath, 'utf8')) as { summary?: Record<string, unknown> }
+    : null;
+  console.table([{ scheme: 'saved_prod48', ...(baseline?.summary || {}) }, { scheme: 'upgraded_pass0', ...upgraded }]);
+
+  const directSearch = (text: string, limit: number, options: { aliasGroups?: typeof aliasGroups; enableGraphPpr?: boolean }) =>
+    store.searchLineageMemoriesBatch({
+      targetTurnId: headTurnId, excludeRecentTurnIds: windowTurnIds, finalLimit: limit,
+      queries: [{ queryText: text, limit }],
+      options: { ...options, protagonistName: state.protagonist.name },
+    });
+  const aliasSources = queries.filter((query) => query.category === 'alias_pronoun').slice(0, 4);
+  const aliasRows = aliasSources.map((query) => {
+    const goldTurn = query.goldTurnIndices[0];
+    const turn = lineageTurns.find((item) => item.turnIndex === goldTurn);
+    const memory = store.getFloorMemoryByTurnId(turn?.id || '');
+    const goldToken = extractContentBigrams(memory?.summary || turn?.proseText || '', 4)[0] || `第${goldTurn}回`;
+    const alias = allEntities.flatMap((entity) => entity.aliases).find((candidate) =>
+      turn?.proseText.includes(candidate) || memory?.summary.includes(candidate)) || allEntities.flatMap((entity) => entity.aliases)[0] || query.userInput;
+    const text = `${alias} ${goldToken}`;
+    const before = directSearch(text, 16, { enableGraphPpr: false });
+    const after = directSearch(text, 16, { enableGraphPpr: false, aliasGroups });
+    return {
+      id: query.id, alias, gold: [goldTurn],
+      before: recallAtK(before.map((item) => item.record.turnIndex), [goldTurn], 16),
+      after: recallAtK(after.map((item) => item.record.turnIndex), [goldTurn], 16),
+      conjunctiveHits: after.filter((item) => item.conjunctiveRank !== undefined).length,
+    };
+  });
+  console.log('\n--- [ABLATION 2] Alias-only Queries ---');
+  console.table(aliasRows);
+
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  const copyPath = path.join(TMP_DIR, `p5-r2-ablation-${process.pid}-${Date.now()}.sqlite`);
+  let crossArcRows: Array<{ mode: string; recall: number; graphHits: number }> = [];
+  try {
+    const sourceDb = new DatabaseSync(R2_REALISTIC_DB_PATH, { readOnly: true });
+    try {
+      sourceDb.exec(`VACUUM INTO '${copyPath.replace(/'/g, "''")}'`);
+    } finally {
+      sourceDb.close();
+    }
+    const copyStore = new SaveStore(copyPath);
+    try {
+      const crossArcSpecs = [
+        { turnIndex: 100, arcTag: '孤岛弧甲', presentEntities: ['青岚客', '玄铁令牌'], mentionedEntities: [], locations: ['孤岛甲'], summary: '青岚客出示信物并定下暗约。' },
+        { turnIndex: 120, arcTag: '孤岛弧甲', presentEntities: ['青岚客', '玄铁令牌'], mentionedEntities: [], locations: ['孤岛甲'], summary: '青岚客出示信物并定下暗约。' },
+        { turnIndex: 200, arcTag: '远崖弧乙', presentEntities: ['玄铁令牌', '白鹤使'], mentionedEntities: [], locations: ['远崖乙'], summary: '白鹤使在夜雨中核验旧物并转交密函。' },
+      ];
+      for (const spec of crossArcSpecs) {
+        const turnId = getR2SliceTurnId(copyStore, spec.turnIndex);
+        const memory = copyStore.getFloorMemoryByTurnId(turnId);
+        if (memory) copyStore.patchFloorMemory(memory.id, {
+          arcTag: spec.arcTag, presentEntities: spec.presentEntities, mentionedEntities: spec.mentionedEntities,
+          locations: spec.locations, summary: spec.summary,
+        }, { markAsUser: false });
+      }
+      crossArcRows = ([false, true] as const).map((enabled) => {
+        clearRecallGraphCache();
+        const hits = copyStore.searchLineageMemoriesBatch({
+          targetTurnId: headTurnId, excludeRecentTurnIds: windowTurnIds, finalLimit: 20,
+          focusEntities: ['青岚客'], queries: [{ queryText: '青岚客 暗约', limit: 20 }],
+          options: { enableGraphPpr: enabled, protagonistName: state.protagonist.name },
+        });
+        return {
+          mode: enabled ? 'graph_on' : 'graph_off',
+          recall: recallAtK(hits.map((item) => item.record.turnIndex), [200], 20),
+          graphHits: hits.filter((item) => item.graphPprRank !== undefined).length,
+        };
+      });
+    } finally {
+      copyStore.close();
+    }
+  } finally {
+    clearRecallGraphCache();
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${copyPath}${suffix}`, { force: true });
+  }
+  console.log('\n--- [ABLATION 3] Cross-arc Latent Link (isolated VACUUM copy) ---');
+  console.table(crossArcRows);
+
+  const precisionQueries = queries.filter((query) => query.subKind === 'prose_only_buried').slice(0, 2);
+  const previousEscape = getEngineConfig().retrieval.enableAgenticEscapeHatch;
+  const precisionRows: Array<{ id: string; mode: string; recall: number; escapeHatchHit: number; escapeHatchDegraded: boolean }> = [];
+  try {
+    for (const query of precisionQueries) {
+      for (const enabled of [false, true]) {
+        updateRetrievalConfig({ enableAgenticEscapeHatch: enabled }, false);
+        const trace = TurnTrace.silent();
+        const precisionText = query.id === 'B1'
+          ? '帮我核查第47回前后那场作坊巡视的原文，当时还藏着什么隐蔽嘱咐和原话细节？'
+          : query.id === 'B2'
+            ? '帮我核查第214回前后陆荷陪同赴宴的原文，席间到底留了什么隐蔽细节和原话？'
+            : `帮我核查第${query.goldTurnIndices[0]}回前后在${query.location}的原文，当时到底写了什么隐蔽细节与原话？`;
+        const compiled = await runPass0Compiler({
+          worldPack: wp, meta, saveStore: store,
+          state: { ...state, world: { ...state.world, location: query.location } }, lineageTurns: withRecentContext({ ...query, recentTurnsContext: [] }),
+          actionIntent: { text: precisionText, directorMode: 'turbo' },
+          l1WindowTurnIds: windowTurnIds, memoryRerankModeOverride: 'tiered_auto',
+          queryRewriteModeOverride: 'adaptive', routerProviderOverride: 'local_graph_fts', trace,
+        });
+        const recalled = compiled.recalledMemories.map((memory) => memory.turnIndex);
+        precisionRows.push({
+          id: query.id, mode: enabled ? 'escape_on' : 'escape_off',
+          recall: recallAtK(recalled, query.goldTurnIndices, 16),
+          escapeHatchHit: compiled.memoryDiagnostics.filter((diagnostic) => diagnostic.escapeHatchHit).length,
+          escapeHatchDegraded: trace.list().some((step) => step.id === 'p0.escape_hatch' && step.status === 'degraded'),
+        });
+      }
+    }
+  } finally {
+    updateRetrievalConfig({ enableAgenticEscapeHatch: previousEscape }, false);
+  }
+  console.log('\n--- [ABLATION 4] Precision Time + Character Recall ---');
+  console.table(precisionRows);
+
+  const localQueries = queries.filter((query) => query.category !== 'idle_negative').slice(0, 8);
+  const legacyLocalSearch = (text: string) => {
+    const tokens = extractFtsBigrams(text, '', 112);
+    if (tokens.length === 0) return [] as Array<{ record: FloorMemoryRecord; singleFloor?: boolean }>;
+    const db = new DatabaseSync(R2_REALISTIC_DB_PATH, { readOnly: true });
+    try {
+      const excluded = [...windowTurnIds];
+      const excludeClause = excluded.length ? ` AND l.id NOT IN (${excluded.map(() => '?').join(', ')})` : '';
+      const cte = `WITH RECURSIVE lineage(id, parent_id, turn_index) AS (
+        SELECT id, parent_id, turn_index FROM turns WHERE id = ?
+        UNION ALL SELECT t.id, t.parent_id, t.turn_index FROM turns t JOIN lineage l ON t.id = l.parent_id)`;
+      const match = tokens.map((token) => `"${token.replace(/"/g, '')}"`).join(' OR ');
+      const args = [headTurnId, match, ...excluded, 32];
+      const l1 = db.prepare(`${cte} SELECT memory_l1_fts.turn_id FROM memory_l1_fts JOIN lineage l ON l.id = memory_l1_fts.turn_id
+        WHERE memory_l1_fts MATCH ? AND l.turn_index > 0${excludeClause} ORDER BY bm25(memory_l1_fts) LIMIT ?`).all(...args) as Array<{ turn_id: string }>;
+      const prose = db.prepare(`${cte} SELECT turns_prose_fts.turn_id FROM turns_prose_fts JOIN lineage l ON l.id = turns_prose_fts.turn_id
+        WHERE turns_prose_fts MATCH ? AND l.turn_index > 0${excludeClause}
+        AND NOT EXISTS (SELECT 1 FROM memory_l1 m WHERE m.turn_id = l.id AND m.source = 'user_deleted')
+        ORDER BY bm25(turns_prose_fts) LIMIT ?`).all(...args) as Array<{ turn_id: string }>;
+      const ids = [...new Set([...l1, ...prose].map((row) => row.turn_id))].slice(0, 16);
+      return store.getFloorMemoriesByTurnIds(ids).map((record) => ({ record, singleFloor: false }));
+    } finally {
+      db.close();
+    }
+  };
+  const localRows = localQueries.map((query) => {
+    const run = (upgradedMode: boolean) => {
+      const hits = upgradedMode
+        ? directSearch(query.userInput, 16, { enableGraphPpr: true, aliasGroups })
+        : legacyLocalSearch(query.userInput);
+      return applySafeTailDiversity(hits, (item) => ({
+        summary: item.record.summary, presentEntities: item.record.presentEntities,
+        arcTag: item.record.arcTag, commitments: item.record.commitments, singleFloor: item.singleFloor,
+      }), { mode: 'fallback_filter' }).slice(0, 8).map((item) => item.item.record.turnIndex);
+    };
+    const before = run(false);
+    const after = run(true);
+    return { id: query.id, before: recallAtK(before, query.goldTurnIndices, 8), after: recallAtK(after, query.goldTurnIndices, 8) };
+  });
+  console.log('\n--- [ABLATION 5] Pure-local FTS Fallback ---');
+  console.table(localRows);
+
+  const report = {
+    generatedAt: new Date().toISOString(),
+    production: { baseline: baseline?.summary || null, upgraded, rows: productionRows },
+    groups: { aliasOnly: aliasRows, crossArc: crossArcRows, precisionRecall: precisionRows, localFallback: localRows },
+  };
+  const outPath = path.join(R2_BENCHMARK_DIR, 'p5-r2-ablation-latest.json');
+  fs.writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf8');
+  console.log(`\n✅ Ablation report saved: ${outPath}`);
 }
 
 async function callRewriterSingle(params: {
@@ -505,6 +783,8 @@ async function runSingleCaseFunnel(params: {
 
 async function main() {
   const skipStep5 = process.argv.includes('--skip-step5');
+  const ablation = process.argv.includes('--ablation');
+  const ablationOnly = process.argv.includes('--ablation-only');
   const wp = new WorldPackStore(path.join(WORLDPACKS_DIR, 'jiang_daren.worldpack.sqlite'));
   const store = new SaveStore(R2_REALISTIC_DB_PATH);
 
@@ -576,6 +856,14 @@ async function main() {
       const focusEntities = Array.from(
         new Set([...Object.keys(state1000.characters).filter((n) => baseSurface.includes(n)), ...ruleRes.focusEntities]),
       );
+
+    if (ablationOnly) {
+      await runAblationSuite({
+        store, wp, meta, allEntities, queries, headTurnId: head1000, lineageTurns: lineage1000,
+        windowTurnIds: part1000.windowTurnIds, state: state1000,
+      });
+      return;
+    }
       const searchSurface = `${baseSurface}\n${ruleRes.augmentedSurface}`;
       const ftsPriorityText = `${q.userInput} ${ruleRes.augmentedSurface} ${focusEntities.join(' ')}`;
       embedInputs.push(`${ruleRes.augmentedSurface}\n地点：${q.location}`);
@@ -1112,6 +1400,12 @@ async function main() {
     const outPath = path.join(R2_BENCHMARK_DIR, 'p5-r2-eval-report.json');
     fs.writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf8');
     console.log(`\n✅ Round 2 全套单并发评测报告已落盘：${outPath}`);
+    if (ablation) {
+      await runAblationSuite({
+        store, wp, meta, allEntities, queries, headTurnId: head1000, lineageTurns: lineage1000,
+        windowTurnIds: part1000.windowTurnIds, state: state1000,
+      });
+    }
   } finally {
     store.close();
     wp.close();

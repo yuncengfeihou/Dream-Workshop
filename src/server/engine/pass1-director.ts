@@ -15,7 +15,8 @@ import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import { callAnthropicJson } from '../llm/anthropic.js';
 import { formatRecalledMemoriesWithBudget, wrapXmlSection } from '../llm/retrieval.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
-import { evaluateCharacterPresence } from './context/entity-gate.js';
+import { evaluateCharacterPresence, evaluateEntityAccess } from './context/entity-gate.js';
+import { renderConstantLore } from './context/entity-renderer.js';
 import type { CompiledTurnContext } from './pass0-compiler.js';
 
 export function clampDirectorTargetMinChars(
@@ -213,6 +214,7 @@ export async function runPass1Director(params: {
   recentTurns: TurnRecord[];
   actionIntent: ActionIntent;
   allEntities?: WorldPackEntity[];
+  constantEntities?: WorldPackEntity[];
   currentRegion?: string;
   canonicalizeName?: (name: string) => string;
   worldExtensionContextText?: string;
@@ -235,7 +237,6 @@ export async function runPass1Director(params: {
   });
   const presetVars = {
     protagonist: meta.protagonistName,
-    companion: meta.companionName,
     targetMinCharsOverride: charBounds.minChars,
     targetMaxCharsOverride: charBounds.maxChars,
   };
@@ -256,7 +257,9 @@ export async function runPass1Director(params: {
   const targetMinChars = charBounds.minChars;
   const targetMaxChars = charBounds.maxChars;
 
-  const defaultAntiCompliance = [meta.narrativeGuidance.antiComplianceDefault];
+  const defaultAntiCompliance = meta.narrativeGuidance.antiComplianceDefault?.trim()
+    ? [meta.narrativeGuidance.antiComplianceDefault.trim()]
+    : [];
   const defaultSafetyNails = [
     ...compiled.overusedMotifs,
     ...(meta.narrativeGuidance.safetyNailsDefault || []),
@@ -310,14 +313,18 @@ export async function runPass1Director(params: {
   const directorRulesList: string[] = [
     '1. **绝不代写文学正文或完整对话**！只规划 2～3 个连续递进小幕的戏剧目标、冲突转折、人物隐藏算计、反顺从底线与留钩交权点。',
   ];
+  const antiComplianceRule = meta.narrativeGuidance.antiComplianceDefault?.trim();
+  const axiomRuleText = antiComplianceRule
+    ? `${antiComplianceRule}；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`
+    : `以常驻词条与安全钉子为准；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`;
   if (hasExplicitSkills) {
     directorRulesList.push(
       `2. **硬核技能前置裁决**：严格遵守【确定性技能裁决结果】——allowed 为 false 时：${forbidSummary || '严禁触发任何付费技能或扣减受保护资源'}。`,
-      `3. **世界公理与角色底线**：${meta.narrativeGuidance.antiComplianceDefault}；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`,
+      `3. **世界公理与角色底线**：${axiomRuleText}`,
     );
   } else {
     directorRulesList.push(
-      `2. **世界公理与角色底线**：${meta.narrativeGuidance.antiComplianceDefault}；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`,
+      `2. **世界公理与角色底线**：${axiomRuleText}`,
     );
   }
   const staticSections: string[] = [
@@ -330,13 +337,21 @@ export async function runPass1Director(params: {
 ${directorRulesList.join('\n')}`,
     ),
   ];
-  if (meta.storyFramework) {
-    staticSections.push(wrapXmlSection('story_framework', meta.storyFramework));
+  if (directorPreset.systemTopText) {
+    staticSections.push(wrapXmlSection('system_top_preset', directorPreset.systemTopText));
   }
-  const dirAxiomParts = [meta.sandboxRules, meta.companionArcGuidance].filter(Boolean);
-  if (dirAxiomParts.length > 0) {
-    staticSections.push(wrapXmlSection('world_axioms', dirAxiomParts.join('\n\n')));
-  }
+  const directorRegion = params.currentRegion ?? compiled.currentRegion ?? '';
+  const effectiveAllEntities = params.allEntities ?? params.constantEntities ?? [];
+  const permittedConstantEntities = (params.constantEntities || []).filter(
+    (e) =>
+      evaluateEntityAccess(e, state, directorRegion, {
+        purpose: 'constant',
+        meta,
+        allEntities: effectiveAllEntities,
+      }).allowed,
+  );
+  const constantLoreText = renderConstantLore(permittedConstantEntities);
+  if (constantLoreText) staticSections.push(wrapXmlSection('constant_lore', constantLoreText));
   if (directorPreset.beforeHistoryText) {
     staticSections.push(wrapXmlSection('director_principles', directorPreset.beforeHistoryText));
   }

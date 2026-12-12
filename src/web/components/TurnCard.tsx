@@ -1,4 +1,5 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import type { ResolvedTerminology } from '../../shared/themes.js';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -24,7 +25,6 @@ import type {
   TextTransformRule,
   TurnRecord,
   UiColorMode,
-  UiTerminology,
   WorldPackMeta,
 } from '../../shared/types.js';
 import { ProseRenderer } from './ProseRenderer.js';
@@ -152,7 +152,7 @@ export interface TurnCardProps {
   turn: TurnRecord;
   events: StoredDomainEvent[];
   isDegradedMemory: boolean;
-  terminology: Required<UiTerminology>;
+  terminology: ResolvedTerminology;
   worldPackMeta: WorldPackMeta;
   mergedDisplayRules: TextTransformRule[];
   widgetSnapshot: DreamForgeWidgetSnapshot;

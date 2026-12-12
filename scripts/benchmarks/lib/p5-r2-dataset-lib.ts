@@ -2495,7 +2495,6 @@ export async function buildAndPersistR2Save(params: {
   const opening = openings[0];
   const initialState = params.worldPack.getInitialState();
   if (opening?.initialLocation) initialState.world.location = opening.initialLocation;
-  if (opening?.initialWeather) initialState.world.weather = opening.initialWeather;
 
   const store = new SaveStore(dbPath);
   try {

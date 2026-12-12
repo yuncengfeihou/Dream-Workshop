@@ -29,6 +29,7 @@ import type {
   PipelineNotice,
   StoredDomainEvent,
   TurnSSEEvent,
+  TextTransformRule,
   WorldPackEntity,
   WorldPackMeta,
 } from '../../src/shared/types.js';
@@ -49,6 +50,8 @@ import { TurnTrace } from '../../src/server/engine/turn-trace.js';
 import { streamAnthropicText } from '../../src/server/llm/anthropic.js';
 import { shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
 import { formatRecalledMemoriesWithBudget } from '../../src/server/llm/retrieval.js';
+import { extractFocusedLineSnippets, selectTimeBucketDiverse, toFtsPhrase } from '../../src/server/engine/recall-primitives.js';
+import { RecallGraphCache } from '../../src/server/engine/recall-graph.js';
 import {
   buildDefaultNativePreset,
   interpolatePresetText,
@@ -71,12 +74,7 @@ function makeTestMeta(): WorldPackMeta {
     genre: '奇幻',
     workKind: 'original',
     protagonistName: '沈砚',
-    companionName: '陆青',
     headerFormatHint: '〔日期 · 地点 · 天气〕',
-    storyFramework: '双线探案测试框架',
-    protagonistProfile: '沈砚，独立调查员。',
-    companionProfile: '陆青，核心搭档。',
-    sandboxRules: '保持世界观逻辑自洽。',
     calendarConfig: {
       daysPerYear: 365,
       benchmarks: [{ name: '陆青', baseAge: 24 }],
@@ -91,15 +89,13 @@ function makeTestMeta(): WorldPackMeta {
     ],
     explicitSkills: [],
     narrativeGuidance: {
-      antiComplianceDefault: '保持角色独立意志',
       safetyNailsDefault: [],
       optionDimensions: ['调查', '交涉'],
-      scriptStateLabels: ['探索'],
     },
     phaseNames: { 1: '第一阶段' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 1500, bannedClichés: [], actionRepeatBlacklist: [] },
+    styleFingerprint: { targetMinChars: 1500, actionRepeatBlacklist: [] },
   };
 }
 
@@ -519,7 +515,7 @@ async function main() {
     assert.ok(p2Deep.messages[p2Deep.messages.length - 1].content.toString().includes('2800'), 'deep 动态字数标尺应仍在热尾生效');
     assert.ok(
       p2Turbo.systemBlocks[0].text.includes('<writer_rules>') &&
-        p2Turbo.systemBlocks[0].text.includes('<world_axioms>') &&
+        p2Turbo.systemBlocks[0].text.includes('<constant_lore>') &&
         p2Turbo.systemBlocks[1].text.includes('<story_volumes>') &&
         p2Turbo.systemBlocks[1].text.includes('<volume '),
       'B4: L0 与 L1 卷宗必须使用粗粒度 XML 外壳',
@@ -550,8 +546,8 @@ async function main() {
           group: 'test',
           kind: 'toggle' as const,
           enabled: true,
-          targetAgent: 'director' as const,
-          placement: 'after_history' as const,
+          slot: 'after_history' as const,
+          syncToDirector: true,
           order: 99,
           content: '__UNIQUE_HOT_DIRECTOR_SEED__',
         },
@@ -581,14 +577,10 @@ async function main() {
       directorSheet: deepSheet,
       actionIntent: { text: '行动', directorMode: 'deep' },
     });
-    assert.ok(
-      String(p2TurboHot.messages[p2TurboHot.messages.length - 1].content).includes('__UNIQUE_HOT_DIRECTOR_SEED__'),
-      'turbo 模式应注入热区导演扰动',
-    );
-    assert.ok(
-      !String(p2DeepHot.messages[p2DeepHot.messages.length - 1].content).includes('__UNIQUE_HOT_DIRECTOR_SEED__'),
-      'deep 模式下不应重复注入热区导演扰动',
-    );
+    const turboHotText = String(p2TurboHot.messages[p2TurboHot.messages.length - 1].content);
+    const deepHotText = String(p2DeepHot.messages[p2DeepHot.messages.length - 1].content);
+    assert.equal(turboHotText.split('__UNIQUE_HOT_DIRECTOR_SEED__').length - 1, 1, 'turbo 模式应且仅应注入一次热区同步模块');
+    assert.equal(deepHotText.split('__UNIQUE_HOT_DIRECTOR_SEED__').length - 1, 1, 'deep 模式应且仅应注入一次热区同步模块');
     console.log('✅ [3/13] #2 L0 前缀缓存逐字节相等与 Batch 4 XML 分段验证通过');
 
     // ==================== 4. #4 CSE 多对象 stances[]、50条历史、situational 衰减 ====================
@@ -963,7 +955,18 @@ async function main() {
     assert.ok(!storedClean.includes('密谋') && !storedClean.includes('未闭合尾巴') && !storedClean.includes('前导废话'));
     assert.ok(storedClean.includes('正当正文'));
     const promptClean = sanitizeProseForPrompt(storedClean, DEFAULT_GLOBAL_TEXT_RULES);
-    assert.ok(!promptClean.includes('<df-ornament>') && promptClean.includes('正当正文'));
+    assert.ok(promptClean.includes('<df-ornament>') && promptClean.includes('正当正文'), 'B1-2: 默认空规则不得擅自隐藏展示组件');
+    const hideOrnament: TextTransformRule[] = [{
+      id: 'test_hide_ornament',
+      name: '隐藏装饰条',
+      enabled: true,
+      scope: 'for_prompt',
+      pattern: '<df-ornament>[\\s\\S]*?<\\/df-ornament>',
+      flags: 'gi',
+      replacement: '',
+      order: 1,
+    }];
+    assert.ok(!sanitizeProseForPrompt(storedClean, hideOrnament).includes('<df-ornament>'), 'B1-2: 显式 for_prompt 规则应隐藏展示组件');
     assert.equal(sanitizeStreamingProse('<think>内部推理'), '', 'B1-2: 流式未闭合 <think> 不得漏出正文');
     const sFilter = createStreamingControlTagFilter();
     let streamedVisible = '';
@@ -975,7 +978,7 @@ async function main() {
     const dirtyDigest = buildL2SliceDigest(
       [{ ...headTurn, turnIndex: 1, proseText: '<thinking>泄露</thinking>真剧情<df-ornament>饰</df-ornament>' }],
       new Map(),
-      DEFAULT_GLOBAL_TEXT_RULES,
+      hideOrnament,
     );
     assert.ok(!dirtyDigest.includes('泄露') && !dirtyDigest.includes('<df-ornament>') && dirtyDigest.includes('真剧情'));
     assert.equal(compileRegexSafe('(a+)+$', 'gi'), null, 'B1-2/B1-10: 灾难性回溯正则应被安全拒绝');
@@ -2637,6 +2640,49 @@ document.getElementById('root').textContent = s.saveTitle;
       );
     } finally {
       globalThis.fetch = origFetchDeep;
+    }
+
+    assert.equal(toFtsPhrase('通用信物'), '"通用 用信 信物"');
+    assert.equal(toFtsPhrase('物'), null);
+    assert.deepEqual(extractFocusedLineSnippets('甲\n乙\n目标\n丁', ['目标'], { contextLines: 1, maxChars: 20 }), ['乙\n目标\n丁']);
+    assert.deepEqual(extractFocusedLineSnippets('前缀目标后缀', ['目标'], { maxChars: 5 }), ['前缀目标后']);
+    assert.deepEqual(selectTimeBucketDiverse(Array.from({ length: 8 }, (_, index) => ({ turnIndex: index + 1 })), 4, 2).map((item) => item.turnIndex), [1, 5, 2, 6]);
+    const graphCache = new RecallGraphCache(4);
+    const cacheGraph = { nodeToNeighbors: new Map(), nodeIdf: new Map(), nodeToTurns: new Map(), turnToNodes: new Map(), turnDegree: new Map() };
+    for (const key of ['a', 'b', 'c', 'd']) graphCache.set(key, cacheGraph);
+    graphCache.get('a');
+    graphCache.set('e', cacheGraph);
+    assert.equal(graphCache.get('b'), undefined, 'RecallGraphCache 必须在容量 4 时淘汰最久未使用项');
+    assert.equal(graphCache.size, 4);
+    const graphStore = new SaveStore(path.join(tmpDir, 'recall_graph_unit.sqlite'));
+    try {
+      const { rootTurn } = graphStore.initNewSave({
+        id: 'recall_graph_unit', title: 'graph', worldPackId: meta.id, presetId: preset.id,
+        openingId: 'op_1', openingProse: '序幕。', initialState: initState,
+      });
+      let parentId = rootTurn.id;
+      for (let index = 1; index <= 8; index += 1) {
+        const turn = graphStore.appendTurn({
+          parentId, userInput: '行动', actionIntent: null, proseText: index <= 2 ? '稀有角色交接关联物。' : '主角处理日常。',
+          directorSheet: null, activatedLoreIds: [], metrics: {},
+        });
+        parentId = turn.id;
+        graphStore.upsertFloorMemory({
+          turnId: turn.id, turnIndex: index, eraDate: '元年', location: '常驻地点',
+          summary: index <= 2 ? '稀有记录。' : '日常记录。', presentEntities: index <= 2 ? ['稀有角色', '关联物'] : ['沈砚', '常客'],
+          mentionedEntities: [], locations: ['常驻地点'], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
+        });
+      }
+      const baseQuery = {
+        targetTurnId: parentId, excludeRecentTurnIds: new Set<string>(), focusEntities: ['稀有角色'], finalLimit: 8,
+        queries: [{ queryText: '日常', limit: 8 }],
+      };
+      const withoutGraph = graphStore.searchLineageMemoriesBatch({ ...baseQuery, options: { enableGraphPpr: false, protagonistName: '沈砚' } });
+      const withGraph = graphStore.searchLineageMemoriesBatch({ ...baseQuery, options: { enableGraphPpr: true, protagonistName: '沈砚' } });
+      assert.ok(withoutGraph.every((item) => item.graphPprRank === undefined), '关闭图谱时不得产生 PPR 诊断');
+      assert.ok(withGraph.some((item) => item.graphPprRank !== undefined), '开启图谱时焦点实体必须扩散出候选');
+    } finally {
+      graphStore.close();
     }
 
     console.log('✅ [18/19] v0.4.7 上下文生命周期收尾补丁回归通过');

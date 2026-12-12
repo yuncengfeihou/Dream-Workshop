@@ -8,19 +8,17 @@ import {
   ExternalLink,
   Palette,
   Plus,
-  RotateCcw,
-  Save,
   Shield,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { DEFAULT_NEUTRAL_TERMINOLOGY, THEME_PRESETS } from '../../shared/themes.js';
-import { estimateTokens, formatTokens } from '../../shared/tokens.js';
+import { THEME_PRESETS } from '../../shared/themes.js';
 import type {
   GuardrailRule,
   LiveWorldState,
   NarrativeGuidanceConfig,
   ThemePresetId,
+  UiTerminology,
   WorldPackMeta,
 } from '../../shared/types.js';
 import type { WorldPackDetailPayload } from '../api.js';
@@ -42,6 +40,7 @@ interface Props {
   onError: (stage: string, title: string, err: unknown) => void;
   onToast: (message: string) => void;
   onOpenTextRules?: () => void;
+  onOpenEntities?: () => void;
 }
 
 function Badge({ children, tone }: { children: React.ReactNode; tone: 'green' | 'amber' | 'neutral' }) {
@@ -49,7 +48,7 @@ function Badge({ children, tone }: { children: React.ReactNode; tone: 'green' | 
     tone === 'green'
       ? { background: 'rgba(16, 185, 129, 0.14)', color: 'var(--accent-secondary)' }
       : tone === 'amber'
-        ? { background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }
+        ? { background: 'rgba(245, 158, 11, 0.1)', color: 'var(--log-warn)' }
         : { background: 'var(--bg-elevated)', color: 'var(--text-muted)' };
   return (
     <span className="rounded-full px-2 py-0.5 text-[10px] font-medium" style={colors}>
@@ -71,11 +70,12 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
   onError,
   onToast,
   onOpenTextRules,
+  onOpenEntities,
 }) => {
-  const [advancedExpanded, setAdvancedExpanded] = useState(false);
   const [initialExpanded, setInitialExpanded] = useState(false);
-  const [terminologyExpanded, setTerminologyExpanded] = useState(false);
   const [guardrailExpanded, setGuardrailExpanded] = useState(false);
+  const [engineExpanded, setEngineExpanded] = useState(false);
+  const [terminologyExpanded, setTerminologyExpanded] = useState(false);
 
   const patchNarrative = (patch: Partial<NarrativeGuidanceConfig>) => {
     onMetaChange({
@@ -84,30 +84,24 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
     });
   };
 
-  const advancedStats = useMemo(() => {
-    const values = [
-      metaDraft.systemRules,
-      metaDraft.companionArcGuidance,
-      metaDraft.headerFormatHint,
-      metaDraft.narrativeGuidance?.antiComplianceDefault,
-      metaDraft.narrativeGuidance?.actionPlaceholder,
-      metaDraft.narrativeGuidance?.worldTickGuidance,
-      metaDraft.narrativeGuidance?.chroniclerExtraRules,
-      ...(metaDraft.narrativeGuidance?.safetyNailsDefault || []),
-      ...(metaDraft.narrativeGuidance?.optionDimensions || []),
-      ...(metaDraft.narrativeGuidance?.scriptStateLabels || []),
-      ...(metaDraft.styleFingerprint?.bannedClichés || []),
-      ...(metaDraft.styleFingerprint?.actionRepeatBlacklist || []),
-    ];
-    const extraNumericCount = [
-      metaDraft.styleFingerprint?.targetMaxChars,
-      metaDraft.styleFingerprint?.dialogueMedianChars,
-      metaDraft.styleFingerprint?.noColonRatioTarget,
-    ].filter((value) => value !== undefined && value !== null && Number.isFinite(Number(value))).length;
-    const filled = values.filter((value) => Boolean(value && String(value).trim())).length + extraNumericCount;
-    const chars = values.reduce((total, value) => total + String(value || '').length, 0);
-    return { filled, chars };
-  }, [metaDraft]);
+  const patchTerminology = (key: keyof UiTerminology, value: string) => {
+    const nextTerm: UiTerminology = { ...(metaDraft.uiConfig?.terminology || {}) };
+    if (value) nextTerm[key] = value;
+    else delete nextTerm[key];
+    onMetaChange({
+      ...metaDraft,
+      uiConfig: {
+        ...(metaDraft.uiConfig || {}),
+        terminology: nextTerm,
+      },
+    });
+  };
+
+  const constantEntities = useMemo(
+    () => detail.entities.filter((entity) => entity.constant || entity.activationPolicy === 'always'),
+    [detail.entities],
+  );
+  const constantCount = constantEntities.length;
 
   const initialSummary = `${initialStateDraft.world.eraDate || '未填纪年'} · ${
     initialStateDraft.world.location || '未填地点'
@@ -126,46 +120,27 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
               <BookOpen className="h-4 w-4" />
-              基础档案与写作上下文
+              书架信息与主角锚点
             </div>
-            <Badge tone="green">直接注入 AI 上下文</Badge>
+            <Badge tone="green">常驻词条 {constantCount}</Badge>
           </div>
-
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>作品标题</span>
-              <input
-                value={metaDraft.title}
-                onChange={(event) => onMetaChange({ ...metaDraft, title: event.target.value })}
-                className="df-input w-full px-3 py-1.5 text-xs"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>副标题</span>
-              <input
-                value={metaDraft.subtitle}
-                onChange={(event) => onMetaChange({ ...metaDraft, subtitle: event.target.value })}
-                className="df-input w-full px-3 py-1.5 text-xs"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>题材分类</span>
-              <input
-                value={metaDraft.genre}
-                onChange={(event) => onMetaChange({ ...metaDraft, genre: event.target.value })}
-                className="df-input w-full px-3 py-1.5 text-xs"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>作者</span>
-              <input
-                value={metaDraft.author}
-                onChange={(event) => onMetaChange({ ...metaDraft, author: event.target.value })}
-                className="df-input w-full px-3 py-1.5 text-xs"
-              />
-            </label>
+            {([
+              ['作品标题', metaDraft.title, (value: string) => onMetaChange({ ...metaDraft, title: value })],
+              ['副标题', metaDraft.subtitle, (value: string) => onMetaChange({ ...metaDraft, subtitle: value })],
+              ['题材分类', metaDraft.genre, (value: string) => onMetaChange({ ...metaDraft, genre: value })],
+              ['作者', metaDraft.author, (value: string) => onMetaChange({ ...metaDraft, author: value })],
+            ] as Array<[string, string, (value: string) => void]>).map(([label, value, onChange]) => (
+              <label key={label} className="flex flex-col gap-1.5">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{label}</span>
+                <input
+                  value={value}
+                  onChange={(event) => onChange(event.target.value)}
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+            ))}
           </div>
-
           <label className="flex flex-col gap-1.5">
             <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>标签</span>
             <CsvTextInput
@@ -175,7 +150,6 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
               className="df-input w-full px-3 py-1.5 text-xs"
             />
           </label>
-
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1.5">
               <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>主角名</span>
@@ -185,305 +159,115 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
                 className="df-input w-full px-3 py-1.5 text-xs"
               />
             </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>核心同伴名（可选）</span>
-              <input
-                value={metaDraft.companionName || ''}
-                onChange={(event) =>
-                  onMetaChange({ ...metaDraft, companionName: event.target.value || undefined })
-                }
-                className="df-input w-full px-3 py-1.5 text-xs"
-              />
-            </label>
-          </div>
-
-          <label className="block space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>主角底稿</span>
-              <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                ~{formatTokens(estimateTokens(metaDraft.protagonistProfile))} Token
-              </span>
-            </div>
-            <textarea
-              rows={5}
-              value={metaDraft.protagonistProfile}
-              onChange={(event) => onMetaChange({ ...metaDraft, protagonistProfile: event.target.value })}
-              placeholder="主角的身份、性格底色、能力边界与长期目标；每回合注入主笔底卡。"
-              className="df-input w-full p-3 text-xs leading-relaxed"
-            />
-          </label>
-
-          {(metaDraft.companionName || metaDraft.companionProfile) && (
-            <label className="block space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>核心同伴底稿</span>
-                <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                  ~{formatTokens(estimateTokens(metaDraft.companionProfile || ''))} Token
+            <div className="df-surface flex flex-col justify-between gap-2 px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  主角、世界底卡与常驻规则均保存在常驻词条（L0）。
                 </span>
+                {onOpenEntities ? (
+                  <button
+                    type="button"
+                    onClick={onOpenEntities}
+                    className="df-btn h-7 px-2.5 text-[11px]"
+                    style={{ color: 'var(--accent-primary)' }}
+                  >
+                    管理常驻词条 ({constantCount})
+                  </button>
+                ) : (
+                  <Badge tone="neutral">在「设定词条」编辑</Badge>
+                )}
               </div>
-              <textarea
-                rows={5}
-                value={metaDraft.companionProfile || ''}
-                onChange={(event) => onMetaChange({ ...metaDraft, companionProfile: event.target.value })}
-                placeholder="核心同伴的性格、与主角的关系、行为禁区与长期弧光。"
-                className="df-input w-full p-3 text-xs leading-relaxed"
-              />
-            </label>
-          )}
+              {constantEntities.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {constantEntities.slice(0, 6).map((ent) => (
+                    <span
+                      key={ent.id}
+                      className="rounded px-1.5 py-0.5 text-[10px]"
+                      style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                    >
+                      {ent.comment}
+                    </span>
+                  ))}
+                  {constantEntities.length > 6 && (
+                    <span className="px-1 py-0.5 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      等 {constantEntities.length} 条
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
 
-          <label className="block space-y-1.5">
-            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>世界框架与背景</span>
-            <textarea
-              rows={4}
-              value={metaDraft.storyFramework}
-              onChange={(event) => onMetaChange({ ...metaDraft, storyFramework: event.target.value })}
-              className="df-input w-full p-3 text-xs leading-relaxed"
+        <section className="df-card space-y-4 p-4 sm:p-5">
+          <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
+            <Palette className="h-4 w-4" />
+            封面、场景背景与推荐配色
+          </div>
+          <WorldPackVisualAssetsSection
+            worldPackId={detail.meta.id}
+            uiConfig={detail.meta.uiConfig}
+            regions={visualRegions}
+            onSaved={onVisualAssetsSaved}
+            onError={onError}
+            onToast={onToast}
+          />
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>推荐配色主题</span>
+            <DfSelect
+              value={metaDraft.uiConfig?.themePreset || 'modern_neutral'}
+              onChange={(value) =>
+                onMetaChange({
+                  ...metaDraft,
+                  uiConfig: { ...(metaDraft.uiConfig || {}), themePreset: value as ThemePresetId },
+                })
+              }
+              size="sm"
+              className="w-full sm:w-72"
+              options={Object.values(THEME_PRESETS).map((theme) => ({ value: theme.id, label: theme.name }))}
             />
           </label>
-
-          <label className="block space-y-1.5">
-            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>沙盒规则与红线</span>
-            <span className="block text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              写给导演和主笔看的事前铁律，每回生效。
-            </span>
-            <textarea
-              rows={6}
-              value={metaDraft.sandboxRules}
-              onChange={(event) => onMetaChange({ ...metaDraft, sandboxRules: event.target.value })}
-              className="df-input w-full p-3 text-xs leading-relaxed"
-            />
-          </label>
-
-          <section className="df-surface overflow-hidden">
+          <div className="border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
             <button
               type="button"
-              onClick={() => setAdvancedExpanded((value) => !value)}
-              aria-expanded={advancedExpanded}
-              className="flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-3 text-left"
+              onClick={() => setTerminologyExpanded((value) => !value)}
+              aria-expanded={terminologyExpanded}
+              className="flex w-full items-center justify-between gap-2 text-left text-[11.5px] font-medium"
+              style={{ color: 'var(--text-secondary)' }}
             >
-              <span className="flex items-center gap-2 font-semibold">
-                {advancedExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                <Sparkles className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
-                进阶写作引导（按需填写）
+              <span className="flex items-center gap-1.5">
+                {terminologyExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                <span>界面称谓定制（可选 · 留空使用默认）</span>
               </span>
               <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                已填 {advancedStats.filled} 项 · 约 {advancedStats.chars} 字
+                自定义回合单位、发送按钮、沙盒标题等词汇
               </span>
             </button>
-            {advancedExpanded && (
-              <div className="space-y-4 border-t p-3.5 sm:p-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                <label className="block space-y-1.5">
-                  <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>系统 / 特殊机制总则</span>
-                  <textarea
-                    rows={4}
-                    value={metaDraft.systemRules || ''}
-                    onChange={(event) => onMetaChange({ ...metaDraft, systemRules: event.target.value })}
-                    placeholder="如脑内系统、金手指、固定规则或权限边界；注入主笔底卡。"
-                    className="df-input w-full p-3 text-xs leading-relaxed"
-                  />
-                </label>
-                <label className="block space-y-1.5">
-                  <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>核心同伴关系弧光</span>
-                  <textarea
-                    rows={4}
-                    value={metaDraft.companionArcGuidance || ''}
-                    onChange={(event) => onMetaChange({ ...metaDraft, companionArcGuidance: event.target.value })}
-                    placeholder="描述主角与核心同伴的长期相处基调、变化方向与禁区。"
-                    className="df-input w-full p-3 text-xs leading-relaxed"
-                  />
-                </label>
-                <label className="block space-y-1.5">
-                  <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>开篇定场条格式</span>
-                  <input
-                    value={metaDraft.headerFormatHint}
-                    onChange={(event) => onMetaChange({ ...metaDraft, headerFormatHint: event.target.value })}
-                    placeholder="如 〔纪年 · 地点 · 天气〕；留空则不强制首行定场条"
-                    className="df-input w-full px-3 py-1.5 text-xs"
-                  />
-                </label>
-
-                <div className="border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <div className="mb-3 text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>导演与选项引导</div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label className="flex flex-col gap-1.5 sm:col-span-2">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>独立意志提醒</span>
-                      <textarea
-                        rows={3}
-                        value={metaDraft.narrativeGuidance.antiComplianceDefault}
-                        onChange={(event) => patchNarrative({ antiComplianceDefault: event.target.value })}
-                        className="df-input w-full p-2.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>世界公理与角色底线</span>
-                      <CsvTextInput
-                        values={metaDraft.narrativeGuidance.safetyNailsDefault || []}
-                        onCommit={(values) => patchNarrative({ safetyNailsDefault: values || [] })}
-                        placeholder="用逗号分隔"
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>行动建议维度（4–5 个短词）</span>
-                      <CsvTextInput
-                        values={metaDraft.narrativeGuidance.optionDimensions || []}
-                        onCommit={(values) => patchNarrative({ optionDimensions: values || [] })}
-                        placeholder="如：调查,交涉,潜行,强硬"
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>局势状态标签</span>
-                      <CsvTextInput
-                        values={metaDraft.narrativeGuidance.scriptStateLabels || []}
-                        onCommit={(values) => patchNarrative({ scriptStateLabels: values || [] })}
-                        placeholder="用逗号分隔"
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>输入框自定义引导占位词</span>
-                      <input
-                        value={metaDraft.narrativeGuidance.actionPlaceholder || ''}
-                        onChange={(event) => patchNarrative({ actionPlaceholder: event.target.value })}
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5 sm:col-span-2">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>世界演进节奏提示</span>
-                      <textarea
-                        rows={3}
-                        value={metaDraft.narrativeGuidance.worldTickGuidance || ''}
-                        onChange={(event) => patchNarrative({ worldTickGuidance: event.target.value })}
-                        className="df-input w-full p-2.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5 sm:col-span-2">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>场记补充规则</span>
-                      <textarea
-                        rows={3}
-                        value={metaDraft.narrativeGuidance.chroniclerExtraRules || ''}
-                        onChange={(event) => patchNarrative({ chroniclerExtraRules: event.target.value })}
-                        className="df-input w-full p-2.5 text-xs"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                <div className="border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <div className="mb-3 text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>篇幅与文风约束</div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>作品最小字数</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={metaDraft.styleFingerprint.targetMinChars}
-                        onChange={(event) =>
-                          onMetaChange({
-                            ...metaDraft,
-                            styleFingerprint: {
-                              ...metaDraft.styleFingerprint,
-                              targetMinChars: Number(event.target.value) || 0,
-                            },
-                          })
-                        }
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>作品最大字数（可选）</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={metaDraft.styleFingerprint.targetMaxChars ?? ''}
-                        onChange={(event) =>
-                          onMetaChange({
-                            ...metaDraft,
-                            styleFingerprint: {
-                              ...metaDraft.styleFingerprint,
-                              targetMaxChars: event.target.value ? Number(event.target.value) : undefined,
-                            },
-                          })
-                        }
-                        placeholder="留空跟随写作预设"
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>对白中位字数</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={metaDraft.styleFingerprint.dialogueMedianChars ?? ''}
-                        onChange={(event) =>
-                          onMetaChange({
-                            ...metaDraft,
-                            styleFingerprint: {
-                              ...metaDraft.styleFingerprint,
-                              dialogueMedianChars: event.target.value ? Number(event.target.value) : undefined,
-                            },
-                          })
-                        }
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>去冒号比例目标（0–1）</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={metaDraft.styleFingerprint.noColonRatioTarget ?? ''}
-                        onChange={(event) =>
-                          onMetaChange({
-                            ...metaDraft,
-                            styleFingerprint: {
-                              ...metaDraft.styleFingerprint,
-                              noColonRatioTarget: event.target.value ? Number(event.target.value) : undefined,
-                            },
-                          })
-                        }
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5 sm:col-span-2">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>禁用陈词黑名单</span>
-                      <CsvTextInput
-                        values={metaDraft.styleFingerprint.bannedClichés || []}
-                        onCommit={(values) =>
-                          onMetaChange({
-                            ...metaDraft,
-                            styleFingerprint: { ...metaDraft.styleFingerprint, bannedClichés: values || [] },
-                          })
-                        }
-                        placeholder="用逗号分隔"
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5 sm:col-span-2">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>高频动作去重黑名单</span>
-                      <CsvTextInput
-                        values={metaDraft.styleFingerprint.actionRepeatBlacklist || []}
-                        onCommit={(values) =>
-                          onMetaChange({
-                            ...metaDraft,
-                            styleFingerprint: { ...metaDraft.styleFingerprint, actionRepeatBlacklist: values || [] },
-                          })
-                        }
-                        placeholder="用逗号分隔"
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                    </label>
-                  </div>
-                  <p className="mt-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    作品显式字数上限优先于全局写作预设；短句上限可填如 300 字。
-                  </p>
-                </div>
+            {terminologyExpanded && (
+              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {(
+                  [
+                    ['turnUnit', '回合单位（如：回 / 幕 / 天）'],
+                    ['submitAction', '提交按钮（如：落笔 / 推进 / 行动）'],
+                    ['saveUnit', '存档单位（如：书卷 / 档案 / 时间线）'],
+                    ['newSaveAction', '新建档按钮（如：新开一卷）'],
+                    ['exportAction', '导出按钮（如：装订成册）'],
+                    ['sandboxTitle', '沙盒面板标题（如：江湖传闻 / 系统终端）'],
+                  ] as Array<[keyof UiTerminology, string]>
+                ).map(([key, label]) => (
+                  <label key={key} className="flex flex-col gap-1">
+                    <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{label}</span>
+                    <input
+                      value={metaDraft.uiConfig?.terminology?.[key] || ''}
+                      onChange={(event) => patchTerminology(key, event.target.value)}
+                      placeholder="留空用默认"
+                      className="df-input h-8 px-2.5 text-xs"
+                    />
+                  </label>
+                ))}
               </div>
             )}
-          </section>
+          </div>
         </section>
 
         <section className="df-card overflow-hidden">
@@ -509,97 +293,6 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
           )}
         </section>
 
-        <section className="df-card space-y-4 p-4 sm:p-5">
-          <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
-            <Palette className="h-4 w-4" />
-            封面、场景背景与界面定制
-          </div>
-          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            仅保留真正属于作品的外观资产；未设置阅读背景时自动回退到全局阅读背景。
-          </p>
-          <WorldPackVisualAssetsSection
-            worldPackId={detail.meta.id}
-            uiConfig={detail.meta.uiConfig}
-            regions={visualRegions}
-            onSaved={onVisualAssetsSaved}
-            onError={onError}
-            onToast={onToast}
-          />
-
-          <section className="df-surface overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setTerminologyExpanded((value) => !value)}
-              aria-expanded={terminologyExpanded}
-              className="flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-3 text-left"
-            >
-              <span className="flex items-center gap-2 font-semibold">
-                {terminologyExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                界面称谓与推荐配色（可选）
-              </span>
-              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                留空采用默认词：{DEFAULT_NEUTRAL_TERMINOLOGY.turnUnit} / {DEFAULT_NEUTRAL_TERMINOLOGY.submitAction} /{' '}
-                {DEFAULT_NEUTRAL_TERMINOLOGY.saveUnit}
-              </span>
-            </button>
-            {terminologyExpanded && (
-              <div className="space-y-3 border-t p-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                  {(
-                    [
-                      ['turnUnit', '回合单位', '章 / 回'],
-                      ['submitAction', '发送按钮', '发送 / 续卷'],
-                      ['saveUnit', '存档称谓', '存档 / 书卷'],
-                      ['newSaveAction', '新建存档', '新建存档 / 新卷'],
-                      ['exportAction', '导出按钮', '导出正文 / 导出书卷'],
-                      ['sandboxTitle', '沙盘标题', '实时沙盘 / 局势沙盘'],
-                    ] as const
-                  ).map(([key, label, placeholder]) => (
-                    <label key={key} className="space-y-1">
-                      <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{label}</span>
-                      <input
-                        value={metaDraft.uiConfig?.terminology?.[key] || ''}
-                        onChange={(event) =>
-                          onMetaChange({
-                            ...metaDraft,
-                            uiConfig: {
-                              ...(metaDraft.uiConfig || {}),
-                              terminology: {
-                                ...(metaDraft.uiConfig?.terminology || {}),
-                                [key]: event.target.value,
-                              },
-                            },
-                          })
-                        }
-                        placeholder={placeholder}
-                        className="df-input w-full px-2.5 py-1 text-xs"
-                      />
-                    </label>
-                  ))}
-                </div>
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>推荐配色主题</span>
-                  <DfSelect
-                    value={metaDraft.uiConfig?.themePreset || 'modern_neutral'}
-                    onChange={(value) =>
-                      onMetaChange({
-                        ...metaDraft,
-                        uiConfig: { ...(metaDraft.uiConfig || {}), themePreset: value as ThemePresetId },
-                      })
-                    }
-                    size="sm"
-                    className="w-full sm:w-72"
-                    options={Object.values(THEME_PRESETS).map((theme) => ({ value: theme.id, label: theme.name }))}
-                  />
-                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    仅当全局外观设为「跟随作品默认」时生效。
-                  </span>
-                </label>
-              </div>
-            )}
-          </section>
-        </section>
-
         <section className="df-card overflow-hidden">
           <button
             type="button"
@@ -610,28 +303,23 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
             <span className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
               {guardrailExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
               <Shield className="h-4 w-4" />
-              事后质检护栏（进阶）
+              事后质检护栏
             </span>
             <Badge tone="amber">仅事后质检 · 不进主笔上下文</Badge>
           </button>
           {guardrailExpanded && (
             <div className="space-y-4 border-t p-3.5 sm:p-5" style={{ borderColor: 'var(--border-subtle)' }}>
               <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                每回合正文写完后，由后台质检模型复查是否越线；命中才会弹出「一键精修」。这些规则不会发给主笔参考，事前约束请写在上方「沙盒规则与红线」。
+                每回合正文写完后，由后台质检模型复查是否越线；命中才会弹出「一键精修」。
               </p>
               {jevConfigured === false && (
-                <div
-                  className="flex items-start gap-2 rounded-xl px-3 py-2.5 text-[11px]"
-                  style={{ background: 'rgba(245, 158, 11, 0.1)', color: 'var(--log-warn)' }}
-                >
+                <div className="flex items-start gap-2 rounded-xl px-3 py-2.5 text-[11px]" style={{ background: 'rgba(245, 158, 11, 0.1)', color: 'var(--log-warn)' }}>
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  当前未配置 Jev 复核，以下规则处于待机状态；可前往系统设置启用。
+                  当前未配置 Jev 复核，以下规则处于待机状态。
                 </div>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
-                  质检规则（{metaDraft.guardrailRules.length}）
-                </div>
+                <div className="text-xs font-semibold">质检规则（{metaDraft.guardrailRules.length}）</div>
                 <button
                   type="button"
                   onClick={() =>
@@ -654,71 +342,201 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
                   添加护栏
                 </button>
               </div>
-              {metaDraft.guardrailRules.length === 0 ? (
-                <div className="df-surface px-3 py-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  暂未配置自定义护栏。可添加人物走形、设定冲突或内容边界检查。
+              {metaDraft.guardrailRules.map((rule, index) => (
+                <div key={`${rule.key}-${index}`} className="df-surface space-y-2 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={rule.label}
+                      onChange={(event) => updateGuardrail(index, { label: event.target.value })}
+                      className="df-input flex-1 px-2.5 py-1 text-xs font-medium"
+                    />
+                    <DfSelect
+                      value={rule.severity}
+                      onChange={(value) => updateGuardrail(index, { severity: value === 'error' ? 'error' : 'warn' })}
+                      size="sm"
+                      className="w-32"
+                      options={[
+                        { value: 'error', label: '严重拦截' },
+                        { value: 'warn', label: '温和提醒' },
+                      ]}
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onMetaChange({
+                          ...metaDraft,
+                          guardrailRules: metaDraft.guardrailRules.filter((_, itemIndex) => itemIndex !== index),
+                        })
+                      }
+                      className="df-btn-ghost h-7 w-7 p-0"
+                      style={{ color: 'var(--accent-danger)' }}
+                      aria-label="删除护栏规则"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={rule.instructions}
+                    onChange={(event) => updateGuardrail(index, { instructions: event.target.value })}
+                    className="df-input w-full p-2 text-xs"
+                  />
                 </div>
-              ) : (
-                <div className="space-y-2">
-                  {metaDraft.guardrailRules.map((rule, index) => (
-                    <div key={rule.key} className="df-surface space-y-2 p-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          value={rule.label}
-                          onChange={(event) => updateGuardrail(index, { label: event.target.value })}
-                          className="df-input flex-1 px-2.5 py-1 text-xs font-medium"
-                        />
-                        <DfSelect
-                          value={rule.severity}
-                          onChange={(value) => updateGuardrail(index, { severity: value === 'error' ? 'error' : 'warn' })}
-                          size="sm"
-                          className="w-32"
-                          options={[
-                            { value: 'error', label: '严重拦截' },
-                            { value: 'warn', label: '温和提醒' },
-                          ]}
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onMetaChange({
-                              ...metaDraft,
-                              guardrailRules: metaDraft.guardrailRules.filter((_, itemIndex) => itemIndex !== index),
-                            })
-                          }
-                          className="df-btn-ghost h-7 w-7 p-0"
-                          style={{ color: 'var(--accent-danger)' }}
-                          aria-label="删除护栏规则"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={rule.instructions}
-                        onChange={(event) => updateGuardrail(index, { instructions: event.target.value })}
-                        className="df-input w-full p-2 text-xs"
-                      />
-                    </div>
-                  ))}
-                </div>
-              )}
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="df-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setEngineExpanded((value) => !value)}
+            aria-expanded={engineExpanded}
+            className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3.5 text-left sm:px-5"
+          >
+            <span className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
+              {engineExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              <Sparkles className="h-4 w-4" />
+              引擎行为微调
+            </span>
+          </button>
+          {engineExpanded && (
+            <div className="grid grid-cols-1 gap-3 border-t p-3.5 sm:grid-cols-2 sm:p-5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <label className="flex flex-col gap-1.5 sm:col-span-2">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>开篇定场条格式</span>
+                <input
+                  value={metaDraft.headerFormatHint}
+                  onChange={(event) => onMetaChange({ ...metaDraft, headerFormatHint: event.target.value })}
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 sm:col-span-2">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  反顺从独立意志默认提醒（可选，留空时不额外注入）
+                </span>
+                <textarea
+                  rows={2}
+                  value={metaDraft.narrativeGuidance.antiComplianceDefault || ''}
+                  onChange={(event) => patchNarrative({ antiComplianceDefault: event.target.value })}
+                  placeholder="例如：各人物依自身立场与利益行事，不迎合玩家做降智让步"
+                  className="df-input w-full p-2.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>行动建议维度</span>
+                <CsvTextInput
+                  values={metaDraft.narrativeGuidance.optionDimensions || []}
+                  onCommit={(values) => patchNarrative({ optionDimensions: values || [] })}
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>安全钉子</span>
+                <CsvTextInput
+                  values={metaDraft.narrativeGuidance.safetyNailsDefault || []}
+                  onCommit={(values) => patchNarrative({ safetyNailsDefault: values || [] })}
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 sm:col-span-2">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>场记补充规则</span>
+                <textarea
+                  rows={3}
+                  value={metaDraft.narrativeGuidance.chroniclerExtraRules || ''}
+                  onChange={(event) => patchNarrative({ chroniclerExtraRules: event.target.value })}
+                  className="df-input w-full p-2.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>行动输入框提示词</span>
+                <input
+                  value={metaDraft.narrativeGuidance.actionPlaceholder || ''}
+                  onChange={(event) => patchNarrative({ actionPlaceholder: event.target.value })}
+                  placeholder="留空使用系统默认提示"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>OOC 输入框提示词</span>
+                <input
+                  value={metaDraft.narrativeGuidance.oocPlaceholder || ''}
+                  onChange={(event) => patchNarrative({ oocPlaceholder: event.target.value })}
+                  placeholder="留空使用系统默认提示"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 sm:col-span-2">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>手动状态修改提示词</span>
+                <input
+                  value={metaDraft.narrativeGuidance.manualInstructionPlaceholder || ''}
+                  onChange={(event) => patchNarrative({ manualInstructionPlaceholder: event.target.value })}
+                  placeholder="留空使用系统默认提示"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>作品最小字数（可选）</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={metaDraft.styleFingerprint.targetMinChars ?? ''}
+                  onChange={(event) =>
+                    onMetaChange({
+                      ...metaDraft,
+                      styleFingerprint: {
+                        ...metaDraft.styleFingerprint,
+                        targetMinChars: event.target.value ? Number(event.target.value) : undefined,
+                      },
+                    })
+                  }
+                  placeholder="默认由预设控制；<500 或设上限时覆盖"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>作品最大字数（可选）</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={metaDraft.styleFingerprint.targetMaxChars ?? ''}
+                  onChange={(event) =>
+                    onMetaChange({
+                      ...metaDraft,
+                      styleFingerprint: {
+                        ...metaDraft.styleFingerprint,
+                        targetMaxChars: event.target.value ? Number(event.target.value) : undefined,
+                      },
+                    })
+                  }
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 sm:col-span-2">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>高频动作去重黑名单</span>
+                <CsvTextInput
+                  values={metaDraft.styleFingerprint.actionRepeatBlacklist || []}
+                  onCommit={(values) =>
+                    onMetaChange({
+                      ...metaDraft,
+                      styleFingerprint: { ...metaDraft.styleFingerprint, actionRepeatBlacklist: values || [] },
+                    })
+                  }
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
             </div>
           )}
         </section>
 
         {onOpenTextRules && (
           <div className="df-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[11px]">
-            <span style={{ color: 'var(--text-muted)' }}>
-              如需配置本作品专属的正文替换 / 排版美化规则，可前往「写作预设 → 正文排版与净化」并选定本作品。
-            </span>
+            <span style={{ color: 'var(--text-muted)' }}>本作品专属的正文替换与排版规则位于「写作预设 → 正文排版与净化」。</span>
             <button type="button" onClick={onOpenTextRules} className="df-btn h-7 px-2.5 text-[11px]">
               <ExternalLink className="h-3 w-3" />
               前往正文排版与净化
             </button>
           </div>
         )}
-
         <div className="flex items-center gap-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
           <CheckCircle2 className="h-3.5 w-3.5" style={{ color: 'var(--accent-secondary)' }} />
           以上配置保存后，新回合与 Copilot 会读取同一份最新配置。

@@ -156,6 +156,11 @@ export function mergeWorldPackMetaPatch(
     nextCalendarConfig = mergedCal as unknown as WorldPackMeta['calendarConfig'];
   }
 
+  const normalizeStringList = (raw: unknown): string[] =>
+    Array.isArray(raw)
+      ? raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+      : [];
+
   let nextStyleFingerprint = cur.styleFingerprint;
   if (patch.styleFingerprint) {
     const rawStylePatch = patch.styleFingerprint as unknown as Record<string, unknown>;
@@ -163,15 +168,49 @@ export function mergeWorldPackMetaPatch(
       ...(cur.styleFingerprint || {}),
       ...rawStylePatch,
     };
-    for (const key of ['targetMaxChars', 'dialogueMedianChars', 'noColonRatioTarget'] as const) {
+    for (const key of ['targetMinChars', 'targetMaxChars'] as const) {
       if (key in rawStylePatch) {
         const rawVal = rawStylePatch[key];
         const num = rawVal === null || rawVal === undefined || rawVal === '' ? NaN : Number(rawVal);
-        if (Number.isFinite(num)) mergedStyle[key] = num;
+        if (Number.isFinite(num) && num > 0) mergedStyle[key] = Math.round(num);
         else delete mergedStyle[key];
       }
     }
+    if ('actionRepeatBlacklist' in rawStylePatch) {
+      mergedStyle.actionRepeatBlacklist = normalizeStringList(rawStylePatch.actionRepeatBlacklist);
+    }
     nextStyleFingerprint = mergedStyle as unknown as WorldPackMeta['styleFingerprint'];
+  }
+
+  let nextNarrativeGuidance = cur.narrativeGuidance;
+  if (patch.narrativeGuidance) {
+    const rawGuidancePatch = patch.narrativeGuidance as unknown as Record<string, unknown>;
+    const mergedGuidance: Record<string, unknown> = {
+      ...(cur.narrativeGuidance || {}),
+      ...rawGuidancePatch,
+    };
+    if ('safetyNailsDefault' in rawGuidancePatch) {
+      mergedGuidance.safetyNailsDefault = normalizeStringList(rawGuidancePatch.safetyNailsDefault);
+    }
+    if ('optionDimensions' in rawGuidancePatch) {
+      mergedGuidance.optionDimensions = normalizeStringList(rawGuidancePatch.optionDimensions);
+    }
+    for (const key of [
+      'antiComplianceDefault',
+      'chroniclerExtraRules',
+      'oocPlaceholder',
+      'actionPlaceholder',
+      'manualInstructionPlaceholder',
+      'systemNoteLabel',
+    ] as const) {
+      if (key in rawGuidancePatch) {
+        const rawVal = rawGuidancePatch[key];
+        const cleanVal = rawVal === null || rawVal === undefined ? '' : String(rawVal).trim();
+        if (cleanVal) mergedGuidance[key] = cleanVal;
+        else delete mergedGuidance[key];
+      }
+    }
+    nextNarrativeGuidance = mergedGuidance as unknown as WorldPackMeta['narrativeGuidance'];
   }
 
   const merged: WorldPackMeta = {
@@ -205,21 +244,11 @@ export function mergeWorldPackMetaPatch(
           }
         : cur.capabilities,
     calendarConfig: nextCalendarConfig,
-    narrativeGuidance: patch.narrativeGuidance
-      ? { ...cur.narrativeGuidance, ...patch.narrativeGuidance }
-      : cur.narrativeGuidance,
+    narrativeGuidance: nextNarrativeGuidance,
     styleFingerprint: nextStyleFingerprint,
     uiConfig: nextUiConfig,
   };
 
-  if ('companionName' in patch) {
-    const rawComp = patch.companionName as string | null | undefined;
-    if (rawComp === null || rawComp === undefined || !String(rawComp).trim()) {
-      delete merged.companionName;
-    } else {
-      merged.companionName = String(rawComp).trim();
-    }
-  }
   return merged;
 }
 
@@ -348,8 +377,8 @@ export class WorldPackStore {
           o.title,
           o.description,
           o.content,
-          o.initialLocation ?? null,
-          o.initialWeather ?? null,
+          o.initialLocation?.trim() || null,
+          o.initialWeather?.trim() || null,
         );
       });
 
@@ -390,11 +419,11 @@ export class WorldPackStore {
           activationPolicy,
           directoryVisibility,
           shortHook,
-          e.region ?? null,
+          e.region?.trim() || null,
           JSON.stringify(attachedLocations),
           triggersJson,
           e.priority,
-          e.physiologyAnchor ?? null,
+          e.physiologyAnchor?.trim() || null,
         );
         const searchSurface = [
           e.comment,
@@ -608,8 +637,8 @@ export class WorldPackStore {
         opening.title,
         opening.description,
         opening.content,
-        opening.initialLocation ?? null,
-        opening.initialWeather ?? null,
+        opening.initialLocation?.trim() || null,
+        opening.initialWeather?.trim() || null,
       );
     return this.listOpenings().find((o) => o.id === opening.id)!;
   }

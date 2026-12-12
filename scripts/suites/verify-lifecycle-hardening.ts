@@ -91,12 +91,7 @@ function makeMeta(): WorldPackMeta {
     genre: '奇幻',
     workKind: 'original',
     protagonistName: '沈砚',
-    companionName: '陆青',
     headerFormatHint: '〔日期 · 地点 · 天气〕',
-    storyFramework: '通用全生命周期验证世界。',
-    protagonistProfile: '沈砚，冷静干练的主角。',
-    companionProfile: '陆青，核心同伴。',
-    sandboxRules: '保持事件因果与时间线自洽。',
     calendarConfig: {
       daysPerYear: 365,
       benchmarks: [{ name: '陆青', baseAge: 24 }],
@@ -114,15 +109,13 @@ function makeMeta(): WorldPackMeta {
     ],
     explicitSkills: [],
     narrativeGuidance: {
-      antiComplianceDefault: '独立推动剧情',
       safetyNailsDefault: [],
       optionDimensions: ['探查'],
-      scriptStateLabels: ['探索'],
     },
     phaseNames: { 1: '阶段一', 2: '阶段二' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 1200, bannedClichés: [], actionRepeatBlacklist: [] },
+    styleFingerprint: { targetMinChars: 1200, actionRepeatBlacklist: [] },
   };
 }
 
@@ -1061,7 +1054,7 @@ async function main() {
       };
       const allForH6 = [...entities, entExtraChar];
       const preCompiled = {
-        ageReport: { protagonistAge: 22, protagonistAppearanceNote: '', elapsedYears: 0, benchmarksText: '', childAgeText: '', generationPrompt: '' },
+        ageReport: { protagonistAge: 22, elapsedYears: 0, benchmarksText: '', childAgeText: '', generationPrompt: '', protagonistAppearanceNote: '' },
         overusedMotifs: [],
         activatedEntities: [entLu, entExtraChar],
         activatedEntityIds: [entLu.id, entExtraChar.id],

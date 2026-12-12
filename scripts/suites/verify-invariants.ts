@@ -23,6 +23,8 @@ import {
   mergeTextRules,
   parseDisplayBlocks,
   sanitizeStreamingProse,
+  SYSTEM_BUILTIN_CLEANUP_RULES,
+  TEXT_RULE_COMPONENT_TEMPLATES,
 } from '../../src/shared/text-rules.js';
 import { selectActiveOpenLoops } from '../../src/shared/open-loops.js';
 import type {
@@ -49,7 +51,16 @@ import { resolveTargetCharBounds, resolveWorldCapabilities } from '../../src/sha
 import { buildWorldPackBundleFromTemplate } from '../../src/shared/worldpack-templates.js';
 import { buildWidgetSnapshot } from '../../src/shared/widget-sdk.js';
 import { DomainEventSchema, type StateEffect } from '../../src/shared/types.js';
-import { getEngineConfig, updateRetrievalConfig, WORLDPACKS_DIR } from '../../src/server/config.js';
+import {
+  ENGINE_SETTINGS_PATH,
+  getEngineConfig,
+  getGlobalTextRules,
+  invalidateEngineConfigCache,
+  updateEngineSettings,
+  updateGlobalTextRules,
+  updateRetrievalConfig,
+  WORLDPACKS_DIR,
+} from '../../src/server/config.js';
 import { createAppContext } from '../../src/server/index.js';
 import { RevisionConflictError, SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
@@ -95,6 +106,7 @@ import {
   normalizeDirectorBeats,
   normalizeStringArray,
   resolveExplicitSkillDecision,
+  runPass1Director,
 } from '../../src/server/engine/pass1-director.js';
 import { assemblePass2WriterPrompt } from '../../src/server/engine/pass2-writer.js';
 import {
@@ -106,6 +118,13 @@ import {
 } from '../../src/server/engine/pass3-aftermath.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
 import { TurnTrace } from '../../src/server/engine/turn-trace.js';
+import { buildAliasGroups, stripEntitySpans, toFtsPhrase } from '../../src/server/engine/recall-primitives.js';
+import { applySafeTailDiversity, buildStatisticalPmiGraph, runTwoStepHeteroPpr } from '../../src/server/engine/recall-graph.js';
+import {
+  executeEscapeHatchProbes,
+  planEscapeHatchProbes,
+  shouldTriggerEscapeHatch,
+} from '../../src/server/engine/recall-escape-hatch.js';
 import { cosineSimilarity } from '../../src/server/llm/embedding.js';
 import { rewriteMemoryQueryWithFastLlm, shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
 import {
@@ -124,6 +143,7 @@ import {
   PresetImportValidationError,
 } from '../../src/server/preset/preset-engine.js';
 import { resolveUiTheme } from '../../src/shared/themes.js';
+import { estimateTokens } from '../../src/shared/tokens.js';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'df-inv-test-'));
@@ -145,12 +165,7 @@ function makeGenericMeta(withRegions = true): WorldPackMeta {
       entityMetrics: { protagonist: true },
     },
     protagonistName: '沈砚',
-    companionName: '陆青',
     headerFormatHint: '〔历法 · 地点 · 天气〕',
-    storyFramework: '双主城悬疑主线测试框架',
-    protagonistProfile: '沈砚，外派调查员。',
-    companionProfile: '陆青，情报协理员。',
-    sandboxRules: '严格遵守信息差与世界规则。',
     calendarConfig: {
       daysPerYear: 365,
       benchmarks: [{ name: '陆青', baseAge: 24 }],
@@ -166,15 +181,13 @@ function makeGenericMeta(withRegions = true): WorldPackMeta {
       : [],
     explicitSkills: [],
     narrativeGuidance: {
-      antiComplianceDefault: '保持角色独立意志',
       safetyNailsDefault: [],
       optionDimensions: ['调查', '交涉'],
-      scriptStateLabels: ['探索'],
     },
     phaseNames: { 1: '第一阶段', 2: '第二阶段' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 1200, bannedClichés: [], actionRepeatBlacklist: [] },
+    styleFingerprint: { targetMinChars: 1200, actionRepeatBlacklist: [] },
   };
 }
 
@@ -237,11 +250,11 @@ function makeMinimalCompiled(): CompiledTurnContext {
   return {
     ageReport: {
       protagonistAge: 22,
-      protagonistAppearanceNote: '',
       elapsedYears: 0,
       benchmarksText: '',
       childAgeText: '',
       generationPrompt: '',
+      protagonistAppearanceNote: '',
     },
     overusedMotifs: [],
     activatedEntities: [],
@@ -299,24 +312,19 @@ function makeMinimalKernelMeta(): WorldPackMeta {
     capabilities: {},
     protagonistName: '阿禾',
     headerFormatHint: '〔时辰 · 地点〕',
-    storyFramework: '极简内核测试框架',
-    protagonistProfile: '阿禾，短篇主角。',
-    sandboxRules: '遵守世界公理。',
     calendarConfig: { daysPerYear: 365, benchmarks: [], generationMilestones: [] },
     meters: [],
     buckets: [],
     regions: [],
     explicitSkills: [],
     narrativeGuidance: {
-      antiComplianceDefault: '保持角色独立意志',
       safetyNailsDefault: [],
       optionDimensions: ['观察', '行动'],
-      scriptStateLabels: ['日常'],
     },
     phaseNames: {},
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 120, targetMaxChars: 300, bannedClichés: [], actionRepeatBlacklist: [] },
+    styleFingerprint: { targetMinChars: 120, targetMaxChars: 300, actionRepeatBlacklist: [] },
   };
 }
 
@@ -732,7 +740,7 @@ async function runTests() {
         l2Volumes: [],
         windowTurns: [],
         compiled: {
-          ageReport: { protagonistAge: 22, protagonistAppearanceNote: '', elapsedYears: 0, benchmarksText: '', childAgeText: '', generationPrompt: '' },
+          ageReport: { protagonistAge: 22, elapsedYears: 0, benchmarksText: '', childAgeText: '', generationPrompt: '', protagonistAppearanceNote: '' },
           overusedMotifs: [],
           activatedEntities: [],
           activatedEntityIds: [],
@@ -951,7 +959,7 @@ async function runTests() {
 
       const supp = reconcileDeepDirectorCast({
         compiled: {
-          ageReport: { protagonistAge: 22, protagonistAppearanceNote: '', elapsedYears: 0, benchmarksText: '', childAgeText: '', generationPrompt: '' },
+          ageReport: { protagonistAge: 22, elapsedYears: 0, benchmarksText: '', childAgeText: '', generationPrompt: '', protagonistAppearanceNote: '' },
           overusedMotifs: [],
           activatedEntities: [],
           activatedEntityIds: [],
@@ -1126,6 +1134,48 @@ async function runTests() {
       assert(warnCodes.has('DANGLING_RELATION_NAME'));
       assert(warnCodes.has('OPENING_REGION_UNMATCHED'));
       assert(infoCodes.has('HIDDEN_SHORT_NAME_RISK'));
+
+      // v0.10：always 非人物词条只依赖 content，card 可为空；无实时覆盖时不得重复进入 live_directory。
+      const alwaysEmptyCardMeta = makeGenericMeta(false);
+      alwaysEmptyCardMeta.capabilities = {
+        ...alwaysEmptyCardMeta.capabilities,
+        worldEntities: { enabled: true, kinds: ['rule'] },
+      };
+      const alwaysEmptyCard = makeStaticEntity({
+        id: 'ent_always_empty_card',
+        comment: '常驻空摘要法则',
+        category: 'rule',
+        card: '',
+        content: '常驻词条正文必须完整进入 L0，不依赖摘要字段。',
+        constant: true,
+        activationPolicy: 'always',
+        directoryVisibility: 'hidden',
+      });
+      const alwaysEmptyCardReport = lintWorldPack({
+        meta: alwaysEmptyCardMeta,
+        initialState: makeGenericState('雪原驿'),
+        entities: [alwaysEmptyCard],
+        relations: [],
+        openings: [{ id: 'op_always', title: '序', description: 'd', content: 'c' }],
+      });
+      assert.equal(alwaysEmptyCardReport.ok, true, 'T11: always 非人物 card 为空但 content 非空必须通过 lint');
+      assert.equal(
+        alwaysEmptyCardReport.errors.some((e) => e.code === 'EMPTY_ENTITY_TEXT'),
+        false,
+        'T11: always 非人物不得因 card 为空误报 EMPTY_ENTITY_TEXT',
+      );
+      const alwaysDirectory = buildLiveScopedDirectory({
+        state: makeGenericState('雪原驿'),
+        meta: alwaysEmptyCardMeta,
+        ageReport: computeAgeReport(makeGenericState('雪原驿'), alwaysEmptyCardMeta.calendarConfig),
+        allEntities: [alwaysEmptyCard],
+        currentRegion: '',
+      });
+      assert.equal(
+        alwaysDirectory.includes('常驻空摘要法则'),
+        false,
+        'T11: 无实时动态覆盖的 always 非人物词条不得重复出现在 live_directory',
+      );
 
       // 只读校验真实《姜大人》WorldPack 必须 ok=true (0 error)
       const realWpPath = path.join(WORLDPACKS_DIR, 'jiang_daren.worldpack.sqlite');
@@ -3383,7 +3433,6 @@ async function runTests() {
         id: 'test_inv_love',
         title: '恋爱养成测试世界',
         protagonistName: '林砚',
-        companionName: '苏晚',
         capabilities: { storyPhases: true, entityMetrics: { protagonist: true, character: true }, directives: true },
         meters: [{ key: 'charm', label: '魅力', min: 0, max: 100, defaultValue: 50 }],
         characterMetrics: [{ key: 'favor', label: '好感', min: -100, max: 100, defaultValue: 0 }],
@@ -4843,7 +4892,7 @@ async function runTests() {
       ].join('\n');
       assert.ok(!allPass2Text.includes('【序幕：开启故事第一章】'), 'T35: 严禁残留旧序幕占位');
       assert.ok(!allPass2Text.includes('切勿输出思考标签'), 'T35: <drama_principles> 不得残留硬编码思考禁止冲突文案');
-      assert.ok(allPass2Text.includes('<narrative_spec>') && allPass2Text.includes('<module name="'), 'T35: 预设编译必须使用 XML <narrative_spec> 与 <module>');
+      assert.ok(allPass2Text.includes('<module name="') && allPass2Text.includes('单回篇幅要求'), 'T35: 预设编译必须使用 XML <module> 且包含可编辑篇幅条目');
 
       // 2. 透视镜 L1_window 按真实 user/assistant 拆分，l1WindowTurns 仍精确等于 windowTurns.length
       const l1Segs = p35.promptSegments.filter((seg) => seg.layer === 'L1_window');
@@ -4883,12 +4932,15 @@ async function runTests() {
       console.log('✅ T35 (v0.9 Batch 9A) 全 XML 协议净化 / 透视镜真实 user-assistant 拆分 / Copilot 滑窗 XML PASSED');
     }
 
-    // ==================== T36 (v0.9 Batch 9C): PresetEngine v3 三段编译、自检聚合、单选全关与旧 JSON 归一化 ====================
+    // ==================== T36 (v0.10 Batch 3): PresetEngine v4 五槽编译、篇幅宏、自检聚合、单选全关与旧格式拒绝 ====================
     {
       const pe36 = new PresetEngine(path.join(tmpDir, 'presets_t36'));
       const base36 = pe36.ensureDefaultPreset();
       assert.equal(base36.id, DEFAULT_NATIVE_PRESET_ID);
-      assert.equal(base36.schemaVersion, 3);
+      assert.equal(base36.schemaVersion, 4);
+      assert.equal(SYSTEM_BUILTIN_CLEANUP_RULES.length, 12);
+      assert.equal(DEFAULT_GLOBAL_TEXT_RULES.length, 0);
+      assert.equal(TEXT_RULE_COMPONENT_TEMPLATES.length, 6);
 
       // 1. before_history 绝不展开随机宏；after_history 与 post_action 正常展开
       pe36.addModule(base36.id, {
@@ -4897,8 +4949,7 @@ async function runTests() {
         group: '测试组',
         kind: 'toggle',
         enabled: true,
-        targetAgent: 'writer',
-        placement: 'before_history',
+        slot: 'before_history',
         thinkingCheck: '核查测试检查点A（主角={{protagonist}}）',
         order: 901,
         content: '冷区不应展开：{{random::甲::乙}} 与 {{roll:1d6}}',
@@ -4909,8 +4960,7 @@ async function runTests() {
         group: '测试组',
         kind: 'toggle',
         enabled: true,
-        targetAgent: 'writer',
-        placement: 'after_history',
+        slot: 'after_history',
         order: 902,
         content: '背景热区展开：{{random::子::丑}}',
       });
@@ -4920,13 +4970,32 @@ async function runTests() {
         group: '测试组',
         kind: 'toggle',
         enabled: true,
-        targetAgent: 'writer',
-        placement: 'post_action',
+        slot: 'post_action',
         order: 903,
         content: '临笔热区展开：{{random::寅::卯}}',
       });
+      pe36.addModule(base36.id, {
+        id: 't36_options_slot',
+        name: '选项后台槽测试',
+        group: '测试组',
+        kind: 'toggle',
+        enabled: true,
+        slot: 'options',
+        order: 904,
+        content: '选项槽正文：{{protagonist}}',
+      });
+      pe36.addModule(base36.id, {
+        id: 't36_critic_slot',
+        name: '审稿后台槽测试',
+        group: '测试组',
+        kind: 'toggle',
+        enabled: true,
+        slot: 'critic',
+        order: 905,
+        content: '审稿槽正文：{{protagonist}}',
+      });
       const latest36 = pe36.get(base36.id)!;
-      const compiledW = pe36.compileForAgent(latest36, 'writer', { protagonist: '沈砚', companion: '陆青' });
+      const compiledW = pe36.compileForAgent(latest36, 'writer', { protagonist: '沈砚' });
       assert.ok(
         compiledW.beforeHistoryText.includes('{{random::甲::乙}}') && compiledW.beforeHistoryText.includes('{{roll:1d6}}'),
         'T36: before_history 严禁展开随机宏以稳吃 L0 KV Cache',
@@ -4939,22 +5008,28 @@ async function runTests() {
         compiledW.postActionText.includes('临笔热区展开：') && !compiledW.postActionText.includes('{{random::'),
         'T36: post_action 必须正常展开随机宏',
       );
-      // 2. {{thinking_checklist}} 跨 writer + director 聚合且无残留占位符
+      // 2. {{thinking_checklist}} 聚合主写作槽自检项且无残留占位符
       assert.ok(!compiledW.postActionText.includes('{{thinking_checklist}}'), 'T36: {{thinking_checklist}} 必须被替换');
       assert.ok(
         compiledW.thinkingChecks.includes('核查测试检查点A（主角=沈砚）'),
         'T36: writer 模块 thinkingCheck 应插值并聚合',
       );
       assert.ok(
-        compiledW.thinkingChecks.some((c) => c.includes('不跨视角读心')),
-        'T36: director 已启用模块的 thinkingCheck 必须跨 Agent 聚合进 writer 清单',
+        compiledW.thinkingChecks.some((c) => c.includes('严格受限于其当场五感与已知信息')),
+        'T36: 主写作槽启用模块的 thinkingCheck 必须聚合进 writer 清单',
       );
-      // 篇幅规格 <narrative_spec> 仅在 writer 前置出现 1 次
-      assert.equal(
-        (compiledW.beforeHistoryText.match(/<narrative_spec>/g) || []).length,
-        1,
-        'T36: <narrative_spec> 在 L0 仅编译 1 次，不得重复注入',
-      );
+      // 篇幅宏由独立可编辑模块展开，并随 spec 更新
+      assert.ok(compiledW.postActionText.includes('不少于 2200 汉字'), 'T36: 默认篇幅模块应展开 length_range_text');
+      const resized = pe36.patchSpec(base36.id, { targetMinChars: 1800, targetMaxChars: 2400 });
+      const compiledResized = pe36.compileForAgent(resized, 'writer', { protagonist: '沈砚' });
+      assert.ok(compiledResized.postActionText.includes('约 1800–2400 汉字'), 'T36: 篇幅模块应跟随 preset.spec 动态展开');
+      assert.ok(compiledW.slotTexts.options === '' && compiledW.slotTexts.critic === '', 'T36: writer 不得编译后台槽位');
+      const compiledOptions36 = pe36.compileForAgent(latest36, 'options', { protagonist: '沈砚' });
+      const compiledCritic36 = pe36.compileForAgent(latest36, 'critic', { protagonist: '沈砚' });
+      assert.ok(compiledOptions36.beforeHistoryText.includes('选项槽正文：沈砚'), 'T36: options 槽必须独立编译');
+      assert.ok(compiledCritic36.beforeHistoryText.includes('审稿槽正文：沈砚'), 'T36: critic 槽必须独立编译');
+      assert.equal(compiledOptions36.slotTexts.critic, '', 'T36: options agent 不得串入 critic 槽');
+      assert.equal(compiledCritic36.slotTexts.options, '', 'T36: critic agent 不得串入 options 槽');
 
       // 3. 单选组支持全关（点击已选中的 radio 置 enabled=false 后整组无激活项）
       pe36.patchModule(base36.id, 'native_style_crisp', { enabled: false });
@@ -4964,37 +5039,53 @@ async function runTests() {
         0,
         'T36: 单选组必须支持全关（交由世界包决定）',
       );
-      pe36.patchModule(base36.id, 'native_style_noir', { enabled: true });
+      pe36.patchModule(base36.id, 'native_style_cinematic', { enabled: true });
       const afterPick = pe36.get(base36.id)!;
       assert.deepEqual(
         afterPick.modules.filter((m) => m.radioGroup === '主文风' && m.enabled).map((m) => m.id),
-        ['native_style_noir'],
+        ['native_style_cinematic'],
         'T36: 单选组点亮某项必须自动互斥',
       );
 
-      // 4. 旧 v2 JSON（含废弃 cacheTier / layer / spec.pov）内存归一化不崩溃
-      const legacyNormalized = normalizePresetDocument({
-        schemaVersion: 2,
-        id: 'legacy_v2_sample',
-        name: '遗留 v2 预设',
-        description: 'old',
-        sourceFormat: 'sillytavern_import',
-        updatedAt: 100,
-        spec: { pov: 'first', focus: 'protagonist', agencyMode: 'strict_no_godmoding', targetMinChars: 1400, sampling: { temperature: 0.7 } },
-        modules: [
-          { id: 'm1', name: '冷模块', group: '旧组', kind: 'toggle', enabled: true, targetAgent: 'writer', cacheTier: 'cold', layer: 'invalid_legacy_layer', order: 1, content: 'A' },
-          { id: 'm2', name: '热模块', group: '旧组', kind: 'toggle', enabled: true, targetAgent: 'director', cacheTier: 'hot', layer: 'hotEntropy', order: 2, content: 'B' },
-        ],
+      // 4. 旧格式只在离线脚本中升级；运行时严格拒绝且系统正则不可被用户覆盖
+      assert.equal(normalizePresetDocument({ schemaVersion: 3, id: 'legacy', name: '旧预设', modules: [] }), null);
+      assert.throws(() => parseImportedNativePreset({ ...base36, schemaVersion: 3 }), PresetImportValidationError);
+      const maliciousOverride = [{ ...SYSTEM_BUILTIN_CLEANUP_RULES[0], enabled: false, replacement: 'LEAK' }];
+      const cleaned = applyTextRules('<think>秘密</think>正文', mergeTextRules(maliciousOverride), 'on_store');
+      assert.equal(cleaned, '正文', 'T36: 用户不得禁用或覆盖系统内建清理规则');
+      const builtinOnlyRules = mergeTextRules([]);
+      for (const scope of ['on_store', 'for_prompt'] as const) {
+        assert.equal(
+          applyTextRules('<think>秘密</think><UpdateVariable>{"bad":true}</UpdateVariable><content>正文</content>', builtinOnlyRules, scope),
+          '正文',
+          `T36: globalTextRules=[] 时 ${scope} 仍必须清除思考与旧控制标签`,
+        );
+      }
+
+      // 4. 默认原生预设必须渲染 {{thinking_checklist}} 扩展要点，且 resolveLengthVars / resolveTargetCharBounds 守住边界
+      const nativeCompiled36 = pe36.compileForAgent(buildDefaultNativePreset(), 'writer', { protagonist: '沈砚' });
+      assert.ok(
+        nativeCompiled36.thinkingChecks.length > 0 &&
+          nativeCompiled36.postActionText.includes(nativeCompiled36.thinkingChecks[0]),
+        'T36: 默认原生预设必须在 postActionText 中展开 {{thinking_checklist}} 检查要点',
+      );
+      assert.ok(
+        !nativeCompiled36.postActionText.includes('{{thinking_checklist}}'),
+        'T36: 默认原生预设不得残留未展开的 {{thinking_checklist}}',
+      );
+      const clampedSpecCompiled36 = pe36.compileForAgent(latest36, 'writer', {
+        protagonist: '沈砚',
+        targetMinCharsOverride: 2400,
+        targetMaxCharsOverride: 1500,
       });
-      assert.ok(legacyNormalized, 'T36: 旧 v2 JSON 必须平滑归一化成功');
-      assert.equal(legacyNormalized!.schemaVersion, 3);
-      assert.equal(legacyNormalized!.sourceFormat, 'dreamforge');
-      assert.deepEqual(legacyNormalized!.spec, { targetMinChars: 1400 });
-      assert.equal(legacyNormalized!.modules[0].placement, 'before_history');
-      assert.equal(legacyNormalized!.modules[1].placement, 'after_history');
-      assert.equal('layer' in (legacyNormalized!.modules[0] as unknown as Record<string, unknown>), false, 'T36: 归一化后必须剥除废弃 layer');
-      assert.equal('cacheTier' in (legacyNormalized!.modules[0] as unknown as Record<string, unknown>), false, 'T36: 归一化后必须剥除废弃 cacheTier');
-      console.log('✅ T36 (v0.9 Batch 9C) 三段编译 / 跨 Agent 自检聚合 / 单选全关 / 旧 v2 JSON 归一化 PASSED');
+      assert.equal(clampedSpecCompiled36.lengthVars.targetMaxChars, 2400, 'T36: targetMaxChars 不得小于 targetMinChars');
+      assert.equal(clampedSpecCompiled36.lengthVars.lengthRangeText, '约 2400–2400 汉字', 'T36: 钳位后的 length_range_text 必须一致');
+      const negativeMinBounds36 = resolveTargetCharBounds({
+        meta: { styleFingerprint: { targetMinChars: -50 } },
+        writerPresetMinChars: 1600,
+      });
+      assert.equal(negativeMinBounds36.minChars, 1600, 'T36: 负数 targetMinChars 必须回退到 preset 默认值');
+      console.log('✅ T36 (v0.10 Batch 3) 五槽编译 / 篇幅宏 / 自检聚合 / 单选全关 / 旧格式拒绝 PASSED');
     }
 
     // ==================== T37 (v0.9 Batch 9C): 流式思考标签跨 chunk 精准分流与未闭合防脏库 ====================
@@ -5062,9 +5153,9 @@ async function runTests() {
       const nativeDoc = pe38.ensureDefaultPreset();
 
       // 1. 原生 JSON 严格 Zod 校验
-      const imported = pe38.importNativePreset(nativeDoc, { id: 'imported_v3', name: '导入测试预设' });
-      assert.equal(imported.id, 'imported_v3');
-      assert.equal(imported.schemaVersion, 3);
+      const imported = pe38.importNativePreset(nativeDoc, { id: 'imported_v4', name: '导入测试预设' });
+      assert.equal(imported.id, 'imported_v4');
+      assert.equal(imported.schemaVersion, 4);
       assert.equal(imported.modules.length, nativeDoc.modules.length);
 
       assert.throws(
@@ -5073,9 +5164,9 @@ async function runTests() {
         'T38: 必须拒绝直接导入 ST 原生预设',
       );
       assert.throws(
-        () => parseImportedNativePreset({ ...nativeDoc, schemaVersion: 2 }),
+        () => parseImportedNativePreset({ ...nativeDoc, schemaVersion: 3 }),
         PresetImportValidationError,
-        'T38: 必须拒绝导入 schemaVersion < 3 的旧格式',
+        'T38: 必须拒绝导入 schemaVersion < 4 的旧格式',
       );
       assert.throws(
         () =>
@@ -5100,22 +5191,29 @@ async function runTests() {
       const stitchRes = pe38.copyModulesFrom(
         imported.id,
         nativeDoc.id,
-        ['native_style_crisp', 'native_post_anti_ai_calibration'],
-        { targetGroup: '缝合专区', targetPlacement: 'post_action' },
+        ['native_style_crisp', 'native_core_prose'],
+        { targetGroup: '缝合专区', targetSlot: 'post_action' },
       );
       assert.equal(stitchRes.copiedIds.length, 2, 'T38: 应复制 2 条模块');
       assert.ok(
-        stitchRes.copiedIds.every((cid) => cid !== 'native_style_crisp' && cid !== 'native_post_anti_ai_calibration'),
+        stitchRes.copiedIds.every((cid) => cid !== 'native_style_crisp' && cid !== 'native_core_prose'),
         'T38: 缝合模块必须生成全新唯一 id',
       );
       const copiedRadio = stitchRes.preset.modules.find((m) => m.id === stitchRes.copiedIds[0])!;
       assert.equal(copiedRadio.group, '缝合专区');
-      assert.equal(copiedRadio.placement, 'post_action');
+      assert.equal(copiedRadio.slot, 'post_action');
       assert.equal(
         copiedRadio.enabled,
         false,
         'T38: 目标预设同 radioGroup 已有激活项时，复制来的单选项应自动置 false 防双亮冲突',
       );
+      const directorSyncedSrc = pe38.importNativePreset(nativeDoc, { id: 'director_synced_src', name: 'T38 导演同步源' });
+      const syncedModId = directorSyncedSrc.modules[0].id;
+      pe38.patchModule(directorSyncedSrc.id, syncedModId, { slot: 'before_history', syncToDirector: true });
+      const syncCopyRes = pe38.copyModulesFrom(imported.id, directorSyncedSrc.id, [syncedModId], { targetSlot: 'options' });
+      const copiedOptionMod = syncCopyRes.preset.modules.find((m) => m.id === syncCopyRes.copiedIds[0])!;
+      assert.equal(copiedOptionMod.slot, 'options');
+      assert.equal(copiedOptionMod.syncToDirector, undefined, 'T38: 复制到 options/critic 槽位时必须剥离 syncToDirector');
 
       // 3. AftermathQueueManager.hasPendingAncestors 重续精准不误报
       const q38 = new AftermathQueueManager();
@@ -5432,7 +5530,6 @@ async function runTests() {
 
       const t40Meta = makeGenericMeta(false);
       t40Meta.id = 'wp_t40';
-      t40Meta.systemRules = '【最高世界公理】不可虚构未发生时间线。';
       const t40State = makeGenericState('雪原驿');
       t40State.characters['顾长风'] = {
         tier: 'vip',
@@ -5462,7 +5559,25 @@ async function runTests() {
         triggers: { characterChecks: [{ name: '顾老', status: '活跃' }] },
         content: '只有顾老在场时才生效的暗语约定。',
       });
-      const allEnts40 = [semChar, demotedAlways];
+      const coreRule = makeStaticEntity({
+        id: 'ent_t40_core_rule',
+        comment: '最高世界公理',
+        category: 'rule',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 120,
+        content: '不可虚构未发生时间线。\n\n\n必须守住已知事实边界。',
+      });
+      const secondaryCoreRule = makeStaticEntity({
+        id: 'ent_t40_core_rule_secondary',
+        comment: '次级世界公理',
+        category: 'rule',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 110,
+        content: '角色只能依据已知信息行动。',
+      });
+      const allEnts40 = [semChar, demotedAlways, secondaryCoreRule, coreRule];
       const wp40 = seedWorldPack(
         path.join(t40WpDir, `${t40Meta.id}.worldpack.sqlite`),
         t40Meta,
@@ -5485,10 +5600,17 @@ async function runTests() {
         initialState: t40State,
       });
 
+      const frame40 = buildSharedContextFrame({ saveStore: sv40, worldPack: wp40, targetTurnId: r40.id });
+      const constantEntities40 = frame40.constantEntities;
+      assert.deepEqual(
+        constantEntities40.map((e) => e.id),
+        ['ent_t40_core_rule', 'ent_t40_core_rule_secondary'],
+        'T40: constantEntities 必须按 priority DESC, id ASC 稳定排序',
+      );
       const compiled40 = makeMinimalCompiled();
       const p2Prompt40 = assemblePass2WriterPrompt({
         meta: t40Meta,
-        constantEntities: [],
+        constantEntities: constantEntities40,
         demotedAlwaysEntities: [demotedAlways],
         allEntities: allEnts40,
         preset: preset40,
@@ -5521,7 +5643,7 @@ async function runTests() {
 
       const copPrompt40 = assembleCopilotPrompt({
         meta: t40Meta,
-        constantEntities: [],
+        constantEntities: constantEntities40,
         demotedAlwaysEntities: [demotedAlways],
         allEntities: allEnts40,
         preset: preset40,
@@ -5546,8 +5668,107 @@ async function runTests() {
       const copJoined40 = copPrompt40.systemBlocks.map((b) => b.text).join('\n') +
         copPrompt40.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
       assert.ok(copJoined40.includes('顾老暗语规则'), 'T40: Copilot 透传 allEntities 后常驻卡不丢失');
-      assert.ok(copJoined40.includes('<system_rules>'), 'T40: Copilot L0 必须包含 <system_rules>');
+      assert.ok(copJoined40.includes('<constant_lore>'), 'T40: Copilot L0 必须包含 <constant_lore>');
+      assert.ok(copJoined40.includes('最高世界公理') && copJoined40.includes('不可虚构未发生时间线。'), 'T40: Copilot 必须完整渲染常驻核心规则');
       assert.ok(copJoined40.includes('title="第一卷·雪原风云"'), 'T40: Copilot <volume> 必须含 title 属性');
+
+      // Pass 1 / Pass 2 / Copilot 必须消费同一 constantEntities，并逐字节输出同一 <constant_lore>。
+      const origFetchP1 = globalThis.fetch;
+      let p1RequestBody = '';
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        p1RequestBody = String(init?.body || '');
+        return new Response(JSON.stringify({
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              sceneSummary: '核对世界公理',
+              presentCharacters: ['沈砚'],
+              beats: [{ act: 1, goal: '维持信息差', tensionOrTwist: '线索不足', characterAgendas: [] }],
+              antiComplianceNotes: [],
+              safetyNails: [],
+              handoffHook: '交权',
+              targetMinChars: 1200,
+            }),
+          }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }), { status: 200 });
+      }) as typeof fetch;
+      try {
+        await runPass1Director({
+          meta: t40Meta,
+          preset: preset40,
+          presetEngine: pe40,
+          state: t40State,
+          compiled: compiled40,
+          recentTurns: [{ ...r40, turnIndex: 3 }],
+          actionIntent: { text: '核对世界公理', directorMode: 'deep' },
+          allEntities: allEnts40,
+          constantEntities: constantEntities40,
+          currentRegion: '北境',
+        });
+      } finally {
+        globalThis.fetch = origFetchP1;
+      }
+      const p1Body = JSON.parse(p1RequestBody) as { system?: Array<{ text?: string }> };
+      const p1Joined40 = (p1Body.system || []).map((block) => block.text || '').join('\n');
+      const extractConstantLore = (text: string): string => text.match(/<constant_lore>[\s\S]*?<\/constant_lore>/)?.[0] || '';
+      const constantLore40 = extractConstantLore(p2Joined40);
+      assert.ok(constantLore40, 'T40: Pass 2 必须包含 <constant_lore>');
+      assert.equal(extractConstantLore(p1Joined40), constantLore40, 'T40: Pass 1 与 Pass 2 常驻词条必须逐字节一致');
+      assert.equal(extractConstantLore(copJoined40), constantLore40, 'T40: Copilot 与 Pass 2 常驻词条必须逐字节一致');
+      assert.ok(
+        constantLore40.indexOf('最高世界公理') < constantLore40.indexOf('次级世界公理'),
+        'T40: 三入口常驻词条顺序必须一致且按优先级降序',
+      );
+      assert.ok(
+        constantLore40.includes('不可虚构未发生时间线。\n\n\n必须守住已知事实边界。'),
+        'T40: Copilot 与 Pass 1/2 必须同样保留常驻词条原始三连换行格式',
+      );
+      const futureConstant40 = makeStaticEntity({
+        id: 'ent_t40_future_constant',
+        comment: '未来阶段公理',
+        category: 'rule',
+        activationPolicy: 'always',
+        constant: true,
+        minPhase: 99,
+        content: '第九十九阶段才会揭晓的秘密。',
+      });
+      let p1FilteredBody = '';
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        p1FilteredBody = String(init?.body || '');
+        return new Response(JSON.stringify({
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              sceneSummary: '核对阶段门禁',
+              presentCharacters: ['沈砚'],
+              beats: [{ act: 1, goal: '推进', tensionOrTwist: '无', characterAgendas: [] }],
+              antiComplianceNotes: [],
+              safetyNails: [],
+              handoffHook: '交权',
+              targetMinChars: 1200,
+            }),
+          }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }), { status: 200 });
+      }) as typeof fetch;
+      try {
+        await runPass1Director({
+          meta: t40Meta,
+          preset: preset40,
+          presetEngine: pe40,
+          state: t40State,
+          compiled: compiled40,
+          recentTurns: [{ ...r40, turnIndex: 3 }],
+          actionIntent: { text: '核对阶段门禁', directorMode: 'deep' },
+          allEntities: [...allEnts40, futureConstant40],
+          constantEntities: [...constantEntities40, futureConstant40],
+          currentRegion: '北境',
+        });
+      } finally {
+        globalThis.fetch = origFetchP1;
+      }
+      assert.ok(!p1FilteredBody.includes('未来阶段公理'), 'T40: Pass 1 Director 也必须通过 evaluateEntityAccess 门禁过滤常驻词条');
 
       // Copilot 流式清洗、思考合并、空串拦截与 contentRevision / abort 并发守卫
       const topic40 = sv40.createCopilotTopic({ title: 'T40 研讨', anchorTurnId: r40.id });
@@ -6103,12 +6324,12 @@ async function runTests() {
       console.log('✅ T42 (FIX-2.1/2.2) 自闭合微件 / 命名捕获组 / 孤立 </think> / 属性跨块 & 异名闭合 PASSED');
     }
 
-    // ==================== T43 (FIX-2.4): 预设 v3 导入 speakerTemplate / 篇幅覆盖 / 极短上限 / 改组单选互斥 ====================
+    // ==================== T43 (FIX-2.4): 预设 v4 导入 speakerTemplate / 篇幅覆盖 / 极短上限 / 改组单选互斥 ====================
     {
       const pe43 = new PresetEngine(path.join(tmpDir, 't43_presets'));
       const base43 = pe43.ensureDefaultPreset();
       const imported43 = parseImportedNativePreset({
-        schemaVersion: 3,
+        schemaVersion: 4,
         name: 'T43 导入测试',
         modules: base43.modules,
         textRules: [
@@ -6129,7 +6350,6 @@ async function runTests() {
       const shortUnboundedMeta = makeGenericMeta(false);
       shortUnboundedMeta.styleFingerprint = {
         targetMinChars: 80,
-        bannedClichés: [],
         actionRepeatBlacklist: [],
       };
       const boundsUnbounded = resolveTargetCharBounds({
@@ -6146,16 +6366,15 @@ async function runTests() {
         targetMaxCharsOverride: boundsUnbounded.maxChars,
       });
       assert.ok(
-        compiledShort43.beforeHistoryText.includes('不少于 80 汉字') &&
-          !compiledShort43.beforeHistoryText.includes('2200'),
-        'T43: <narrative_spec> 不得被预设 targetMaxChars 反向污染',
+        compiledShort43.postActionText.includes('不少于 80 汉字') &&
+          !compiledShort43.postActionText.includes('2200'),
+        'T43: 可编辑篇幅条目不得被预设 targetMaxChars 反向污染',
       );
 
       const max80Meta = makeGenericMeta(false);
       max80Meta.styleFingerprint = {
         targetMinChars: 0,
         targetMaxChars: 80,
-        bannedClichés: [],
         actionRepeatBlacklist: [],
       };
       const boundsMax80 = resolveTargetCharBounds({
@@ -6172,8 +6391,7 @@ async function runTests() {
         group: '文风与排版',
         kind: 'toggle',
         enabled: true,
-        targetAgent: 'writer',
-        placement: 'before_history',
+        slot: 'before_history',
         order: 999,
         content: '测试',
       });
@@ -6208,8 +6426,6 @@ async function runTests() {
 
       const t44Meta = makeGenericMeta(true);
       t44Meta.id = 'wp_t44';
-      t44Meta.companionName = '陆青';
-      t44Meta.uiConfig = { terminology: { turnUnit: '章' } };
       t44Meta.capabilities = {
         ...t44Meta.capabilities,
         worldEntities: { enabled: true, kinds: ['place', 'faction', 'item', 'rule'] },
@@ -6243,8 +6459,7 @@ async function runTests() {
           comment: '可清空词条',
           category: 'item',
           region: '北境',
-          physiologyAnchor: '银色刻痕',
-          triggers: { minPhase: 1 },
+            triggers: { minPhase: 1 },
         }),
         makeStaticEntity({
           id: 'ent_t44_group_char',
@@ -6276,15 +6491,32 @@ async function runTests() {
         skipProcessHooks: true,
       });
 
+      // v0.10：运行时严格拒绝旧 v3 与 ST 原生预设，HTTP 层统一返回 400。
+      const presetList44Res = await t44Ctx.app.request('/api/presets');
+      assert.equal(presetList44Res.status, 200);
+      const presetList44 = (await presetList44Res.json()) as { presets: Array<{ id: string; schemaVersion: number; modules: unknown[] }> };
+      const nativePreset44 = presetList44.presets[0];
+      assert.ok(nativePreset44);
+      const oldPresetImportRes = await t44Ctx.app.request('/api/presets/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ rawJson: { ...nativePreset44, schemaVersion: 3 } }),
+      });
+      assert.equal(oldPresetImportRes.status, 400, 'T44: 旧 v3 预设导入必须返回 HTTP 400');
+      const stPresetImportRes = await t44Ctx.app.request('/api/presets/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ rawJson: { prompts: [{ identifier: 'a', content: 'x' }], prompt_order: [] } }),
+      });
+      assert.equal(stPresetImportRes.status, 400, 'T44: ST 原生预设导入必须返回 HTTP 400');
+
       // 1. 清空可空字段重读为 undefined + 改主角名/阶段名同步 initialState & /simulate & 新开档
       const clearMetaRes = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/meta`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          companionName: '',
           protagonistName: '顾白',
           phaseNames: { 1: '新启篇章', 2: '第二阶段' },
-          uiConfig: { terminology: { turnUnit: '' } },
         }),
       });
       assert.equal(clearMetaRes.status, 200);
@@ -6293,7 +6525,7 @@ async function runTests() {
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ region: null, physiologyAnchor: null, triggers: null }),
+          body: JSON.stringify({ region: null, triggers: null }),
         },
       );
       assert.equal(clearEntRes.status, 200);
@@ -6304,15 +6536,74 @@ async function runTests() {
         entities: WorldPackEntity[];
         initialState: LiveWorldState;
       };
-      assert.equal(getWp44.meta.companionName, undefined, 'T44: 清空 companionName 后必须为 undefined');
-      assert.equal(getWp44.meta.uiConfig?.terminology?.turnUnit, undefined, 'T44: 清空 terminology 键后必须为 undefined');
       assert.equal(getWp44.initialState.protagonist.name, '顾白', 'T44: 改 protagonistName 后 initial_state 必须联动更新');
       assert.equal(getWp44.initialState.worldEntities?.['item:信标']?.owner, '顾白', 'T44: 主角持有道具 owner 必须同步改名');
       assert.equal(getWp44.initialState.world.phaseName, '新启篇章', 'T44: 阶段名修改必须同步 initial_state');
       const clearedEnt = getWp44.entities.find((e) => e.id === 'ent_t44_clearable')!;
       assert.equal(clearedEnt.region, undefined);
-      assert.equal(clearedEnt.physiologyAnchor, undefined);
       assert.equal(clearedEnt.triggers, undefined);
+
+      // 1b. JSON 导出版本 2；同 ID 导入自动改 ID；非法资产引用静默剥离；lint error 返回 400
+      const export44Res = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/export-json`);
+      assert.equal(export44Res.status, 200);
+      const export44 = (await export44Res.json()) as {
+        format: string;
+        version: number;
+        meta: WorldPackMeta;
+        initialState: LiveWorldState;
+        openings: WorldPackOpening[];
+        entities: WorldPackEntity[];
+        relations: WorldPackRelation[];
+      };
+      assert.equal(export44.format, 'dreamforge-worldpack-json');
+      assert.equal(export44.version, 2);
+      const jsonImportRes = await t44Ctx.app.request('/api/worldpacks/import-json', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(export44),
+      });
+      assert.equal(jsonImportRes.status, 201, 'T44: 合法 JSON 导入应返回 201');
+      const jsonImported = (await jsonImportRes.json()) as { id: string; stats: { entities: number } };
+      assert.notEqual(jsonImported.id, t44Meta.id, 'T44: 同 ID 导入不得覆盖原作品');
+      assert.equal(jsonImported.stats.entities, export44.entities.length);
+
+      const assetPayload = structuredClone(export44);
+      assetPayload.meta.id = 'wp_json_asset';
+      assetPayload.meta.uiConfig = {
+        coverAsset: '../../.env',
+        ambientAsset: 'missing_scope/pic.png',
+        regionAssets: { 北境: '../secrets.png' },
+      };
+      const assetImportRes = await t44Ctx.app.request('/api/worldpacks/import-json', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(assetPayload),
+      });
+      assert.equal(assetImportRes.status, 201);
+      const assetImported = (await assetImportRes.json()) as { meta: WorldPackMeta };
+      assert.equal(assetImported.meta.uiConfig?.coverAsset, undefined, 'T44: JSON 导入必须剥除路径穿越封面');
+      assert.equal(assetImported.meta.uiConfig?.ambientAsset, undefined, 'T44: JSON 导入必须剥除不存在资产');
+      assert.equal(assetImported.meta.uiConfig?.regionAssets, undefined, 'T44: JSON 导入必须剥除非法大区资产');
+
+      const lintPayload = structuredClone(export44);
+      lintPayload.meta.id = 'wp_json_lint_error';
+      lintPayload.entities.push(makeStaticEntity({
+        id: 'ent_json_empty_always',
+        comment: '空常驻词条',
+        category: 'rule',
+        card: '',
+        content: '',
+        constant: true,
+        activationPolicy: 'always',
+      }));
+      const lintImportRes = await t44Ctx.app.request('/api/worldpacks/import-json', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(lintPayload),
+      });
+      assert.equal(lintImportRes.status, 400, 'T44: 带 lint error 的 JSON 导入必须返回 400');
+      const lintImportBody = (await lintImportRes.json()) as { report?: { errors: unknown[] } };
+      assert.ok((lintImportBody.report?.errors.length || 0) > 0, 'T44: JSON 导入失败应返回结构化 report');
 
       const save44Res = await t44Ctx.app.request('/api/saves', {
         method: 'POST',
@@ -6504,10 +6795,692 @@ async function runTests() {
       assert.ok(errCodes44.has('DANGLING_METRIC_KEY'), 'T44: 必须检出 character 指标检查缺少 target');
       assert.ok(errCodes44.has('EFFECT_DANGLING_REF'), 'T44: 必须检出 metric_map set 空串 value');
       assert.ok(warnCodes44.has('UNREACHABLE_AUTO_ENTITY'), 'T44: 必须告警无地点无条件的 auto 孤儿词条');
+
+      // v0.10 独立主审回归门禁：
+      // (a) /api/settings 校验 + 剔除与内置清理规则同 id 的冗余条目
+      const badSettingsRes44 = await t44Ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ globalTextRules: [{ id: '', name: 'x', scope: 'invalid', pattern: '(' }] }),
+      });
+      assert.equal(badSettingsRes44.status, 400, 'T44: PATCH /api/settings 非法 globalTextRules 必须返回 400');
+      const builtinShadowId = SYSTEM_BUILTIN_CLEANUP_RULES[0].id;
+      const prevGlobalRules44 = getGlobalTextRules();
+      try {
+        const strippedSettings44 = updateEngineSettings(
+          {
+            globalTextRules: [
+              { id: builtinShadowId, name: '覆盖内置', enabled: false, scope: 'on_store', pattern: 'x', flags: 'g', replacement: '', order: 1 },
+              { id: 't44_custom_rule', name: '自定义规则', enabled: true, scope: 'for_display', pattern: 'foo', flags: 'g', replacement: 'bar', order: 2 },
+            ],
+          },
+          false,
+        );
+        assert.ok(
+          !strippedSettings44.globalTextRules.some((r) => r.id === builtinShadowId) &&
+            strippedSettings44.globalTextRules.some((r) => r.id === 't44_custom_rule'),
+          'T44: updateEngineSettings 必须剥除内置清理规则 ID 且保留自定义规则',
+        );
+        const strippedDirect44 = updateGlobalTextRules(
+          [
+            { id: builtinShadowId, name: '覆盖内置2', enabled: false, scope: 'on_store', pattern: 'x', flags: 'g', replacement: '', order: 1 },
+          ],
+          false,
+        );
+        assert.equal(strippedDirect44.length, 0, 'T44: updateGlobalTextRules 必须剥除内置清理规则 ID');
+      } finally {
+        updateGlobalTextRules(prevGlobalRules44, false);
+      }
+
+      // (b) PUT /meta 清空 narrativeGuidance 可空字段 + PUT /entities 局部更新不丢未传字段 + PUT /openings 清空 initialLocation
+      const guidanceClearRes44 = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/meta`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          narrativeGuidance: {
+            chroniclerExtraRules: null,
+            oocPlaceholder: '   ',
+            safetyNailsDefault: ['  底线一  ', ''],
+          },
+          calendarConfig: { childTracker: '' },
+        }),
+      });
+      assert.equal(guidanceClearRes44.status, 200);
+      const exportAfterClear44Res = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/export-json`);
+      const exportAfterClear44 = (await exportAfterClear44Res.json()) as typeof export44;
+      assert.equal(exportAfterClear44.meta.narrativeGuidance.chroniclerExtraRules, undefined, 'T44: narrativeGuidance 置 null 必须删键而非留 null');
+      assert.deepEqual(exportAfterClear44.meta.narrativeGuidance.safetyNailsDefault, ['底线一']);
+      const roundtripAfterClear44Res = await t44Ctx.app.request('/api/worldpacks/import-json', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(exportAfterClear44),
+      });
+      assert.equal(roundtripAfterClear44Res.status, 201, 'T44: 清空 narrativeGuidance 后 JSON 导出再导入必须通过 Zod 校验');
+
+      const seededPartialEntRes44 = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/entities`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: 'ent_t44_partial_keep',
+          comment: '局部保真词条',
+          category: 'item',
+          maxPhase: 3,
+          region: '北境',
+          triggers: { minPhase: 1 },
+          card: '简介',
+          content: '详情',
+        }),
+      });
+      assert.equal(seededPartialEntRes44.status, 201);
+      const partialPatchEntRes44 = await t44Ctx.app.request(
+        `/api/worldpacks/${t44Meta.id}/entities/ent_t44_partial_keep`,
+        {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ comment: '局部保真词条（改名）' }),
+        },
+      );
+      assert.equal(partialPatchEntRes44.status, 200);
+      const partialPatched44 = (await partialPatchEntRes44.json()) as { entity: WorldPackEntity };
+      assert.equal(partialPatched44.entity.maxPhase, 3, 'T44: PUT /entities 局部更新不得抹掉未传的 maxPhase');
+      assert.equal(partialPatched44.entity.region, '北境', 'T44: PUT /entities 局部更新不得抹掉未传的 region');
+      assert.deepEqual(partialPatched44.entity.triggers, { minPhase: 1 }, 'T44: PUT /entities 局部更新不得抹掉未传的 triggers');
+
+      const clearOpeningLocRes44 = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/openings/op_44`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '序幕', description: 'd', content: '开场。', initialLocation: null }),
+      });
+      assert.equal(clearOpeningLocRes44.status, 200);
+      const clearOpeningLoc44 = (await clearOpeningLocRes44.json()) as { opening: WorldPackOpening };
+      assert.equal(clearOpeningLoc44.opening.initialLocation, undefined, 'T44: PUT /openings 传 initialLocation: null 必须清空为 undefined');
+
+      // (c) /api/presets/:id/modules/:moduleId 支持清空 radioGroup/thinkingCheck + /preview 返回全部 5 槽位
+      const createdPreset44Res = await t44Ctx.app.request('/api/presets', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'T44 预设修补校验' }),
+      });
+      const createdPreset44 = ((await createdPreset44Res.json()) as { preset: { id: string; modules: Array<{ id: string }> } }).preset;
+      const addMod44Res = await t44Ctx.app.request(`/api/presets/${createdPreset44.id}/modules`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: '选项槽模块',
+          kind: 'radio',
+          radioGroup: 'g_clear',
+          slot: 'options',
+          thinkingCheck: '自查一点',
+          content: '选项内容',
+        }),
+      });
+      assert.equal(addMod44Res.status, 201);
+      const addedPreset44 = ((await addMod44Res.json()) as { preset: { modules: Array<{ id: string; name: string }> } }).preset;
+      const targetMod44 = addedPreset44.modules.find((m) => m.name === '选项槽模块')!;
+      const clearRadioRes44 = await t44Ctx.app.request(`/api/presets/${createdPreset44.id}/modules/${targetMod44.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'toggle', radioGroup: '', thinkingCheck: null }),
+      });
+      assert.equal(clearRadioRes44.status, 200, 'T44: PATCH /modules 传入空串 radioGroup/null thinkingCheck 不得误报 400');
+      const preview44Res = await t44Ctx.app.request(`/api/presets/${createdPreset44.id}/preview`);
+      const preview44 = (await preview44Res.json()) as { slots: Record<string, string> };
+      assert.ok(preview44.slots.options.includes('选项内容'), 'T44: GET /preview slots.options 必须包含 options 槽位编译正文');
+
+      // (d) import-json 同 ID 碰撞时必须克隆合法资产到新 scope 目录（删原包不破图）
+      const origCoverPath44 = path.join(t44AssetsDir, t44Meta.id, 'cover_t44.png');
+      fs.mkdirSync(path.dirname(origCoverPath44), { recursive: true });
+      fs.writeFileSync(origCoverPath44, Buffer.from('fake-png'));
+      const coverPayload44 = structuredClone(exportAfterClear44);
+      coverPayload44.meta.uiConfig = { coverAsset: `${t44Meta.id}/cover_t44.png` };
+      const clonedCoverImportRes44 = await t44Ctx.app.request('/api/worldpacks/import-json', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(coverPayload44),
+      });
+      assert.equal(clonedCoverImportRes44.status, 201);
+      const clonedCoverImported44 = (await clonedCoverImportRes44.json()) as { id: string; meta: WorldPackMeta };
+      assert.equal(
+        clonedCoverImported44.meta.uiConfig?.coverAsset,
+        `${clonedCoverImported44.id}/cover_t44.png`,
+        'T44: JSON 碰撞导入必须将封面资产克隆到新 scope 目录',
+      );
+      assert.ok(fs.existsSync(path.join(t44AssetsDir, clonedCoverImported44.id, 'cover_t44.png')));
       console.log('✅ T44 (FIX-3 + FIX-4.4) 可空清空 / 主角同步 / promote-entity / 导入安全 / Linter 22 项 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.4.9–v0.9.1 全站缺陷修复与上下文契约对抗套件（T1–T44）全部通过！');
+    // ==================== T45: 7 槽位原生预设、L0 缓存红线、回归字段恢复与内置规则模板 ====================
+    {
+      const nativeDoc = buildDefaultNativePreset();
+      assert.equal(nativeDoc.schemaVersion, 4, 'T45: 默认原生预设 schemaVersion 必须为 4');
+      assert.ok(nativeDoc.modules.some((m) => m.slot === 'system_top' && m.enabled), 'T45: 默认预设必须包含启用的 system_top 模块');
+      assert.ok(nativeDoc.modules.some((m) => m.slot === 'director' && m.enabled), 'T45: 默认预设必须包含启用的 director 专属模块');
+
+      const t45Dir = path.join(tmpDir, 't45_presets');
+      fs.mkdirSync(t45Dir, { recursive: true });
+      const pe45 = new PresetEngine(t45Dir);
+      const compiledWriter = pe45.compileForAgent(nativeDoc, 'writer', { protagonist: '沈砚' });
+      const writerEnabledTok =
+        estimateTokens(compiledWriter.systemTopText) +
+        estimateTokens(compiledWriter.beforeHistoryText) +
+        estimateTokens(compiledWriter.afterHistoryText) +
+        estimateTokens(compiledWriter.postActionText);
+      assert.ok(writerEnabledTok >= 2000, `T45: 默认启用主笔提示词应达到完整标准 (>= 2000 tok)，当前仅 ${writerEnabledTok}`);
+
+      const kvPreset = pe45.save({
+        ...structuredClone(nativeDoc),
+        id: 'preset_t45_kv',
+        name: 'L0/L2 宏边界测试',
+      });
+      const macroPreset = pe45.addModule(kvPreset.id, {
+        id: 'mod_t45_l0_random',
+        name: '冷区字面量宏校验',
+        group: '测试',
+        kind: 'toggle',
+        enabled: true,
+        slot: 'system_top',
+        syncToDirector: true,
+        order: 5,
+        content: '冷区保留：{{random::甲::乙}} / {{roll:1d6}}',
+      });
+      const beforeRandomPreset = pe45.addModule(macroPreset.id, {
+        id: 'mod_t45_before_random',
+        name: '冷区前情前宏校验',
+        group: '测试',
+        kind: 'toggle',
+        enabled: true,
+        slot: 'before_history',
+        order: 6,
+        content: '冷区前保留：{{random::丙::丁}} / {{roll:1d8}}',
+      });
+      const afterHotMacroPreset = pe45.addModule(beforeRandomPreset.id, {
+        id: 'mod_t45_l2_random',
+        name: '热区随机宏校验',
+        group: '测试',
+        kind: 'toggle',
+        enabled: true,
+        slot: 'after_history',
+        order: 999,
+        content: '热区展开：{{random::甲::乙}} / {{roll:1d6}}',
+      });
+      const compiledMacro = pe45.compileForAgent(afterHotMacroPreset, 'writer', { protagonist: '沈砚' });
+      assert.ok(
+        compiledMacro.systemTopText.includes('{{random::甲::乙}}') && compiledMacro.systemTopText.includes('{{roll:1d6}}'),
+        'T45: system_top (L0) 绝不能展开随机宏，必须原样保留以守护 KV Cache',
+      );
+      assert.ok(
+        compiledMacro.beforeHistoryText.includes('{{random::丙::丁}}') && compiledMacro.beforeHistoryText.includes('{{roll:1d8}}'),
+        'T45: before_history (L0) 绝不能展开随机宏，必须原样保留以守护 KV Cache',
+      );
+      assert.ok(
+        !compiledMacro.afterHistoryText.includes('{{random::') && !compiledMacro.afterHistoryText.includes('{{roll:'),
+        'T45: after_history (L2) 必须正常展开随机宏与掷骰宏',
+      );
+      const compiledDir = pe45.compileForAgent(afterHotMacroPreset, 'director', { protagonist: '沈砚' });
+      assert.ok(
+        compiledDir.systemTopText.includes('冷区保留') && compiledDir.slotTexts.director.length > 0,
+        'T45: Pass 1 Director 必须接收同步的 system_top 与专属 director 槽位内容',
+      );
+
+      // assemblePass2WriterPrompt：<system_top_preset> 必须在 <writer_rules> 之后、<constant_lore> 之前，且 antiComplianceDefault 留空时省略该行
+      const noAntiMeta = makeGenericMeta(true);
+      noAntiMeta.narrativeGuidance = {
+        ...noAntiMeta.narrativeGuidance,
+        antiComplianceDefault: '',
+      };
+      const init45 = makeGenericState('北境');
+      const constEnt45 = makeStaticEntity({
+        id: 'ent_t45_const',
+        comment: '常驻世界法则',
+        category: 'rule',
+        card: '',
+        content: '世界法则正文',
+        constant: true,
+        activationPolicy: 'always',
+        directoryVisibility: 'hidden',
+      });
+      const compiled45 = makeMinimalCompiled();
+      const assembledNoAnti = assemblePass2WriterPrompt({
+        meta: noAntiMeta,
+        constantEntities: [constEnt45],
+        demotedAlwaysEntities: [],
+        allEntities: [constEnt45],
+        preset: afterHotMacroPreset,
+        presetEngine: pe45,
+        state: init45,
+        l2Volumes: [],
+        windowTurns: [],
+        gapBridgeTurns: [],
+        compiled: compiled45,
+        directorSheet: {
+          generatedBy: 'turbo_deterministic',
+          sceneSummary: 's',
+          presentCharacters: ['沈砚'],
+          beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+          skillDecision: { allowed: false, skillId: null, cost: 0 },
+          antiComplianceNotes: [],
+          safetyNails: ['安全线'],
+          handoffHook: 'h',
+          targetMinChars: 1200,
+        },
+        actionIntent: { text: '试探提问' },
+      });
+      const l0Str45 = assembledNoAnti.systemBlocks[0]?.text || '';
+      const idxRules = l0Str45.indexOf('<writer_rules>');
+      const idxSysTop = l0Str45.indexOf('<system_top_preset>');
+      const idxConstLore = l0Str45.indexOf('<constant_lore>');
+      const idxSpecStyle = l0Str45.indexOf('<narrative_spec_and_style>');
+      assert.ok(
+        idxRules >= 0 && idxSysTop > idxRules && idxConstLore > idxSysTop && idxSpecStyle > idxConstLore,
+        'T45: L0 极冷区标签顺序必须严格为 <writer_rules> -> <system_top_preset> -> <constant_lore> -> <narrative_spec_and_style>',
+      );
+      const lastUserMsg = String(assembledNoAnti.messages[assembledNoAnti.messages.length - 1]?.content || '');
+      assert.equal(lastUserMsg.includes('- 反顺从独立意志提醒：'), false, 'T45: antiComplianceDefault 为空时必须省略空提醒行');
+
+      const withAntiMeta = makeGenericMeta(true);
+      withAntiMeta.narrativeGuidance.antiComplianceDefault = '配角按私心行事不迎合';
+      const assembledWithAnti = assemblePass2WriterPrompt({
+        meta: withAntiMeta,
+        constantEntities: [constEnt45],
+        demotedAlwaysEntities: [],
+        allEntities: [constEnt45],
+        preset: afterHotMacroPreset,
+        presetEngine: pe45,
+        state: init45,
+        l2Volumes: [],
+        windowTurns: [],
+        gapBridgeTurns: [],
+        compiled: compiled45,
+        directorSheet: {
+          generatedBy: 'turbo_deterministic',
+          sceneSummary: 's',
+          presentCharacters: ['沈砚'],
+          beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+          skillDecision: { allowed: false, skillId: null, cost: 0 },
+          antiComplianceNotes: [],
+          safetyNails: ['安全线'],
+          handoffHook: 'h',
+          targetMinChars: 1200,
+        },
+        actionIntent: { text: '试探提问' },
+      });
+      const lastUserMsgWithAnti = String(assembledWithAnti.messages[assembledWithAnti.messages.length - 1]?.content || '');
+      assert.ok(lastUserMsgWithAnti.includes('- 反顺从独立意志提醒：配角按私心行事不迎合'), 'T45: 非空 antiComplianceDefault 必须注入 <director_beats>');
+
+      assert.ok(
+        TEXT_RULE_COMPONENT_TEMPLATES.some((r) => r.id === 'global_prompt_hide_ornament' && r.scope === 'for_prompt'),
+        'T45: TEXT_RULE_COMPONENT_TEMPLATES 必须包含 global_prompt_hide_ornament (for_prompt)',
+      );
+
+      // 恢复的 5 个可选字段全链路持久化与 null 清空验证（独立隔离目录）
+      const t45WpDir = path.join(tmpDir, 't45_wps');
+      const t45SaveDir = path.join(tmpDir, 't45_saves');
+      const t45PresetDir = path.join(tmpDir, 't45_app_presets');
+      const t45AssetsDir = path.join(tmpDir, 't45_assets');
+      const t45TmpDir = path.join(tmpDir, 't45_tmp');
+      for (const dir of [t45WpDir, t45SaveDir, t45PresetDir, t45AssetsDir, t45TmpDir]) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const t45Meta = makeGenericMeta(true);
+      t45Meta.id = 'wp_t45';
+      const wp45Store = seedWorldPack(
+        path.join(t45WpDir, `${t45Meta.id}.worldpack.sqlite`),
+        t45Meta,
+        makeGenericState('北境·雪原驿'),
+        [],
+        [],
+        [{ id: 'op_45', title: '序幕', description: 'd', content: '开场。', initialLocation: '北境·雪原驿' }],
+      );
+      wp45Store.close();
+
+      const t45AppCtx = createAppContext({
+        savesDir: t45SaveDir,
+        worldPacksDir: t45WpDir,
+        presetsDir: t45PresetDir,
+        assetsDir: t45AssetsDir,
+        tmpDir: t45TmpDir,
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+
+      const patchRestoredRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/meta`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          narrativeGuidance: { antiComplianceDefault: '独立意志测试' },
+          calendarConfig: { protagonistAppearance: { minAge: 18, note: '外观定格十八岁' } },
+          uiConfig: { terminology: { turnUnit: '章', submitAction: '落笔' } },
+        }),
+      });
+      assert.equal(patchRestoredRes.status, 200);
+      const patched45 = (await patchRestoredRes.json()) as { meta: WorldPackMeta };
+      assert.equal(patched45.meta.narrativeGuidance.antiComplianceDefault, '独立意志测试');
+      assert.deepEqual(patched45.meta.calendarConfig.protagonistAppearance, { minAge: 18, note: '外观定格十八岁' });
+      assert.equal(patched45.meta.uiConfig?.terminology?.turnUnit, '章');
+
+      const clearRestoredMetaRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/meta`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          narrativeGuidance: { antiComplianceDefault: null },
+          calendarConfig: { protagonistAppearance: null },
+          uiConfig: { terminology: { turnUnit: null, submitAction: null } },
+        }),
+      });
+      assert.equal(clearRestoredMetaRes.status, 200);
+      const cleared45 = (await clearRestoredMetaRes.json()) as { meta: WorldPackMeta };
+      assert.equal(cleared45.meta.narrativeGuidance.antiComplianceDefault, undefined);
+      assert.equal(cleared45.meta.calendarConfig.protagonistAppearance, undefined);
+      assert.equal(cleared45.meta.uiConfig?.terminology, undefined);
+
+      const entPhysRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/entities`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          comment: 'L1-【角色】体征角色',
+          category: 'character',
+          entityScope: 'single',
+          minPhase: 1,
+          maxPhase: null,
+          mvuNames: ['体征角色'],
+          aliases: [],
+          keywords: [],
+          card: '简介',
+          content: '正文详情',
+          activationPolicy: 'semantic',
+          directoryVisibility: 'auto',
+          region: '北境',
+          attachedLocations: [],
+          priority: 50,
+          physiologyAnchor: '黑发矮个',
+        }),
+      });
+      assert.equal(entPhysRes.status, 201);
+      const createdPhys = ((await entPhysRes.json()) as { entity: WorldPackEntity }).entity;
+      assert.equal(createdPhys.physiologyAnchor, '黑发矮个');
+
+      const clearPhysRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/entities/${createdPhys.id}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ physiologyAnchor: null }),
+      });
+      assert.equal(clearPhysRes.status, 200);
+      assert.equal(((await clearPhysRes.json()) as { entity: WorldPackEntity }).entity.physiologyAnchor, undefined);
+
+      const opWeatherRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/openings/op_45`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '序幕', description: 'd', content: '开场。', initialWeather: '微雪转晴' }),
+      });
+      assert.equal(opWeatherRes.status, 200);
+      assert.equal(((await opWeatherRes.json()) as { opening: WorldPackOpening }).opening.initialWeather, '微雪转晴');
+
+      const clearOpWeatherRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/openings/op_45`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '序幕', description: 'd', content: '开场。', initialWeather: null }),
+      });
+      assert.equal(clearOpWeatherRes.status, 200);
+      assert.equal(((await clearOpWeatherRes.json()) as { opening: WorldPackOpening }).opening.initialWeather, undefined);
+
+      const previewRes45 = await t45AppCtx.app.request(`/api/presets/${DEFAULT_NATIVE_PRESET_ID}/preview?worldPackId=${t45Meta.id}`);
+      assert.equal(previewRes45.status, 200);
+      const preview45 = (await previewRes45.json()) as {
+        slots: Record<string, string>;
+        worldContextPreview?: { writerRulesText: string };
+      };
+      assert.ok(preview45.slots.system_top.length > 0 && preview45.slots.director.length > 0, 'T45: /preview slots 必须返回全 7 槽位');
+      assert.ok((preview45.worldContextPreview?.writerRulesText || '').length > 0, 'T45: /preview 传 worldPackId 时应返回真实 <writer_rules>');
+
+      console.log('✅ T45 (v0.10.1) 7槽位预设 / L0宏观缓存隔离 / 5项可选字段往返与清空 / 模板完备性 PASSED');
+    }
+
+    // ==================== T46–T49: 精确召回、统计图谱、强单路保底与逃生舱 ====================
+    const recallEntity = (id: string, category: WorldPackEntity['category'], names: string[], aliases: string[]): WorldPackEntity => ({
+      id, comment: names[0] || id, category, entityScope: 'single', minPhase: 1, maxPhase: null,
+      mvuNames: names, aliases, keywords: [], card: '', content: '', constant: false,
+      activationPolicy: 'semantic', directoryVisibility: 'auto', priority: 50,
+    });
+    const recallEntities = [
+      recallEntity('protagonist', 'character', ['主角甲'], ['甲大人', '甲']),
+      recallEntity('supporting', 'character', ['配角乙'], ['阿乙', '青衣客', '共同称谓']),
+      recallEntity('item', 'item', ['旧物'], ['共同称谓']),
+    ];
+    const recallMeta = { ...makeGenericMeta(false), protagonistName: '主角甲' };
+    const recallState = makeGenericState('常驻地点');
+    recallState.protagonist.name = '主角甲';
+    const characterTemplate = Object.values(recallState.characters)[0];
+    recallState.characters = { 配角乙: { ...characterTemplate }, 常客丙: { ...characterTemplate } };
+    const recallWp = seedWorldPack(path.join(tmpDir, 'recall_wp.sqlite'), recallMeta, recallState, recallEntities, [], [
+      { id: 'recall_op', title: '序幕', description: 'd', content: '序幕。', initialLocation: '常驻地点' },
+    ]);
+    openStores.push(recallWp);
+    const recallStore = new SaveStore(path.join(tmpDir, 'recall.sqlite'));
+    openStores.push(recallStore);
+    const { rootTurn: recallRoot } = recallStore.initNewSave({
+      id: 'recall', title: 'recall', worldPackId: recallMeta.id, presetId: DEFAULT_NATIVE_PRESET_ID,
+      openingId: 'recall_op', openingProse: '序幕。', initialState: recallState,
+    });
+    const recallTurns: TurnRecord[] = [recallRoot];
+    const recallMemories: FloorMemoryRecord[] = [];
+    let recallParent = recallRoot.id;
+    for (let index = 1; index <= 40; index += 1) {
+      const temporal = [2, 6, 10].includes(index);
+      const crossArc = [12, 20].includes(index);
+      const target = index === 1;
+      const cipher = index === 30;
+      const cameo = index === 32;
+      const prose = target ? '青衣客拿出赤铜令牌，完成了旧交接。'
+        : cipher ? '例行记录里只写了紫晶密文。'
+          : cameo ? '主角甲与常客丙处理日常，无名来客留在窗边。'
+            : `主角甲与常客丙在常驻地点例行值守第${index}次。`;
+      const turn = recallStore.appendTurn({
+        parentId: recallParent, userInput: `行动${index}`, actionIntent: null, proseText: prose,
+        directorSheet: null, activatedLoreIds: [], metrics: {},
+      });
+      recallParent = turn.id;
+      recallTurns.push(turn);
+      recallMemories.push(recallStore.upsertFloorMemory({
+        turnId: turn.id, turnIndex: index, eraDate: '元年', elapsedDays: index, location: '常驻地点',
+        summary: target ? '旧访客交接赤铜令牌。' : cipher ? '例行记录。' : temporal ? '约定推进阶段记录。' : `日常记录${index}。`,
+        arcTag: temporal ? '时序弧' : crossArc ? (index === 12 ? '事件弧甲' : '事件弧乙') : undefined,
+        presentEntities: target ? ['青衣客'] : crossArc ? ['稀客丁', '关联物戊'] : ['主角甲', '常客丙'],
+        mentionedEntities: target ? ['配角乙'] : [], locations: target ? ['旧访地点'] : ['常驻地点'],
+        keyActions: [], exactQuotes: [], commitments: temporal ? ['推进约定'] : [], infoTransfers: [],
+        embedding: target || cipher ? new Float32Array([0, 1]) : new Float32Array([1, 0]),
+      }));
+    }
+    const recallHead = recallTurns[40].id;
+    const aliasGroups = buildAliasGroups(recallEntities, recallState);
+    assert.equal(toFtsPhrase('甲'), null, 'T46: 单字别名必须跳过');
+    assert.ok(!aliasGroups.termToGroup.get('配角乙')?.includes('旧物'), 'T46: 人物与非人物别名组禁止合并');
+    assert.ok(!stripEntitySpans('主角甲与阿乙同行', aliasGroups.entitySurfaceSpans).includes('主角甲'), 'T46: 主角实体跨度必须剥离');
+    const aliasHit = recallStore.searchLineageMemoriesBatch({
+      targetTurnId: recallHead, excludeRecentTurnIds: new Set(), focusEntities: ['主角甲', '阿乙'], finalLimit: 12,
+      queries: [{ queryText: '主角甲 阿乙 赤铜令牌', limit: 12 }], options: { aliasGroups, protagonistName: '主角甲' },
+    }).find((item) => item.record.turnId === recallTurns[1].id);
+    assert.ok(aliasHit?.conjunctiveRank !== undefined, 'T46: 别名与罕见信物必须经精确 AND 命中旧回');
+    const orAliasHit = recallStore.searchLineageMemoriesBatch({
+      targetTurnId: recallHead, excludeRecentTurnIds: new Set(), focusEntities: ['阿乙'], finalLimit: 12,
+      queries: [{ queryText: '主角甲', limit: 12 }], options: { aliasGroups, protagonistName: '主角甲' },
+    });
+    assert.ok(orAliasHit.some((item) => item.record.turnId === recallTurns[1].id), 'T46: OR 通道必须自动扩充焦点人物别名');
+    console.log('✅ T46 别名 AND→OR / 实体剥离 / 人物与非人物桶隔离 PASSED');
+
+    const graphRows = recallStore.getArchivedMemoriesForProbe(recallHead, new Set())
+      .map((memory) => ({ ...memory, arcTag: memory.arcTag || '' }));
+    const graph = buildStatisticalPmiGraph(graphRows, { protagonistName: '主角甲' });
+    assert.ok(graph, 'T47: 20+ 回合必须构建图谱');
+    assert.ok(!graph.nodeToTurns.has('ent:主角甲') && !graph.nodeToTurns.has('ent:常客丙') && !graph.nodeToTurns.has('loc:常驻地点'), 'T47: 主角与高频 Hub 必须抑制');
+    const ppr = runTwoStepHeteroPpr({
+      graph, seedTurns: [{ turnId: recallTurns[2].id, score: 1 }, { turnId: recallTurns[3].id, score: 0.8 }],
+      focusEntities: ['稀客丁'], topK: 24,
+    });
+    assert.ok(ppr.some((item) => [recallTurns[12].id, recallTurns[20].id].includes(item.turnId)), 'T47: 两步 PPR 必须跨事件弧发现稀有共现回');
+    const graphSearch = recallStore.searchLineageMemoriesBatch({
+      targetTurnId: recallHead, excludeRecentTurnIds: new Set(), focusEntities: ['稀客丁'], finalLimit: 20,
+      queries: [{ queryText: '常客丙 常驻地点', limit: 20 }], options: { enableGraphPpr: true, protagonistName: '主角甲' },
+    });
+    assert.ok(graphSearch.some((item) => item.graphPprRank !== undefined), 'T47: PPR 候选必须进入召回池');
+    for (const index of [12, 20]) {
+      recallStore.patchFloorMemory(recallMemories[index - 1].id, { presentEntities: ['新稀客己', '关联物戊'] }, { markAsUser: false });
+    }
+    const refreshed = recallStore.searchLineageMemoriesBatch({
+      targetTurnId: recallHead, excludeRecentTurnIds: new Set(), focusEntities: ['新稀客己'], finalLimit: 20,
+      queries: [{ queryText: '常客丙 常驻地点', limit: 20 }], options: { enableGraphPpr: true, protagonistName: '主角甲' },
+    });
+    assert.ok(refreshed.some((item) => item.graphPprRank !== undefined), 'T47: contentRevision 变化后必须构建新图而非命中旧缓存');
+    console.log('✅ T47 PMI 图谱 / Hub 抑制 / 跨弧 PPR / 缓存失效 PASSED');
+
+    const evolution = recallMemories.filter((memory) => [2, 6, 10].includes(memory.turnIndex));
+    const diversityItems: Array<{ summary: string; presentEntities: string[]; turnIndex: number; arcTag?: string; commitments?: string[] }> = [...evolution, ...Array.from({ length: 12 }, (_, index) => ({
+      summary: '约定推进阶段记录。', presentEntities: ['主角甲', '常客丙'], turnIndex: 20 + index,
+    }))];
+    for (const mode of ['rerank_soft', 'fallback_filter'] as const) {
+      const diversified = applySafeTailDiversity(diversityItems, (item) => ({
+        summary: item.summary, presentEntities: item.presentEntities,
+        arcTag: item.arcTag, commitments: item.commitments,
+      }), { mode });
+      assert.ok(diversified.slice(0, 3).every((item) => !item.demoted), `T48: ${mode} 不得降权时序演进回`);
+    }
+    const cipherHits = recallStore.searchLineageMemoriesBatch({
+      targetTurnId: recallHead, excludeRecentTurnIds: new Set(), finalLimit: 8,
+      queries: [{ queryText: '日常 紫晶密文', limit: 8 }],
+    });
+    const cipherHit = cipherHits.find((item) => item.record.turnId === recallTurns[30].id);
+    assert.ok(cipherHit?.singleFloor === true, 'T48: 正文独有暗号必须凭 singleFloor 进入紧凑候选池');
+    console.log('✅ T48 强单路保底 / 时序演进双模式不去重 PASSED');
+
+    recallStore.deleteFloorMemory(recallMemories[34].id, 'suppress');
+    const future = recallStore.appendTurn({
+      parentId: recallParent, userInput: '未来', actionIntent: null, proseText: '未来回合。',
+      directorSheet: null, activatedLoreIds: [], metrics: {},
+    });
+    const windowIds = new Set([recallTurns[39].id]);
+    const isolated = recallStore.getArchivedMemoriesForProbe(recallHead, windowIds);
+    assert.ok(!isolated.some((memory) => [future.id, recallTurns[39].id, recallTurns[35].id].includes(memory.turnId)), 'T49: 探测必须排除未来、滑窗与软删回');
+    const isolatedProse = recallStore.getLineageProseForTurns(recallHead, [future.id, recallTurns[39].id, recallTurns[35].id, recallTurns[1].id], windowIds);
+    assert.deepEqual([...isolatedProse.keys()], [recallTurns[1].id], 'T49: 正文探测必须执行同一血统隔离');
+    const isolatedExec = executeEscapeHatchProbes({
+      saveStore: recallStore, headTurnId: recallHead, l1WindowTurnIds: windowIds, aliasGroups,
+      probes: [{ tool: 'inspect_turn_range', fromTurn: 1, toTurn: 41, limit: 8 }], sanitizeForPrompt: (text) => text,
+    });
+    assert.ok(!isolatedExec.candidates.some((memory) => [future.id, recallTurns[39].id, recallTurns[35].id].includes(memory.turnId)), 'T49: 执行器不得泄露隔离回合');
+
+    const settingsExisted = fs.existsSync(ENGINE_SETTINGS_PATH);
+    const previousSettings = settingsExisted ? fs.readFileSync(ENGINE_SETTINGS_PATH) : null;
+    const previousFetch = globalThis.fetch;
+    const previousRetrieval = { ...getEngineConfig().retrieval };
+    let jevCalls = 0;
+    let logicCalls = 0;
+    let planMode: 'ok' | 'bad' | 'timeout' = 'ok';
+    const appDirs = ['t49_wps', 't49_saves', 't49_presets', 't49_assets', 't49_tmp'].map((name) => path.join(tmpDir, name));
+    for (const dir of appDirs) fs.mkdirSync(dir, { recursive: true });
+    const recallApp = createAppContext({
+      savesDir: appDirs[1], worldPacksDir: appDirs[0], presetsDir: appDirs[2], assetsDir: appDirs[3], tmpDir: appDirs[4],
+      aftermathQueue: new AftermathQueueManager(), coordinator: new SaveMutationCoordinator(), skipProcessHooks: true,
+    });
+    const planParams = {
+      userInput: '第5回的原话和暗号是什么？', focusEntities: ['配角乙'], aliasGroups, eraDate: '元年', location: '常驻地点',
+      headTurnIndex: 40, l2Volumes: [], round1Top5Failed: [],
+    };
+    try {
+      updateEngineSettings({
+        retrieval: { enableGraphPpr: false, enableAgenticEscapeHatch: true, smallPoolDirectJevLimit: 36, memoryRerankMode: 'rrf_jev', queryRewriteMode: 'rule_0ms' },
+        models: {
+          fastRewrite: { apiKey: 'test-key', baseUrl: 'https://fast.invalid/v1/chat/completions', model: 'fast-model', protocol: 'openai', disableThinking: true },
+          jev: { apiKey: 'test-key', baseUrl: 'https://jev.invalid/v1/systemone', model: 'jev-test' },
+          logic: { apiKey: 'test-key', baseUrl: 'https://logic.invalid/v1/messages', model: 'step-5' },
+        },
+      }, true);
+      const gateBase = {
+        enableAgenticEscapeHatch: true, eligibleMemoryCount: 40, smallPoolDirectJevLimit: 36, needsLongTermRecall: true,
+        fastRewriteConfig: { apiKey: 'k', model: 'fast-model' }, jevFailed: false, baseSelectedCount: 1, maxJevScore: 0.8,
+        mode: 'turn' as const, actionText: '日常闲聊',
+      };
+      assert.equal(shouldTriggerEscapeHatch(gateBase), false, 'T49: 闲聊不得触发逃生舱');
+      assert.equal(shouldTriggerEscapeHatch({ ...gateBase, eligibleMemoryCount: 36, baseSelectedCount: 0, actionText: '第5回原话' }), false, 'T49: 小池不得触发逃生舱');
+      assert.equal(shouldTriggerEscapeHatch({ ...gateBase, baseSelectedCount: 0, actionText: '第5回原话', fastRewriteConfig: { apiKey: '', model: 'fast-model' } }), false, 'T49: 缺少快模型 Key 不得触发逃生舱');
+      const getSettings = await recallApp.app.request('/api/settings');
+      const settingsBody = await getSettings.json() as { retrieval: { enableGraphPpr: boolean; enableAgenticEscapeHatch: boolean } };
+      assert.equal(typeof settingsBody.retrieval.enableGraphPpr, 'boolean');
+      assert.equal(typeof settingsBody.retrieval.enableAgenticEscapeHatch, 'boolean');
+      assert.equal((await recallApp.app.request('/api/settings/retrieval', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enableGraphPpr: 'yes' }) })).status, 400);
+      assert.equal((await recallApp.app.request('/api/settings', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ retrieval: { enableAgenticEscapeHatch: 1 } }) })).status, 400);
+      assert.equal((await recallApp.app.request('/api/settings/retrieval', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{' })).status, 400);
+      for (const preset of [
+        { enableGraphPpr: true, enableAgenticEscapeHatch: true },
+        { enableGraphPpr: true, enableAgenticEscapeHatch: false },
+        { enableGraphPpr: true, enableAgenticEscapeHatch: true },
+      ]) {
+        const response = await recallApp.app.request('/api/settings/retrieval', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(preset) });
+        assert.equal(response.status, 200, 'T49: 三档布尔开关必须可通过 API 持久化');
+      }
+      updateRetrievalConfig({ enableGraphPpr: false, enableAgenticEscapeHatch: true, smallPoolDirectJevLimit: 36, memoryRerankMode: 'rrf_jev', queryRewriteMode: 'rule_0ms' }, false);
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('logic.invalid')) logicCalls += 1;
+        if (url.includes('/embeddings')) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          max_tokens?: number; messages?: unknown[]; questions?: Record<string, unknown>;
+        };
+        if (body.max_tokens === 420) {
+          if (planMode === 'bad') return new Response(JSON.stringify({ choices: [{ message: { content: 'not-json' } }] }), { status: 200 });
+          if (planMode === 'timeout') return new Promise((_resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('timeout')), 150);
+            init?.signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(new Error('timeout'));
+            }, { once: true });
+          });
+          return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ probes: [
+            { tool: 'grep_prose', groups: [['无名来客']], sortBy: 'cameo', limit: 8 },
+            { tool: 'list_character_timeline', character: '配角乙', limit: 8 },
+            { tool: 'inspect_turn_range', fromTurn: 1, toTurn: 1, limit: 8 },
+          ] }) } }] }), { status: 200 });
+        }
+        if (body.questions) {
+          jevCalls += 1;
+          const answers = Object.fromEntries(Object.keys(body.questions).map((key) => [key, { noul: jevCalls === 1 ? 0 : 0.9 }]));
+          return new Response(JSON.stringify({ answers }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }) as typeof fetch;
+      for (const mode of ['turn', 'copilot'] as const) {
+        jevCalls = 0;
+        const trace = new TurnTrace(() => undefined);
+        const compiled = await runPass0Compiler({
+          worldPack: recallWp, meta: recallMeta, saveStore: recallStore, state: recallState, lineageTurns: recallTurns,
+          actionIntent: { text: '第5回的原话和暗号是什么？' }, l1WindowTurnIds: windowIds, mode, trace,
+          queryRewriteModeOverride: 'rule_0ms', memoryRerankModeOverride: 'rrf_jev', routerProviderOverride: 'local_graph_fts',
+        });
+        assert.ok(trace.list().some((step) => step.id === 'p0.escape_hatch'), `T49: ${mode} 必须进入同一逃生舱链路`);
+        assert.ok(compiled.memoryDiagnostics.some((diagnostic) => diagnostic.escapeHatchHit), `T49: ${mode} 必须恢复深埋目标回`);
+      }
+      const diversityExec = executeEscapeHatchProbes({
+        saveStore: recallStore, headTurnId: recallHead, l1WindowTurnIds: windowIds, aliasGroups,
+        probes: [{ tool: 'grep_prose', groups: [['日常']], sortBy: 'diversity', limit: 8 }], sanitizeForPrompt: (text) => text,
+      });
+      assert.ok(diversityExec.candidates.length > 0, 'T49: grep_prose diversity 必须可用');
+      updateEngineSettings({ models: { fastRewrite: { apiKey: 'test-key', model: 'step-5', disableThinking: false } } }, true);
+      assert.equal((await planEscapeHatchProbes(planParams)).degraded, true, 'T49: 思考模型不得用于逃生舱');
+      updateEngineSettings({ models: { fastRewrite: { model: 'fast-model', disableThinking: true } } }, true);
+      planMode = 'bad';
+      assert.equal((await planEscapeHatchProbes(planParams)).degraded, true, 'T49: 非法 JSON 必须静默降级');
+      planMode = 'timeout';
+      assert.equal((await planEscapeHatchProbes({ ...planParams, signal: AbortSignal.timeout(5) })).degraded, true, 'T49: 超时必须静默降级');
+      assert.equal(logicCalls, 0, 'T49: 逃生舱任何降级都不得调用 logic');
+      console.log('✅ T49 逃生舱门控 / 血统隔离 / Copilot 同源 / 零 logic 回退 / 设置 API PASSED');
+    } finally {
+      globalThis.fetch = previousFetch;
+      if (previousSettings) fs.writeFileSync(ENGINE_SETTINGS_PATH, previousSettings);
+      else fs.rmSync(ENGINE_SETTINGS_PATH, { force: true });
+      invalidateEngineConfigCache();
+      updateRetrievalConfig(previousRetrieval, false);
+    }
+
+    console.log('\n🎉 DreamForge v0.4.9–v0.10.1 全站缺陷修复与上下文契约对抗套件（T1–T49）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

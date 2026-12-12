@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { computeAgeReport } from '../../src/shared/calendar.js';
 import {
@@ -8,6 +9,7 @@ import {
   degradeProseToMarkdown,
   mergeTextRules,
   parseDisplayBlocks,
+  TEXT_RULE_COMPONENT_TEMPLATES,
 } from '../../src/shared/text-rules.js';
 import type {
   LiveWorldState,
@@ -67,7 +69,11 @@ async function main() {
   assert.ok((meta.regions?.length || 0) >= 5, '应声明完整大区清单');
   assert.ok((meta.storyDirectives?.length || 0) >= 4, '应包含既定日程 storyDirectives');
   assert.ok(meta.capabilities?.regions === true && meta.capabilities?.worldEntities?.enabled === true, '应开启对应 WorldPack 能力开关');
-  assert.ok(meta.sandboxRules.includes('大安权谋因果边界'), '原 mod_6 权谋因果边界应已收归 WorldPack sandboxRules');
+  assert.ok(
+    allEntities.some((entity) => entity.activationPolicy === 'always' && entity.id === 'ent_migrated_sandbox_rules' && entity.content.trim().length > 0),
+    '旧沙盒规则应已无损迁入 always 常驻词条',
+  );
+  assert.ok(!('sandboxRules' in meta), 'WorldPack meta 不应再残留旧 sandboxRules 字段');
 
   const alwaysEntities = allEntities.filter((e) => e.activationPolicy === 'always');
   assert.ok(alwaysEntities.some((e) => e.id === 'wb_38362'), '大安女尊铁律应为 always');
@@ -204,46 +210,46 @@ async function main() {
   assert.equal(violations.length, 0, `引擎核心源码不得出现具体作品或网文硬编码：\n${violations.join('\n')}`);
   console.log(`✅ [2/6] 扫描 ${serverAndSharedFiles.length} 个引擎核心源码文件：0 处作品专名/网文硬编码！\n`);
 
-  // ==================== 3. PresetDocument v3 三段式预设与原生 JSON 校验 ====================
-  console.log('--- [3/6] 验证 PresetDocument v3 三段编译、动态插值与原生 JSON 严格导入 ---');
+  // ==================== 3. PresetDocument v4 五槽预设与原生 JSON 校验 ====================
+  console.log('--- [3/6] 验证 PresetDocument v4 五槽编译、动态插值与原生 JSON 严格导入 ---');
   const presetEngine = new PresetEngine();
   const nativePreset = presetEngine.get(DEFAULT_NATIVE_PRESET_ID) || buildDefaultNativePreset();
   const mirrorPreset = presetEngine.get('mirror-daan');
-  assert.equal(nativePreset.schemaVersion, 3);
-  assert.ok(nativePreset.spec && nativePreset.spec.targetMinChars >= 50, '原生预设 v3 必须包含合法篇幅 spec');
+  assert.equal(nativePreset.schemaVersion, 4);
+  assert.ok(nativePreset.spec && nativePreset.spec.targetMinChars >= 50, '原生预设 v4 必须包含合法篇幅 spec');
 
   for (const pDoc of [nativePreset, ...(mirrorPreset ? [mirrorPreset] : [])]) {
     const dirtyMods = pDoc.modules.filter((m) => /\{\{(?:user|char)(?!\}\})/.test(m.content) || m.content.includes('{{setvar'));
     assert.equal(dirtyMods.length, 0, `${pDoc.id} 存在截断脏宏: ${dirtyMods.map((m) => m.name).join(', ')}`);
+    const validSlots = new Set(['system_top', 'before_history', 'after_history', 'post_action', 'director', 'options', 'critic']);
+    const invalidSlotMods = pDoc.modules.filter((m) => !validSlots.has(m.slot));
+    assert.equal(invalidSlotMods.length, 0, `${pDoc.id} 存在非法 v4 slot`);
     const wronglyHotStaticDir = pDoc.modules.filter(
       (m) =>
-        m.targetAgent === 'director' &&
-        m.placement !== 'before_history' &&
+        m.syncToDirector === true &&
+        m.slot !== 'system_top' &&
+        m.slot !== 'before_history' &&
         !/\{\{(?:roll:|random::)/i.test(m.content) &&
-        !/随机熵源|随机种子/.test(m.name),
+        !/随机|熵源|种子|小插曲|每轮动态扰动/.test(`${m.name}\n${m.group}`),
     );
     assert.equal(
       wronglyHotStaticDir.length,
       0,
-      `${pDoc.id} 静态导演模块必须归位 before_history: ${wronglyHotStaticDir.map((m) => m.name).join(', ')}`,
+      `${pDoc.id} 静态导演同步模块必须归位 system_top 或 before_history: ${wronglyHotStaticDir.map((m) => m.name).join(', ')}`,
     );
   }
   // 原生预设零作品专名，且支持任意角色动态插值
   assert.ok(!JSON.stringify(nativePreset).includes('顾清晏'), '原生通用预设不得含顾清晏');
-  const compiledCustom = presetEngine.compileForAgent(nativePreset, 'director', {
+  const compiledCustom = presetEngine.compileForAgent(nativePreset, 'writer', {
     protagonist: '林栖',
-    companion: 'K-09',
   });
   assert.ok(compiledCustom.beforeHistoryText.includes('林栖'), '运行时插值应替换为当前世界包主角名');
-  assert.ok(compiledCustom.beforeHistoryText.includes('K-09'), '运行时插值应替换为当前世界包同伴名');
-  const compiledNoCompanion = presetEngine.compileForAgent(nativePreset, 'director', {
-    protagonist: '林栖',
-    companion: '',
-  });
-  assert.ok(compiledNoCompanion.beforeHistoryText.includes('即便是亲近之人'), '无 companion 时导演冷区应为中性措辞（无空插值病句）');
-  assert.ok(interpolatePresetText('锚定 {{companion}} 的微表情', { companion: 'K-09' }).includes('K-09'), 'companion 运行时插值机制应保留');
-  assert.ok(!compiledCustom.beforeHistoryText.includes('{{protagonist}}') && !compiledCustom.beforeHistoryText.includes('{{companion}}'));
+  assert.ok(!compiledCustom.beforeHistoryText.includes('{{protagonist}}'), '主角宏不得残留');
+  assert.ok(!JSON.stringify(nativePreset).includes('{{companion}}'), 'v4 默认预设不得依赖 companion 宏');
   assert.ok(compiledCustom.afterHistoryText.length > 0 && !compiledCustom.afterHistoryText.includes('{{random::'), '热区随机宏应正确展开');
+  assert.ok(compiledCustom.postActionText.includes('不少于 2200 汉字'), 'v4 篇幅条目应动态展开');
+  const compiledDirector = presetEngine.compileForAgent(nativePreset, 'director', { protagonist: '林栖' });
+  assert.ok(compiledDirector.systemTopText.includes('创作定位与本心洞察') || compiledDirector.beforeHistoryText.includes('先定位关系'), 'syncToDirector 模块应进入导演上下文');
 
   // 严格校验原生 JSON 导入，明确拒绝 SillyTavern 原生方言结构
   assert.throws(
@@ -255,14 +261,24 @@ async function main() {
     PresetImportValidationError,
     '必须拒绝直接导入 SillyTavern 原生预设格式',
   );
-  const reimported = parseImportedNativePreset(nativePreset, { id: '_test_native_v3', name: 'Test Native v3' });
-  assert.equal(reimported.schemaVersion, 3);
+  const reimported = parseImportedNativePreset(nativePreset, { id: '_test_native_v4', name: 'Test Native v4' });
+  assert.equal(reimported.schemaVersion, 4);
   assert.equal(reimported.modules.length, nativePreset.modules.length);
-  console.log('✅ [3/6] PresetDocument v3 + L0/L2 三段归位 + 动态插值 + 原生 JSON 严格校验全部通过！\n');
+  console.log('✅ [3/6] PresetDocument v4 + 五槽归位 + 动态插值 + 原生 JSON 严格校验全部通过！\n');
 
   // ==================== 4. P2.4 三作用域文本规则与美化管线 ====================
   console.log('--- [4/6] 验证 P2.4 三作用域文本转换与美化管线 ---');
   const customRules: TextTransformRule[] = [
+    {
+      id: 'test_prompt_hide_ornament',
+      name: '回灌前隐藏装饰条',
+      enabled: true,
+      scope: 'for_prompt',
+      pattern: '<df-ornament>[\\s\\S]*?<\\/df-ornament>',
+      flags: 'gi',
+      replacement: '',
+      order: 1,
+    },
     {
       id: 'test_terminal_sandbox',
       name: '终端回执',
@@ -279,7 +295,7 @@ async function main() {
       order: 60,
     },
   ];
-  const mergedRules = mergeTextRules(DEFAULT_GLOBAL_TEXT_RULES, undefined, customRules);
+  const mergedRules = mergeTextRules([...DEFAULT_GLOBAL_TEXT_RULES, ...TEXT_RULE_COMPONENT_TEMPLATES], undefined, customRules);
 
   const dirtyProse = `<think>内部推理不应落盘</think><content>〔霓虹历2099 · 下城诊所 · 酸雨〕
 <df-ornament>***装饰分割***</df-ornament>
@@ -383,10 +399,11 @@ async function main() {
 
   // ==================== 6. P2.6 无分卷纯原创赛博/现代测试 WorldPack 零改码端到端实跑 ====================
   console.log('--- [6/6] 验证无分卷纯原创科幻测试 WorldPack 零引擎改码直跑（含真实主笔与场记） ---');
+  const liveTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-phase2-live-'));
   const origWpId = `_test_orig_cyber_${Date.now()}`;
-  const origWpPath = path.join(WORLDPACKS_DIR, `${origWpId}.worldpack.sqlite`);
+  const origWpPath = path.join(liveTempDir, `${origWpId}.worldpack.sqlite`);
   const origSaveId = `_test_orig_save_${Date.now()}`;
-  const origSavePath = path.join(SAVES_DIR, `${origSaveId}.sqlite`);
+  const origSavePath = path.join(liveTempDir, `${origSaveId}.sqlite`);
 
   const origMeta: WorldPackMeta = {
     schemaVersion: 3,
@@ -397,13 +414,7 @@ async function main() {
     genre: '赛博朋克悬疑',
     workKind: 'original',
     protagonistName: '陈默',
-    companionName: '艾娃',
     headerFormatHint: '〔2099-11-04 · 地点 · 天气〕',
-    storyFramework:
-      '近未来海港都市「雾城」，私家义体侦探陈默与退役战术义体搭档艾娃在霓虹雨夜追查一桩黑市神经芯片失窃案。无固定分卷、完全开放调查。',
-    protagonistProfile: '陈默，28岁，雾城下城区独立侦探，左眼装有老式光学扫描义眼，冷静嘴毒但讲信用。',
-    companionProfile: '艾娃，退役战术义体专家，直率强硬、有独立判断，绝不盲从陈默冒险。',
-    sandboxRules: '严守现代赛博都市逻辑：所有线索靠实地调查、黑市交易或骇入获取；禁止出现古风称谓或魔法设定。',
     calendarConfig: {
       daysPerYear: 365,
       benchmarks: [{ name: '艾娃', baseAge: 26 }],
@@ -434,10 +445,8 @@ async function main() {
       },
     ],
     narrativeGuidance: {
-      antiComplianceDefault: '艾娃与黑市线人各有立场与代价底线，绝不无脑顺从陈默。',
       safetyNailsDefault: ['保持赛博都市现代语言风格，绝不混入古代官职或古风措辞'],
       optionDimensions: ['现场勘查', '搭档商议', '黑市套话', '技术骇入', '暂避风头'],
-      scriptStateLabels: ['自由调查中'],
     },
     phaseNames: { 1: '自由探索' },
     sceneChoicesByPhase: {},
@@ -445,7 +454,6 @@ async function main() {
     styleFingerprint: {
       targetMinChars: 900,
       targetMaxChars: 1600,
-      bannedClichés: ['眼底掠过', '指节泛白'],
       actionRepeatBlacklist: ['摸了摸义眼'],
     },
   };
@@ -552,7 +560,6 @@ async function main() {
       description: '抵达九号地下诊所',
       content: '〔2099-11-04 22:10 · 雾城·九号诊所霓虹巷口 · 细雨〕\n酸雨顺着生锈的霓虹招牌往下淌，艾娃把兜帽拉低半寸，冲地下室铁门抬了抬下巴。“老周今晚亮着蓝灯，里头多半有货。别全信他的报价。”',
       initialLocation: '雾城·九号诊所霓虹巷口',
-      initialWeather: '细雨',
     },
   ];
 
@@ -563,7 +570,8 @@ async function main() {
     targetMinChars: 900,
     targetMaxChars: 1500,
   };
-  presetEngine.save(cyberPreset);
+  const livePresetEngine = new PresetEngine(path.join(liveTempDir, 'presets'));
+  livePresetEngine.save(cyberPreset);
 
   const origWp = new WorldPackStore(origWpPath);
   origWp.writeBundle({
@@ -592,7 +600,7 @@ async function main() {
     await executeTurnPipeline({
       worldPack: origWp,
       saveStore: origSave,
-      presetEngine,
+      presetEngine: livePresetEngine,
       actionIntent: {
         text: '陈默推开九号诊所湿漉漉的铁门，掏出200信用点拍在操作台上，问老周昨晚是谁把K-7芯片脱手到下城的。',
         directorMode: 'turbo',
@@ -613,8 +621,8 @@ async function main() {
     const l2Segment = snap.promptSegments.find((s) => s.layer === 'L2_hot')?.content || '';
     assert.ok(!l0Segment.includes('2500–4000'), '纯原创短篇预设的 L0 不应出现硬编码 2500–4000');
     assert.ok(!l2Segment.includes('2500–4000'), '纯原创短篇预设的 L2 不应出现硬编码 2500–4000');
-    assert.ok(l0Segment.includes('陈默') && l0Segment.includes('艾娃'), '原生预设应自动插值陈默/艾娃');
-    assert.ok(l2Segment.includes('老周') && l2Segment.includes('加密便携终端'), 'L2 活体目录应含在域老周与第三原子战术装备栏');
+    assert.ok(l0Segment.includes('陈默') && !l0Segment.includes('艾娃'), '原生预设应自动插值主角，且不得依赖 companion 宏');
+    assert.ok(l2Segment.includes('艾娃') && l2Segment.includes('老周') && l2Segment.includes('加密便携终端'), 'L2 活体目录应含搭档、在域老周与第三原子战术装备栏');
     assert.ok(generatedProse.length >= 600, `纯原创卡生成正文过短: ${generatedProse.length}`);
     assert.ok(!/大安|朝堂|山长|女尊|顾清晏|纪铮/.test(generatedProse), '纯原创赛博正文绝不可串入任何古风残留');
 
@@ -624,13 +632,7 @@ async function main() {
   } finally {
     origSave.close();
     origWp.close();
-    for (const base of [origWpPath, origSavePath]) {
-      for (const ext of ['', '-wal', '-shm']) {
-        if (fs.existsSync(base + ext)) fs.unlinkSync(base + ext);
-      }
-    }
-    const tmpPresetFile = path.join(PROJECT_ROOT, 'data', 'presets', '_test_cyber_preset.preset.json');
-    if (fs.existsSync(tmpPresetFile)) fs.unlinkSync(tmpPresetFile);
+    fs.rmSync(liveTempDir, { recursive: true, force: true });
   }
 
   console.log('\n🎉 Phase 2 全栈自动化验收套件（6/6）100% 通过！');

@@ -25,7 +25,9 @@ export function computeAgeReport(
 
   const appearanceCfg = calendarConfig?.protagonistAppearance;
   const protagonistAppearanceNote =
-    appearanceCfg && protagonistAge >= appearanceCfg.minAge ? appearanceCfg.note : '';
+    appearanceCfg && protagonistAge >= appearanceCfg.minAge && appearanceCfg.note.trim()
+      ? appearanceCfg.note.trim()
+      : '';
 
   let childAgeText = '';
   const childCfg = calendarConfig?.childTracker;

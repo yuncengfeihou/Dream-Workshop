@@ -48,12 +48,7 @@ function makeMeta(): WorldPackMeta {
     genre: '奇幻',
     workKind: 'original',
     protagonistName: '沈砚',
-    companionName: '陆青',
     headerFormatHint: '〔日期 · 地点 · 天气〕',
-    storyFramework: '线性时间线验证框架',
-    protagonistProfile: '沈砚，主角。',
-    companionProfile: '陆青，同伴。',
-    sandboxRules: '保持世界自洽。',
     calendarConfig: {
       daysPerYear: 365,
       benchmarks: [{ name: '陆青', baseAge: 24 }],
@@ -75,15 +70,13 @@ function makeMeta(): WorldPackMeta {
     ],
     explicitSkills: [],
     narrativeGuidance: {
-      antiComplianceDefault: '独立行动',
       safetyNailsDefault: [],
       optionDimensions: ['探查'],
-      scriptStateLabels: ['探索'],
     },
     phaseNames: { 1: '第一阶段', 2: '第二阶段' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 1200, bannedClichés: [], actionRepeatBlacklist: [] },
+    styleFingerprint: { targetMinChars: 1200, actionRepeatBlacklist: [] },
   };
 }
 
