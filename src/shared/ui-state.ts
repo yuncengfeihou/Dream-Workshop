@@ -17,6 +17,8 @@ export interface UiAmbienceSettings {
   cardOpacity: number;
   /** 全局默认背景资产 id（scope/file），null 表示无 */
   globalBackground: string | null;
+  /** 开启后优先使用当前作品封面作为聊天背景（分大区背景仍优先） */
+  useCoverAsBackdrop: boolean;
   /** 聊天会话页全屏沉浸背景与毛玻璃外框 */
   immersiveChrome: boolean;
 }
@@ -51,6 +53,17 @@ export interface UiInputSettings {
   showActionOptions: boolean;
 }
 
+export interface DirectorQuickChip {
+  id: string;
+  label: string;
+  snippet: string;
+}
+
+export interface SaveDirectorPref {
+  intensity?: 'off' | 'balanced' | 'dramatic';
+  pinnedNote?: string;
+}
+
 export type UiShelfViewMode = 'grid' | 'list';
 export type UiShelfSortBy = 'recent' | 'created' | 'title' | 'turns';
 
@@ -77,6 +90,8 @@ export interface UiStateDocument {
   ambience: UiAmbienceSettings;
   input: UiInputSettings;
   shelf: UiShelfSettings;
+  directorQuickChips?: DirectorQuickChip[];
+  saveDirectorPrefs?: Record<string, SaveDirectorPref>;
   updatedAt: number;
 }
 
@@ -91,6 +106,8 @@ export interface UiStatePatch {
   ambience?: Partial<UiAmbienceSettings>;
   input?: Partial<UiInputSettings>;
   shelf?: Partial<UiShelfSettings>;
+  directorQuickChips?: DirectorQuickChip[] | null;
+  saveDirectorPrefs?: Record<string, SaveDirectorPref | null> | null;
 }
 
 export const THEME_PRESET_IDS: ThemePresetId[] = [
@@ -107,6 +124,14 @@ export const SCROLL_MODE_IDS: UiScrollMode[] = ['lock_turn_start', 'snap_start_o
 export const UI_DRAFT_TEXT_MAX = 20000;
 export const UI_DRAFT_NOTE_MAX = 2000;
 export const UI_STATE_MAX_SAVE_ENTRIES = 300;
+
+export const DEFAULT_DIRECTOR_QUICK_CHIPS: DirectorQuickChip[] = [
+  { id: 'slow_detail', label: '慢写细节', snippet: '本轮放慢节奏，细写环境质感、微表情与潜台词。' },
+  { id: 'fast_forward', label: '快进过场', snippet: '本轮简略过渡，快速推进至下一关键节点或会面。' },
+  { id: 'raise_conflict', label: '拉满冲突', snippet: '本轮放大各方立场分歧与现实阻力，不轻易妥协圆场。' },
+  { id: 'daily_breath', label: '纯日常喘息', snippet: '本轮聚焦轻松日常与烟火互动，不额外插入突发危机。' },
+  { id: 'restrained_ending', label: '本轮克制留白', snippet: '本轮情绪克制收敛、点到为止，结尾留出余韵与交权空间。' },
+];
 
 export const ASSET_SCOPE_RE = /^[a-zA-Z0-9_\-\u4e00-\u9fa5]{1,64}$/;
 export const ASSET_FILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,96}$/;
@@ -141,6 +166,7 @@ export const DEFAULT_UI_AMBIENCE: UiAmbienceSettings = {
   backdropBlur: 0,
   cardOpacity: 92,
   globalBackground: null,
+  useCoverAsBackdrop: false,
   immersiveChrome: true,
 };
 
@@ -166,6 +192,8 @@ export function createDefaultUiState(): UiStateDocument {
     ambience: { ...DEFAULT_UI_AMBIENCE },
     input: { ...DEFAULT_UI_INPUT },
     shelf: { ...DEFAULT_UI_SHELF, pinnedWorldPackIds: [], groups: [] },
+    directorQuickChips: DEFAULT_DIRECTOR_QUICK_CHIPS.map((chip) => ({ ...chip })),
+    saveDirectorPrefs: {},
     updatedAt: Date.now(),
   };
 }
@@ -245,6 +273,7 @@ function sanitizeAmbience(raw: unknown): UiAmbienceSettings {
     backdropBlur: clampInt(src.backdropBlur, 0, 24, DEFAULT_UI_AMBIENCE.backdropBlur),
     cardOpacity: clampInt(src.cardOpacity, 60, 100, DEFAULT_UI_AMBIENCE.cardOpacity),
     globalBackground: sanitizeAssetId(src.globalBackground),
+    useCoverAsBackdrop: src.useCoverAsBackdrop === true,
     immersiveChrome: src.immersiveChrome !== false,
   };
 }
@@ -310,6 +339,37 @@ function sanitizeShelf(raw: unknown): UiShelfSettings {
   return { mobileViewMode, desktopViewMode, sortBy, pinnedWorldPackIds, groups };
 }
 
+function sanitizeDirectorChips(raw: unknown): DirectorQuickChip[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: DirectorQuickChip[] = [];
+  for (const item of raw.slice(0, 16)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 24) : '';
+    const snippet = typeof rec.snippet === 'string' ? rec.snippet.trim().slice(0, 300) : '';
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || !label || !snippet || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label, snippet });
+  }
+  return out;
+}
+
+function sanitizeSaveDirectorPrefs(raw: unknown): Record<string, SaveDirectorPref> {
+  const src = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const out: Record<string, SaveDirectorPref> = {};
+  for (const [saveId, value] of Object.entries(src).slice(0, UI_STATE_MAX_SAVE_ENTRIES)) {
+    if (!/^[a-zA-Z0-9_-]{1,160}$/.test(saveId) || !value || typeof value !== 'object') continue;
+    const rec = value as Record<string, unknown>;
+    const intensity = rec.intensity === 'off' || rec.intensity === 'balanced' || rec.intensity === 'dramatic' ? rec.intensity : undefined;
+    const pinnedNote = typeof rec.pinnedNote === 'string' ? rec.pinnedNote.trim().slice(0, 800) : '';
+    if (!intensity && !pinnedNote) continue;
+    out[saveId] = { ...(intensity ? { intensity } : {}), ...(pinnedNote ? { pinnedNote } : {}) };
+  }
+  return out;
+}
+
 export function sanitizeUiState(raw: unknown): UiStateDocument {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
@@ -319,6 +379,10 @@ export function sanitizeUiState(raw: unknown): UiStateDocument {
     ambience: sanitizeAmbience(src.ambience),
     input: sanitizeInput(src.input),
     shelf: sanitizeShelf(src.shelf),
+    directorQuickChips: src.directorQuickChips === undefined
+      ? DEFAULT_DIRECTOR_QUICK_CHIPS.map((chip) => ({ ...chip }))
+      : sanitizeDirectorChips(src.directorQuickChips),
+    saveDirectorPrefs: sanitizeSaveDirectorPrefs(src.saveDirectorPrefs),
     updatedAt: clampInt(src.updatedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
   };
 }
@@ -339,6 +403,8 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
       pinnedWorldPackIds: [...current.shelf.pinnedWorldPackIds],
       groups: current.shelf.groups.map((g) => ({ ...g, worldPackIds: [...g.worldPackIds] })),
     },
+    directorQuickChips: current.directorQuickChips?.map((chip) => ({ ...chip })) || [],
+    saveDirectorPrefs: { ...(current.saveDirectorPrefs || {}) },
     updatedAt: now,
   };
 
@@ -378,6 +444,9 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
     if (a.globalBackground !== undefined) {
       next.ambience.globalBackground = a.globalBackground === null ? null : sanitizeAssetId(a.globalBackground);
     }
+    if (a.useCoverAsBackdrop !== undefined) {
+      next.ambience.useCoverAsBackdrop = a.useCoverAsBackdrop === true;
+    }
     if (a.immersiveChrome !== undefined) {
       next.ambience.immersiveChrome = a.immersiveChrome !== false;
     }
@@ -403,6 +472,33 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
       pinnedWorldPackIds: src.shelf.pinnedWorldPackIds !== undefined ? src.shelf.pinnedWorldPackIds : next.shelf.pinnedWorldPackIds,
       groups: src.shelf.groups !== undefined ? src.shelf.groups : next.shelf.groups,
     });
+  }
+
+  if (src.directorQuickChips !== undefined) {
+    if (src.directorQuickChips === null) delete next.directorQuickChips;
+    else next.directorQuickChips = sanitizeDirectorChips(src.directorQuickChips);
+  }
+  if (src.saveDirectorPrefs !== undefined) {
+    if (src.saveDirectorPrefs === null) delete next.saveDirectorPrefs;
+    else {
+      const mergedPrefs = { ...(next.saveDirectorPrefs || {}) };
+      for (const [saveId, value] of Object.entries(src.saveDirectorPrefs)) {
+        const validSaveId = /^[a-zA-Z0-9_-]{1,160}$/.test(saveId);
+        if (value === null) {
+          if (validSaveId) delete mergedPrefs[saveId];
+          continue;
+        }
+        if (!validSaveId || !value || typeof value !== 'object' || Array.isArray(value)) {
+          continue;
+        }
+        const prev = mergedPrefs[saveId] || {};
+        const intensity = value.intensity === null ? undefined : (value.intensity === 'off' || value.intensity === 'balanced' || value.intensity === 'dramatic') ? value.intensity : prev.intensity;
+        const pinnedNote = value.pinnedNote === '' || value.pinnedNote === null ? '' : typeof value.pinnedNote === 'string' ? value.pinnedNote.trim().slice(0, 800) : prev.pinnedNote;
+        if (!intensity && !pinnedNote) delete mergedPrefs[saveId];
+        else mergedPrefs[saveId] = { ...(intensity ? { intensity } : {}), ...(pinnedNote ? { pinnedNote } : {}) };
+      }
+      next.saveDirectorPrefs = Object.fromEntries(Object.entries(mergedPrefs).slice(0, UI_STATE_MAX_SAVE_ENTRIES));
+    }
   }
 
   return next;

@@ -247,6 +247,8 @@ export interface CustomMeterDef {
   defaultValue?: number;
   color?: 'gold' | 'jade' | 'crimson' | 'neutral';
   allowChroniclerDecrease?: boolean; // false = 仅显式技能或确定性规则可扣减，防 AI 擅自扣分
+  maxIncreasePerTurn?: number;
+  maxDecreasePerTurn?: number;
   showInPrompt?: boolean; // 默认 true
   description?: string;
 }
@@ -494,6 +496,7 @@ export interface NarrativeGuidanceConfig {
   actionPlaceholder?: string;
   manualInstructionPlaceholder?: string;
   systemNoteLabel?: string;
+  narrativeCadence?: 'auto' | 'novel' | 'dialogue';
 }
 
 // ==================== Declarative UI Theme & Terminology (P3.3) ====================
@@ -602,13 +605,14 @@ export interface ActionExtensionBadge {
   /** 展示在 TurnCard 顶部的只读单行摘要（≤ 120 字，最多 6 条；不混入 proseText 与导出） */
   text: string;
   tone?: 'neutral' | 'success' | 'warn' | 'danger';
+  spoiler?: boolean;
 }
 
 export interface DreamForgeStageTurnPayloadPatch {
   extensionContext?: string | { title?: string; content: string } | null;
   extensionBadge?:
     | string
-    | { text: string; tone?: 'neutral' | 'success' | 'warn' | 'danger' }
+    | { text: string; tone?: 'neutral' | 'success' | 'warn' | 'danger'; spoiler?: boolean }
     | null;
   stagedStateEvents?: DomainEventPayload[] | null;
   text?: string;
@@ -624,7 +628,7 @@ export interface DreamForgeWidgetSubmitIntent {
     targetName?: string;
   };
   extensionContext?: string | { title?: string; content: string };
-  extensionBadge?: string | { text: string; tone?: 'neutral' | 'success' | 'warn' | 'danger' };
+  extensionBadge?: string | { text: string; tone?: 'neutral' | 'success' | 'warn' | 'danger'; spoiler?: boolean };
   stagedStateEvents?: DomainEventPayload[];
 }
 
@@ -739,6 +743,7 @@ export interface WorldPackMeta {
   narrativeGuidance: NarrativeGuidanceConfig;
   phaseNames: Record<number, string>;
   sceneChoicesByPhase: Record<string, Record<string, { desc: string; entries: string[] }>>;
+  guardrailEnabled?: boolean;
   guardrailRules: GuardrailRule[];
   styleFingerprint: {
     targetMinChars?: number;
@@ -811,6 +816,9 @@ export const OpenLoopStatusSchema = z.enum([
 ]);
 export type OpenLoopStatus = z.infer<typeof OpenLoopStatusSchema>;
 
+export const OpenLoopTensionStageSchema = z.enum(['dormant', 'hinted', 'cracking', 'imminent']);
+export type OpenLoopTensionStage = z.infer<typeof OpenLoopTensionStageSchema>;
+
 export interface OpenLoopItem {
   loopId: string;
   kind: OpenLoopKind;
@@ -822,10 +830,18 @@ export interface OpenLoopItem {
   triggerAfterDay?: number;
   exactQuote?: string;
   status: OpenLoopStatus;
+  tensionStage?: OpenLoopTensionStage;
   resolutionNote?: string;
   createdTurnId: string;
   updatedTurnId: string;
 }
+
+export const EpistemicMisconceptionSchema = z.object({
+  holder: z.string().min(1),
+  belief: z.string().min(1),
+  source: z.enum(['hearsay', 'rumor', 'inferred']).optional(),
+});
+export type EpistemicMisconception = z.infer<typeof EpistemicMisconceptionSchema>;
 
 export interface EpistemicFact {
   factId: string;
@@ -836,6 +852,8 @@ export interface EpistemicFact {
   /** 派生内存态：最近一次创建或更新（LRU 尾移）的回合 ID */
   updatedTurnId?: string;
   quote?: string;
+  visibleClue?: string;
+  misconceptions?: EpistemicMisconception[];
 }
 
 // ==================== FloorMemory (Evidence-Backed L1 Card) ====================
@@ -916,11 +934,82 @@ export interface LiveWorldState {
   historyDeviations: string[];
   epistemicFacts: EpistemicFact[];
   directiveStates?: Record<string, DirectiveStateEntry>;
+  director?: {
+    pacing?: DirectorPacingState;
+    pendingCue?: DirectorPendingCue;
+    arcCompass?: StoryArcCompass;
+  };
 }
 
 // ==================== Domain Events (Immutable Event Sourcing) ====================
 
+export const StorySparkSchema = z.object({
+  id: z.string().min(1),
+  source: z.enum(['context_director', 'manual_ai', 'widget', 'worldpack_pool']),
+  title: z.string().min(1),
+  triggerSource: z.enum(['open_loop', 'npc_agenda', 'epistemic', 'world', 'custom']).optional(),
+  setup: z.string().min(1),
+  occupyTurns: z.number().int().min(1),
+  severity: z.enum(['ordinary', 'major']).optional(),
+  reincorporates: z.array(z.string()).optional(),
+  blind: z.boolean().optional(),
+});
+
+export const StoryArcMilestoneSchema = z.object({
+  id: z.string().min(1).max(80),
+  text: z.string().min(1).max(300),
+  done: z.boolean(),
+});
+
+export const StoryArcCompassSchema = z.object({
+  arcId: z.string().min(1).max(80),
+  title: z.string().min(1).max(120),
+  goal: z.string().min(1).max(500),
+  bottleneck: z.string().min(1).max(500),
+  milestones: z.array(StoryArcMilestoneSchema).max(20),
+  costs: z.array(z.string().min(1).max(200)).max(12),
+});
+
 export const DomainEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('STORY_ARC_UPDATED'),
+    arcCompass: StoryArcCompassSchema.nullable().optional(),
+    completedMilestoneIds: z.array(z.string().min(1).max(80)).max(20).optional(),
+  }),
+  z.object({
+    type: z.literal('DIRECTOR_PACING_STEPPED'),
+    pacing: z.object({
+      phase: z.enum(['idle', 'occupied', 'breathe']),
+      remainingTurns: z.number().int().min(0),
+      turnsSinceLastSpark: z.number().int().min(0),
+      activeSpark: StorySparkSchema.extend({
+        turnsLeft: z.number().int().min(0),
+        totalTurns: z.number().int().min(1),
+      }).optional(),
+      recentHistory: z.array(z.object({
+        title: z.string(),
+        triggerSource: z.string().optional(),
+        turnIndex: z.number().int().optional(),
+      })).max(15),
+      recentFocusKeys: z.array(z.string()).max(3),
+    }),
+    pendingCue: z.object({
+      sourceTurnId: z.string().min(1),
+      pace: z.enum(['zoom_in', 'advance', 'breathe', 'spark']),
+      spark: StorySparkSchema.optional(),
+      spotlightLoopIds: z.array(z.string()).optional(),
+      note: z.string().optional(),
+      ageTurns: z.number().int().min(0).optional(),
+    }).nullable().optional(),
+  }),
+  z.object({
+    type: z.literal('DIRECTOR_CUE_RECORDED'),
+    sourceTurnId: z.string().min(1),
+    pace: z.enum(['zoom_in', 'advance', 'breathe', 'spark']),
+    spark: StorySparkSchema.optional(),
+    spotlightLoopIds: z.array(z.string()).optional(),
+    note: z.string().optional(),
+  }),
   z.object({
     type: z.literal('CLOCK_ADVANCED'),
     daysDelta: z.number().int().min(0).max(36500).default(0),
@@ -1052,8 +1141,9 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     triggerAfterDay: z.number().int().min(0).max(36500).optional(),
     exactQuote: z.string().optional(),
     status: OpenLoopStatusSchema.default('open'),
+    tensionStage: OpenLoopTensionStageSchema.optional(),
     resolutionNote: z.string().optional(),
-    clearFields: z.array(z.enum(['owner', 'counterparty', 'dueHint', 'resolutionNote', 'triggerAfterDay'])).optional(),
+    clearFields: z.array(z.enum(['owner', 'counterparty', 'dueHint', 'resolutionNote', 'triggerAfterDay', 'tensionStage'])).optional(),
   }),
   z.object({
     type: z.literal('FACT_LEARNED'),
@@ -1063,6 +1153,8 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     knownBy: z.array(z.string()).default([]),
     replaceKnowers: z.boolean().optional(),
     quote: z.string().optional(),
+    visibleClue: z.string().optional(),
+    misconceptions: z.array(EpistemicMisconceptionSchema).max(8).optional(),
   }),
 ]);
 
@@ -1083,10 +1175,70 @@ export interface StoredDomainEvent {
 
 export type DirectorMode = 'turbo' | 'deep';
 
+export interface StorySpark {
+  id: string;
+  source: 'context_director' | 'manual_ai' | 'widget' | 'worldpack_pool';
+  title: string;
+  triggerSource?: 'open_loop' | 'npc_agenda' | 'epistemic' | 'world' | 'custom';
+  setup: string;
+  occupyTurns: number;
+  severity?: 'ordinary' | 'major';
+  reincorporates?: string[];
+  blind?: boolean;
+}
+
+export interface StoryArcMilestone {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface StoryArcCompass {
+  arcId: string;
+  title: string;
+  goal: string;
+  bottleneck: string;
+  milestones: StoryArcMilestone[];
+  costs: string[];
+}
+
+export interface DirectorPacingState {
+  phase: 'idle' | 'occupied' | 'breathe';
+  remainingTurns: number;
+  turnsSinceLastSpark: number;
+  activeSpark?: StorySpark & { turnsLeft: number; totalTurns: number };
+  recentHistory: Array<{ title: string; triggerSource?: string; turnIndex?: number }>;
+  recentFocusKeys: string[];
+}
+
+export interface DirectorPendingCue {
+  sourceTurnId: string;
+  pace: 'zoom_in' | 'advance' | 'breathe' | 'spark';
+  spark?: StorySpark;
+  spotlightLoopIds?: string[];
+  note?: string;
+  ageTurns?: number;
+}
+
+export interface DirectorPacket {
+  cadence: 'novel' | 'dialogue';
+  pacing: DirectorPacingState;
+  pendingCue?: DirectorPendingCue;
+  focusKey?: string;
+  guidance: string;
+  guardrails: string[];
+  activatedSpark: boolean;
+}
+
 export interface ActionIntent {
   text: string;
   directorMode?: DirectorMode;
   directorNote?: string;
+  pinnedDirectorNote?: string;
+  directorIntensity?: 'off' | 'balanced' | 'dramatic';
+  suppressSpark?: boolean;
+  manualSpark?: StorySpark;
+  endActiveSpark?: boolean;
   explicitSkill?: {
     skillId: string;
     targetName?: string;
@@ -1134,6 +1286,7 @@ export interface DirectorBeatSheet {
   safetyNails: string[];
   handoffHook: string;
   targetMinChars: number;
+  directorPacket?: DirectorPacket;
 }
 
 export interface GuardrailAlert {
@@ -1148,6 +1301,7 @@ export interface TurnOptionsItem {
   dimension: string;
   label: string;
   actionText: string;
+  hint?: string;
 }
 
 export type MemoryRerankMode = 'tiered_auto' | 'direct_jev_small_pool' | 'rrf_jev' | 'hybrid_rerank_jev';
@@ -1290,6 +1444,7 @@ export interface TurnInspectSnapshot {
   layerSummary: TurnInspectLayerSummary;
   activatedEntities: TurnInspectEntityDetail[];
   candidateEntities: TurnInspectEntityDetail[];
+  excludedEntityDiagnostics?: ExcludedEntityDiagnostic[];
   recalledMemories: TurnInspectMemoryDetail[];
   candidateMemories: TurnInspectMemoryDetail[];
   activeOpenLoopsCount: number;
@@ -1297,6 +1452,14 @@ export interface TurnInspectSnapshot {
   promptSegments: TurnInspectPromptSegment[];
   trace?: TurnTraceStep[];
   notices?: PipelineNotice[];
+}
+
+export interface ExcludedEntityDiagnostic {
+  id: string;
+  comment: string;
+  category: EntityCategory;
+  channel: 'gate_blocked' | 'auto_unmatched' | 'directory_hidden';
+  reason: string;
 }
 
 export interface TokenUsageSummary {
@@ -1491,8 +1654,6 @@ export interface PresetModule {
   slot: PresetSlot;
   /** 仅主笔前/中/后四段模块可勾选；开启后深谋导演共享同一模块 */
   syncToDirector?: boolean;
-  /** 可选：该模块启用时自动聚合进落笔前自检清单的一句话检查点（按 order 排序） */
-  thinkingCheck?: string;
   order: number;
   content: string;
   sourceIdentifier?: string;

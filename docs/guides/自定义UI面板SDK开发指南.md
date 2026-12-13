@@ -156,7 +156,7 @@ await window.DreamForgeUI.stageTurnPayload({
   // 注入 Pass 1 深谋导演与 Pass 2 L2 热区（单条 ≤ 2000 字，全回合计 ≤ 6000 字）；传 null 清除
   extensionContext: { title: '检定结果', content: '潜行检定 1d20+4 = 19 vs DC15（成功）' },
   // 展示在 TurnCard 顶部的只读轻徽章（≤ 120 字，全回最多 6 条）；传 null 清除
-  extensionBadge: { text: '潜行检定 19/15 成功', tone: 'success' }, // neutral | success | warn | danger
+  extensionBadge: { text: '潜行检定 19/15 成功', tone: 'success', spoiler: false }, // neutral | success | warn | danger
   // 随新回合原子落入 layer = 0 的状态事件（禁止包含 DIRECTIVE_STATE_CHANGED）；传 null 清除
   stagedStateEvents: [
     { type: 'WORLD_ENTITY_UPSERTED', kind: 'item', name: '烟雾弹', countDelta: -1 },
@@ -170,6 +170,16 @@ await window.DreamForgeUI.stageTurnPayload({
 - 宿主按微件真实 `extension.id` 分槽保存，同微件重复调用幂等覆盖，并在输入框上方以可见胶囊展示（玩家可独立点击 `×` 撤销）；
 - 新回合仅在收到 `prose_done` 确认落盘后统一清空输入框草稿与全部暂存胶囊；若请求报错、冲突或落盘前中止，文本与暂存胶囊无损保留；
 - 切换存档、删除回滚回合或切换第 0 回开场白时自动清空暂存槽。
+
+`extensionBadge.spoiler?: boolean` 为 `true` 时，暂存胶囊与回合徽章默认显示「盲盒附注 · 点击揭晓」，玩家点击后原地翻牌；它只遮蔽展示，不改变上下文或状态事件内容。适合把“局势火花”先作为一个待揭晓的钩子交给玩家：
+
+```ts
+await window.DreamForgeUI.stageTurnPayload({
+  extensionContext: { title: '局势火花', content: '桌上多出一枚只有玩家认得的旧徽章，指向一条尚未决定走向的暗线。' },
+  extensionBadge: { text: '盲盒任务：追踪徽章的来历', tone: 'warn', spoiler: true },
+  text: '先收好徽章，不急着向旁人追问。',
+});
+```
 
 ---
 

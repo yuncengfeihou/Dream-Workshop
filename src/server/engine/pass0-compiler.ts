@@ -4,10 +4,11 @@ import {
   extractContentBigrams,
   type AgeLineReport,
 } from '../../shared/calendar.js';
-import { selectActiveOpenLoops } from '../../shared/open-loops.js';
+import { OPEN_LOOP_TENSION_LABELS, selectActiveOpenLoops } from '../../shared/open-loops.js';
 import type {
   ActionIntent,
   DirectiveEvaluationDetail,
+  ExcludedEntityDiagnostic,
   FloorMemoryRecord,
   LiveWorldState,
   MemoryRerankMode,
@@ -72,6 +73,7 @@ import {
   EntityCanonicalizer,
   WorldEntityCanonicalizer,
 } from './entity-canonicalizer.js';
+import { buildTimeLapseCatchupText } from './context/time-lapse-catchup.js';
 import { buildAliasGroups } from './recall-primitives.js';
 import { runAgenticEscapeHatch, shouldTriggerEscapeHatch } from './recall-escape-hatch.js';
 import { TurnTrace } from './turn-trace.js';
@@ -135,6 +137,7 @@ export interface CompiledTurnContext {
   queryRewriteMs?: number;
   memorySearchMs?: number;
   epistemicMatrixText: string;
+  timeLapseCatchupText?: string;
   mentionedContextNames?: string[];
   cseLinkedNames?: string[];
   stateRelevanceTerms?: StateRelevanceTerms;
@@ -146,6 +149,7 @@ export interface CompiledTurnContext {
   routingScores: Record<string, number>;
   routingMode: 'jev' | 'llm_fast' | 'local_graph_fts' | 'fts_fallback';
   entityDiagnostics: TurnInspectEntityDetail[];
+  excludedEntityDiagnostics?: ExcludedEntityDiagnostic[];
   memoryDiagnostics: TurnInspectMemoryDetail[];
   latencyMs: number;
 }
@@ -303,12 +307,34 @@ export function buildEpistemicMatrix(
   const publicFacts = state.epistemicFacts.filter((f) => f.visibility === 'public');
 
   const lines: string[] = ['【本场信息差防火墙（Epistemic Filter · 绝不可穿帮）】'];
+  const formatFactDetails = (f: LiveWorldState['epistemicFacts'][number]): string =>
+    `${f.visibleClue ? `｜物证:${f.visibleClue}` : ''}${f.misconceptions?.length ? `｜误解:${f.misconceptions.map((m) => `${m.holder}=${m.belief}`).join('；')}` : ''}`;
+  const presentSet = new Set(presentHints);
+  const focusFacts = state.epistemicFacts
+    .map((fact, idx) => {
+      const knowers = presentHints.filter((name) => fact.knownBy.includes(name));
+      const blind = presentHints.filter((name) => !fact.knownBy.includes(name));
+      const misconceptions = (fact.misconceptions || []).filter((item) => presentSet.has(item.holder));
+      const split = fact.visibility !== 'public' && knowers.length > 0 && blind.length > 0;
+      return { fact, idx, knowers, blind, misconceptions, split, score: misconceptions.length * 3 + (split ? 2 : 0) };
+    })
+    .filter((item) => item.split || item.misconceptions.length > 0)
+    .sort((a, b) => b.score - a.score || b.idx - a.idx)
+    .slice(0, 5);
+  if (focusFacts.length > 0) {
+    lines.push('0. 本场核心信息差焦点（优先围绕这些事实写反应，严禁让不知情者提前读心或说破）：');
+    for (const item of focusFacts) {
+      const splitText = item.split ? `知情:${item.knowers.join('、')}｜不知情:${item.blind.join('、')}` : '';
+      const misconceptionText = item.misconceptions.map((m) => `${m.holder}误以为“${m.belief}”`).join('；');
+      lines.push(`   - ${item.fact.summary}${splitText ? `（${splitText}）` : ''}${misconceptionText ? `｜${misconceptionText}` : ''}`);
+    }
+  }
   if (privateFacts.length > 0) {
     lines.push(
       `1. 绝对私密（仅主角${state.protagonist.name}本人知晓，任何外部在场角色 100% 不可知情、听见或察觉）：`,
     );
     for (const f of privateFacts) {
-      lines.push(`   - ${f.summary}`);
+      lines.push(`   - ${f.summary}${formatFactDetails(f)}`);
     }
   }
   const relevanceNames = Array.from(
@@ -350,7 +376,7 @@ export function buildEpistemicMatrix(
         presentHints.length > 0
           ? `（在场知情：${presentKnowers.join('、') || '无'}｜在场不知情：${presentBlind.join('、') || '无'}）`
           : '';
-      lines.push(`   - ${f.summary}｜全知情名单：[${f.knownBy.join('、')}]${hint}`);
+      lines.push(`   - ${f.summary}｜全知情名单：[${f.knownBy.join('、')}]${hint}${formatFactDetails(f)}`);
     }
   }
   if (publicFacts.length > 0) {
@@ -384,7 +410,7 @@ export function buildEpistemicMatrix(
       }
     }
     for (const f of selectedPublic) {
-      lines.push(`   - ${f.summary}`);
+      lines.push(`   - ${f.summary}${formatFactDetails(f)}`);
     }
   }
   return lines.join('\n');
@@ -406,8 +432,9 @@ export function buildOpenLoopsText(openLoops: OpenLoopItem[], currentElapsedDays
         : '';
     const due = l.dueHint ? `｜时限:${l.dueHint}` : '';
     const quote = l.exactQuote ? `（原话：“${l.exactQuote}”）` : '';
+    const tension = l.tensionStage ? `[${OPEN_LOOP_TENSION_LABELS[l.tensionStage]}]` : '';
     lines.push(
-      `- [${kindLabel}${l.status === 'progressed' ? '·推进中' : ''}] ${l.title}${actors ? `（${actors}）` : ''}${dayTag}${due}：${l.detail}${quote}`,
+      `- [${kindLabel}${l.status === 'progressed' ? '·推进中' : ''}${tension}] ${l.title}${actors ? `（${actors}）` : ''}${dayTag}${due}：${l.detail}${quote}`,
     );
   }
   return lines.join('\n');
@@ -777,10 +804,11 @@ export async function runPass0Compiler(params: {
   const locationHistory = headTurnId ? saveStore.getLineageLocationHistory(headTurnId) : [];
   let initLocation = '';
   let initRegion = '';
+  let initialState: LiveWorldState | null = null;
   try {
-    const initSt = saveStore.getInitialState();
-    initLocation = initSt?.world?.location || '';
-    initRegion = initSt?.world?.region || '';
+    initialState = saveStore.getInitialState();
+    initLocation = initialState?.world?.location || '';
+    initRegion = initialState?.world?.region || '';
   } catch {
     initLocation = '';
     initRegion = '';
@@ -2035,6 +2063,49 @@ export async function runPass0Compiler(params: {
     32,
   );
   const finalActivatedIds = new Set(activatedEntities.map((e) => e.id));
+  const excludedEntityDiagnostics: ExcludedEntityDiagnostic[] = allEntities
+    .filter((entity) => !finalActivatedIds.has(entity.id))
+    .flatMap((entity) => {
+      if (entity.constant || entity.activationPolicy === 'always') {
+        const constantAccess = evaluateEntityAccess(entity, state, currentRegion, {
+          purpose: 'constant',
+          meta,
+          allEntities,
+          unlockHiddenLore,
+        });
+        if (constantAccess.allowed) return [];
+        return [{
+          id: entity.id,
+          comment: entity.comment,
+          category: entity.category,
+          channel: 'gate_blocked' as const,
+          reason: constantAccess.reason || 'not_activated',
+        }];
+      }
+      const autoEval = evaluateAutoEntityActivation(entity, state, currentRegion, {
+        meta,
+        allEntities,
+        unlockHiddenLore,
+        actionText: actionIntent.text,
+      });
+      if (autoEval.access.allowed && entity.directoryVisibility !== 'hidden' && entity.activationPolicy !== 'auto' && !entity.attachedLocations?.length && !autoEval.access.triggersInfo?.hasTriggers) return [];
+      const channel: ExcludedEntityDiagnostic['channel'] = !autoEval.access.allowed
+        ? 'gate_blocked'
+        : entity.directoryVisibility === 'hidden'
+          ? 'directory_hidden'
+          : 'auto_unmatched';
+      const directoryAccess = channel === 'directory_hidden'
+        ? evaluateEntityAccess(entity, state, currentRegion, { purpose: 'directory', meta, allEntities, unlockHiddenLore })
+        : undefined;
+      return [{
+        id: entity.id,
+        comment: entity.comment,
+        category: entity.category,
+        channel,
+        reason: directoryAccess && !directoryAccess.allowed ? directoryAccess.reason || 'not_activated' : autoEval.reason || autoEval.access.reason || 'not_activated',
+      }];
+    })
+    .slice(0, 80);
   const entityDetailLevels: Record<string, 'full' | 'summary'> = {};
   for (const e of activatedEntities) {
     entityDetailLevels[e.id] = detailLevelMap.get(e.id) || 'full';
@@ -2104,6 +2175,15 @@ export async function runPass0Compiler(params: {
     dueOpenLoopsRescued: rescuedDueCount,
   };
   const openLoopsText = buildOpenLoopsText(activeOpenLoops, state.world.elapsedDays);
+  const timeLapseCatchupText = buildTimeLapseCatchupText({
+    state,
+    initialWorld: initialState?.world || state.world,
+    currentRegion,
+    currentTurnIndex: (prevTurnRecord?.turnIndex ?? 0) + 1,
+    presentHints: presentList,
+    mentionedContextNames,
+    l1Snapshots: headTurnId ? saveStore.getTurnL1SnapshotsForCatchup(headTurnId) : { snapshots: [], recentWindow: [] },
+  });
 
   const liveEntitiesText = renderLiveEntitiesSection({
     activatedEntities,
@@ -2154,6 +2234,7 @@ export async function runPass0Compiler(params: {
     queryRewriteMs: memReranked.queryRewriteMs,
     memorySearchMs: memReranked.memorySearchMs,
     epistemicMatrixText,
+    timeLapseCatchupText,
     mentionedContextNames,
     cseLinkedNames: [...cseLinkedNames],
     stateRelevanceTerms,
@@ -2165,6 +2246,7 @@ export async function runPass0Compiler(params: {
     routingScores: currentScores,
     routingMode,
     entityDiagnostics,
+    excludedEntityDiagnostics,
     memoryDiagnostics: memReranked.diagnostics,
     latencyMs: Date.now() - startedAt,
   };

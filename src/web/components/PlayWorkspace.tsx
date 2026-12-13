@@ -893,7 +893,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   ? rawBadge.tone
                   : undefined;
               if (bText) {
-                cur.extensionBadge = { extensionId, text: bText, ...(tone ? { tone } : {}) };
+                cur.extensionBadge = { extensionId, text: bText, ...(tone ? { tone } : {}), ...(rawBadge.spoiler === true ? { spoiler: true } : {}) };
               } else {
                 delete cur.extensionBadge;
               }
@@ -1445,6 +1445,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   onForkTurn={onForkTurn}
                   onSaveProseEdit={onSaveProseEdit}
                   onRepairTurn={onRepairTurn}
+                  onWriteDirectorNote={handleCopilotFillNote}
                   onToggleEvent={onToggleEvent}
                   onQuickInspect={onQuickInspect}
                   onFullInspect={onFullInspect}
@@ -1574,6 +1575,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           saveId={activeSave.meta.id}
           worldPackMeta={activeSave.worldPackMeta}
           state={activeSave.state}
+          directorPacing={activeSave.state.director?.pacing}
           options={latestOptions}
           streaming={streaming}
           resyncing={Boolean(resyncingTurnId)}
@@ -1693,6 +1695,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 onNotice={onNotice}
                 onRevisionConflict={onRevisionConflict}
                 onFillDirectorNote={handleCopilotFillNote}
+                onApplyStateEvents={onApplyStateEvents}
               />,
               document.body,
             )
@@ -1710,6 +1713,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 onNotice={onNotice}
                 onRevisionConflict={onRevisionConflict}
                 onFillDirectorNote={handleCopilotFillNote}
+                onApplyStateEvents={onApplyStateEvents}
               />
             ))}
 

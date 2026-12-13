@@ -1,9 +1,13 @@
 import { z } from 'zod';
 import {
   EntityCategorySchema,
+  EpistemicMisconceptionSchema,
   LifeStatusSchema,
   OpenLoopKindSchema,
   OpenLoopStatusSchema,
+  OpenLoopTensionStageSchema,
+  StorySparkSchema,
+  StoryArcCompassSchema,
   WorldEntityKindSchema,
   WorldEntityStatusSchema,
 } from './types.js';
@@ -203,6 +207,8 @@ export const CustomMeterDefSchema = z.object({
   defaultValue: finiteNumber.optional(),
   color: z.enum(['gold', 'jade', 'crimson', 'neutral']).optional(),
   allowChroniclerDecrease: z.boolean().optional(),
+  maxIncreasePerTurn: nonNegativeNumber.optional(),
+  maxDecreasePerTurn: nonNegativeNumber.optional(),
   showInPrompt: z.boolean().optional(),
   description: z.string().optional(),
 });
@@ -368,12 +374,14 @@ export const WorldPackMetaSchema = z.object({
     actionPlaceholder: z.string().optional(),
     manualInstructionPlaceholder: z.string().optional(),
     systemNoteLabel: z.string().optional(),
+    narrativeCadence: z.enum(['auto', 'novel', 'dialogue']).optional(),
   }),
   phaseNames: z.record(z.string(), z.string()),
   sceneChoicesByPhase: z.record(z.string(), z.record(z.string(), z.object({
     desc: z.string(),
     entries: stringArray,
   }))),
+  guardrailEnabled: z.boolean().optional(),
   guardrailRules: z.array(z.object({
     key: z.string().min(1),
     label: z.string().min(1),
@@ -493,6 +501,7 @@ export const LiveWorldStateSchema = z.object({
     triggerAfterDay: nonNegativeNumber.optional(),
     exactQuote: z.string().optional(),
     status: OpenLoopStatusSchema,
+    tensionStage: OpenLoopTensionStageSchema.optional(),
     resolutionNote: z.string().optional(),
     createdTurnId: z.string(),
     updatedTurnId: z.string(),
@@ -507,12 +516,33 @@ export const LiveWorldStateSchema = z.object({
     turnId: z.string(),
     updatedTurnId: z.string().optional(),
     quote: z.string().optional(),
+    visibleClue: z.string().optional(),
+    misconceptions: z.array(EpistemicMisconceptionSchema).max(8).optional(),
   })),
   directiveStates: z.record(z.string(), z.object({
     status: z.enum(['fired', 'resolved']),
     turnId: z.string(),
     note: z.string().optional(),
   })).optional(),
+  director: z.object({
+    pacing: z.object({
+      phase: z.enum(['idle', 'occupied', 'breathe']),
+      remainingTurns: nonNegativeNumber,
+      turnsSinceLastSpark: nonNegativeNumber,
+      activeSpark: StorySparkSchema.extend({ turnsLeft: nonNegativeNumber, totalTurns: nonNegativeNumber }).optional(),
+      recentHistory: z.array(z.object({ title: z.string(), triggerSource: z.string().optional(), turnIndex: nonNegativeNumber.optional() })).max(15),
+      recentFocusKeys: z.array(z.string()).max(3),
+    }).optional(),
+    pendingCue: z.object({
+      sourceTurnId: z.string().min(1),
+      pace: z.enum(['zoom_in', 'advance', 'breathe', 'spark']),
+      spark: StorySparkSchema.optional(),
+      spotlightLoopIds: z.array(z.string()).optional(),
+      note: z.string().optional(),
+      ageTurns: nonNegativeNumber.optional(),
+    }).optional(),
+    arcCompass: StoryArcCompassSchema.optional(),
+  }).optional(),
 });
 
 export const WorldPackJsonImportSchema = z.object({
@@ -526,7 +556,16 @@ export const WorldPackJsonImportSchema = z.object({
   relations: z.array(WorldPackRelationSchema),
 });
 
+const MeterTurnLimitPatchSchema = z.union([nonNegativeNumber, z.literal(''), z.null()]).optional();
+const CustomMeterDefPatchSchema = CustomMeterDefSchema.extend({
+  maxIncreasePerTurn: MeterTurnLimitPatchSchema,
+  maxDecreasePerTurn: MeterTurnLimitPatchSchema,
+});
+
 export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
+  meters: z.array(CustomMeterDefPatchSchema).optional(),
+  characterMetrics: z.array(CustomMeterDefPatchSchema).optional(),
+  factionMetrics: z.array(CustomMeterDefPatchSchema).optional(),
   styleFingerprint: z.object({
     targetMinChars: z.union([finiteNumber, z.literal('')]).nullable().optional(),
     targetMaxChars: z.union([finiteNumber, z.literal('')]).nullable().optional(),
@@ -550,6 +589,7 @@ export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
     actionPlaceholder: z.string().nullable().optional(),
     manualInstructionPlaceholder: z.string().nullable().optional(),
     systemNoteLabel: z.string().nullable().optional(),
+    narrativeCadence: z.enum(['auto', 'novel', 'dialogue']).nullable().or(z.literal('')).optional(),
   }).optional(),
   uiConfig: WorldPackUiConfigSchema.partial().extend({
     terminology: UiTerminologyPatchSchema.nullable().optional(),

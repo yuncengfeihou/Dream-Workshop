@@ -37,12 +37,30 @@ const ActionExtensionBadgeSchema = z.object({
   extensionId: z.string().trim().min(1, 'extensionId 不能为空').max(80),
   text: z.string().trim().min(1, 'extensionBadges.text 不能为空'),
   tone: z.enum(['neutral', 'success', 'warn', 'danger']).optional(),
+  spoiler: z.boolean().optional(),
+});
+
+const StorySparkSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  source: z.enum(['context_director', 'manual_ai', 'widget', 'worldpack_pool']),
+  title: z.string().trim().min(1).max(80),
+  triggerSource: z.enum(['open_loop', 'npc_agenda', 'epistemic', 'world', 'custom']).optional(),
+  setup: z.string().trim().min(1).max(2000),
+  occupyTurns: z.number().int().min(1).max(20),
+  severity: z.enum(['ordinary', 'major']).optional(),
+  reincorporates: z.array(z.string().trim().min(1).max(80)).max(8).optional(),
+  blind: z.boolean().optional(),
 });
 
 const ActionIntentRawSchema = z.object({
   text: z.string().trim().min(1, '请输入行动内容'),
   directorMode: z.enum(['turbo', 'deep']).optional(),
   directorNote: z.string().optional(),
+  pinnedDirectorNote: z.string().optional(),
+  directorIntensity: z.enum(['off', 'balanced', 'dramatic']).optional(),
+  suppressSpark: z.boolean().optional(),
+  manualSpark: StorySparkSchema.optional(),
+  endActiveSpark: z.boolean().optional(),
   explicitSkill: z
     .object({
       skillId: z.string().trim().min(1),
@@ -73,6 +91,10 @@ export function validateUserStateEventsAgainstMeta(
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     const idxLabel = `第 ${i + 1} 条事件`;
+
+    if (ev.type === 'DIRECTOR_PACING_STEPPED' || ev.type === 'DIRECTOR_CUE_RECORDED') {
+      return { ok: false, error: `${idxLabel}禁止用户提交导演节奏或 cue 事件（仅允许系统层与场记层写入）` };
+    }
 
     if (options?.forbidDirectiveStateChanged && ev.type === 'DIRECTIVE_STATE_CHANGED') {
       return {
@@ -203,6 +225,7 @@ function truncateExtensionBadges(
       extensionId: extId,
       text,
       ...(raw.tone ? { tone: raw.tone } : {}),
+      ...(raw.spoiler ? { spoiler: true } : {}),
     });
   }
   return out.length > 0 ? out : undefined;
@@ -243,6 +266,11 @@ export function validateAndNormalizeActionIntent(
     ...(data.directorNote && data.directorNote.trim()
       ? { directorNote: data.directorNote.trim().slice(0, 800) }
       : {}),
+    ...(data.pinnedDirectorNote?.trim() ? { pinnedDirectorNote: data.pinnedDirectorNote.trim().slice(0, 800) } : {}),
+    ...(data.directorIntensity ? { directorIntensity: data.directorIntensity } : {}),
+    ...(data.suppressSpark !== undefined ? { suppressSpark: data.suppressSpark } : {}),
+    ...(data.manualSpark ? { manualSpark: data.manualSpark } : {}),
+    ...(data.endActiveSpark !== undefined ? { endActiveSpark: data.endActiveSpark } : {}),
     ...(data.explicitSkill
       ? {
           explicitSkill: {
@@ -315,7 +343,12 @@ export function sanitizeInheritedActionIntent(params: {
   return {
     text: intent.text,
     ...(intent.directorMode ? { directorMode: intent.directorMode } : {}),
-    ...(intent.directorNote ? { directorNote: intent.directorNote } : {}),
+    ...(intent.directorNote?.trim() ? { directorNote: intent.directorNote.trim().slice(0, 800) } : {}),
+    ...(intent.pinnedDirectorNote?.trim() ? { pinnedDirectorNote: intent.pinnedDirectorNote.trim().slice(0, 800) } : {}),
+    ...(intent.directorIntensity === 'off' || intent.directorIntensity === 'balanced' || intent.directorIntensity === 'dramatic' ? { directorIntensity: intent.directorIntensity } : {}),
+    ...(typeof intent.suppressSpark === 'boolean' ? { suppressSpark: intent.suppressSpark } : {}),
+    ...(intent.manualSpark && StorySparkSchema.safeParse(intent.manualSpark).success ? { manualSpark: intent.manualSpark } : {}),
+    ...(typeof intent.endActiveSpark === 'boolean' ? { endActiveSpark: intent.endActiveSpark } : {}),
     ...(intent.explicitSkill ? { explicitSkill: intent.explicitSkill } : {}),
     ...(extensionContexts ? { extensionContexts } : {}),
     ...(extensionBadges ? { extensionBadges } : {}),
@@ -341,6 +374,11 @@ function describeSingleEventDiff(params: {
   const { prev, next, payload: p, wpMeta, charCanonicalizer, weCanonicalizer } = params;
 
   switch (p.type) {
+    case 'DIRECTOR_PACING_STEPPED':
+    case 'DIRECTOR_CUE_RECORDED':
+      return null;
+    case 'STORY_ARC_UPDATED':
+      return p.arcCompass === null ? '篇章指南针已清空' : p.arcCompass?.title || `里程碑完成：${p.completedMilestoneIds?.join('、') || ''}`;
     case 'METER_CHANGED': {
       const scope = p.scope ?? 'protagonist';
       const parts: string[] = [];
@@ -664,6 +702,8 @@ export function formatLayer0SettledReceipt(
   for (const ev of layer0Events) {
     const p = ev.payload;
     switch (p.type) {
+      case 'DIRECTOR_PACING_STEPPED':
+        break;
       case 'METER_CHANGED': {
         const scope = p.scope ?? 'protagonist';
         const defs =

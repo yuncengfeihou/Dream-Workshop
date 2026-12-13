@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type { UiShelfGroup, UiShelfSettings } from '../../shared/ui-state.js';
+import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { WORLDPACK_TEMPLATES, type WorldPackTemplateId } from '../../shared/worldpack-templates.js';
 import {
   api,
@@ -600,7 +601,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
   };
 
   const regions = useMemo(() => {
-    if (!appearanceDetail) return [] as string[];
+    if (!appearanceDetail || !resolveWorldCapabilities(appearanceDetail.meta).regions) return [] as string[];
     const set = new Set<string>();
     for (const r of appearanceDetail.meta.regions || []) {
       const name = (r.name || '').trim();
@@ -654,7 +655,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
             className="mt-1.5 line-clamp-2 text-[10px] leading-snug opacity-75"
             style={{ color: 'var(--text-secondary)' }}
           >
-            {wp.genre || '互动叙事'}
+            {(wp.tags && wp.tags[0]) || wp.genre || '互动叙事'}
           </span>
         )}
       </div>
@@ -1205,14 +1206,17 @@ export const LibraryWorkspace: React.FC<Props> = ({
 
   return (
     <div className="df-canvas flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[1280px] space-y-4 p-3.5 sm:space-y-5 sm:p-7">
+      <div className="mx-auto max-w-[1280px] space-y-3 p-3 sm:space-y-5 sm:p-7">
         {/* 顶栏 */}
-        <header className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="text-lg font-semibold" style={{ color: 'var(--text-main)' }}>
+        <header className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-baseline gap-2 sm:gap-2.5">
+            <h1 className="truncate text-[16px] font-semibold sm:text-lg" style={{ color: 'var(--text-main)' }}>
               作品书架
             </h1>
-            <span className="df-tabular text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+            <span className="df-tabular shrink-0 text-[11.5px] sm:hidden" style={{ color: 'var(--text-muted)' }}>
+              {worldpacks.length} 部
+            </span>
+            <span className="df-tabular hidden text-[11.5px] sm:inline" style={{ color: 'var(--text-muted)' }}>
               {worldpacks.length} 部作品
               {sortedGroups.length > 0 ? ` · ${sortedGroups.length} 个分组` : ''}
             </span>
@@ -1221,7 +1225,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="df-btn-primary h-8 gap-1.5 px-3 text-xs"
+              className="df-btn-primary h-8 gap-1 px-2.5 text-xs sm:gap-1.5 sm:px-3"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新建作品</span>
@@ -1232,9 +1236,10 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   type="button"
                   onClick={() => setMobileHeaderMenuOpen((v) => !v)}
                   className="df-btn h-8 w-8 p-0 text-xs"
-                  title="导入作品或新建分组"
+                  title="导入作品、导入存档或新建分组"
                   aria-label="更多书架操作"
                   aria-expanded={mobileHeaderMenuOpen}
+                  data-testid="mobile-library-more-btn"
                 >
                   <MoreHorizontal className="h-4 w-4" />
                 </button>
@@ -1246,7 +1251,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                     />
                     <div
                       role="menu"
-                      className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-40 space-y-0.5 p-1.5 text-xs"
+                      className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-44 space-y-0.5 p-1.5 text-xs"
                     >
                       <button
                         type="button"
@@ -1260,8 +1265,23 @@ export const LibraryWorkspace: React.FC<Props> = ({
                         style={{ color: 'var(--text-main)' }}
                       >
                         <FileUp className="h-3.5 w-3.5" />
-                        <span>{busy === 'import-wp' ? '导入中…' : '导入作品'}</span>
+                        <span>{busy === 'import-wp' ? '导入中…' : '导入作品 (.sqlite)'}</span>
                       </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={busy === 'import-save'}
+                        onClick={() => {
+                          setMobileHeaderMenuOpen(false);
+                          saveImportRef.current?.click();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        style={{ color: 'var(--text-main)' }}
+                      >
+                        <FileUp className="h-3.5 w-3.5" />
+                        <span>{busy === 'import-save' ? '导入中…' : '导入存档 (.sqlite)'}</span>
+                      </button>
+                      <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
                       <button
                         type="button"
                         role="menuitem"
@@ -1305,18 +1325,18 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   <FolderPlus className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
                   <span>新建分组</span>
                 </button>
+                <button
+                  type="button"
+                  disabled={busy === 'import-save'}
+                  onClick={() => saveImportRef.current?.click()}
+                  className="df-btn h-8 gap-1.5 px-3 text-xs"
+                  title="导入存档备份（.sqlite），与作品包导入区分"
+                >
+                  <FileUp className="h-3.5 w-3.5" />
+                  <span>{busy === 'import-save' ? '导入中…' : '导入存档'}</span>
+                </button>
               </>
             )}
-            <button
-              type="button"
-              disabled={busy === 'import-save'}
-              onClick={() => saveImportRef.current?.click()}
-              className="df-btn h-8 gap-1.5 px-3 text-xs"
-              title="导入存档备份（.sqlite），与作品包导入区分"
-            >
-              <FileUp className="h-3.5 w-3.5" />
-              <span>{busy === 'import-save' ? '导入中…' : '导入存档'}</span>
-            </button>
             <input
               ref={wpImportRef}
               type="file"
@@ -1340,11 +1360,11 @@ export const LibraryWorkspace: React.FC<Props> = ({
           </div>
         </header>
 
-        {/* 搜索 + 移动端视图切换 + 标签筛选条 */}
+        {/* 搜索 + 排序 + 视图切换 */}
         {worldpacks.length > 0 && (
           <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-0 w-full flex-none sm:w-auto sm:flex-1 sm:max-w-sm">
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+              <div className="relative min-w-0 w-full sm:w-auto sm:flex-1 sm:max-w-sm">
                 <Search
                   className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
                   style={{ color: 'var(--text-muted)' }}
@@ -1369,28 +1389,30 @@ export const LibraryWorkspace: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="df-segmented shrink-0" aria-label="切换书架视图">
-                <button type="button" data-active={shelfViewMode === 'grid'} onClick={() => onShelfChange(isMobile ? { mobileViewMode: 'grid' } : { desktopViewMode: 'grid' })} className="df-segmented-item h-7 w-8 p-0" style={{ color: shelfViewMode === 'grid' ? 'var(--accent-primary)' : 'var(--text-muted)' }} title="封面网格" aria-label="封面网格">
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                </button>
-                <button type="button" data-active={shelfViewMode === 'list'} onClick={() => onShelfChange(isMobile ? { mobileViewMode: 'list' } : { desktopViewMode: 'list' })} className="df-segmented-item h-7 w-8 p-0" style={{ color: shelfViewMode === 'list' ? 'var(--accent-primary)' : 'var(--text-muted)' }} title="详情列表" aria-label="详情列表">
-                  <List className="h-3.5 w-3.5" />
-                </button>
+              <div className="flex items-center justify-between gap-2 sm:contents">
+                <DfSelect
+                  value={shelf.sortBy}
+                  onChange={(value) => onShelfChange({ sortBy: value as UiShelfSettings['sortBy'] })}
+                  size="sm"
+                  variant="subtle"
+                  className="min-w-0 flex-1 sm:w-36 sm:flex-none"
+                  title="作品排序"
+                  options={[
+                    { value: 'recent', label: '最近活跃' },
+                    { value: 'created', label: '最新创建' },
+                    { value: 'title', label: '按名称' },
+                    { value: 'turns', label: '按章节数' },
+                  ]}
+                />
+                <div className="df-segmented shrink-0" aria-label="切换书架视图">
+                  <button type="button" data-active={shelfViewMode === 'grid'} onClick={() => onShelfChange(isMobile ? { mobileViewMode: 'grid' } : { desktopViewMode: 'grid' })} className="df-segmented-item h-7 w-8 p-0" style={{ color: shelfViewMode === 'grid' ? 'var(--accent-primary)' : 'var(--text-muted)' }} title="封面网格" aria-label="封面网格">
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  </button>
+                  <button type="button" data-active={shelfViewMode === 'list'} onClick={() => onShelfChange(isMobile ? { mobileViewMode: 'list' } : { desktopViewMode: 'list' })} className="df-segmented-item h-7 w-8 p-0" style={{ color: shelfViewMode === 'list' ? 'var(--accent-primary)' : 'var(--text-muted)' }} title="详情列表" aria-label="详情列表">
+                    <List className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-              <DfSelect
-                value={shelf.sortBy}
-                onChange={(value) => onShelfChange({ sortBy: value as UiShelfSettings['sortBy'] })}
-                size="sm"
-                variant="subtle"
-                className="w-36 shrink-0"
-                title="作品排序"
-                options={[
-                  { value: 'recent', label: '最近活跃' },
-                  { value: 'created', label: '最新创建' },
-                  { value: 'title', label: '按名称' },
-                  { value: 'turns', label: '按章节数' },
-                ]}
-              />
             </div>
 
             {allTags.length > 0 && (
@@ -2053,7 +2075,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
         open={Boolean(appearanceFor)}
         onClose={() => setAppearanceFor(null)}
         title={appearanceFor ? appearanceFor.title + ' · 封面与场景背景' : '封面与场景背景'}
-        description="大区背景优先于作品默认背景；全局默认背景仅作兜底。"
+        description="上传作品封面（3:4 竖版）；若开启了大区能力，还可为各区域配置专属场景背景。"
         size="lg"
         footer={<button type="button" onClick={() => setAppearanceFor(null)} className="df-btn h-8 px-3 text-xs">关闭</button>}
       >
@@ -2070,7 +2092,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
             }}
             onError={onError}
             onToast={pushSuccess}
-            emptyRegionHint="该作品还没有为大区填写名称，可在「创作工坊 → 作品配置 / 机制与扩展」补齐后再绑定。"
           />
         )}
       </DialogModal>

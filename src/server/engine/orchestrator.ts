@@ -39,6 +39,7 @@ import {
   buildWorldExtensionContextText,
   sanitizeInheritedActionIntent,
 } from './context/user-state-validation.js';
+import { stepDirectorOnTurn } from './context/story-director.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import { runPass0Compiler, type CompiledTurnContext } from './pass0-compiler.js';
 import {
@@ -109,6 +110,7 @@ function buildInspectSnapshot(params: {
     layerSummary: params.layerSummary,
     activatedEntities: compiled.entityDiagnostics.filter((e) => e.activated),
     candidateEntities: compiled.entityDiagnostics.filter((e) => !e.activated).slice(0, 24),
+    excludedEntityDiagnostics: compiled.excludedEntityDiagnostics,
     recalledMemories: compiled.memoryDiagnostics.filter((m) => m.selected),
     candidateMemories: compiled.memoryDiagnostics.filter((m) => !m.selected).slice(0, 24),
     activeOpenLoopsCount: compiled.activeOpenLoops.length,
@@ -568,6 +570,17 @@ async function generateTurnFromParent(
   });
 
   // ==================== 四段因果序预投影与 <world_extension_context> 摘要（展示严格分流） ====================
+  const parentTurnEvents = saveStore.getTurnEvents(parentTurnId).filter((event) => event.enabled);
+  const { birthPacingEvent, directorPacket } = stepDirectorOnTurn({
+    stateBefore,
+    parentTurnEvents,
+    actionIntent,
+    compiled,
+    meta: wpMeta,
+    preset,
+    recentTurns: windowTurns,
+    parentTurnId,
+  });
   const preSkillDecision = resolveExplicitSkillDecision(actionIntent, stateBefore, wpMeta);
   const birthSegmented = buildTurnBirthEventsSegmented({
     preTurnResolvedDirectiveIds: compiled.preTurnResolvedDirectiveIds,
@@ -632,6 +645,9 @@ async function generateTurnFromParent(
     currentRegion: compiled.currentRegion,
     canonicalizeName: (n) => runtimeCanonicalizer.canonicalizeName(n),
     worldExtensionContextText,
+    directorPacket,
+    parentTurnEvents,
+    parentTurnId,
     signal,
   });
   const { sheet: directorSheet, latencyMs: pass1Ms, directorMode } = directorRes;
@@ -821,7 +837,7 @@ async function generateTurnFromParent(
     directorMode,
     directorSheet,
     effectiveCompiled,
-    initialSystemEvents: birthSegmented.allEvents,
+    initialSystemEvents: [...birthSegmented.allEvents, { source: 'system_rule' as const, payload: birthPacingEvent }],
     writerRes,
     metrics,
     inspectSnapshot,
@@ -849,6 +865,12 @@ async function dispatchPass3Aftermath(params: {
   queue?: AftermathQueueManager;
 }): Promise<void> {
   const queue = params.queue ?? aftermathQueue;
+  const packet = params.directorSheet.directorPacket;
+  const directorCueContext = packet ? {
+    cadence: packet.cadence,
+    shouldPlanCue: packet.pacing.phase !== 'occupied' && packet.pacing.phase !== 'breathe' && (params.actionIntent.directorIntensity ?? 'balanced') !== 'off',
+    recentHistory: packet.pacing.recentHistory.slice(-12).map((item) => ({ title: item.title, triggerSource: item.triggerSource })),
+  } : undefined;
   let aftermathResult: Awaited<ReturnType<typeof runPass3Aftermath>> | null = null;
   const jobPromise = queue.enqueue({
     saveId: params.saveMetaId,
@@ -869,6 +891,8 @@ async function dispatchPass3Aftermath(params: {
         directorSheet: params.directorSheet,
         expectedProseVersion: params.newTurn.proseVersion,
         signal,
+        directorCueContext,
+        sourceTurnId: params.newTurn.id,
         onStage: (stage) => queue.setStage(params.saveMetaId, params.newTurn.id, stage),
         onNotice: (notice) => queue.addNotice(params.saveMetaId, params.newTurn.id, notice),
       });
@@ -1064,6 +1088,11 @@ async function runRegenerateTurnPipeline(
       : targetTurn.actionIntent?.directorNote
         ? { directorNote: targetTurn.actionIntent.directorNote }
         : {}),
+    ...(targetTurn.actionIntent?.pinnedDirectorNote ? { pinnedDirectorNote: targetTurn.actionIntent.pinnedDirectorNote } : {}),
+    ...(targetTurn.actionIntent?.directorIntensity ? { directorIntensity: targetTurn.actionIntent.directorIntensity } : {}),
+    ...(targetTurn.actionIntent?.suppressSpark !== undefined ? { suppressSpark: targetTurn.actionIntent.suppressSpark } : {}),
+    ...(targetTurn.actionIntent?.manualSpark ? { manualSpark: targetTurn.actionIntent.manualSpark } : {}),
+    ...(targetTurn.actionIntent?.endActiveSpark !== undefined ? { endActiveSpark: targetTurn.actionIntent.endActiveSpark } : {}),
     ...(targetTurn.actionIntent?.explicitSkill
       ? { explicitSkill: targetTurn.actionIntent.explicitSkill }
       : {}),

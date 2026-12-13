@@ -41,6 +41,7 @@ import {
 } from '../shared/worldpack-templates.js';
 import {
   DomainEventSchema,
+  StorySparkSchema,
   type ActionIntent,
   type ActivationPolicy,
   type CharacterLiveState,
@@ -66,6 +67,7 @@ import {
   type ReasoningEffort,
   type RouterProviderKind,
   type SaveMeta,
+  type StorySpark,
   type TextTransformRule,
   type TurnInspectSnapshot,
   type WorldEntityKind,
@@ -104,7 +106,7 @@ import {
   ASSET_SCOPE_RE,
   type SaveUiStatePatch,
 } from '../shared/ui-state.js';
-import { dropUiStateForWorldPack, patchUiState, readUiState } from './ui-state.js';
+import { dropUiStateForSave, dropUiStateForWorldPack, patchUiState, readUiState } from './ui-state.js';
 import { CanonRagStore } from './db/canon-rag.js';
 import { RevisionConflictError, SaveStore } from './db/save-store.js';
 import { SchemaVersionError } from './db/schema-version.js';
@@ -121,6 +123,8 @@ import {
   normalizeRegionName,
 } from './engine/context/entity-gate.js';
 import { renderConstantLore } from './engine/context/entity-renderer.js';
+import { buildSharedContextFrame } from './engine/context/context-frame.js';
+import { resolveEffectiveNarrativeCadence } from './engine/context/story-director.js';
 import { computeSaveLiveDiagnostics } from './engine/context/live-diagnostics.js';
 import {
   validateAndNormalizeActionIntent,
@@ -135,6 +139,8 @@ import {
   TurnAbortedError,
 } from './engine/orchestrator.js';
 import { buildLiveScopedDirectory, resolveCurrentRegion, resolveStickyCurrentRegion } from './engine/pass0-compiler.js';
+import { selectActiveOpenLoops } from '../shared/open-loops.js';
+import { callAnthropicJson } from './llm/anthropic.js';
 import { buildPass2WriterRulesText } from './engine/pass2-writer.js';
 import {
   parseManualStateInstruction,
@@ -650,6 +656,7 @@ const lifecycle = new SaveLifecycleService({
   unlinkWithRetry,
   coordinator,
   aftermathQueue: queue,
+  onSaveDeleted: dropUiStateForSave,
 });
 
 function projectCanonicalState(store: SaveStore, wp: WorldPackStore, targetTurnId?: string) {
@@ -2474,7 +2481,6 @@ const PresetModuleInputSchema = z.object({
   enabled: z.boolean().optional(),
   slot: z.enum(['system_top', 'before_history', 'after_history', 'post_action', 'director', 'options', 'critic']).optional(),
   syncToDirector: z.boolean().optional(),
-  thinkingCheck: z.string().trim().max(240).optional(),
   order: z.number().finite().optional(),
   content: z.string().optional(),
   sourceIdentifier: z.string().optional(),
@@ -2482,7 +2488,6 @@ const PresetModuleInputSchema = z.object({
 
 const PresetModulePatchSchema = PresetModuleInputSchema.partial().extend({
   radioGroup: z.string().trim().nullable().optional(),
-  thinkingCheck: z.string().trim().max(240).nullable().optional(),
 });
 const PresetMetaPatchSchema = z.object({
   name: z.string().trim().min(1).optional(),
@@ -2548,6 +2553,17 @@ app.get('/api/presets/:id', (c) => {
   const doc = presetEngine.get(c.req.param('id'));
   if (!doc) return c.json({ error: 'Preset not found' }, 404);
   return c.json({ preset: doc });
+});
+
+app.post('/api/presets/:id/sync-builtin-modules', (c) => {
+  try {
+    return c.json(presetEngine.syncBuiltinModules(c.req.param('id')));
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Preset not found:')) {
+      return c.json({ error: 'Preset not found' }, 404);
+    }
+    throw err;
+  }
 });
 
 app.get('/api/presets/:id/export', (c) => {
@@ -2646,7 +2662,6 @@ app.get('/api/presets/:id/preview', (c) => {
   return c.json({
     presetId: doc.id,
     vars: { protagonist },
-    thinkingChecks: compiled.writer.thinkingChecks,
     lengthVars: compiled.writer.lengthVars,
     ...(worldContextPreview ? { worldContextPreview } : {}),
     slots: {
@@ -2682,7 +2697,6 @@ app.post('/api/presets/:id/modules', async (c) => {
     enabled: body.enabled ?? true,
     slot,
     ...(body.syncToDirector && isMainPresetSlot(slot) ? { syncToDirector: true } : {}),
-    ...(body.thinkingCheck?.trim() && isMainPresetSlot(slot) ? { thinkingCheck: body.thinkingCheck.trim() } : {}),
     order: Number.isFinite(Number(body.order)) ? Number(body.order) : 900,
     content: body.content || '',
   };
@@ -2715,11 +2729,10 @@ app.post('/api/presets/:id/modules/copy-from', async (c) => {
 app.patch('/api/presets/:id/modules/:moduleId', async (c) => {
   const parsed = PresetModulePatchSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: '预设模块格式不正确', issues: formatZodIssues(parsed.error) }, 400);
-  const { radioGroup, thinkingCheck, ...rest } = parsed.data;
+  const { radioGroup, ...rest } = parsed.data;
   const patchPayload = {
     ...rest,
     ...(radioGroup !== undefined ? { radioGroup: radioGroup ?? '' } : {}),
-    ...(thinkingCheck !== undefined ? { thinkingCheck: thinkingCheck ?? '' } : {}),
   };
   const updated = presetEngine.patchModule(c.req.param('id'), c.req.param('moduleId'), patchPayload);
   return c.json({ preset: updated });
@@ -3532,6 +3545,7 @@ app.post('/api/saves/:id/open-loops', async (c) => {
                 : undefined,
             exactQuote: body.exactQuote?.trim() || undefined,
             status: body.status || 'open',
+            tensionStage: body.tensionStage,
             resolutionNote: body.resolutionNote?.trim() || undefined,
           },
         },
@@ -3544,12 +3558,13 @@ app.post('/api/saves/:id/open-loops', async (c) => {
 
 app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
   const loopId = c.req.param('loopId');
-  const body = (await c.req.json()) as Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay'>> & {
+  const body = (await c.req.json()) as Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage'>> & {
     owner?: string | null;
     counterparty?: string | null;
     dueHint?: string | null;
     resolutionNote?: string | null;
     triggerAfterDay?: number | null;
+    tensionStage?: OpenLoopItem['tensionStage'] | null;
   };
   return lifecycle.mutateContentInPlace({
     rawSaveId: c.req.param('id'),
@@ -3562,12 +3577,13 @@ app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
       const existing = curState.openLoops.find((l) => l.loopId === loopId);
       if (!existing) return c.json({ error: `OpenLoop not found: ${loopId}` }, 404);
 
-      const clearFields: Array<'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay'> = [];
+      const clearFields: Array<'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage'> = [];
       if (body.owner === null || body.owner?.trim() === '') clearFields.push('owner');
       if (body.counterparty === null || body.counterparty?.trim() === '') clearFields.push('counterparty');
       if (body.dueHint === null || body.dueHint?.trim() === '') clearFields.push('dueHint');
       if (body.resolutionNote === null || body.resolutionNote?.trim() === '') clearFields.push('resolutionNote');
       if (body.triggerAfterDay === null) clearFields.push('triggerAfterDay');
+      if (body.tensionStage === null) clearFields.push('tensionStage');
 
       const inserted = store.appendDomainEvents(meta.headTurnId, [
         {
@@ -3590,6 +3606,7 @@ app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
                 : existing.triggerAfterDay,
             exactQuote: body.exactQuote !== undefined ? body.exactQuote.trim() || undefined : existing.exactQuote,
             status: body.status ?? existing.status,
+            tensionStage: body.tensionStage === null ? undefined : body.tensionStage ?? existing.tensionStage,
             resolutionNote:
               body.resolutionNote !== undefined ? body.resolutionNote?.trim() || undefined : existing.resolutionNote,
             ...(clearFields.length > 0 ? { clearFields } : {}),
@@ -3998,6 +4015,106 @@ app.post('/api/saves/:id/manual-event', async (c) => {
 });
 
 // ==================== Batch D-2: 确定性手动微调与一键核销 (user_edit, layer = 2) ====================
+
+app.post('/api/saves/:id/director-sparks', async (c) => {
+  const parsedBody = z.object({ focusHint: z.string().trim().max(200).optional() }).safeParse(await c.req.json().catch(() => ({})));
+  if (!parsedBody.success) return c.json({ error: 'focusHint 必须是不超过 200 字的字符串' }, 400);
+  let store: SaveStore;
+  let worldPack: WorldPackStore;
+  try {
+    store = openSave(c.req.param('id'));
+    const saveMeta = store.getMeta();
+    worldPack = openWorldPack(saveMeta.worldPackId);
+    const preset = presetEngine.get(saveMeta.presetId);
+    if (!preset) return c.json({ error: 'Preset not found' }, 404);
+    const frame = buildSharedContextFrame({ saveStore: store, worldPack, targetTurnId: saveMeta.headTurnId, presetTextRules: preset.textRules });
+    const state = frame.state;
+    const cadence = resolveEffectiveNarrativeCadence(frame.wpMeta, preset);
+    const latestTurn = frame.lineageTurns[frame.lineageTurns.length - 1];
+    const presentCharacters = latestTurn?.directorSheet?.presentCharacters?.length
+      ? latestTurn.directorSheet.presentCharacters
+      : Object.entries(state.characters).filter(([, char]) => char.status === '活跃').map(([name]) => name);
+    const loops = selectActiveOpenLoops(state.openLoops, state.world.elapsedDays, 80);
+    const arcCompass = (state.director as (NonNullable<LiveWorldState['director']> & {
+      arcCompass?: { goal?: string; milestones?: Array<{ text: string; done: boolean }> };
+    }) | undefined)?.arcCompass;
+    const context = {
+      cadence,
+      focusHint: parsedBody.data.focusHint,
+      world: state.world,
+      presentCharacters,
+      activeLoops: loops.active.slice(-12).map((loop) => ({ id: loop.loopId, title: loop.title, detail: loop.detail, due: loop.triggerAfterDay !== undefined && state.world.elapsedDays >= loop.triggerAfterDay })),
+      misconceptions: state.epistemicFacts.flatMap((fact) => fact.misconceptions || []).slice(0, 12),
+      arcCompass,
+      recentHistory: state.director?.pacing?.recentHistory.slice(-12) || [],
+    };
+    const cfg = getEngineConfig();
+    try {
+      const res = await callAnthropicJson<{ sparks?: unknown[] }>({
+        endpoint: cfg.logic,
+        system: [{ text: `你是造梦工坊的即时局势策划师。只输出严格 JSON：{"sparks":[{"id":"spark_1","title":"4-12字标题","triggerSource":"open_loop|epistemic|npc_agenda|world","setup":"30-100字纯局势起因骨架（只写客观变故/异常，禁止代写后续对话或结局）","occupyTurns":1,"severity":"ordinary|major","reincorporates":["关联伏笔或线索"]}]}。生成 3 条差异化 StorySpark：一条牵动旧伏笔或认知误解，一条来自在场角色私心，一条来自当地合理变故。不得复述 recentHistory，不得代写正文。` }],
+        messages: [{ role: 'user', content: `${cadence === 'dialogue' ? '短句对话态：只给短小锐利的轻量钩子，occupyTurns 必须为 1。' : '长篇小说态：可给多段因果延展，occupyTurns 为 1 或 2。'}\n${JSON.stringify(context)}` }],
+        effort: cfg.logic.fastEffort || 'low',
+        timeoutMs: Math.min(60_000, cfg.logic.timeoutMs || 60_000),
+      });
+      const seenIds = new Set<string>();
+      const sparks: StorySpark[] = [];
+      for (const [index, raw] of (Array.isArray(res.data.sparks) ? res.data.sparks : []).entries()) {
+        if (sparks.length >= 3) break;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const rec = raw as Record<string, unknown>;
+        const fallbackId = `spark_manual_${index + 1}_${Date.now().toString(36)}`;
+        const title = typeof rec.title === 'string' && rec.title.trim()
+          ? rec.title.trim()
+          : typeof rec.name === 'string' ? rec.name.trim() : '';
+        const setup = [rec.setup, rec.summary, rec.description, rec.premise, rec.hook]
+          .find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim() || '';
+        const triggerSource = rec.triggerSource === 'open_loop' || rec.triggerSource === 'epistemic' ||
+          rec.triggerSource === 'npc_agenda' || rec.triggerSource === 'world' || rec.triggerSource === 'custom'
+          ? rec.triggerSource : 'custom';
+        const rawOccupyTurns = Number(rec.occupyTurns);
+        const occupyTurns = Number.isFinite(rawOccupyTurns) && rawOccupyTurns > 0
+          ? cadence === 'dialogue' ? 1 : Math.min(2, Math.max(1, Math.round(rawOccupyTurns)))
+          : 1;
+        const severity = rec.severity === 'major' || rec.severity === 'ordinary' ? rec.severity : undefined;
+        const reincorporates = Array.isArray(rec.reincorporates)
+          ? Array.from(new Set(rec.reincorporates
+            .filter((value): value is string => typeof value === 'string')
+            .map((value) => value.trim())
+            .filter(Boolean))).slice(0, 6)
+          : undefined;
+        const candidate = {
+          ...rec,
+          id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : fallbackId,
+          source: 'manual_ai',
+          title,
+          setup,
+          triggerSource,
+          occupyTurns,
+          ...(severity ? { severity } : {}),
+          ...(reincorporates ? { reincorporates } : {}),
+        };
+        let parsed = StorySparkSchema.safeParse(candidate);
+        if (parsed.success && seenIds.has(parsed.data.id)) {
+          parsed = StorySparkSchema.safeParse({ ...candidate, id: fallbackId });
+        }
+        if (!parsed.success || seenIds.has(parsed.data.id)) continue;
+        seenIds.add(parsed.data.id);
+        sparks.push({ ...parsed.data, occupyTurns: cadence === 'dialogue' ? 1 : Math.min(2, Math.max(1, parsed.data.occupyTurns)) });
+      }
+      if (sparks.length === 0) return c.json({ error: '模型未返回有效的局势火花' }, 502);
+      return c.json({ sparks, cadence });
+    } catch (err) {
+      return c.json({ error: `局势火花生成失败：${err instanceof Error ? err.message : String(err)}` }, 502);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith('Save not found:') || message.startsWith('WorldPack not found:')) {
+      return c.json({ error: message }, 404);
+    }
+    throw err;
+  }
+});
 
 app.post('/api/saves/:id/state-events', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {

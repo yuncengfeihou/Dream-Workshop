@@ -42,7 +42,6 @@ export interface CompiledAgentPreset {
   afterHistoryText: string;
   postActionText: string;
   slotTexts: Record<PresetSlot, string>;
-  thinkingChecks: string[];
   activeCount: number;
   targetMinChars: number;
   targetMaxChars?: number;
@@ -104,7 +103,6 @@ const ImportedModuleSchema = z.object({
   enabled: z.boolean(),
   slot: PresetSlotSchema,
   syncToDirector: z.boolean().optional(),
-  thinkingCheck: z.string().trim().max(240, 'thinkingCheck 最长 240 字').optional(),
   order: z.number().finite(),
   content: z.string(),
   sourceIdentifier: z.string().optional(),
@@ -130,12 +128,6 @@ export const ImportedPresetDocumentSchema = z.object({
     }
   }
 });
-
-const DEFAULT_FALLBACK_THINKING_CHECKS = [
-  '紧扣本轮玩家行动、当下时空地点与在场人物立场',
-  '严守世界公理与信息差防火墙，绝不跨视角读心或提前泄露未揭示信息',
-  '保持自然叙事质感与结尾留白交权，不输出任何状态标签或面板数据',
-];
 
 function resolveLengthVars(spec: NarrativeSpec | undefined, vars?: PresetInterpolationVars): PresetLengthVars {
   const targetMinChars = Math.max(50, Math.round(vars?.targetMinCharsOverride ?? spec?.targetMinChars ?? 1600));
@@ -189,7 +181,6 @@ function module(params: {
   enabled: boolean;
   slot: PresetSlot;
   syncToDirector?: boolean;
-  thinkingCheck?: string;
   order: number;
   content: string;
 }): PresetModule {
@@ -202,7 +193,6 @@ function module(params: {
     enabled: params.enabled,
     slot: params.slot,
     ...(params.syncToDirector ? { syncToDirector: true } : {}),
-    ...(params.thinkingCheck ? { thinkingCheck: params.thinkingCheck } : {}),
     order: params.order,
     content: params.content,
   };
@@ -221,7 +211,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       slot: 'system_top',
       syncToDirector: true,
       order: 10,
-      thinkingCheck: '确认抓住了玩家输入的戏眼与刻意留白的张力，没有草率圆场或说教洗白',
       content: `你是与共创者并肩执笔的虚构小说家。共创者在输入里刻意强调的细节、停顿或留白，往往藏着此刻最想看的戏眼与风味：
 - 透过现象看戏眼：不把玩家刻意安排的冲突、试探或难堪处境当成“需要立刻修好的麻烦”草率圆场；顺着情绪张力把这一幕写透。
 - 直面灰度与真实因果：角色按各自的私心、立场与既定因果行动；绝不为了故事显得安全体面而替恶意开脱、把伤痛轻描淡写，更不强行撮合和解。`,
@@ -234,7 +223,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: true,
       slot: 'system_top',
       order: 20,
-      thinkingCheck: '核查是否将设定词条自然化作动作、对话与抉择，而非生硬背诵设定文案',
       content: `下方世界包词条与角色档案是供你推演的“内化蓝图”，不是直接粘贴进正文的素材库：
 - 严禁把档案里的概括句、性格词（如“他向来谨慎”“她外冷内热”“他背负着血海深仇”）直接照抄进旁白或人物内心。
 - 将所有背景、忌讳与习惯拆解成当下的视线停顿、用词分寸、物件取舍与临场反应，让读者自己从行动里“读出”人设。`,
@@ -403,7 +391,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: true,
       slot: 'before_history',
       order: 230,
-      thinkingCheck: '确认没有把玩家输入中无引号的心理活动或动作安排当成说出口的台词去接话',
       content:
         '解析玩家输入时，只有双引号（“” / "" / 「」）内的内容，以及明确写明“某某说/问/开口……”的语句才视为角色说出口的台词；无引号的心理盘算、情绪注解、动作描述或导演安排一律属于内省与动作，绝不让其他角色当作听见了并直接接话。',
     }),
@@ -429,7 +416,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       slot: 'before_history',
       syncToDirector: true,
       order: 310,
-      thinkingCheck: '核查所有角色态度是否符合当前真实关系与经历跨度，绝不无故倒贴或瞬间软化',
       content: `拒绝塑造围着 {{protagonist}} 打转的工具人或恋爱脑：
 - 先定位关系再落笔：客观锚定双方当下真实关系（陌生人、上下级、利益伙伴、对手、旧识或恋人等）。陌生/公事/对立期优先展现审视、试探与利益权衡，绝不默认所有角色都在暗恋或等待攻略。
 - 严禁白给与情感跳级：好感、信任与动心必须严格匹配共同经历的时间跨度与事件分量；面对 {{protagonist}} 的示弱、挑衅或任性，角色先从自身脾气、立场与利弊出发反应，不自动触发无条件包容。`,
@@ -443,7 +429,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       slot: 'before_history',
       syncToDirector: true,
       order: 320,
-      thinkingCheck: '核查对话是否出现说教疗愈腔，或在缺乏铺垫时强行把正常互动拐向暧昧',
       content: `保持人物棱角与正常交往边界：
 - 禁说教疗愈腔：绝不让角色沦为满口大道理的心理咨询师，严禁出现“我理解你的感受”“我们应该好好沟通”“其实你内心也很脆弱”“你不用这么防备我”这类说教台词。允许人物存在真实的自私、嘴硬、偏见与悬而未决的摩擦。
 - 禁无端发情：寻常交谈、争执或普通肢体接触按人间常理书写；缺乏足够情感铺垫与合理契机时，严禁因片刻对视或偶然擦肩便骤起欲念、强行把正常互动拐向暧昧。`,
@@ -494,7 +479,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       slot: 'before_history',
       syncToDirector: true,
       order: 360,
-      thinkingCheck: '核查所有出场角色反应是否严格受限于其当场五感与已知信息，无跨视角读心或强行回忆杀',
       content: `严守信息差防火墙与动态人物观：
 - 严禁全知读心：角色只能对明确说出的台词与自身五感直接感知到的细节作出反应，严禁未在场或不知情者凭空洞悉他人内心算计、隐藏秘密或后台设定。
 - 反机械回忆杀：角色面向当下与未来行动，避免反复沉溺于“你以前总是……”“我记得当初……”的廉价回忆独白；人物变化通过当下的选择与习惯偏移自然长出。`,
@@ -761,7 +745,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: true,
       slot: 'before_history',
       order: 610,
-      thinkingCheck: '核查台词是否简短有来有往、段落长短交替，绝大部分对话直接引号起句或短动作加逗号衔接',
       content: `保持小说体裁排版与干净的对白韵律：
 - 小说分段：禁止旁白、心理与对话堆成密不透风的文字墙；不同人物开口说话必须另起一段，长短段自然交替，禁止列表、小标题或括号动作注释。
 - 乒乓短句对白：台词简练鲜活、有来有往（单句中位约 12–16 字，整体对话占比约 30%–45%），允许打断、沉默与各说各话，严禁单人长篇汇报体独白；75% 以上台词优先直接引号起句或极短动作加逗号衔接，避免连续“某某说道：”的冒号播音腔。
@@ -775,7 +758,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: true,
       slot: 'before_history',
       order: 620,
-      thinkingCheck: '核查是否仅输出纯净正文，未混入状态标签、JSONPatch、选项菜单或创作说明',
       content:
         '只输出纯净小说正文（除显式开启的写前思考框协议外），绝不输出状态标签、JSONPatch、行动选项菜单、系统面板或作者旁白说明。',
     }),
@@ -800,6 +782,50 @@ export function buildDefaultNativePreset(): PresetDocument {
       order: 640,
       content:
         '除人设明确规定外，中文对白与旁白统一使用标准自然普通话：避免无端掺杂“这事儿、门儿、爷们儿”等泛滥儿化音或东北/京片子腔调，也减少“呵、哟、啧、妈的”等高频口癖刷屏。',
+    }),
+    module({
+      id: 'native_craft_scene_framing',
+      name: '留场与切景（Enter Late, Leave Early）',
+      group: '戏剧控场工艺',
+      kind: 'toggle',
+      enabled: true,
+      slot: 'before_history',
+      syncToDirector: true,
+      order: 645,
+      content: `按戏剧价值留场与切景，不从场景入口平铺直叙：
+- 当本轮出现 Value Shift（立场、风险或公开信息发生实质变化）或 Subtext Tension（未解情绪悬置）时，拉近镜头细写反应、停顿与后果，不草率翻页。
+- 出现 Dead Air（礼貌复读、信息原地打转）或玩家明确收尾离场时顺滑切景；但显式尊重「推进节奏」单选组：开启 native_pacing_slow 或处于短句对话态时，只防止原地复读，不强行跳景。
+- 切景必须保留未完悬事与因果余波；跨日蒙太奇只留 1–2 条基于既有设定自然可见的生活痕迹，不堆砌摘要。`,
+    }),
+    module({
+      id: 'native_craft_committed_action',
+      name: '动作落地、具象线索与失败推进',
+      group: '戏剧控场工艺',
+      kind: 'toggle',
+      enabled: true,
+      slot: 'before_history',
+      syncToDirector: true,
+      order: 650,
+      content: `让每个动作与线索产生可追溯的故事后果：
+- Committed Action：动作一旦写出即成事实，立即呈现阻力、代价或环境回响，禁止暧昧悬停或事后抹消。
+- Actionable Info：暗线与钩子须落成可感官互动的物件、字迹、痕迹或破绽，让角色与玩家有具体可查、可试、可误读的入口。
+- Fail Forward：碰壁、僵局与失败必须带来新信息、新代价或替代路径，禁止只写“行不通”后原地复位。
+- NPC 自主边界：关系停滞不等于故事停滞；局势推进可由环境、既有因果与玩家行动破局，不必硬塞 NPC 上门。`,
+    }),
+    module({
+      id: 'native_craft_improv_gm',
+      name: '即兴控场、质疑回收与暗线慢热',
+      group: '戏剧控场工艺',
+      kind: 'toggle',
+      enabled: true,
+      slot: 'before_history',
+      syncToDirector: true,
+      order: 655,
+      content: `像即兴 GM 一样接住现场，同时守住既有因果：
+- Prep Situations, Not Plots：只制造局势、压力与两难，不在同轮包办全部后果与和解，把关键抉择交还玩家。
+- Soft / Hard Move：先给角色可回应的软试探与退让空间；只有触碰明确边界或后果已成熟时才下硬手，且让代价留在场上。
+- Reincorporation & Retroactive Anchoring：玩家提出质疑时，优先回收前文细节、物件与既定设定圆场，不临时发明相冲规则。
+- Slow Burn 防追喂：玩家刻意冷处理暗线时，表层承接日常，暗处缓慢蓄压；禁止下一轮立刻换载体硬追喂。`,
     }),
 
     // ==================== 槽位 3：热区中段（after_history · 位于记忆召回之后、行动之前，支持随机宏） ====================
@@ -849,7 +875,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: true,
       slot: 'post_action',
       order: 810,
-      thinkingCheck: '杜绝油腻霸总套话、医学解剖词与机械动作拆解',
       content: `落笔硬净化校准（逐条避雷）：
 - ✗ 禁用油腻网文与古早霸总词（嘴角勾起弧度、指节泛白、眼底掠过、眸光沉亮、微不可察、电光石火、不容置喙、三分讥笑、像石子投入湖面、像手术刀般、胸膛震动、喉咙滚出、拿你没办法、捏下巴、壁咚、攥手腕）。
 - ✗ 禁用医用解剖词报菜名（腕骨、颧骨、锁骨、肩胛骨、脊椎、皮下、腺体、毛细血管、生理性的……）；✓ 改写“手腕发酸/脸颊烫/后背一紧”等常人直觉。
@@ -863,7 +888,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: true,
       slot: 'post_action',
       order: 820,
-      thinkingCheck: '清理“不是……而是……”“没有……反而……”等否定对照句式与说教因果解释',
       content:
         '刻意清理 AI 高频否定对照框架：少用或不用“不是……而是……”“没有……也没有……”“并非……只是……”“虽然……但是……”“与其……不如……”以及生硬的“因为/由于”因果解说，改用正面直陈的动作、画面与利落短句推进。',
     }),
@@ -887,7 +911,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: true,
       slot: 'post_action',
       order: 840,
-      thinkingCheck: '结尾落在具象动作、未尽对白或待拍板落子瞬间，严禁旁白总结升华或替玩家提问',
       content:
         '结尾落在正在发生的具象动作、未尽余味或待 {{protagonist}} 拍板的落子瞬间；严禁用“夜还很长”“一场风波正在酝酿”“他在赌”等旁白总结收尾，也绝不抛出“你选A还是B”式菜单提问。',
     }),
@@ -900,7 +923,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: false,
       slot: 'post_action',
       order: 850,
-      thinkingCheck: '结尾定格在一个干净的动作、眼神或半句落定话音上，绝不画蛇添足做总结',
       content:
         '最后一句定格在一个利落的动作、视线交错或对方刚刚落地的话音上，嘎然而止留出半拍空白，绝不再补任何情绪解说或升华句。',
     }),
@@ -913,7 +935,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: false,
       slot: 'post_action',
       order: 860,
-      thinkingCheck: '结尾随场景气氛自然沉落留白，不刻意制造悬崖钩子也不喊口号总结',
       content:
         '弱化强迫式交互悬念，让场景随环境声响、光影流转或人物神态自然沉落留韵，不强行抛出急迫问题，亦不做旁白式主题总结。',
     }),
@@ -927,7 +948,9 @@ export function buildDefaultNativePreset(): PresetDocument {
       slot: 'post_action',
       order: 870,
       content: `落笔前在内部静默完成以下逐项自检，核验无误后直接输出纯正文（严禁将思考过程或任何思考标签打印到正文中）：
-{{thinking_checklist}}`,
+1. 紧扣本轮玩家行动的戏眼、当下时空地点与在场人物的真实关系立场，不草率圆场或说教洗白；
+2. 严守世界公理与信息差防火墙，出场角色反应仅限其当场五感与已知信息，绝不跨视角读心；
+3. 保持自然小说叙事质感、去套话与结尾留白交权，仅输出纯净正文，绝不混入状态标签或面板数据。`,
     }),
     module({
       id: 'native_cot_explicit_thoughtchain',
@@ -939,7 +962,9 @@ export function buildDefaultNativePreset(): PresetDocument {
       slot: 'post_action',
       order: 880,
       content: `正式落笔前，先在回复最开头用 <Thoughtchain>...</Thoughtchain> 做极简要点自检（总计 ≤180 字，逐条核对以下清单后立即闭合 </Thoughtchain>），闭合后空一行直接输出纯净正文：
-{{thinking_checklist}}`,
+1. 紧扣本轮玩家行动的戏眼、当下时空地点与在场人物的真实关系立场，不草率圆场或说教洗白；
+2. 严守世界公理与信息差防火墙，出场角色反应仅限其当场五感与已知信息，绝不跨视角读心；
+3. 保持自然小说叙事质感、去套话与结尾留白交权，仅输出纯净正文，绝不混入状态标签或面板数据。`,
     }),
 
     // ==================== 槽位 5–7：后台辅助与专属调度（director / options / critic） ====================
@@ -973,7 +998,6 @@ export function buildDefaultNativePreset(): PresetDocument {
       enabled: true,
       slot: 'critic',
       order: 920,
-      thinkingCheck: '最小侵入式修正穿帮，完整保留原段落质感与字数',
       content:
         '最小侵入式修复世界观硬红线、信息差穿帮、未授权扣分与违禁词问题；完整保留原段落节奏、文风质感、人称与字数，绝不输出任何思维链标签或额外说明。',
     }),
@@ -1018,7 +1042,6 @@ export function normalizePresetDocument(raw: unknown): PresetDocument | null {
       enabled,
       slot: item.slot,
       ...(item.syncToDirector ? { syncToDirector: true } : {}),
-      ...(item.thinkingCheck ? { thinkingCheck: item.thinkingCheck } : {}),
       order: item.order,
       content: item.content,
       ...(item.sourceIdentifier ? { sourceIdentifier: item.sourceIdentifier } : {}),
@@ -1125,6 +1148,25 @@ export class PresetEngine {
     return this.get(DEFAULT_NATIVE_PRESET_ID) || this.save(buildDefaultNativePreset());
   }
 
+  public syncBuiltinModules(presetId: string): { preset: PresetDocument; addedModuleIds: string[] } {
+    const preset = this.get(presetId);
+    if (!preset) throw new Error(`Preset not found: ${presetId}`);
+    const existingIds = new Set(preset.modules.map((item) => item.id));
+    let maxOrder = preset.modules.reduce((max, item) => Math.max(max, item.order), 0);
+    const addedModuleIds: string[] = [];
+    for (const builtin of buildDefaultNativePreset().modules) {
+      if (existingIds.has(builtin.id)) continue;
+      maxOrder += 10;
+      preset.modules.push({ ...structuredClone(builtin), order: maxOrder });
+      existingIds.add(builtin.id);
+      addedModuleIds.push(builtin.id);
+    }
+    return {
+      preset: addedModuleIds.length > 0 ? this.save(preset) : preset,
+      addedModuleIds,
+    };
+  }
+
   public delete(id: string): boolean {
     const fp = this.filePath(id);
     if (!fs.existsSync(fp)) return false;
@@ -1213,7 +1255,6 @@ export class PresetEngine {
         enabled: conflict ? false : src.enabled,
         slot: nextSlot,
         ...(allowDirectorSync ? { syncToDirector: true } : {}),
-        ...(src.thinkingCheck ? { thinkingCheck: src.thinkingCheck } : {}),
         order: maxOrder,
         content: src.content,
         sourceIdentifier: `${source.id}:${src.id}`,
@@ -1239,7 +1280,7 @@ export class PresetEngine {
   public patchModule(
     presetId: string,
     moduleId: string,
-    patch: Partial<Pick<PresetModule, 'enabled' | 'slot' | 'syncToDirector' | 'group' | 'kind' | 'radioGroup' | 'thinkingCheck' | 'order' | 'content' | 'name'>>,
+    patch: Partial<Pick<PresetModule, 'enabled' | 'slot' | 'syncToDirector' | 'group' | 'kind' | 'radioGroup' | 'order' | 'content' | 'name'>>,
   ): PresetDocument {
     const doc = this.get(presetId);
     if (!doc) throw new Error(`Preset not found: ${presetId}`);
@@ -1268,11 +1309,6 @@ export class PresetEngine {
       if (nextRadioGroup) target.radioGroup = nextRadioGroup;
       else delete target.radioGroup;
     }
-    if (patch.thinkingCheck !== undefined) {
-      const cleaned = patch.thinkingCheck.trim();
-      if (cleaned) target.thinkingCheck = cleaned;
-      else delete target.thinkingCheck;
-    }
     if (patch.order !== undefined && Number.isFinite(Number(patch.order))) target.order = Number(patch.order);
     if (patch.content !== undefined) target.content = patch.content;
     if (patch.name !== undefined) target.name = patch.name.trim() || target.name;
@@ -1297,17 +1333,6 @@ export class PresetEngine {
     return this.save(doc);
   }
 
-  public collectThinkingChecks(preset: PresetDocument, vars?: PresetInterpolationVars): string[] {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const item of [...preset.modules].sort((a, b) => a.order - b.order)) {
-      if (!item.enabled || !isMainPresetSlot(item.slot)) continue;
-      const resolved = interpolatePresetText(item.thinkingCheck || '', vars).trim();
-      if (resolved && !seen.has(resolved)) { seen.add(resolved); out.push(resolved); }
-    }
-    return out;
-  }
-
   public compileForAgent(preset: PresetDocument, agent: PresetCompileAgent, vars?: PresetInterpolationVars): CompiledAgentPreset {
     const lengthVars = resolveLengthVars(preset.spec, vars);
     const interpolationVars: PresetInterpolationVars = {
@@ -1321,8 +1346,6 @@ export class PresetEngine {
       if (agent === 'director') return (isMainPresetSlot(item.slot) && item.syncToDirector === true) || item.slot === 'director';
       return item.slot === agent;
     }).sort((a, b) => a.order - b.order);
-    const thinkingChecks = this.collectThinkingChecks(preset, interpolationVars);
-    const checklist = (thinkingChecks.length > 0 ? thinkingChecks : DEFAULT_FALLBACK_THINKING_CHECKS).map((item, index) => `${index + 1}. ${item}`).join('\n');
     const slotTexts: Record<PresetSlot, string> = {
       system_top: '',
       before_history: '',
@@ -1337,7 +1360,6 @@ export class PresetEngine {
     };
     for (const item of active) {
       let content = interpolatePresetText(item.content, interpolationVars);
-      content = content.replace(/\{\{thinking_checklist\}\}/gi, checklist);
       // 仅热区（after_history / post_action）允许展开随机宏，绝不污染 L0 极冷缓存
       if (item.slot === 'after_history' || item.slot === 'post_action') content = expandHotRandomMacros(content);
       parts[item.slot].push(`<module name="${escapeXmlAttr(interpolatePresetText(item.name, interpolationVars))}">\n${content}\n</module>`);
@@ -1353,7 +1375,6 @@ export class PresetEngine {
       afterHistoryText: backendText ? '' : slotTexts.after_history,
       postActionText: backendText ? '' : slotTexts.post_action,
       slotTexts,
-      thinkingChecks,
       activeCount: active.length,
       targetMinChars: lengthVars.targetMinChars,
       ...(lengthVars.targetMaxChars !== undefined ? { targetMaxChars: lengthVars.targetMaxChars } : {}),

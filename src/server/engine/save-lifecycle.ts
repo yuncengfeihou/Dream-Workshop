@@ -51,6 +51,7 @@ export interface SaveLifecycleDeps {
   unlinkWithRetry: (fp: string) => Promise<void>;
   coordinator: SaveMutationCoordinator;
   aftermathQueue: AftermathQueueManager;
+  onSaveDeleted?: (saveId: string) => void;
 }
 
 /**
@@ -65,6 +66,7 @@ export class SaveLifecycleService {
   private readonly unlinkWithRetry: SaveLifecycleDeps['unlinkWithRetry'];
   private readonly coordinator: SaveMutationCoordinator;
   private readonly aftermathQueue: AftermathQueueManager;
+  private readonly onSaveDeleted?: SaveLifecycleDeps['onSaveDeleted'];
 
   constructor(deps: SaveLifecycleDeps) {
     this.openSave = deps.openSave;
@@ -73,6 +75,7 @@ export class SaveLifecycleService {
     this.unlinkWithRetry = deps.unlinkWithRetry;
     this.coordinator = deps.coordinator;
     this.aftermathQueue = deps.aftermathQueue;
+    this.onSaveDeleted = deps.onSaveDeleted;
   }
 
   public isBusy(saveId: string): boolean {
@@ -445,5 +448,6 @@ export class SaveLifecycleService {
     for (const ext of ['.sqlite', '.sqlite-wal', '.sqlite-shm']) {
       await this.unlinkWithRetry(path.join(savesDir, `${id}${ext}`));
     }
+    this.onSaveDeleted?.(id);
   }
 }

@@ -14,12 +14,12 @@ import {
   FlaskConical,
   GitMerge,
   Layers,
-  ListChecks,
   Lock,
   LockKeyhole,
   MoreHorizontal,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
@@ -61,12 +61,6 @@ export type PresetStudioTab = 'preset' | 'rules';
 type RuleTier = 'global' | 'preset' | 'worldpack';
 type PipelineView = 'writer' | 'director' | 'backend';
 
-type NavFilter =
-  | { kind: 'all' }
-  | { kind: 'enabled' }
-  | { kind: 'stage'; stage: PresetUiSectionKey }
-  | { kind: 'group'; stage: PresetUiSectionKey; group: string };
-
 interface ModuleEditDraft {
   name: string;
   group: string;
@@ -74,7 +68,6 @@ interface ModuleEditDraft {
   radioGroup: string;
   slot: PresetSlot;
   syncToDirector: boolean;
-  thinkingCheck: string;
   content: string;
 }
 
@@ -131,51 +124,94 @@ const SECTION_ORDER: Array<{
 }> = [
   {
     key: 'systemTop',
-    title: '系统最顶（<system_top_preset>）',
-    shortTitle: '系统最顶',
+    title: '系统最顶（L0）',
+    shortTitle: '顶层 L0',
     shortHint: '置于世界设定之前（L0 缓存），适合核心创作定位、总纲与人物塑造心法',
     dotColor: 'var(--accent-secondary)',
     defaultSlot: 'system_top',
   },
   {
     key: 'beforeStatic',
-    title: '冷区规则（<narrative_spec_and_style>）',
-    shortTitle: '冷区规则',
-    shortHint: '置于常驻设定之后、历史卷宗之前（L0 缓存），适合人称、文风与行为准则',
+    title: '冷区规则（L0）',
+    shortTitle: '冷区 L0',
+    shortHint: '置于常驻设定之后、历史对话之前（L0 缓存），适合人称、文风与行为准则',
     dotColor: 'var(--accent-secondary)',
     defaultSlot: 'before_history',
   },
   {
     key: 'afterContext',
-    title: '热区中段（<hot_perturbations>）',
-    shortTitle: '热区中段',
-    shortHint: '置于状态、档案与回忆之后、导演节拍之前（支持 {{random::...}} 随机灵感宏）',
+    title: '热区中段（L2）',
+    shortTitle: '中段 L2',
+    shortHint: '置于状态、档案与回忆之后、导演节拍之前（L2 动态，支持每轮随机微调）',
     dotColor: 'var(--accent-primary)',
     defaultSlot: 'after_history',
   },
   {
     key: 'postAction',
-    title: '临笔尾部（<pre_write_checklist>）',
-    shortTitle: '临笔尾部',
-    shortHint: '紧贴玩家行动之后、动笔前最高权重区（支持篇幅宏与 {{thinking_checklist}} 自查清单）',
+    title: '临笔尾部（L2）',
+    shortTitle: '尾部 L2',
+    shortHint: '紧贴玩家行动之后（L2 最高权重），适合篇幅、去套话与收尾约束',
     dotColor: 'var(--accent-danger)',
     defaultSlot: 'post_action',
   },
   {
     key: 'backendGuidance',
-    title: '独立流水线（导演 / 选项 / 校对）',
+    title: '独立流水线（Pass 1 / Pass 3）',
     shortTitle: '独立流水线',
-    shortHint: '分别发给深谋导演、行动选项或成文校对模型，不占主笔上下文槽位',
+    shortHint: '分别发给 Pass 1 深谋导演、Pass 3 行动选项或成文校对模型，不占主笔上下文槽位',
     dotColor: 'var(--text-muted)',
     defaultSlot: 'options',
   },
 ];
 
+const GROUP_DISPLAY_TITLE_MAP: Record<string, string> = {
+  '人物逻辑与世界重力': '人物逻辑与现实边界',
+  '戏剧控场工艺': '场景调度与剧情控场',
+  '每轮动态扰动': '每轮随机微调与生活插曲',
+};
+
+const BACKEND_SLOT_GROUP_TITLE: Record<'director' | 'options' | 'critic', string> = {
+  director: '深谋导演分镜偏好',
+  options: '行动选项生成风格',
+  critic: '成文终审校对标准',
+};
+
+function deriveBucketDotColor(
+  sectionKey: PresetUiSectionKey,
+  modules: PresetModule[],
+  fallbackSlot: PresetSlot,
+): string {
+  const slot = modules[0]?.slot ?? fallbackSlot;
+  if (slot === 'system_top' || slot === 'before_history') return 'var(--accent-secondary)';
+  if (slot === 'after_history') return 'var(--accent-primary)';
+  if (slot === 'post_action') return 'var(--accent-danger)';
+  if (slot === 'director') return 'var(--accent-secondary)';
+  if (slot === 'options' || slot === 'critic') return 'var(--text-muted)';
+  return sectionKey === 'systemTop' || sectionKey === 'beforeStatic'
+    ? 'var(--accent-secondary)'
+    : 'var(--accent-primary)';
+}
+
+function formatGroupDisplayTitle(
+  bucket: SemanticGroupBucket,
+  fallbackSlot: PresetSlot,
+): string {
+  const slot = bucket.modules[0]?.slot ?? fallbackSlot;
+  let base = GROUP_DISPLAY_TITLE_MAP[bucket.groupName] ?? bucket.groupName;
+  if (
+    bucket.groupName === '后台辅助指令' &&
+    (slot === 'director' || slot === 'options' || slot === 'critic')
+  ) {
+    base = BACKEND_SLOT_GROUP_TITLE[slot];
+  }
+  return base;
+}
+
 const SLOT_LABELS: Record<PresetSlot, string> = {
   system_top: '系统最顶（世界设定之前 · L0）',
   before_history: '冷区规则（常驻设定之后 · L0）',
   after_history: '热区中段（状态记忆之后 · L2）',
-  post_action: '临笔尾部（行动之后 · 最高权重）',
+  post_action: '临笔尾部（行动之后 · L2 最高权重）',
   director: '深谋导演专属（Pass 1）',
   options: '行动选项生成（Pass 3）',
   critic: '成文校对（Pass 3）',
@@ -184,8 +220,8 @@ const SLOT_LABELS: Record<PresetSlot, string> = {
 const MAIN_SLOT_OPTIONS: Array<{ value: PresetSlot; label: string; description: string }> = [
   { value: 'system_top', label: '系统最顶 · 世界设定之前（L0 缓存）', description: '最先进入主笔 System 前缀，可勾选「同步导演」' },
   { value: 'before_history', label: '冷区规则 · 常驻设定之后（L0 缓存）', description: '放在常驻词条与历史对话之间，支持缓存加速' },
-  { value: 'after_history', label: '热区中段 · 状态记忆之后（L2 动态）', description: '放在状态/回忆与导演节拍之间，支持随机灵感宏' },
-  { value: 'post_action', label: '临笔尾部 · 玩家行动之后（最高权重）', description: '紧贴动笔之前，权重最高且支持篇幅宏与自查清单' },
+  { value: 'after_history', label: '热区中段 · 状态记忆之后（L2 动态）', description: '放在状态/回忆与导演节拍之间，支持每轮随机变化' },
+  { value: 'post_action', label: '临笔尾部 · 玩家行动之后（L2 最高权重）', description: '紧贴动笔之前，权重最高且适合篇幅、去套话与收尾约束' },
 ];
 
 const BACKEND_SLOT_OPTIONS: Array<{ value: PresetSlot; label: string; description: string }> = [
@@ -333,7 +369,6 @@ function makeModuleDraft(m: PresetModule): ModuleEditDraft {
     radioGroup: m.radioGroup || '',
     slot: m.slot,
     syncToDirector: m.syncToDirector === true,
-    thinkingCheck: m.thinkingCheck || '',
     content: m.content,
   };
 }
@@ -534,6 +569,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [applyingPreset, setApplyingPreset] = useState(false);
+  const [syncingBuiltinModules, setSyncingBuiltinModules] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -541,7 +577,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   const [specDraft, setSpecDraft] = useState<NarrativeSpec | null>(null);
   const [savingSpec, setSavingSpec] = useState(false);
   const [pipelineView, setPipelineView] = useState<PipelineView>('writer');
-  const [navFilter, setNavFilter] = useState<NavFilter>({ kind: 'all' });
   const [moduleSearch, setModuleSearch] = useState('');
   const deferredModuleSearch = useDeferredValue(moduleSearch);
   const [subGroupOpenMap, setSubGroupOpenMap] = useState<Record<string, boolean>>({});
@@ -559,7 +594,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     radioGroup: string;
     slot: PresetSlot;
     syncToDirector: boolean;
-    thinkingCheck: string;
     content: string;
   }>({
     name: '',
@@ -568,7 +602,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     radioGroup: '',
     slot: 'before_history',
     syncToDirector: false,
-    thinkingCheck: '',
     content: '',
   });
   const newModBaselineRef = useRef(newMod);
@@ -586,7 +619,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewAgent, setPreviewAgent] = useState<PresetPreviewAgent>('writer');
   const [previewData, setPreviewData] = useState<Record<PresetPreviewAgent, PresetAgentPreview> | null>(null);
-  const [previewThinkingChecks, setPreviewThinkingChecks] = useState<string[]>([]);
   const [worldContextPreview, setWorldContextPreview] = useState<WorldContextPreviewState | null>(null);
   const [previewHighlight, setPreviewHighlight] = useState<
     'world_rules' | 'system_top' | 'constant_lore' | 'before' | 'after' | 'post' | null
@@ -617,7 +649,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
   const [ruleCreateConfirmOpen, setRuleCreateConfirmOpen] = useState(false);
   const [pendingRuleTemplate, setPendingRuleTemplate] = useState<TextTransformRule | null>(null);
   const [ruleTemplateOpen, setRuleTemplateOpen] = useState(false);
-  const [backendOpen, setBackendOpen] = useState(false);
   const [testerOpen, setTesterOpen] = useState(false);
   const mobileSubViewActive = isMobile && (mobileRuleView === 'editor' || Boolean(editingModId) || addingModule);
   const newModDirty = addingModule && JSON.stringify(newMod) !== JSON.stringify(newModBaselineRef.current);
@@ -778,7 +809,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
       (editingModule.radioGroup || '') !== (modDraft.kind === 'radio' ? modDraft.radioGroup : '') ||
       editingModule.slot !== modDraft.slot ||
       (editingModule.syncToDirector === true) !== modDraft.syncToDirector ||
-      (editingModule.thinkingCheck || '') !== modDraft.thinkingCheck ||
       editingModule.content !== modDraft.content
     );
   }, [editingModule, modDraft]);
@@ -789,10 +819,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
       setEditingModId(null);
       setModDraft(null);
       setAddingModule(false);
-      setNavFilter({ kind: 'all' });
       setModuleSearch('');
       setSubGroupOpenMap({});
-      setBackendOpen(false);
     } else {
       setSpecDraft(null);
     }
@@ -835,7 +863,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
         });
         if (seq !== previewSeqRef.current) return;
         setPreviewData(res.agents);
-        setPreviewThinkingChecks(res.thinkingChecks || res.agents.writer?.thinkingChecks || []);
         setWorldContextPreview(res.worldContextPreview ?? null);
       } catch {
         // ignore
@@ -948,6 +975,21 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     }
   };
 
+  const handleSyncBuiltinModules = async () => {
+    if (!currentPreset || syncingBuiltinModules) return;
+    setSyncingBuiltinModules(true);
+    try {
+      const { preset, addedModuleIds } = await api.syncPresetBuiltinModules(currentPreset.id);
+      await onPresetsRefresh();
+      const names = addedModuleIds.map((id) => preset.modules.find((item) => item.id === id)?.name || id);
+      showToast(names.length > 0 ? `已补齐 ${names.length} 个官方模块：${names.join('、')}` : '已是最新，无需补齐模块');
+    } catch (err) {
+      showToast(`补齐官方模块失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSyncingBuiltinModules(false);
+    }
+  };
+
   const handleImportNativeJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -982,17 +1024,13 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     }
     setEditingModId(null);
     setModDraft(null);
-    const defaultStage =
-      navFilter.kind === 'stage' || navFilter.kind === 'group' ? navFilter.stage : 'beforeStatic';
-    const stageDef = SECTION_ORDER.find((s) => s.key === defaultStage) || SECTION_ORDER[1];
     const draft = {
       name: '',
-      group: defaults?.group || (navFilter.kind === 'group' ? navFilter.group : '自定义模块'),
+      group: defaults?.group || '自定义模块',
       kind: defaults?.kind || ('toggle' as const),
       radioGroup: defaults?.radioGroup || '',
-      slot: preferredSlot || stageDef.defaultSlot,
+      slot: preferredSlot || 'before_history',
       syncToDirector: false,
-      thinkingCheck: '',
       content: '',
     };
     newModBaselineRef.current = draft;
@@ -1015,12 +1053,10 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
         enabled: true,
         slot: newMod.slot,
         ...(newMod.syncToDirector && allowMain ? { syncToDirector: true } : {}),
-        ...(newMod.thinkingCheck.trim() && allowMain ? { thinkingCheck: newMod.thinkingCheck.trim() } : {}),
         content: newMod.content,
       });
       await onPresetsRefresh();
       setModuleSearch('');
-      setNavFilter({ kind: 'all' });
       setSubGroupOpenMap((prev) => ({ ...prev, [`${targetSection}::${targetGroup}`]: true }));
       setAddingModule(false);
       showToast('已新增预设模块');
@@ -1093,7 +1129,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
       const copiedMods = res.preset.modules.filter((m) => copiedSet.has(m.id));
       if (copiedMods.length > 0) {
         setModuleSearch('');
-        setNavFilter({ kind: 'all' });
         setSubGroupOpenMap((prev) => {
           const next = { ...prev };
           for (const cm of copiedMods) {
@@ -1521,25 +1556,16 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
 
   const normalizedQuery = deferredModuleSearch.trim().toLowerCase();
   const isSearchActive = normalizedQuery.length > 0;
-  const isFocusedFilter = navFilter.kind !== 'all' || isSearchActive;
+  const isFocusedFilter = isSearchActive;
 
   // Filtered sections + buckets for main canvas
   const visibleSections = useMemo(() => {
     return SECTION_ORDER.map((sectionDef) => {
-      if (
-        (navFilter.kind === 'stage' || navFilter.kind === 'group') &&
-        navFilter.stage !== sectionDef.key
-      ) {
-        return null;
-      }
       const rawBuckets = groupsBySection.get(sectionDef.key) || [];
       const filteredBuckets: SemanticGroupBucket[] = [];
 
       for (const bucket of rawBuckets) {
-        if (navFilter.kind === 'group' && bucket.groupName !== navFilter.group) continue;
-
         const matchedMods = bucket.modules.filter((m) => {
-          if (navFilter.kind === 'enabled' && !m.enabled) return false;
           if (!normalizedQuery) return true;
           return (
             m.name.toLowerCase().includes(normalizedQuery) ||
@@ -1558,8 +1584,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
         }
       }
 
-      // Show empty stage only when explicitly selected via stage filter
-      if (filteredBuckets.length === 0 && navFilter.kind !== 'stage') {
+      if (filteredBuckets.length === 0) {
         return null;
       }
 
@@ -1571,20 +1596,17 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
         stageEnabled: allStageMods.filter((m) => m.enabled).length,
       };
     }).filter((x): x is NonNullable<typeof x> => x !== null);
-  }, [groupsBySection, modulesBySection, navFilter, normalizedQuery]);
+  }, [groupsBySection, modulesBySection, normalizedQuery]);
 
   const isGroupOpen = useCallback(
-    (sectionKey: PresetUiSectionKey, groupName: string, bucketIndex: number, mods: PresetModule[]): boolean => {
+    (sectionKey: PresetUiSectionKey, groupName: string, _bucketIndex: number, mods: PresetModule[]): boolean => {
       if (isFocusedFilter) return true;
       if (editingModId && mods.some((m) => m.id === editingModId)) return true;
       const key = `${sectionKey}::${groupName}`;
       if (subGroupOpenMap[key] !== undefined) return subGroupOpenMap[key];
-      if (sectionKey === 'backendGuidance') return backendOpen || isFocusedFilter;
-      if (presetOverview.totalModules <= 16) return true;
-      if (sectionKey === 'beforeStatic') return bucketIndex === 0;
-      return mods.length <= 3;
+      return true;
     },
-    [isFocusedFilter, editingModId, subGroupOpenMap, presetOverview.totalModules, backendOpen],
+    [isFocusedFilter, editingModId, subGroupOpenMap],
   );
 
   const toggleGroupOpen = (sectionKey: PresetUiSectionKey, groupName: string, currentOpen: boolean) => {
@@ -1623,12 +1645,11 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     if (!(await openAddModuleDrawer('post_action'))) return;
     const lengthDraft = {
       name: '单回篇幅要求',
-      group: '写前重点强调',
+      group: '篇幅与去 AI 味校准',
       kind: 'toggle' as const,
       radioGroup: '',
       slot: 'post_action' as const,
       syncToDirector: false,
-      thinkingCheck: '',
       content: '本轮正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。',
     };
     newModBaselineRef.current = lengthDraft;
@@ -1650,11 +1671,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     setModDraft(makeModuleDraft(m));
   };
 
-  const selectNavFilter = (next: NavFilter) => {
-    setNavFilter(next);
-    presetScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
   const handleSaveModuleDraft = async () => {
     if (!currentPreset || !editingModule || !modDraft || !modDraft.name.trim()) return;
     if (modDraft.kind === 'radio' && !modDraft.radioGroup.trim()) {
@@ -1671,7 +1687,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
         radioGroup: modDraft.kind === 'radio' ? modDraft.radioGroup.trim() : '',
         slot: modDraft.slot,
         syncToDirector: modDraft.syncToDirector && allowMain,
-        thinkingCheck: allowMain ? modDraft.thinkingCheck.trim() : '',
         content: modDraft.content,
       });
       await onPresetsRefresh();
@@ -1705,7 +1720,12 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     }
   };
 
-  const renderBucketList = (sectionKey: PresetUiSectionKey, buckets: SemanticGroupBucket[], defaultAddSlot: PresetSlot) => {
+  const renderBucketList = (
+    sectionKey: PresetUiSectionKey,
+    buckets: SemanticGroupBucket[],
+    defaultAddSlot: PresetSlot,
+    emptySlotLabel?: string,
+  ) => {
     if (!currentPreset) return null;
     if (buckets.length === 0) {
       return (
@@ -1713,7 +1733,11 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
           className="df-preset-group-card flex flex-wrap items-center justify-between gap-2 px-4 py-4 text-[11.5px]"
           style={{ color: 'var(--text-muted)' }}
         >
-          <span>此位置当前暂无模块，可根据需要在此补充提示词积木。</span>
+          <span>
+            {emptySlotLabel
+              ? `此位置（${emptySlotLabel}）当前暂无模块，可根据需要在此补充写作规则。`
+              : '此位置当前暂无模块，可根据需要在此补充写作规则。'}
+          </span>
           <button
             type="button"
             onClick={() => void openAddModuleDrawer(defaultAddSlot)}
@@ -1736,6 +1760,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
           const toggleSiblingIds = bucket.items
             .filter((it): it is { kind: 'module'; module: PresetModule } => it.kind === 'module')
             .map((it) => it.module.id);
+          const dotColor = deriveBucketDotColor(sectionKey, bucket.modules, defaultAddSlot);
+          const displayTitle = formatGroupDisplayTitle(bucket, defaultAddSlot);
 
           return (
             <div
@@ -1743,36 +1769,50 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
               className="df-preset-group-card"
               data-preset-subgroup={bucket.groupName}
             >
-              <button
-                type="button"
-                onClick={() => toggleGroupOpen(sectionKey, bucket.groupName, open)}
-                aria-expanded={open}
-                className="df-preset-group-header"
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  {open ? (
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                  )}
-                  <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--text-main)' }}>
-                    {bucket.groupName}
+              <div className="flex items-center justify-between gap-1.5 pr-2">
+                <button
+                  type="button"
+                  onClick={() => toggleGroupOpen(sectionKey, bucket.groupName, open)}
+                  aria-expanded={open}
+                  className="df-preset-group-header flex-1"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-x-2">
+                    {open ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    )}
+                    <span className="df-preset-stage-dot shrink-0" style={{ background: dotColor }} />
+                    <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--text-main)' }}>
+                      {displayTitle}
+                    </span>
+                    {hasDirector && (
+                      <span className="hidden shrink-0 text-[10.5px] sm:inline" style={{ color: 'var(--accent-secondary)' }}>
+                        · 含同步导演
+                      </span>
+                    )}
+                    {!open && activeSummary && (
+                      <span className="hidden min-w-0 flex-1 truncate text-[11px] font-normal md:inline" style={{ color: 'var(--text-muted)' }}>
+                        — {activeSummary}
+                      </span>
+                    )}
+                  </div>
+                  <span className="df-tabular shrink-0 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {subEnabled}/{bucket.modules.length}
                   </span>
-                  {hasDirector && (
-                    <span className="hidden shrink-0 text-[10.5px] sm:inline" style={{ color: 'var(--accent-secondary)' }}>
-                      · 含同步导演
-                    </span>
-                  )}
-                  {!open && activeSummary && (
-                    <span className="hidden min-w-0 flex-1 truncate text-[11px] font-normal md:inline" style={{ color: 'var(--text-muted)' }}>
-                      — {activeSummary}
-                    </span>
-                  )}
-                </div>
-                <span className="df-tabular shrink-0 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {subEnabled}/{bucket.modules.length}
-                </span>
-              </button>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openAddModuleDrawer(defaultAddSlot, { group: bucket.groupName })}
+                  className="df-btn-ghost h-7 shrink-0 gap-1 px-2 text-[11px]"
+                  style={{ color: 'var(--accent-primary)' }}
+                  title="在此分组新增模块"
+                  aria-label={`在「${displayTitle}」新增模块`}
+                >
+                  <Plus className="h-3 w-3" />
+                  <span className="hidden sm:inline">添加</span>
+                </button>
+              </div>
 
               {open && (
                 <div className="df-preset-group-body">
@@ -1780,42 +1820,45 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                     if (entry.kind === 'radio_group') {
                       const activeRadio = entry.modules.find((m) => m.enabled) || null;
                       const defaultEditTarget = activeRadio || entry.modules[0];
+
                       return (
-                        <div key={`rg_${entry.group}`} className="df-preset-radio-row" data-radio-group={entry.group}>
-                          <span className="w-[92px] shrink-0 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                            {entry.group}
-                          </span>
-                          <DfSelect
-                            value={activeRadio?.id || ''}
-                            onChange={(val) => void handleRadioGroupChange(entry.modules, val)}
-                            size="sm"
-                            className="min-w-0 flex-1"
-                            minMenuWidth={260}
-                            options={[
-                              { value: '', label: '未指定（交由作品决定）' },
-                              ...entry.modules.map((module) => ({
-                                value: module.id,
-                                label: formatRadioOptionLabel(module.name, entry.group).primary,
-                              })),
-                            ]}
-                          />
-                          {activeRadio && (
-                            <span className="df-tabular hidden shrink-0 font-mono text-[10.5px] sm:inline" style={{ color: 'var(--text-muted)' }}>
-                              ~{formatTokens(estimateTokens(activeRadio.content))} tok
+                        <div key={`rg_${entry.group}`} className="border-t first:border-t-0" style={{ borderColor: 'var(--border-subtle)' }}>
+                          <div className="df-preset-radio-row" data-radio-group={entry.group}>
+                            <span className="w-[84px] shrink-0 text-xs font-medium sm:w-[92px]" style={{ color: 'var(--text-secondary)' }}>
+                              {entry.group}
                             </span>
-                          )}
-                          {defaultEditTarget && (
-                            <button
-                              type="button"
-                              onClick={() => openModuleEditor(defaultEditTarget)}
-                              className="df-btn-ghost h-7 w-7 shrink-0 p-0"
-                              style={{ color: 'var(--text-muted)' }}
-                              title={`编辑「${entry.group}」单选组文案`}
-                              aria-label={`编辑「${entry.group}」单选组文案`}
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                          )}
+                            <DfSelect
+                              value={activeRadio?.id || ''}
+                              onChange={(val) => void handleRadioGroupChange(entry.modules, val)}
+                              size="sm"
+                              className="min-w-0 flex-1"
+                              minMenuWidth={260}
+                              options={[
+                                { value: '', label: '未指定（交由作品决定）' },
+                                ...entry.modules.map((module) => ({
+                                  value: module.id,
+                                  label: formatRadioOptionLabel(module.name, entry.group).primary,
+                                })),
+                              ]}
+                            />
+                            {activeRadio && (
+                              <span className="df-tabular hidden shrink-0 font-mono text-[10.5px] sm:inline" style={{ color: 'var(--text-muted)' }}>
+                                ~{formatTokens(estimateTokens(activeRadio.content))} tok
+                              </span>
+                            )}
+                            {defaultEditTarget && (
+                              <button
+                                type="button"
+                                onClick={() => openModuleEditor(defaultEditTarget)}
+                                className="df-btn-ghost h-7 w-7 shrink-0 p-0"
+                                style={{ color: 'var(--text-muted)' }}
+                                title={`编辑「${entry.group}」文案`}
+                                aria-label={`编辑「${entry.group}」文案`}
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     }
@@ -1824,14 +1867,15 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                     const isEditingThis = editingModId === m.id;
                     const sibIdx = toggleSiblingIds.indexOf(m.id);
                     const supportsSync = isMainPresetSlot(m.slot);
+                    const isLengthRow = m.id === 'native_core_length' || m.name === '单回篇幅要求';
                     return (
                       <div
                         key={m.id}
-                        className="df-preset-toggle-row"
+                        className="df-preset-toggle-row flex-wrap sm:flex-nowrap"
                         data-editing={isEditingThis ? 'true' : 'false'}
                         data-preset-module={m.id}
                       >
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
                           <PresetSwitch
                             checked={m.enabled}
                             ariaLabel={`启用模块 ${m.name}`}
@@ -1848,22 +1892,66 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => openModuleEditor(m)}
-                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            className="flex min-w-0 items-center gap-2 text-left"
                             style={{ opacity: m.enabled || isEditingThis ? 1 : 0.56 }}
                           >
                             <span className="truncate text-[12.5px] font-medium" style={{ color: 'var(--text-main)' }}>
                               {m.name}
                             </span>
-                            {m.thinkingCheck && (
-                              <span
-                                className="hidden shrink-0 rounded px-1.5 py-0.5 text-[10px] sm:inline"
-                                style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
-                                title={`写前自查要点（启用后汇总入 {{thinking_checklist}}）：${m.thinkingCheck}`}
-                              >
-                                自查
-                              </span>
-                            )}
                           </button>
+
+                          {isLengthRow && specDraft && (
+                            <div
+                              className="flex flex-wrap items-center gap-1.5"
+                              data-testid="preset-spec-bar"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="number"
+                                min={50}
+                                step={100}
+                                data-testid="preset-min-chars"
+                                aria-label="目标最小字数"
+                                value={specDraft.targetMinChars}
+                                onChange={(e) =>
+                                  setSpecDraft({ ...specDraft, targetMinChars: Number(e.target.value) || 50 })
+                                }
+                                className="df-input df-tabular h-7 w-[76px] px-2 text-center font-mono text-xs"
+                              />
+                              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                –
+                              </span>
+                              <input
+                                type="number"
+                                min={50}
+                                step={100}
+                                data-testid="preset-max-chars"
+                                aria-label="目标上限字数"
+                                value={specDraft.targetMaxChars ?? ''}
+                                onChange={(e) =>
+                                  setSpecDraft({
+                                    ...specDraft,
+                                    targetMaxChars: e.target.value ? Number(e.target.value) : undefined,
+                                  })
+                                }
+                                placeholder="不封顶"
+                                className="df-input df-tabular h-7 w-[76px] px-2 text-center font-mono text-xs"
+                              />
+                              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                字
+                              </span>
+                              {specDirty && (
+                                <button
+                                  type="button"
+                                  disabled={savingSpec}
+                                  onClick={() => void handleSaveSpec()}
+                                  className="df-btn-primary h-7 px-2.5 text-[11px]"
+                                >
+                                  {savingSpec ? '保存中…' : '保存字数'}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1">
@@ -1875,7 +1963,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                 try {
                                   await api.patchPresetModule(currentPreset.id, m.id, { syncToDirector: !m.syncToDirector });
                                   await onPresetsRefresh();
-                                  showToast(m.syncToDirector ? '已取消同步深谋导演' : '已设为同步给深谋导演');
+                                  showToast(m.syncToDirector ? '已取消同步给剧情导演' : '已设为同步给剧情导演');
                                 } catch (err) {
                                   pushError('预设模块', '切换导演同步失败', err);
                                 }
@@ -1886,12 +1974,12 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                 color: m.syncToDirector ? 'var(--accent-secondary)' : 'var(--text-muted)',
                                 opacity: m.syncToDirector ? 1 : 0.55,
                               }}
-                              title="同步给 Pass 1 深谋导演：开启后深谋导演也会读取该条目策划分镜"
+                              title="开启后，剧情导演在策划分镜时也会参考这条规则"
                             >
                               同步导演
                             </button>
                           )}
-                          <span className="df-tabular mr-1 font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                          <span className="df-tabular mr-1 hidden font-mono text-[10.5px] sm:inline" style={{ color: 'var(--text-muted)' }}>
                             ~{formatTokens(estimateTokens(m.content))}
                           </span>
                           {toggleSiblingIds.length > 1 && (
@@ -1940,223 +2028,342 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
     );
   };
 
+  const renderStageSection = (
+    sectionDef: (typeof SECTION_ORDER)[number],
+    buckets: SemanticGroupBucket[],
+  ) => (
+    <section key={sectionDef.key} className="df-preset-stage" data-preset-section={sectionDef.key}>
+      {renderBucketList(sectionDef.key, buckets, sectionDef.defaultSlot, sectionDef.title)}
+    </section>
+  );
+
+  const presetSelectorNode = currentPreset ? (
+    <div className="relative flex min-w-0 flex-1 items-center sm:max-w-[290px]">
+      <DfSelect
+        value={currentPreset.id}
+        onChange={handleSwitchPreset}
+        variant="subtle"
+        size="sm"
+        prefixIcon={<Sliders className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />}
+        className="min-w-0 w-full font-medium"
+        minMenuWidth={248}
+        options={presets.map((p) => ({
+          value: p.id,
+          label: p.name,
+          badge: `${p.modules.filter((m) => m.enabled).length}/${p.modules.length}`,
+          description: hasActiveSave && p.id === activePresetId ? '当前会话生效中' : undefined,
+        }))}
+      />
+      {hasAnyDirtyDraft && (
+        <span
+          className="pointer-events-none absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-panel)]"
+          style={{ background: 'var(--log-warn)' }}
+          title="当前预设存在未保存改动"
+        />
+      )}
+    </div>
+  ) : null;
+
+  const presetApplyNode = currentPreset ? (
+    !hasActiveSave ? (
+      <button
+        type="button"
+        disabled
+        data-testid="preset-apply-disabled"
+        className="df-btn h-8 shrink-0 px-2.5 text-xs opacity-50"
+        title="暂无活动会话，请先在书架或聊天页加载一个会话后再应用预设"
+      >
+        <span>{isMobile ? '无会话' : '无活动会话'}</span>
+      </button>
+    ) : isCurrentPresetActive ? (
+      <span
+        data-testid="preset-active-badge"
+        className="df-pill h-7 shrink-0 px-2.5 text-[11px] font-medium"
+        style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
+        title={activeSaveTitle ? `生效于会话：${activeSaveTitle}` : '当前会话生效中'}
+      >
+        {isMobile ? '生效中' : '当前会话生效中'}
+      </span>
+    ) : (
+      <button
+        type="button"
+        disabled={applyingPreset}
+        data-testid="preset-apply-btn"
+        onClick={async () => {
+          setApplyingPreset(true);
+          try {
+            const ok = await onSelectSavePreset(currentPreset.id);
+            if (ok) {
+              showToast(`当前会话已切换至「${currentPreset.name}」`);
+            }
+          } finally {
+            setApplyingPreset(false);
+          }
+        }}
+        className="df-btn-primary h-8 shrink-0 px-2.5 text-xs sm:px-3"
+      >
+        <Sparkles className="h-3.5 w-3.5" />
+        <span>{applyingPreset ? '应用中…' : isMobile ? '应用' : '应用到当前会话'}</span>
+      </button>
+    )
+  ) : null;
+
+  const presetPreviewButtonNode = currentPreset ? (
+    <button
+      type="button"
+      onClick={() => setPreviewOpen((v) => !v)}
+      data-testid="preset-preview-btn"
+      className={`df-btn h-8 text-xs ${isMobile ? 'w-8 shrink-0 p-0' : 'px-2.5'}`}
+      style={
+        previewOpen
+          ? { background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }
+          : undefined
+      }
+      title="查看实际发给 AI 的完整提示词内容"
+      aria-label="预览提示词"
+    >
+      <Eye className="h-3.5 w-3.5" />
+      <span className="hidden sm:inline">预览提示词</span>
+    </button>
+  ) : null;
+
+  const presetMoreMenuNode = (
+    <>
+      <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportNativeJson} />
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          onClick={() => setMoreMenuOpen((v) => !v)}
+          className="df-btn h-8 w-8 p-0 text-xs"
+          title="预设管理（新建、复制、导出/导入、删除）"
+          aria-label="更多预设操作"
+          aria-expanded={moreMenuOpen}
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+        {moreMenuOpen && (
+          <>
+            <div className="fixed inset-0 z-30" onClick={() => setMoreMenuOpen(false)} />
+            <div
+              role="menu"
+              className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-52 space-y-0.5 p-1.5 text-xs"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  void handleCreatePreset();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                style={{ color: 'var(--text-main)' }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建写作预设</span>
+              </button>
+              {currentPreset && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void handleCreatePreset(currentPreset.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--text-main)' }}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>复制当前预设</span>
+                </button>
+              )}
+              {currentPreset && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={exporting}
+                  data-testid="preset-export-btn"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void handleExportPreset();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  style={{ color: 'var(--text-main)' }}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{exporting ? '导出中…' : '导出预设文件 (JSON)'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                disabled={importing}
+                data-testid="preset-import-btn"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  fileInputRef.current?.click();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{importing ? '导入中…' : '导入预设文件 (JSON)'}</span>
+              </button>
+              {currentPreset && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={syncingBuiltinModules}
+                  data-testid="preset-sync-builtin-btn"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void handleSyncBuiltinModules();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  style={{ color: 'var(--text-main)' }}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>{syncingBuiltinModules ? '补齐中…' : '补齐官方新增模块'}</span>
+                </button>
+              )}
+              {currentPreset && presets.length > 1 && (
+                <>
+                  <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleDeletePreset();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--accent-danger-soft)]"
+                    style={{ color: 'var(--accent-danger)' }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>删除当前预设</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </>
+  );
+
+  const pipelineSwitcherBar = (
+    <div
+      className={
+        isMobile
+          ? 'w-full'
+          : 'flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2'
+      }
+      style={!isMobile ? { background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' } : undefined}
+    >
+      <div
+        className={`df-segmented text-[11px] ${isMobile ? 'grid w-full grid-cols-3' : ''}`}
+        role="tablist"
+        aria-label="上下文流水线视角"
+      >
+        {(
+          [
+            ['writer', isMobile ? 'Pass 2 主笔' : 'Pass 2 主笔上下文'],
+            ['director', isMobile ? 'Pass 1 导演' : 'Pass 1 导演上下文'],
+            ['backend', isMobile ? 'Pass 3 后台' : 'Pass 3 后台辅助'],
+          ] as const
+        ).map(([viewKey, label]) => (
+          <button
+            key={viewKey}
+            type="button"
+            role="tab"
+            aria-selected={pipelineView === viewKey}
+            data-active={pipelineView === viewKey ? 'true' : 'false'}
+            onClick={() => {
+              setPipelineView(viewKey);
+            }}
+            className="df-segmented-item h-7 px-2 font-medium sm:px-2.5"
+            style={{
+              color: pipelineView === viewKey ? 'var(--accent-primary)' : 'var(--text-muted)',
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {!isMobile && worldpacks.length > 0 && (
+        <div className="flex items-center gap-1.5 text-[11px]">
+          <span style={{ color: 'var(--text-muted)' }}>
+            透视作品：
+          </span>
+          <DfSelect
+            value={selectedRuleWpId}
+            onChange={handleSwitchRuleWorldPack}
+            options={worldpacks.map((w) => ({
+              value: w.id,
+              label: w.title,
+              badge: `${w.entityCount}词条`,
+            }))}
+            placeholder="选择透视作品"
+            size="sm"
+            className="w-[210px]"
+          />
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* 行 1：统一工坊页头 */}
-      <div
-        className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:flex-nowrap sm:px-4"
-        style={{ borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          {headerLeading}
+      {/* 行 1：统一工坊页头（移动端对称双行，桌面端单行） */}
+      {isMobile ? (
+        <div
+          className="df-glass shrink-0 space-y-2 border-b px-3 py-2"
+          style={{ borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
+        >
+          <div className="grid grid-cols-[32px_1fr_32px] items-center gap-2">
+            <div className="w-8" aria-hidden="true" />
+            <div className="flex justify-center">{headerLeading}</div>
+            <div className="flex justify-end">{presetMoreMenuNode}</div>
+          </div>
           {currentPreset && (
-            <div className="relative flex min-w-0 flex-1 items-center sm:max-w-[290px]">
-              <DfSelect
-                value={currentPreset.id}
-                onChange={handleSwitchPreset}
-                variant="subtle"
-                size="sm"
-                prefixIcon={<Sliders className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />}
-                className="min-w-0 w-full font-medium"
-                minMenuWidth={248}
-                options={presets.map((p) => ({
-                  value: p.id,
-                  label: p.name,
-                  badge: `${p.modules.filter((m) => m.enabled).length}/${p.modules.length}`,
-                  description: hasActiveSave && p.id === activePresetId ? '当前会话生效中' : undefined,
-                }))}
-              />
-              {hasAnyDirtyDraft && (
-                <span
-                  className="pointer-events-none absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-panel)]"
-                  style={{ background: 'var(--log-warn)' }}
-                  title="当前预设存在未保存改动"
-                />
-              )}
+            <div className="flex items-center gap-1.5">
+              {presetSelectorNode}
+              {presetApplyNode}
+              {presetPreviewButtonNode}
             </div>
           )}
         </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {currentPreset &&
-            (!hasActiveSave ? (
-              <button
-                type="button"
-                disabled
-                data-testid="preset-apply-disabled"
-                className="df-btn h-8 shrink-0 px-2.5 text-xs opacity-50"
-                title="暂无活动会话，请先在书架或聊天页加载一个会话后再应用预设"
-              >
-                <span>无活动会话</span>
-              </button>
-            ) : isCurrentPresetActive ? (
-              <span
-                data-testid="preset-active-badge"
-                className="df-pill h-7 shrink-0 px-2.5 text-[11px] font-medium"
-                style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-                title={activeSaveTitle ? `生效于会话：${activeSaveTitle}` : '当前会话生效中'}
-              >
-                {isMobile ? '生效中' : '当前会话生效中'}
-              </span>
-            ) : (
-              <button
-                type="button"
-                disabled={applyingPreset}
-                data-testid="preset-apply-btn"
-                onClick={async () => {
-                  setApplyingPreset(true);
-                  try {
-                    const ok = await onSelectSavePreset(currentPreset.id);
-                    if (ok) {
-                      showToast(`当前会话已切换至「${currentPreset.name}」`);
-                    }
-                  } finally {
-                    setApplyingPreset(false);
-                  }
-                }}
-                className="df-btn-primary h-8 shrink-0 px-2.5 text-xs sm:px-3"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>{applyingPreset ? '应用中…' : isMobile ? '应用' : '应用到当前会话'}</span>
-              </button>
-            ))}
-
-          {currentPreset && (
-            <button
-              type="button"
-              onClick={() => setPreviewOpen((v) => !v)}
-              data-testid="preset-preview-btn"
-              className="df-btn h-8 px-2.5 text-xs"
-              style={
-                previewOpen
-                  ? { background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }
-                  : undefined
-              }
-              title="查看实际发给 AI 的完整提示词内容"
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">预览提示词</span>
-            </button>
-          )}
-
-          <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportNativeJson} />
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setMoreMenuOpen((v) => !v)}
-              className="df-btn h-8 w-8 p-0 text-xs"
-              title="预设管理（新建、复制、导出/导入、删除）"
-              aria-label="更多预设操作"
-              aria-expanded={moreMenuOpen}
-            >
-              <MoreHorizontal className="h-4 w-4" />
-            </button>
-            {moreMenuOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setMoreMenuOpen(false)} />
-                <div
-                  role="menu"
-                  className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-52 space-y-0.5 p-1.5 text-xs"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      void handleCreatePreset();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                    style={{ color: 'var(--text-main)' }}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>新建写作预设</span>
-                  </button>
-                  {currentPreset && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        void handleCreatePreset(currentPreset.id);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                      style={{ color: 'var(--text-main)' }}
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>复制当前预设</span>
-                    </button>
-                  )}
-                  {currentPreset && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={exporting}
-                      data-testid="preset-export-btn"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        void handleExportPreset();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                      style={{ color: 'var(--text-main)' }}
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>{exporting ? '导出中…' : '导出预设文件 (JSON)'}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={importing}
-                    data-testid="preset-import-btn"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      fileInputRef.current?.click();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                    style={{ color: 'var(--accent-primary)' }}
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>{importing ? '导入中…' : '导入预设文件 (JSON)'}</span>
-                  </button>
-                  {currentPreset && presets.length > 1 && (
-                    <>
-                      <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          void handleDeletePreset();
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--accent-danger-soft)]"
-                        style={{ color: 'var(--accent-danger)' }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>删除当前预设</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              </>
-            )}
+      ) : (
+        <div
+          className="df-glass flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {headerLeading}
+            {presetSelectorNode}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {presetApplyNode}
+            {presetPreviewButtonNode}
+            {presetMoreMenuNode}
           </div>
         </div>
-      </div>
+      )}
 
-      {/* 行 2：固定 2 主页签 + 右侧轻量化状态摘要 */}
+      {/* 行 2：固定 2 主页签 + 右侧轻量化状态摘要（移动端 2 列对称等宽） */}
       <div
         role="tablist"
         aria-label="写作预设编辑页签"
-        className="flex shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-4"
+        className="flex shrink-0 items-center justify-between gap-2 border-b px-1 sm:px-4"
         style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
       >
-        <div className="df-hscroll flex items-center gap-1">
+        <div className="grid w-full grid-cols-2 sm:flex sm:w-auto sm:items-center sm:gap-1">
           <button
             type="button"
             role="tab"
             aria-selected={mainTab === 'preset'}
             onClick={() => void handleSwitchMainTab('preset')}
-            className="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors"
+            className="flex h-10 items-center justify-center gap-1.5 border-b-2 px-2 text-xs font-medium transition-colors sm:h-auto sm:shrink-0 sm:justify-start sm:px-3 sm:py-2"
             style={{
               borderColor: mainTab === 'preset' ? 'var(--accent-primary)' : 'transparent',
               color: mainTab === 'preset' ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -2173,7 +2380,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
             role="tab"
             aria-selected={mainTab === 'rules'}
             onClick={() => void handleSwitchMainTab('rules')}
-            className="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors"
+            className="flex h-10 items-center justify-center gap-1.5 border-b-2 px-2 text-xs font-medium transition-colors sm:h-auto sm:shrink-0 sm:justify-start sm:px-3 sm:py-2"
             style={{
               borderColor: mainTab === 'rules' ? 'var(--accent-primary)' : 'transparent',
               color: mainTab === 'rules' ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -2215,273 +2422,60 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
           <div className="flex min-h-0 flex-1 overflow-hidden">
             {/* 右侧主画布 */}
             <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-              {/* 上下文流水线视图 + 阶段筛选条（全端统一可用） */}
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5"
-                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-              >
-                <div className="df-segmented text-[11px]" role="tablist" aria-label="上下文流水线视角">
-                  {(
-                    [
-                      ['writer', 'Pass 2 主笔上下文'],
-                      ['director', 'Pass 1 导演上下文'],
-                      ['backend', 'Pass 3 后台辅助'],
-                    ] as const
-                  ).map(([viewKey, label]) => (
-                    <button
-                      key={viewKey}
-                      type="button"
-                      role="tab"
-                      aria-selected={pipelineView === viewKey}
-                      data-active={pipelineView === viewKey ? 'true' : 'false'}
-                      onClick={() => {
-                        setPipelineView(viewKey);
-                        if (viewKey !== 'writer') {
-                          setNavFilter({ kind: 'all' });
-                        }
-                      }}
-                      className="df-segmented-item h-7 px-2.5 font-medium"
-                      style={{
-                        color: pipelineView === viewKey ? 'var(--accent-primary)' : 'var(--text-muted)',
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                {worldpacks.length > 0 && (
-                  <div className="flex items-center gap-1.5 text-[11px]">
-                    <span className="hidden sm:inline" style={{ color: 'var(--text-muted)' }}>
-                      透视作品：
-                    </span>
-                    <DfSelect
-                      value={selectedRuleWpId}
-                      onChange={handleSwitchRuleWorldPack}
-                      options={worldpacks.map((w) => ({
-                        value: w.id,
-                        label: w.title,
-                        badge: `${w.entityCount}词条`,
-                      }))}
-                      placeholder="选择透视作品"
-                      size="sm"
-                      className="w-[180px] sm:w-[210px]"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {pipelineView === 'writer' && (
-                <div
-                  className="df-hscroll flex shrink-0 items-center gap-1.5 border-b px-3 py-2 sm:px-5"
-                  style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                  aria-label="预设阶段筛选"
-                >
-                  <button
-                    type="button"
-                    onClick={() => selectNavFilter({ kind: 'all' })}
-                    className="df-preset-mobile-chip"
-                    data-active={navFilter.kind === 'all' ? 'true' : 'false'}
-                  >
-                    <span>全流程</span>
-                    <span className="font-mono text-[10px] opacity-75">
-                      {presetOverview.enabledModules}/{presetOverview.totalModules}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => selectNavFilter({ kind: 'enabled' })}
-                    className="df-preset-mobile-chip"
-                    data-active={navFilter.kind === 'enabled' ? 'true' : 'false'}
-                  >
-                    <span>仅已启用</span>
-                    <span className="font-mono text-[10px] opacity-75">{presetOverview.enabledModules}</span>
-                  </button>
-                  {SECTION_ORDER.filter((s) => s.key !== 'backendGuidance').map((section) => {
-                    const list = modulesBySection.get(section.key) || [];
-                    const enabled = list.filter((m) => m.enabled).length;
-                    const active =
-                      (navFilter.kind === 'stage' || navFilter.kind === 'group') &&
-                      navFilter.stage === section.key;
-                    return (
-                      <button
-                        key={section.key}
-                        type="button"
-                        onClick={() => selectNavFilter({ kind: 'stage', stage: section.key })}
-                        className="df-preset-mobile-chip"
-                        data-active={active ? 'true' : 'false'}
-                      >
-                        <span
-                          className="df-preset-stage-dot"
-                          style={{ background: section.dotColor }}
-                        />
-                        <span>{section.shortTitle}</span>
-                        <span className="font-mono text-[10px] opacity-75">
-                          {enabled}/{list.length}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              {/* 桌面端吸顶流水线切换；移动端收进滚动区顶部，释放阅读与编辑视野 */}
+              {!isMobile && pipelineSwitcherBar}
 
               <div
                 ref={presetScrollRef}
-                className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-5"
+                className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-5"
               >
-                <div className="mx-auto max-w-[880px] space-y-5 text-xs">
-                  {/* 顶部单行紧凑摘要条：单回篇幅 + 上下文预算（全页唯一，零重复） */}
-                  {specDraft && (
-                    <section className="df-preset-summary-strip" data-testid="preset-spec-bar">
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-[auto_1fr] md:items-center">
-                        <div className="flex flex-wrap items-center gap-3">
-                          <div className="min-w-[64px]">
-                            <div className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
-                              单回篇幅
-                            </div>
-                            <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                              留空不封顶
-                            </div>
-                          </div>
+                <div className="mx-auto max-w-[880px] space-y-3.5 text-xs sm:space-y-5">
+                  {isMobile && pipelineSwitcherBar}
 
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="number"
-                              min={50}
-                              step={100}
-                              data-testid="preset-min-chars"
-                              aria-label="目标最小字数"
-                              value={specDraft.targetMinChars}
-                              onChange={(e) =>
-                                setSpecDraft({ ...specDraft, targetMinChars: Number(e.target.value) || 50 })
-                              }
-                              className="df-input df-tabular h-8 w-[84px] px-2.5 text-center font-mono text-xs"
-                            />
-                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                              –
-                            </span>
-                            <input
-                              type="number"
-                              min={50}
-                              step={100}
-                              data-testid="preset-max-chars"
-                              aria-label="目标上限字数"
-                              value={specDraft.targetMaxChars ?? ''}
-                              onChange={(e) =>
-                                setSpecDraft({
-                                  ...specDraft,
-                                  targetMaxChars: e.target.value ? Number(e.target.value) : undefined,
-                                })
-                              }
-                              placeholder="不封顶"
-                              className="df-input df-tabular h-8 w-[84px] px-2.5 text-center font-mono text-xs"
-                            />
-                            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                              字
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void openLengthModuleEditor()}
-                            className="df-btn-ghost h-8 gap-1 px-2 text-[11px]"
-                            style={{ color: 'var(--accent-primary)' }}
-                            title="编辑预设中的「单回篇幅要求」提示词正文"
-                          >
-                            <Pencil className="h-3 w-3" />
-                            <span>编辑篇幅提示词</span>
-                          </button>
-                        </div>
-
-                        <div className="df-preset-budget-col min-w-0" data-testid="preset-token-budget">
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span
-                              className="font-medium"
-                              style={{ color: 'var(--text-secondary)' }}
-                              title="基础规则置于前情之前可命中缓存前缀；灵感微调与写前强调每轮动态生效"
-                            >
-                              提示词占用
-                            </span>
-                            <span className="df-tabular font-mono" style={{ color: 'var(--text-muted)' }}>
-                              ~{formatTokens(presetOverview.totalTokens)} tok
-                            </span>
-                          </div>
-                          <div className="df-preset-token-track mt-2">
-                            <span className="df-preset-token-top" style={{ width: `${presetOverview.topPct}%` }} />
-                            <span className="df-preset-token-cold" style={{ width: `${presetOverview.beforePct}%` }} />
-                            <span className="df-preset-token-after" style={{ width: `${presetOverview.afterPct}%` }} />
-                            <span className="df-preset-token-post" style={{ width: `${presetOverview.postPct}%` }} />
-                          </div>
+                  {/* 按需轻量告警条（仅在篇幅宏失效 / 末尾热区超长 / 显示思考框时浮现，平时零占位） */}
+                  {pipelineView === 'writer' &&
+                    (!coldHotTokenStats.hasActiveLengthMacro || coldHotTokenStats.hotTok > 2500 || coldHotTokenStats.hasThoughtchain) && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!coldHotTokenStats.hasActiveLengthMacro && (
                           <div
-                            className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px]"
-                            style={{ color: 'var(--text-muted)' }}
+                            className="inline-flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px]"
+                            style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
                           >
-                            <span className="inline-flex items-center gap-1" title="放在世界设定之前，吃 L0 极冷前缀缓存">
-                              <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'color-mix(in srgb, var(--accent-secondary) 72%, var(--accent-primary))' }} />
-                              系统最顶 {formatTokens(coldHotTokenStats.topTok)}
-                            </span>
-                            <span className="inline-flex items-center gap-1" title="放在常驻设定之后、历史对话之前，吃 L0 前缀缓存">
-                              <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-secondary)' }} />
-                              冷区规则 {formatTokens(coldHotTokenStats.beforeTok)}
-                            </span>
-                            <span className="inline-flex items-center gap-1" title="放在状态记忆之后、你的行动之前，支持随机灵感宏">
-                              <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} />
-                              热区中段 {formatTokens(coldHotTokenStats.afterTok)}
-                            </span>
-                            <span className="inline-flex items-center gap-1" title="紧贴动笔之前的高权重强调">
-                              <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-danger)' }} />
-                              临笔尾部 {formatTokens(coldHotTokenStats.postTok)}
-                            </span>
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            <span>「单回篇幅要求」当前未启用或缺少字数占位符，字数设置暂不生效</span>
+                            <button
+                              type="button"
+                              onClick={() => void handleRepairLengthMacro()}
+                              className="rounded px-1.5 py-0.5 font-semibold underline"
+                              style={{ color: 'var(--accent-primary)' }}
+                            >
+                              一键启用/修复
+                            </button>
                           </div>
-                        </div>
+                        )}
+                        {coldHotTokenStats.hotTok > 2500 && (
+                          <span
+                            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px]"
+                            style={{ background: 'rgba(245, 158, 11, 0.11)', color: 'var(--log-warn)' }}
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            每轮灵感与落笔前强调合计超过 2,500 tok，建议将固定规则移至「冷区规则（L0）」以吃缓存
+                          </span>
+                        )}
+                        {coldHotTokenStats.hasThoughtchain && (
+                          <span
+                            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px]"
+                            style={{ background: 'rgba(245, 158, 11, 0.11)', color: 'var(--log-warn)' }}
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            已开启显示思考框自查（思考过程会自动收纳进折叠框，不混入正文）
+                          </span>
+                        )}
                       </div>
+                    )}
 
-                      {(!coldHotTokenStats.hasActiveLengthMacro || coldHotTokenStats.hotTok > 2500 || coldHotTokenStats.hasThoughtchain) && (
-                        <div
-                          className="mt-3 flex flex-wrap items-center gap-2 border-t pt-2.5"
-                          style={{ borderColor: 'var(--border-subtle)' }}
-                        >
-                          {!coldHotTokenStats.hasActiveLengthMacro && (
-                            <div
-                              className="inline-flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1 text-[10.5px]"
-                              style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
-                            >
-                              <AlertTriangle className="h-3 w-3 shrink-0" />
-                              <span>篇幅宏 &#123;&#123;length_range_text&#125;&#125; 当前未激活，上方字数设置不会注入正文指令</span>
-                              <button
-                                type="button"
-                                onClick={() => void handleRepairLengthMacro()}
-                                className="rounded px-1.5 py-0.5 font-semibold underline"
-                                style={{ color: 'var(--accent-primary)' }}
-                              >
-                                一键启用/修复
-                              </button>
-                            </div>
-                          )}
-                          {coldHotTokenStats.hotTok > 2500 && (
-                            <span
-                              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-[10.5px]"
-                              style={{ background: 'rgba(245, 158, 11, 0.11)', color: 'var(--log-warn)' }}
-                            >
-                              <AlertTriangle className="h-3 w-3 shrink-0" />
-                              热区中段与临笔尾部合计超 2,500 tok，建议把固定不变的规则上移至 L0 冷区以吃缓存
-                            </span>
-                          )}
-                          {coldHotTokenStats.hasThoughtchain && (
-                            <span
-                              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-[10.5px]"
-                              style={{ background: 'rgba(245, 158, 11, 0.11)', color: 'var(--log-warn)' }}
-                            >
-                              <AlertTriangle className="h-3 w-3 shrink-0" />
-                              已开启显示思考框自查（思考内容会自动收纳进折叠思考框，不混入正文）
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </section>
-                  )}
-
-                  {/* 操作工具栏：搜索 + 当前视图筛选指示 + 缝合/新增 */}
-                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  {/* 操作工具栏：搜索 + 透视作品（移动端）/ 导入 / 新增 */}
+                  <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5">
                     <div className="flex min-w-0 flex-1 items-center gap-2">
                       <div className="relative min-w-0 flex-1 sm:max-w-[280px]">
                         <Search
@@ -2506,32 +2500,30 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           </button>
                         )}
                       </div>
-
-                      {navFilter.kind !== 'all' && (
-                        <button
-                          type="button"
-                          onClick={() => selectNavFilter({ kind: 'all' })}
-                          className="df-btn-ghost h-8 gap-1 px-2 text-[11px]"
-                          style={{ color: 'var(--accent-primary)' }}
-                        >
-                          <span>
-                            {navFilter.kind === 'enabled'
-                              ? '当前已启用'
-                              : navFilter.kind === 'stage'
-                                ? SECTION_ORDER.find((s) => s.key === navFilter.stage)?.shortTitle
-                                : navFilter.group}
-                          </span>
-                          <X className="h-3 w-3" />
-                        </button>
-                      )}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {!isFocusedFilter && visibleSections.length > 0 && (
+                    <div className="flex items-center justify-between gap-1.5 sm:shrink-0 sm:justify-end">
+                      {isMobile && worldpacks.length > 0 && (
+                        <DfSelect
+                          value={selectedRuleWpId}
+                          onChange={handleSwitchRuleWorldPack}
+                          options={worldpacks.map((w) => ({
+                            value: w.id,
+                            label: w.title,
+                            badge: `${w.entityCount}词条`,
+                          }))}
+                          placeholder="选择透视作品"
+                          size="sm"
+                          variant="subtle"
+                          className="min-w-0 flex-1"
+                          minMenuWidth={240}
+                        />
+                      )}
+                      {!isMobile && !isFocusedFilter && visibleSections.length > 0 && (
                         <button
                           type="button"
                           onClick={() => handleExpandCollapseAll(anyGroupCollapsedInAllView)}
-                          className="df-btn-ghost hidden h-8 px-2.5 text-[11px] sm:inline-flex"
+                          className="df-btn-ghost h-8 px-2.5 text-[11px]"
                         >
                           {anyGroupCollapsedInAllView ? '全部展开' : '全部收起'}
                         </button>
@@ -2540,25 +2532,33 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         type="button"
                         data-testid="preset-stitch-btn"
                         onClick={openStitchModal}
-                        className="df-btn h-8 px-2.5 text-xs"
+                        className="df-btn h-8 shrink-0 px-2.5 text-xs"
                         title="从其他预设挑选模块复制到当前预设"
                       >
                         <GitMerge className="h-3.5 w-3.5" />
-                        <span>从其他预设导入</span>
+                        <span>{isMobile ? '导入' : '从其他预设导入'}</span>
                       </button>
                       <button
                         type="button"
                         data-testid="preset-add-module-btn"
-                        onClick={() => void openAddModuleDrawer()}
-                        className="df-btn-primary h-8 px-3 text-xs"
+                        onClick={() =>
+                          void openAddModuleDrawer(
+                            pipelineView === 'director'
+                              ? 'director'
+                              : pipelineView === 'backend'
+                                ? 'options'
+                                : undefined,
+                          )
+                        }
+                        className="df-btn-primary h-8 shrink-0 px-2.5 text-xs sm:px-3"
                       >
                         <Plus className="h-3.5 w-3.5" />
-                        <span>新增模块</span>
+                        <span>{isMobile ? '新增' : '新增模块'}</span>
                       </button>
                     </div>
                   </div>
 
-                  {/* 统一上下文顺序编排画布（按 Pass 2 / Pass 1 / Pass 3 真实拼装顺序呈现） */}
+                  {/* 统一上下文顺序编排画布（按 Pass 2 / Pass 1 / Pass 3 真实拼装顺序呈现，保留 L0/L1/L2 锁定锚点） */}
                   {pipelineView === 'writer' ? (
                     isFocusedFilter ? (
                       visibleSections.filter((x) => x.sectionDef.key !== 'backendGuidance').length === 0 ? (
@@ -2567,17 +2567,12 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           style={{ color: 'var(--text-muted)' }}
                         >
                           <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                            {isSearchActive
-                              ? `未找到匹配「${moduleSearch.trim()}」的主笔上下文模块`
-                              : navFilter.kind === 'enabled'
-                                ? '当前预设尚无已启用的主笔模块'
-                                : '当前位置暂无模块'}
+                            {`未找到匹配「${moduleSearch.trim()}」的主笔上下文模块`}
                           </div>
                           <button
                             type="button"
                             onClick={() => {
                               setModuleSearch('');
-                              selectNavFilter({ kind: 'all' });
                             }}
                             className="df-btn h-7 px-3 text-[11px]"
                           >
@@ -2585,97 +2580,35 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           </button>
                         </div>
                       ) : (
-                        <div className="space-y-6">
+                        <div className="space-y-5">
                           {visibleSections
                             .filter((x) => x.sectionDef.key !== 'backendGuidance')
-                            .map(({ sectionDef, buckets, stageTotal, stageEnabled }) => (
-                              <section key={sectionDef.key} className="df-preset-stage" data-preset-section={sectionDef.key}>
-                                <div className="df-preset-stage-bar">
-                                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                    <span className="df-preset-stage-dot" style={{ background: sectionDef.dotColor }} />
-                                    <h3 className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-main)' }}>
-                                      {sectionDef.title}
-                                    </h3>
-                                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                      {sectionDef.shortHint}
-                                    </span>
-                                  </div>
-                                  <div className="flex shrink-0 items-center gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => void openAddModuleDrawer(sectionDef.defaultSlot)}
-                                      className="df-btn-ghost h-6 gap-1 px-2 text-[11px]"
-                                      style={{ color: 'var(--accent-primary)' }}
-                                    >
-                                      <Plus className="h-3 w-3" />
-                                      <span>添加到此位置</span>
-                                    </button>
-                                    <span className="df-tabular font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                      {stageEnabled}/{stageTotal}
-                                    </span>
-                                  </div>
-                                </div>
-                                {renderBucketList(sectionDef.key, buckets, sectionDef.defaultSlot)}
-                              </section>
-                            ))}
+                            .map(({ sectionDef, buckets }) => renderStageSection(sectionDef, buckets))}
                         </div>
                       )
                     ) : (
                       <div className="space-y-4">
-                        <div className="df-preset-layer-divider">
-                          <span>System · L0 极冷缓存前缀（位置固定 · 严禁在此展开随机宏）</span>
-                        </div>
-
                         <PresetContextAnchor
                           layerTag="L0 极冷缓存"
-                          title="引擎写作规则 · <writer_rules>"
+                          title="引擎写作规则"
                           detail="由引擎与当前作品配置锁定注入（世界公理、叙事与信息差底线）"
                           tokens={worldContextPreview?.writerRulesEstTokens}
-                          expandContent={worldContextPreview?.writerRulesText || '请选择右上角「透视作品」以查看实际拼装的 <writer_rules> 全文。'}
+                          expandContent={worldContextPreview?.writerRulesText || '请选择右上角「透视作品」以查看实际拼装的引擎写作规则全文。'}
                           testId="preset-anchor-writer-rules"
                         />
 
                         {(() => {
                           const sec = SECTION_ORDER.find((s) => s.key === 'systemTop')!;
-                          const allMods = modulesBySection.get('systemTop') || [];
                           const buckets = groupsBySection.get('systemTop') || [];
-                          const enabled = allMods.filter((m) => m.enabled).length;
-                          return (
-                            <section className="df-preset-stage" data-preset-section="systemTop">
-                              <div className="df-preset-stage-bar">
-                                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                  <span className="df-preset-stage-dot" style={{ background: sec.dotColor }} />
-                                  <h3 className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-main)' }}>
-                                    {sec.title}
-                                  </h3>
-                                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{sec.shortHint}</span>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => void openAddModuleDrawer('system_top')}
-                                    className="df-btn-ghost h-6 gap-1 px-2 text-[11px]"
-                                    style={{ color: 'var(--accent-primary)' }}
-                                  >
-                                    <Plus className="h-3 w-3" />
-                                    <span>添加到此位置</span>
-                                  </button>
-                                  <span className="df-tabular font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                    {enabled}/{allMods.length}
-                                  </span>
-                                </div>
-                              </div>
-                              {renderBucketList('systemTop', buckets, 'system_top')}
-                            </section>
-                          );
+                          return renderStageSection(sec, buckets);
                         })()}
 
                         <PresetContextAnchor
                           layerTag="L0 极冷缓存"
-                          title="常驻底卡 · <constant_lore>"
+                          title="作品常驻底卡"
                           detail={
                             targetRuleWpMeta
-                              ? `作品「${targetRuleWpMeta.title}」的 ${worldContextPreview?.constantLoreCount ?? targetRuleWpEntities.filter((e) => e.constant || e.activationPolicy === 'always').length} 条常驻词条（always 底卡）`
+                              ? `作品「${targetRuleWpMeta.title}」的 ${worldContextPreview?.constantLoreCount ?? targetRuleWpEntities.filter((e) => e.constant || e.activationPolicy === 'always').length} 条常驻词条`
                               : '选择透视作品后可展开查看实际常驻底卡全文'
                           }
                           tokens={worldContextPreview?.constantLoreEstTokens ?? constantLoreTokens}
@@ -2688,179 +2621,124 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
 
                         {(() => {
                           const sec = SECTION_ORDER.find((s) => s.key === 'beforeStatic')!;
-                          const allMods = modulesBySection.get('beforeStatic') || [];
                           const buckets = groupsBySection.get('beforeStatic') || [];
-                          const enabled = allMods.filter((m) => m.enabled).length;
-                          return (
-                            <section className="df-preset-stage" data-preset-section="beforeStatic">
-                              <div className="df-preset-stage-bar">
-                                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                  <span className="df-preset-stage-dot" style={{ background: sec.dotColor }} />
-                                  <h3 className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-main)' }}>
-                                    {sec.title}
-                                  </h3>
-                                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{sec.shortHint}</span>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => void openAddModuleDrawer('before_history')}
-                                    className="df-btn-ghost h-6 gap-1 px-2 text-[11px]"
-                                    style={{ color: 'var(--accent-primary)' }}
-                                  >
-                                    <Plus className="h-3 w-3" />
-                                    <span>添加到此位置</span>
-                                  </button>
-                                  <span className="df-tabular font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                    {enabled}/{allMods.length}
-                                  </span>
-                                </div>
-                              </div>
-                              {renderBucketList('beforeStatic', buckets, 'before_history')}
-                            </section>
-                          );
+                          return renderStageSection(sec, buckets);
                         })()}
 
                         <PresetContextAnchor
                           layerTag="L0 卷宗缓存"
-                          title="阶段剧情总卷 · <story_volumes>"
-                          detail="由引擎根据前情自动归卷追加（Append-Only System 缓存块）"
-                          expandContent={`<story_volumes>\n  <volume index="1" turns="1-20" title="...">已定型阶段剧情摘要...</volume>\n</story_volumes>\n注：随章节推进仅在尾部追加，不破坏上方 L0 极冷前缀缓存。`}
+                          title="阶段剧情总卷"
+                          detail="由引擎根据前情自动归卷追加（仅尾部追加，不破坏上方 L0 缓存）"
+                          expandContent={'第 1 卷（1–20 回）：已定型阶段剧情摘要...\n注：随章节推进仅在尾部追加，不破坏上方 L0 极冷前缀缓存。'}
                           testId="preset-anchor-volumes"
                         />
 
-                        <div className="df-preset-layer-divider pt-1">
-                          <span>Messages · L1 近期对话滑窗</span>
-                        </div>
-
                         <PresetContextAnchor
                           layerTag="L1 滑窗"
-                          title="近期对话高清窗口 · L1 Window"
-                          detail="最近 K 轮的 <player_action> 与纯净正文原稿（末尾带 ephemeral 缓存锚点）"
-                          expandContent={`User: <player_action turn="N-1">...</player_action>\nAssistant: （经 for_prompt 过滤纯装饰标签后的上轮正文，末轮带 cache_control）`}
+                          title="近期对话窗口"
+                          detail="最近 K 轮的玩家行动与纯净正文原稿（末尾附缓存锚点）"
+                          expandContent={'User：第 N-1 回玩家行动输入\nAssistant：经隐藏规则过滤后的上轮纯净正文，末轮带缓存锚点'}
                           testId="preset-anchor-history"
                         />
 
-                        <div className="df-preset-layer-divider pt-1">
-                          <span>User · L2 本轮热区与临笔尾部（最高权重）</span>
-                        </div>
-
                         <PresetContextAnchor
                           layerTag="L2 热区"
-                          title="态势目录 · 人物档案 · 记忆召回 · <turn_context>"
+                          title="态势目录 · 人物档案 · 记忆召回"
                           detail="含实时状态、信息差防火墙、本轮触发词条、相关回忆与幕后纸条"
-                          expandContent={`<turn_context>\n  <live_directory>时间 / 地点 / 天气 / 年龄 / 人物位置姿态</live_directory>\n  <epistemic_firewall>当前隐秘信息差约束</epistemic_firewall>\n  <entity_profiles>本轮命中词条与 CSE 画像</entity_profiles>\n  <recalled_history>FTS + 向量检索回忆</recalled_history>\n  <due_events>到期开放线索</due_events>\n  <ooc_director_note>玩家幕后纸条</ooc_director_note>\n  <!-- 下方紧接 after_history 与 director_beats -->\n</turn_context>`}
+                          expandContent={'实时态势：时间 / 地点 / 天气 / 人物位置姿态\n信息差约束：当前隐秘信息差\n人物与词条画像：本轮命中词条与 CSE 画像\n记忆召回：FTS + 向量检索回忆\n到期线索与玩家幕后纸条\n（下方紧接热区中段与导演节拍）'}
                           testId="preset-anchor-turn-context"
                         />
 
                         {(() => {
                           const sec = SECTION_ORDER.find((s) => s.key === 'afterContext')!;
-                          const allMods = modulesBySection.get('afterContext') || [];
                           const buckets = groupsBySection.get('afterContext') || [];
-                          const enabled = allMods.filter((m) => m.enabled).length;
-                          return (
-                            <section className="df-preset-stage" data-preset-section="afterContext">
-                              <div className="df-preset-stage-bar">
-                                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                  <span className="df-preset-stage-dot" style={{ background: sec.dotColor }} />
-                                  <h3 className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-main)' }}>
-                                    {sec.title}
-                                  </h3>
-                                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{sec.shortHint}</span>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => void openAddModuleDrawer('after_history')}
-                                    className="df-btn-ghost h-6 gap-1 px-2 text-[11px]"
-                                    style={{ color: 'var(--accent-primary)' }}
-                                  >
-                                    <Plus className="h-3 w-3" />
-                                    <span>添加到此位置</span>
-                                  </button>
-                                  <span className="df-tabular font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                    {enabled}/{allMods.length}
-                                  </span>
-                                </div>
-                              </div>
-                              {renderBucketList('afterContext', buckets, 'after_history')}
-                            </section>
-                          );
+                          return renderStageSection(sec, buckets);
                         })()}
 
                         <PresetContextAnchor
                           layerTag="L2 热区"
-                          title="导演节拍与玩家行动 · <director_beats> + <player_action>"
-                          detail="Pass 1 分镜策划、反顺从独立意志提醒、安全钉子与本轮玩家行动"
-                          expandContent={`<director_beats>\n- 本轮总纲与递进小幕节拍\n${
+                          title="导演节拍与玩家行动"
+                          detail="Pass 1 分镜策划、安全红线与本轮玩家行动输入"
+                          expandContent={`本轮导演节拍：本轮总纲与递进小幕节拍\n${
                             worldContextPreview?.antiComplianceDefault
-                              ? `- 反顺从独立意志提醒：${worldContextPreview.antiComplianceDefault}\n`
-                              : '- （未设置默认反顺从提醒，若深谋导演未另行下发则自动省略该行）\n'
-                          }- 必须严守的红线与禁词钉子\n</director_beats>\n\n<player_action actor="${targetRuleWpMeta?.protagonistName || '主角'}">本轮玩家行动输入...</player_action>`}
+                              ? `反顺从独立意志提醒：${worldContextPreview.antiComplianceDefault}\n`
+                              : ''
+                          }核心红线：必须严守的设定禁区\n\n本轮玩家行动（${targetRuleWpMeta?.protagonistName || '主角'}）：玩家输入内容...`}
                           testId="preset-anchor-director"
                         />
 
+                        {!lengthModule && specDraft && (
+                          <div
+                            className="df-preset-group-card flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                            data-testid="preset-spec-bar"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[12.5px] font-medium" style={{ color: 'var(--text-main)' }}>
+                                单回篇幅要求
+                              </span>
+                              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                （当前预设尚未添加篇幅提示词条目）
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={50}
+                                step={100}
+                                data-testid="preset-min-chars"
+                                aria-label="目标最小字数"
+                                value={specDraft.targetMinChars}
+                                onChange={(e) =>
+                                  setSpecDraft({ ...specDraft, targetMinChars: Number(e.target.value) || 50 })
+                                }
+                                className="df-input df-tabular h-7 w-[76px] px-2 text-center font-mono text-xs"
+                              />
+                              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>–</span>
+                              <input
+                                type="number"
+                                min={50}
+                                step={100}
+                                data-testid="preset-max-chars"
+                                aria-label="目标上限字数"
+                                value={specDraft.targetMaxChars ?? ''}
+                                onChange={(e) =>
+                                  setSpecDraft({
+                                    ...specDraft,
+                                    targetMaxChars: e.target.value ? Number(e.target.value) : undefined,
+                                  })
+                                }
+                                placeholder="不封顶"
+                                className="df-input df-tabular h-7 w-[76px] px-2 text-center font-mono text-xs"
+                              />
+                              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>字</span>
+                              <button
+                                type="button"
+                                onClick={() => void openLengthModuleEditor()}
+                                className="df-btn h-7 px-2.5 text-[11px]"
+                              >
+                                添加篇幅条目
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
                         {(() => {
                           const sec = SECTION_ORDER.find((s) => s.key === 'postAction')!;
-                          const allMods = modulesBySection.get('postAction') || [];
                           const buckets = groupsBySection.get('postAction') || [];
-                          const enabled = allMods.filter((m) => m.enabled).length;
-                          return (
-                            <section className="df-preset-stage" data-preset-section="postAction">
-                              <div className="df-preset-stage-bar">
-                                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                  <span className="df-preset-stage-dot" style={{ background: sec.dotColor }} />
-                                  <h3 className="text-xs font-semibold tracking-wide" style={{ color: 'var(--text-main)' }}>
-                                    {sec.title}
-                                  </h3>
-                                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{sec.shortHint}</span>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => void openAddModuleDrawer('post_action')}
-                                    className="df-btn-ghost h-6 gap-1 px-2 text-[11px]"
-                                    style={{ color: 'var(--accent-primary)' }}
-                                  >
-                                    <Plus className="h-3 w-3" />
-                                    <span>添加到此位置</span>
-                                  </button>
-                                  <span className="df-tabular font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                    {enabled}/{allMods.length}
-                                  </span>
-                                </div>
-                              </div>
-                              {renderBucketList('postAction', buckets, 'post_action')}
-                            </section>
-                          );
+                          return renderStageSection(sec, buckets);
                         })()}
-
-                        <PresetContextAnchor
-                          layerTag="L2 热区"
-                          title="写前自查清单 · {{thinking_checklist}}"
-                          detail={`由上方所有已启用模块的「自查」要点自动汇总（当前共 ${previewThinkingChecks.length} 项）`}
-                          expandContent={
-                            previewThinkingChecks.length > 0
-                              ? previewThinkingChecks.map((item, idx) => `${idx + 1}. ${item}`).join('\n')
-                              : '当前无自定义自查要点，将使用 3 条默认基础核查项。'
-                          }
-                          testId="preset-anchor-checklist"
-                        />
                       </div>
                     )
                   ) : pipelineView === 'director' ? (
                     <div className="space-y-4">
-                      <div className="df-preset-layer-divider">
-                        <span>Pass 1 深谋导演上下文组装顺序（极速模式跳过 LLM，深谋模式执行）</span>
-                      </div>
                       <PresetContextAnchor
                         layerTag="Pass 1"
-                        title="导演裁决铁律 · <director_rules>"
-                        detail="引擎注入的技能配额裁决规则、安全钉子与反顺从默认提醒"
+                        title="导演裁决铁律"
+                        detail="引擎注入的技能配额裁决规则与核心红线"
                         expandContent={
                           worldContextPreview?.antiComplianceDefault
-                            ? `当前作品反顺从默认提醒：${worldContextPreview.antiComplianceDefault}`
-                            : '当前作品未填反顺从默认提醒，将严格以常驻底卡与安全钉子为准。'
+                            ? `当前作品补充提醒：${worldContextPreview.antiComplianceDefault}`
+                            : '当前严格以作品常驻底卡与核心红线为准。'
                         }
                       />
                       {(() => {
@@ -2877,33 +2755,13 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         const buckets = groupSectionBySemanticGroup(syncedMods);
                         return (
                           <section className="df-preset-stage">
-                            <div className="df-preset-stage-bar">
-                              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                <span className="df-preset-stage-dot" style={{ background: 'var(--accent-secondary)' }} />
-                                <h3 className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
-                                  导演专用 + 已开启「同步导演」的主笔模块
-                                </h3>
-                                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                  在任意主笔模块右侧点击「同步导演」即可将其纳入此处
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => void openAddModuleDrawer('director')}
-                                className="df-btn-ghost h-6 gap-1 px-2 text-[11px]"
-                                style={{ color: 'var(--accent-primary)' }}
-                              >
-                                <Plus className="h-3 w-3" />
-                                <span>新增导演专属指令</span>
-                              </button>
-                            </div>
-                            {renderBucketList('backendGuidance', buckets, 'director')}
+                            {renderBucketList('backendGuidance', buckets, 'director', 'Pass 1 导演专属')}
                           </section>
                         );
                       })()}
                       <PresetContextAnchor
                         layerTag="L0 极冷缓存"
-                        title="常驻底卡 · <constant_lore>"
+                        title="作品常驻底卡"
                         detail="Pass 1 同样携带作品常驻设定作为裁决依据"
                         tokens={worldContextPreview?.constantLoreEstTokens ?? constantLoreTokens}
                         expandContent={worldContextPreview?.constantLoreText || '暂无常驻底卡预览。'}
@@ -2911,21 +2769,18 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       <PresetContextAnchor
                         layerTag="L2 热区"
                         title="最近两回尾声 + 态势目录 + 信息差 + 到期线索 + 玩家行动"
-                        detail="与本轮导演同步模块合并后要求导演输出严格 JSON 分镜"
+                        detail="与本轮导演同步模块合并后要求导演输出分镜策划"
                       />
                     </div>
                   ) : (
-                    <div className="space-y-5">
-                      <div className="df-preset-layer-divider">
-                        <span>Pass 3 / 独立流水线槽位（导演专属 / 行动选项 / 成文校对）</span>
-                      </div>
+                    <div className="space-y-4">
                       {(
                         [
-                          ['director', '深谋导演专属（Pass 1 · director）', '仅交给 Pass 1 深谋导演模型，不占主笔上下文'],
-                          ['options', '行动选项生成（Pass 3 · options）', '仅控制聊天底部的推荐行动选项风格'],
-                          ['critic', '成文校对（Pass 3 · critic）', '仅交给 Critic 校对/返工质检模型使用'],
+                          ['director', 'Pass 1 导演专属'],
+                          ['options', 'Pass 3 行动选项'],
+                          ['critic', 'Pass 3 成文校对'],
                         ] as const
-                      ).map(([slotKey, title, hint]) => {
+                      ).map(([slotKey, emptyLabel]) => {
                         const slotMods = [...currentPreset.modules]
                           .filter((m) => m.slot === slotKey)
                           .sort((a, b) => a.order - b.order);
@@ -2940,30 +2795,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         const buckets = groupSectionBySemanticGroup(filteredSlotMods);
                         return (
                           <section key={slotKey} className="df-preset-stage" data-preset-slot={slotKey}>
-                            <div className="df-preset-stage-bar">
-                              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                <span className="df-preset-stage-dot" style={{ background: 'var(--text-muted)' }} />
-                                <h3 className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
-                                  {title}
-                                </h3>
-                                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{hint}</span>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => void openAddModuleDrawer(slotKey)}
-                                  className="df-btn-ghost h-6 gap-1 px-2 text-[11px]"
-                                  style={{ color: 'var(--accent-primary)' }}
-                                >
-                                  <Plus className="h-3 w-3" />
-                                  <span>添加到此槽位</span>
-                                </button>
-                                <span className="df-tabular font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                  {slotMods.filter((m) => m.enabled).length}/{slotMods.length}
-                                </span>
-                              </div>
-                            </div>
-                            {renderBucketList('backendGuidance', buckets, slotKey)}
+                            {renderBucketList('backendGuidance', buckets, slotKey, emptyLabel)}
                           </section>
                         );
                       })}
@@ -3064,14 +2896,14 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
           )}
 
           <div className="flex min-h-0 flex-1 overflow-hidden">
-            {/* 左列：三层分段切换 + 筛选 + 扁平规则列表 */}
+            {/* 左列：极简无边框圆角规则列表 */}
             <div
               className={`${
                 isMobile
                   ? mobileRuleView === 'list'
                     ? 'flex w-full flex-1 flex-col overflow-hidden'
                     : 'hidden'
-                  : 'flex w-[340px] shrink-0 flex-col border-r'
+                  : 'flex w-[300px] shrink-0 flex-col border-r lg:w-[328px] xl:w-[348px]'
               }`}
               style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
             >
@@ -3117,16 +2949,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                   ))}
                 </div>
 
-                <div
-                  className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-[10.5px]"
-                  style={{ background: 'var(--bg-app)', color: 'var(--text-muted)' }}
-                >
-                  <span>
-                    共生效 <strong className="font-mono" style={{ color: 'var(--text-main)' }}>{ruleLayerCounts.totalEnabled}</strong> 条：
-                    内置 {ruleLayerCounts.builtinCount} + 全局 {ruleLayerCounts.globalEnabled} + 预设 {ruleLayerCounts.presetEnabled} + 作品 {ruleLayerCounts.wpEnabled}
-                  </span>
-                </div>
-
                 {ruleTier === 'worldpack' && (
                   <div className="space-y-1" data-testid="rules-worldpack-picker">
                     <DfSelect
@@ -3154,8 +2976,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       type="text"
                       value={ruleSearch}
                       onChange={(e) => setRuleSearch(e.target.value)}
-                      placeholder="筛选规则名或正则…"
-                      className="df-input h-8 w-full pl-8 pr-6 text-xs"
+                      placeholder="搜索规则…"
+                      className="df-input h-8 w-full min-w-0 pl-8 pr-6 text-xs"
                     />
                     {ruleSearch && (
                       <button
@@ -3173,7 +2995,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                     disabled={ruleTier === 'worldpack' && !targetRuleWpMeta}
                     onClick={() => requestCreateRule()}
                     className="df-btn-primary h-8 shrink-0 px-2.5 text-xs"
-                    title="在当前层级新增规则"
+                    title="在当前层级新建空白规则"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>新增</span>
@@ -3183,14 +3005,22 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       type="button"
                       disabled={ruleTier === 'worldpack' && !targetRuleWpMeta}
                       onClick={() => setRuleTemplateOpen((open) => !open)}
-                      className="df-btn h-8 shrink-0 px-2 text-xs"
-                      title="从组件模板新建正文美化规则"
-                      aria-label="从组件模板新建"
+                      className="df-btn h-8 shrink-0 gap-1 px-2.5 text-xs"
+                      title="从内置组件模板新建或补齐常用排版规则"
+                      aria-label="组件模板"
                       aria-expanded={ruleTemplateOpen}
                       data-testid="rule-template-menu-btn"
                     >
                       <Layers className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">组件模板</span>
+                      <span>模板</span>
+                      {missingComponentTemplates.length > 0 && (
+                        <span
+                          className="rounded-full px-1 font-mono text-[10px]"
+                          style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                        >
+                          +{missingComponentTemplates.length}
+                        </span>
+                      )}
                     </button>
                     {ruleTemplateOpen && (
                       <>
@@ -3199,8 +3029,28 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           role="menu"
                           className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-64 space-y-0.5 p-1.5 text-xs"
                         >
-                          <div className="px-2.5 py-1.5 text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                            从组件模板新建
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={missingComponentTemplates.length === 0}
+                            onClick={() => {
+                              setRuleTemplateOpen(false);
+                              void handleEnableCommonTemplates();
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                          >
+                            <span className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--accent-primary)' }}>
+                              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                              <span>
+                                {missingComponentTemplates.length > 0
+                                  ? `一键导入常用排版组件（${missingComponentTemplates.length} 条）`
+                                  : '常用排版组件已全部配齐'}
+                              </span>
+                            </span>
+                          </button>
+                          <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                          <div className="px-2.5 py-1 text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                            按单个模板新建
                           </div>
                           {RULE_TEMPLATES.map((template) => (
                             <button
@@ -3210,9 +3060,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                               onClick={() => requestCreateRule(template)}
                               className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
                             >
-                              <span className="min-w-0">
-                                <span className="block truncate font-medium" style={{ color: 'var(--text-main)' }}>{template.name}</span>
-                                <span className="mt-0.5 block truncate font-mono text-[10px] opacity-60" style={{ color: 'var(--text-muted)' }}>{template.pattern}</span>
+                              <span className="min-w-0 truncate font-medium" style={{ color: 'var(--text-main)' }}>
+                                {template.name}
                               </span>
                               <span className="shrink-0 text-[10px]" style={{ color: 'var(--accent-secondary)' }}>
                                 {template.component ? COMPONENT_LABELS[template.component] : '模板'}
@@ -3223,82 +3072,71 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       </>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    disabled={(ruleTier === 'worldpack' && !targetRuleWpMeta) || missingComponentTemplates.length === 0}
-                    onClick={() => void handleEnableCommonTemplates()}
-                    className="df-btn h-8 shrink-0 px-2 text-xs disabled:opacity-45"
-                    title={
-                      missingComponentTemplates.length > 0
-                        ? `一键导入 ${missingComponentTemplates.length} 条常用排版组件与防剧透隐藏规则`
-                        : '常用排版组件已全部存在于当前层级'
-                    }
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span className="hidden xl:inline">
-                      {missingComponentTemplates.length > 0 ? `常用组件(${missingComponentTemplates.length})` : '已配常用'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isMobile && mobileRuleView !== 'editor') {
-                        setTesterOpen(true);
-                        setMobileRuleView('editor');
-                        return;
-                      }
-                      setTesterOpen((v) => !v);
-                    }}
-                    className="df-btn h-8 shrink-0 px-2 text-xs"
-                    style={
-                      testerOpen
-                        ? { background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }
-                        : undefined
-                    }
-                    title="展开或收起三层合并实时测试台"
-                  >
-                    <FlaskConical className="h-3.5 w-3.5" />
-                  </button>
                 </div>
 
-                {/* 轻量阶段筛选芯片 */}
-                <div className="df-hscroll flex items-center gap-1 text-[10.5px]">
-                  {(
-                    [
-                      ['all', '全部'],
-                      ['on_store', '入库清理'],
-                      ['for_prompt', '对 AI 隐藏'],
-                      ['for_display', '阅读美化'],
-                    ] as const
-                  ).map(([scopeKey, label]) => {
-                    const active = ruleScopeFilter === scopeKey;
-                    return (
+                {/* 极简阶段筛选 + 轻量化生效计数 */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="df-hscroll flex min-w-0 items-center gap-1 text-[11px]">
+                    {(
+                      [
+                        ['all', '全部'],
+                        ['on_store', '入库清理'],
+                        ['for_prompt', '对 AI 隐藏'],
+                        ['for_display', '阅读美化'],
+                      ] as const
+                    ).map(([scopeKey, label]) => {
+                      const active = ruleScopeFilter === scopeKey;
+                      return (
+                        <button
+                          key={scopeKey}
+                          type="button"
+                          onClick={() => setRuleScopeFilter(scopeKey)}
+                          className="shrink-0 rounded-md px-2 py-0.5 font-medium transition-colors"
+                          style={{
+                            background: active ? 'var(--accent-primary-soft)' : 'transparent',
+                            color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+                          }}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span
+                      className="df-tabular font-mono text-[10.5px]"
+                      style={{ color: 'var(--text-muted)' }}
+                      title={`共生效 ${ruleLayerCounts.totalEnabled} 条：内置 ${ruleLayerCounts.builtinCount} + 全局 ${ruleLayerCounts.globalEnabled} + 预设 ${ruleLayerCounts.presetEnabled} + 作品 ${ruleLayerCounts.wpEnabled}`}
+                    >
+                      生效 {ruleLayerCounts.totalEnabled}
+                    </span>
+                    {isMobile && (
                       <button
-                        key={scopeKey}
                         type="button"
-                        onClick={() => setRuleScopeFilter(scopeKey)}
-                        className="shrink-0 rounded-md px-2 py-1 font-medium transition-colors"
-                        style={{
-                          background: active ? 'var(--accent-primary-soft)' : 'transparent',
-                          color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+                        onClick={() => {
+                          setTesterOpen(true);
+                          setMobileRuleView('editor');
                         }}
+                        className="df-btn-ghost h-7 w-7 p-0"
+                        style={{ color: 'var(--accent-primary)' }}
+                        title="打开实时效果测试台"
+                        aria-label="打开实时效果测试台"
                       >
-                        {label}
+                        <FlaskConical className="h-3.5 w-3.5" />
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto text-xs">
+              <div className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2 text-xs">
                 {ruleTier === 'global' && (
-                  <div className="border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="mb-1 border-b pb-1" style={{ borderColor: 'var(--border-subtle)' }}>
                     <button
                       type="button"
                       onClick={() => setBuiltinExpanded((prev) => !prev)}
                       aria-expanded={builtinExpanded}
-                      className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                      style={{ background: 'color-mix(in srgb, var(--bg-app) 70%, transparent)' }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                       data-testid="rules-builtin-toggle"
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
@@ -3318,7 +3156,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                     </button>
 
                     {builtinExpanded && (
-                      <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <div className="mt-0.5 space-y-0.5">
                         {filteredBuiltinRules.map((br) => {
                           const sm = SCOPE_META[br.scope];
                           const isSelected = !editingRule && selectedBuiltinRuleId === br.id;
@@ -3334,22 +3172,14 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                                 if (isMobile) setMobileRuleView('editor');
                               }}
                             >
-                              <div className="pt-1">
-                                <Lock className="h-3.5 w-3.5" style={{ color: 'var(--accent-secondary)' }} />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="truncate text-[12px] font-medium" style={{ color: 'var(--text-main)' }}>
-                                    {br.name}
-                                  </span>
-                                  <span className="inline-flex shrink-0 items-center gap-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                                    <span className="h-1.5 w-1.5 rounded-full" style={{ background: sm.color }} />
-                                    <span>{sm.label}</span>
-                                  </span>
-                                </div>
-                                <div className="mt-1 truncate font-mono text-[10px] opacity-65" style={{ color: 'var(--text-muted)' }}>
-                                  /{br.pattern}/{br.flags || 'gi'}
-                                </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium" style={{ color: 'var(--text-main)' }}>
+                                  <Lock className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
+                                  <span className="truncate">{br.name}</span>
+                                </span>
+                                <span className="shrink-0 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                  {sm.label}
+                                </span>
                               </div>
                             </div>
                           );
@@ -3367,7 +3197,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                   <div className="flex flex-col items-center gap-2.5 px-4 py-10 text-center text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                     <span>
                       {activeTierRules.length === 0
-                        ? `当前层级尚无自定义规则（共生效 ${ruleLayerCounts.totalEnabled} 条 = 系统内置 ${ruleLayerCounts.builtinCount} + 全局 ${ruleLayerCounts.globalEnabled} + 预设 ${ruleLayerCounts.presetEnabled} + 作品 ${ruleLayerCounts.wpEnabled}）。`
+                        ? '当前层级暂无自定义规则，可点击上方「新增」或「模板」快速添加。'
                         : '没有符合筛选条件的规则。'}
                     </span>
                     {activeTierRules.length === 0 && missingComponentTemplates.length > 0 && !(ruleTier === 'worldpack' && !targetRuleWpMeta) && (
@@ -3407,55 +3237,44 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           if (isMobile) setMobileRuleView('editor');
                         }}
                       >
-                        <div className="pt-0.5">
-                          <PresetSwitch
-                            checked={r.enabled}
-                            ariaLabel={`启用规则 ${r.name}`}
-                            onChange={async (checked) => {
-                              try {
-                                const next = activeTierRules.map((x) =>
-                                  x.id === r.id ? { ...x, enabled: checked } : x,
-                                );
-                                await persistTierRules(next, '已自动保存');
-                                setEditingRule((prev) =>
-                                  prev && prev.id === r.id ? { ...prev, enabled: checked } : prev,
-                                );
-                              } catch (err) {
-                                pushError('正文排版与净化', '切换规则开关失败', err);
-                              }
-                            }}
-                          />
-                        </div>
-                        <div
-                          className="min-w-0 flex-1"
-                          style={{ opacity: r.enabled || selected ? 1 : 0.54 }}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className="truncate text-[12.5px] font-medium"
-                              style={{ color: 'var(--text-main)' }}
-                            >
-                              {r.name}
-                            </span>
-                            <span
-                              className="inline-flex shrink-0 items-center gap-1 text-[10px]"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
-                              <span className="h-1.5 w-1.5 rounded-full" style={{ background: sm.color }} />
-                              <span>{sm.label}</span>
-                            </span>
-                          </div>
-                          <div
-                            className="mt-1 truncate font-mono text-[10.5px] opacity-65"
-                            style={{ color: 'var(--text-muted)' }}
+                        <div className="flex items-center justify-between gap-2.5">
+                          <span
+                            className="min-w-0 flex-1 truncate text-[12.5px] font-medium"
+                            style={{ color: 'var(--text-main)', opacity: r.enabled || selected ? 1 : 0.54 }}
+                            title={r.name}
                           >
-                            /{r.pattern}/{r.flags || 'gi'}
+                            {r.name}
+                          </span>
+                          <div className="shrink-0">
+                            <PresetSwitch
+                              checked={r.enabled}
+                              ariaLabel={`启用规则 ${r.name}`}
+                              onChange={async (checked) => {
+                                try {
+                                  const next = activeTierRules.map((x) =>
+                                    x.id === r.id ? { ...x, enabled: checked } : x,
+                                  );
+                                  await persistTierRules(next, '已自动保存');
+                                  setEditingRule((prev) =>
+                                    prev && prev.id === r.id ? { ...prev, enabled: checked } : prev,
+                                  );
+                                } catch (err) {
+                                  pushError('正文排版与净化', '切换规则开关失败', err);
+                                }
+                              }}
+                            />
                           </div>
-                          {r.component && (
-                            <div className="mt-0.5 text-[10px]" style={{ color: 'var(--accent-secondary)' }}>
-                              渲染组件：{COMPONENT_LABELS[r.component] || r.component}
-                            </div>
-                          )}
+                        </div>
+
+                        <div
+                          className="flex items-center gap-1.5 text-[11px]"
+                          style={{ color: 'var(--text-muted)', opacity: r.enabled || selected ? 1 : 0.6 }}
+                        >
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: sm.color }} />
+                          <span className="truncate">
+                            {sm.label}
+                            {r.component ? ` · ${COMPONENT_LABELS[r.component] || r.component}` : ''}
+                          </span>
                         </div>
                       </div>
                     );
@@ -3495,6 +3314,22 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
+                        {!isMobile && (
+                          <button
+                            type="button"
+                            onClick={() => setTesterOpen((v) => !v)}
+                            className="df-btn h-8 px-2.5 text-xs"
+                            style={
+                              testerOpen
+                                ? { background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }
+                                : undefined
+                            }
+                            title="展开或收起下方实时效果测试台"
+                          >
+                            <FlaskConical className="h-3.5 w-3.5" />
+                            <span>测试台</span>
+                          </button>
+                        )}
                         {!ruleIsNew && (
                           <button
                             type="button"
@@ -3538,8 +3373,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="flex flex-col gap-1">
+                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                      <label className="flex min-w-0 flex-col gap-1">
                         <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                           规则名称
                         </span>
@@ -3547,10 +3382,10 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           value={editingRule.name}
                           onChange={(e) => setEditingRule({ ...editingRule, name: e.target.value })}
                           placeholder="如：清除模型思考标签"
-                          className="df-input h-8.5 px-3 text-xs"
+                          className="df-input h-8.5 w-full min-w-0 px-3 text-xs"
                         />
                       </label>
-                      <div className="flex flex-col gap-1">
+                      <div className="flex min-w-0 flex-col gap-1">
                         <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                           生效阶段
                         </span>
@@ -3581,8 +3416,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       {SCOPE_META[editingRule.scope].desc}
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_92px_92px]">
-                      <label className="flex flex-col gap-1">
+                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_92px_92px]">
+                      <label className="flex min-w-0 flex-col gap-1">
                         <span className="flex items-center justify-between text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                           <span>匹配正则表达式</span>
                           {editingRule.pattern && !regexValidationError && (
@@ -3595,10 +3430,10 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           value={editingRule.pattern}
                           onChange={(e) => setEditingRule({ ...editingRule, pattern: e.target.value })}
                           placeholder="输入正则表达式"
-                          className="df-input h-8.5 px-3 font-mono text-xs"
+                          className="df-input h-8.5 w-full min-w-0 px-3 font-mono text-xs"
                         />
                       </label>
-                      <label className="flex flex-col gap-1">
+                      <label className="flex min-w-0 flex-col gap-1">
                         <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                           标志 Flags
                         </span>
@@ -3606,10 +3441,10 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           value={editingRule.flags || 'gi'}
                           onChange={(e) => setEditingRule({ ...editingRule, flags: e.target.value })}
                           placeholder="gi"
-                          className="df-input h-8.5 px-2.5 font-mono text-xs"
+                          className="df-input h-8.5 w-full min-w-0 px-2.5 font-mono text-xs"
                         />
                       </label>
-                      <label className="flex flex-col gap-1">
+                      <label className="flex min-w-0 flex-col gap-1">
                         <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                           执行顺序
                         </span>
@@ -3624,7 +3459,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                               order: raw !== '' && Number.isFinite(parsed) ? parsed : 50,
                             });
                           }}
-                          className="df-input df-tabular h-8.5 px-2.5 font-mono text-xs"
+                          className="df-input df-tabular h-8.5 w-full min-w-0 px-2.5 font-mono text-xs"
                         />
                       </label>
                     </div>
@@ -3652,7 +3487,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         className="space-y-3 border-t pt-3.5"
                         style={{ borderColor: 'var(--border-subtle)' }}
                       >
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
                           <div className="flex flex-col gap-1">
                             <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                               排版展示组件
@@ -3825,8 +3660,8 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                     <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                       该规则由引擎底层锁定提供，用于清理旧卡片/思考/状态遗留标签、防止提示词污染。不能修改或删除；如需新增自定义排版，请点击左侧「新增」或「组件模板」。
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_92px_92px]">
-                      <div className="space-y-1">
+                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_92px_92px]">
+                      <div className="min-w-0 space-y-1">
                         <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>匹配正则表达式</div>
                         <div className="df-surface break-all px-3 py-2 font-mono text-xs">{selectedBuiltinRule.pattern}</div>
                       </div>
@@ -3872,7 +3707,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       type="button"
                       onClick={() => setTesterOpen((v) => !v)}
                       aria-expanded={testerOpen}
-                      className="flex items-center gap-2 text-xs font-semibold"
+                      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-left text-xs font-semibold"
                       style={{ color: 'var(--text-main)' }}
                     >
                       {testerOpen ? (
@@ -3881,7 +3716,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                       )}
                       <FlaskConical className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-                      <span>实时效果测试台</span>
+                      <span className="whitespace-nowrap">实时效果测试台</span>
                       <span className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
                         系统内置 {ruleLayerCounts.builtinCount} + 全局 {ruleLayerCounts.globalEnabled} + 预设 {ruleLayerCounts.presetEnabled} + 作品 {ruleLayerCounts.wpEnabled} = 共 {ruleLayerCounts.totalEnabled} 条
                       </span>
@@ -4167,20 +4002,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       )}
                     </div>
 
-                    {isMainPresetSlot(newMod.slot) && (
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                          写前自查要点（可选，启用时自动汇总进 &#123;&#123;thinking_checklist&#125;&#125;）
-                        </span>
-                        <input
-                          value={newMod.thinkingCheck}
-                          onChange={(e) => setNewMod({ ...newMod, thinkingCheck: e.target.value })}
-                          placeholder="留空则不增加自查项"
-                          className="df-input h-8.5 px-3 text-xs"
-                        />
-                      </label>
-                    )}
-
                     <label className="flex min-h-[220px] flex-1 flex-col gap-1">
                       <span className="flex items-center justify-between text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                         <span>模块提示词正文</span>
@@ -4191,7 +4012,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       <textarea
                         value={newMod.content}
                         onChange={(e) => setNewMod({ ...newMod, content: e.target.value })}
-                        placeholder="支持 {{protagonist}}（主角名）、{{length_range_text}}（篇幅）、{{thinking_checklist}}（自查清单）；{{random::A::B}} 仅在热区中段与临笔尾部生效"
+                        placeholder="支持 {{protagonist}}（主角名）、{{length_range_text}}（篇幅）；{{random::A::B}} 仅在热区中段与临笔尾部生效"
                         className="df-input min-h-[200px] w-full flex-1 resize-y p-3 font-mono text-xs leading-relaxed"
                       />
                     </label>
@@ -4425,20 +4246,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           )}
                         </div>
 
-                        {isMain && (
-                          <label className="flex flex-col gap-1">
-                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              写前自查要点（可选，启用时自动汇总进 &#123;&#123;thinking_checklist&#125;&#125;）
-                            </span>
-                            <input
-                              value={modDraft.thinkingCheck}
-                              onChange={(e) => setModDraft({ ...modDraft, thinkingCheck: e.target.value })}
-                              placeholder="例如：核查台词是否简短且避免连续冒号播音腔"
-                              className="df-input h-8.5 px-3 text-xs"
-                            />
-                          </label>
-                        )}
-
                         <label className="flex min-h-[240px] flex-1 flex-col gap-1">
                           <span
                             className="flex items-center justify-between text-[11px] font-medium"
@@ -4452,7 +4259,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           <textarea
                             value={modDraft.content}
                             onChange={(e) => setModDraft({ ...modDraft, content: e.target.value })}
-                            placeholder="支持 {{protagonist}}（主角名）、{{length_range_text}}（篇幅）、{{thinking_checklist}}（自查清单）；{{random::A::B}} 仅在热区中段与临笔尾部生效"
+                            placeholder="支持 {{protagonist}}（主角名）、{{length_range_text}}（篇幅）；{{random::A::B}} 仅在热区中段与临笔尾部生效"
                             className="df-input min-h-[220px] w-full flex-1 resize-y p-3 font-mono text-xs leading-relaxed"
                           />
                         </label>
@@ -4713,7 +4520,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         >
                           <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
                             <LockKeyhole className="h-3 w-3" style={{ color: 'var(--accent-secondary)' }} />
-                            1. 引擎规则 &lt;writer_rules&gt; · {worldContextPreview.worldPackTitle}
+                            1. 引擎规则 · {worldContextPreview.worldPackTitle}
                           </span>
                           <span className="df-tabular font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                             ~{worldContextPreview.writerRulesEstTokens} tok
@@ -4741,7 +4548,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         >
                           <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
                             <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'color-mix(in srgb, var(--accent-secondary) 72%, var(--accent-primary))' }} />
-                            2. 系统最顶 &lt;system_top_preset&gt;（世界设定之前 · L0 缓存）
+                            2. 系统最顶（世界设定之前 · L0 缓存）
                           </span>
                           <span className="df-tabular font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                             ~{previewData[previewAgent].systemTopEstTokens} tok
@@ -4769,7 +4576,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         >
                           <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
                             <LockKeyhole className="h-3 w-3" style={{ color: 'var(--accent-secondary)' }} />
-                            3. 常驻设定 &lt;constant_lore&gt;（{worldContextPreview.constantLoreCount} 条）
+                            3. 常驻设定（{worldContextPreview.constantLoreCount} 条）
                           </span>
                           <span className="df-tabular font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                             ~{worldContextPreview.constantLoreEstTokens} tok
@@ -4797,7 +4604,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
                           <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-secondary)' }} />
                           {previewAgent === 'writer'
-                            ? '4. 冷区规则 <narrative_spec_and_style>（常驻设定之后 · L0 缓存）'
+                            ? '4. 冷区规则（常驻设定之后 · L0 缓存）'
                             : previewAgent === 'director'
                               ? '4. 导演规则（同步条目 + 导演专属指令）'
                               : `${previewAgent === 'options' ? '行动选项生成' : '成文校对'}系统指令`}
@@ -4827,7 +4634,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         >
                           <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
                             <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} />
-                            5. 热区中段 &lt;hot_perturbations&gt;（状态记忆之后 · 你的行动之前）
+                            5. 热区中段（L2 动态 · 状态记忆之后）
                           </span>
                           <span className="df-tabular font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                             ~{previewData[previewAgent].afterHistoryEstTokens} tok
@@ -4855,7 +4662,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         >
                           <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
                             <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-danger)' }} />
-                            6. 临笔尾部 &lt;pre_write_checklist&gt;（玩家行动之后 · 最高权重）
+                            6. 临笔尾部（L2 最高权重 · 玩家行动之后）
                           </span>
                           <span className="df-tabular font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                             ~{previewData[previewAgent].postActionEstTokens} tok
@@ -4866,34 +4673,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         </pre>
                       </div>
                     )}
-
-                    <div className="df-surface overflow-hidden" data-testid="preset-preview-checklist">
-                      <div
-                        className="flex items-center justify-between border-b px-3 py-2 text-[11px]"
-                        style={{ borderColor: 'var(--border-subtle)' }}
-                      >
-                        <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
-                          <ListChecks className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-                          <span>自动汇总的写前自查清单</span>
-                        </span>
-                        <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          {previewThinkingChecks.length} 项
-                        </span>
-                      </div>
-                      <div className="space-y-1 p-3 text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                        {previewThinkingChecks.length === 0 ? (
-                          <span style={{ color: 'var(--text-muted)' }}>
-                            当前已启用模块未附加自定义自查要点（将使用 3 条默认基础核查项）。
-                          </span>
-                        ) : (
-                          previewThinkingChecks.map((item, idx) => (
-                            <div key={`${idx}_${item}`}>
-                              {idx + 1}. {item}
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
                   </>
                 ) : (
                   <div className="py-10 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>

@@ -639,7 +639,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
         <div
           role="tablist"
           aria-label="系统设置分类"
-          className="df-hscroll flex w-full items-center gap-0.5 px-1 sm:w-auto sm:gap-1 sm:px-6"
+          className="grid w-full grid-cols-2 px-1 sm:df-hscroll sm:flex sm:w-auto sm:items-center sm:gap-1 sm:px-6"
         >
           {(
             [
@@ -655,7 +655,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setTab(id)}
-                className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1 border-b-2 px-1 text-[11px] transition-colors sm:flex-none sm:justify-start sm:gap-1.5 sm:px-3 sm:text-xs"
+                className="flex h-10 min-w-0 items-center justify-center gap-1.5 border-b-2 px-1 text-xs transition-colors sm:flex-none sm:justify-start sm:px-3"
                 style={{
                   borderColor: active ? 'var(--accent-primary)' : 'transparent',
                   color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -673,37 +673,63 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
       {/* ==================== TAB 3: 系统诊断（回合透视 + 运行日志） ==================== */}
       {tab === 'diagnostics' && (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div
-            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-6"
-            style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="df-segmented text-xs">
-              <button
-                type="button"
-                data-active={diagSubTab === 'inspect' ? 'true' : 'false'}
-                onClick={() => setDiagSubTab('inspect')}
-                className="df-segmented-item h-7 px-3 font-medium"
-                style={{
-                  color: diagSubTab === 'inspect' ? 'var(--accent-primary)' : 'var(--text-muted)',
-                }}
-              >
-                <Activity className="h-3.5 w-3.5 shrink-0" />
-                <span>回合透视</span>
-              </button>
-              <button
-                type="button"
-                data-active={diagSubTab === 'logs' ? 'true' : 'false'}
-                onClick={() => setDiagSubTab('logs')}
-                className="df-segmented-item h-7 px-3 font-medium"
-                style={{
-                  color: diagSubTab === 'logs' ? 'var(--accent-primary)' : 'var(--text-muted)',
-                }}
-              >
-                <ScrollText className="h-3.5 w-3.5 shrink-0" />
-                <span>运行日志</span>
-              </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
+          {isMobile ? (
+            <div
+              className="shrink-0 space-y-2 border-b px-3 py-2"
+              style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex items-center gap-2">
+                <div className="df-segmented grid flex-1 grid-cols-2 text-xs">
+                  <button
+                    type="button"
+                    data-active={diagSubTab === 'inspect' ? 'true' : 'false'}
+                    onClick={() => setDiagSubTab('inspect')}
+                    className="df-segmented-item h-7 px-2 font-medium"
+                    style={{
+                      color: diagSubTab === 'inspect' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                    }}
+                  >
+                    <Activity className="h-3.5 w-3.5 shrink-0" />
+                    <span>回合透视</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-active={diagSubTab === 'logs' ? 'true' : 'false'}
+                    onClick={() => setDiagSubTab('logs')}
+                    className="df-segmented-item h-7 px-2 font-medium"
+                    style={{
+                      color: diagSubTab === 'logs' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                    }}
+                  >
+                    <ScrollText className="h-3.5 w-3.5 shrink-0" />
+                    <span>运行日志</span>
+                  </button>
+                </div>
+                {onOpenNoticeHistory && (
+                  <button
+                    type="button"
+                    onClick={onOpenNoticeHistory}
+                    className="df-pill h-8 shrink-0 gap-1 px-2.5 text-[11px] font-medium transition-opacity hover:opacity-90"
+                    style={
+                      noticeCount > 0
+                        ? {
+                            background: hasErrorNotice
+                              ? 'rgba(239, 68, 68, 0.14)'
+                              : 'rgba(245, 158, 11, 0.15)',
+                            color: hasErrorNotice ? '#ef4444' : '#f59e0b',
+                          }
+                        : {
+                            background: 'var(--bg-elevated)',
+                            color: 'var(--text-muted)',
+                          }
+                    }
+                    title="查看本会话全部步骤异常与回退详情"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>异常 ({noticeCount})</span>
+                  </button>
+                )}
+              </div>
               {diagSubTab === 'inspect' && onSwitchSave && diagSaveOptions.length > 0 && (
                 <DfSelect
                   value={activeSave?.meta.id || ''}
@@ -714,36 +740,84 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                   title={`切换透视的${terminology.saveUnit}`}
                   variant="subtle"
                   size="sm"
-                  className="w-44 font-medium sm:w-56"
+                  className="w-full font-medium"
                   minMenuWidth={280}
                 />
               )}
-              {onOpenNoticeHistory && (
+            </div>
+          ) : (
+            <div
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-6 py-2"
+              style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="df-segmented text-xs">
                 <button
                   type="button"
-                  onClick={onOpenNoticeHistory}
-                  className="df-pill h-7 gap-1 px-2.5 text-[11px] font-medium transition-opacity hover:opacity-90"
-                  style={
-                    noticeCount > 0
-                      ? {
-                          background: hasErrorNotice
-                            ? 'rgba(239, 68, 68, 0.14)'
-                            : 'rgba(245, 158, 11, 0.15)',
-                          color: hasErrorNotice ? '#ef4444' : '#f59e0b',
-                        }
-                      : {
-                          background: 'var(--bg-elevated)',
-                          color: 'var(--text-muted)',
-                        }
-                  }
-                  title="查看本会话全部步骤异常与回退详情"
+                  data-active={diagSubTab === 'inspect' ? 'true' : 'false'}
+                  onClick={() => setDiagSubTab('inspect')}
+                  className="df-segmented-item h-7 px-3 font-medium"
+                  style={{
+                    color: diagSubTab === 'inspect' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                  }}
                 >
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  <span>异常与回退记录 ({noticeCount})</span>
+                  <Activity className="h-3.5 w-3.5 shrink-0" />
+                  <span>回合透视</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  data-active={diagSubTab === 'logs' ? 'true' : 'false'}
+                  onClick={() => setDiagSubTab('logs')}
+                  className="df-segmented-item h-7 px-3 font-medium"
+                  style={{
+                    color: diagSubTab === 'logs' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                  }}
+                >
+                  <ScrollText className="h-3.5 w-3.5 shrink-0" />
+                  <span>运行日志</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {diagSubTab === 'inspect' && onSwitchSave && diagSaveOptions.length > 0 && (
+                  <DfSelect
+                    value={activeSave?.meta.id || ''}
+                    disabled={streaming}
+                    onChange={(val) => val && val !== activeSave?.meta.id && onSwitchSave(val)}
+                    options={diagSaveOptions}
+                    placeholder={`选择诊断${terminology.saveUnit}`}
+                    title={`切换透视的${terminology.saveUnit}`}
+                    variant="subtle"
+                    size="sm"
+                    className="w-56 font-medium"
+                    minMenuWidth={280}
+                  />
+                )}
+                {onOpenNoticeHistory && (
+                  <button
+                    type="button"
+                    onClick={onOpenNoticeHistory}
+                    className="df-pill h-7 gap-1 px-2.5 text-[11px] font-medium transition-opacity hover:opacity-90"
+                    style={
+                      noticeCount > 0
+                        ? {
+                            background: hasErrorNotice
+                              ? 'rgba(239, 68, 68, 0.14)'
+                              : 'rgba(245, 158, 11, 0.15)',
+                            color: hasErrorNotice ? '#ef4444' : '#f59e0b',
+                          }
+                        : {
+                            background: 'var(--bg-elevated)',
+                            color: 'var(--text-muted)',
+                          }
+                    }
+                    title="查看本会话全部步骤异常与回退详情"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>异常与回退记录 ({noticeCount})</span>
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {diagSubTab === 'logs' ? (
             <LogsPanel onToast={onToast} />

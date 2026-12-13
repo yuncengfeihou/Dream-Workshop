@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
-> **架构状态**：当前已实现 **`DreamForge v0.10.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 3` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 4`；Save/Canon 零 SQLite Schema 变更；在 v0.6–v0.9 的线性时间线 + `SaveLifecycleService` + 唯一实体准入渲染核 + 7 项正交能力动态裁剪 + 动态实体/自定义模块/声明式条件指令 + 沙盒微件 SDK + 纯确定性规则试演台 + 22 项 Linter 基础上，v0.10 全面落地：作品静态设定统一收编为 `always` 词条，Pass 1/2/Copilot 同源渲染 `<constant_lore>`；`PresetDocument v4` 七槽统一上下文顺序流（含 `system_top` L0 置顶槽与 `director` 导演槽、可展开引擎锚点、完整版默认写作预设与可编辑篇幅/自查）；12 条不可变内建清理规则（默认折叠只读透视）与组件模板（含 `<df-ornament>` 防回灌隐藏）；5 项高价值可选 WorldPack 字段保留；WorldPack JSON v2 严格导入；创作工坊 Master-Detail 与移动端全屏二级编辑）。
+> **架构状态**：当前已实现 **`DreamForge v0.10.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 3` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 4`；Save/Canon 零 SQLite Schema 变更；在 v0.6–v0.10 底座之上已完成**剧情推进与演绎演进（Batch P-1–P-5）**：双形态 `story-director.ts` 0ms 呼吸调度核（`novel` vs `dialogue`）、Preset 3 条通用控场模块与 `syncBuiltinModules()`、`CustomMeterDef` 单轮防膨胀限幅、认知误解 `misconceptions` + 在场焦点 + 四态 `OpenLoopItem.tensionStage` + `<time_lapse_catchup>`、`DirectorCueProvider` (`pass3_bundled`)、纯只读 `/director-sparks` 现构火花、`StoryArcCompass` 篇章指南针、`ActionDock` 三行导演抽屉、透视镜分通道排除诊断与 `spoiler` 盲盒原语）。
 > **体验第一性原理**：**`记忆力 > 生成速度（请求到正文落完，后台不算） >> 缓存率`**；千轮长会话总上下文控制在 **`≤ 300K tokens`** 均可接受（宁给高信号证据留足空间，绝不为省几千 Token 饿死记忆力）。
 
 ---
@@ -20,9 +20,9 @@ flowchart TB
 
     subgraph Runtime["2. 运行时编排层（Pass 0–3 管线 · 唯一准入渲染核 · 后台串行队列）"]
         P0["Pass 0 + context-frame 同源编译核\n7项能力动态裁剪 + ConditionSpec求值 + 4路记忆召回与精排 + 唯一实体准入/渲染"]
-        P1["Pass 1 确定性裁决 / 可选深谋导演\n默认 turbo 0ms 直通；高潮一键 deep 三幕分镜 + Deep Cast 同步"]
-        P2["Pass 2 纯文学流式主笔\n6层无重复上下文 Harness（6→12黄金滑窗 + L2分域活体目录 + 无损原稿记忆 + 可选 writer effort）"]
-        P3["Pass 3 独立后台串行任务队列（AftermathQueueManager + 乐观锁 + AbortController）\n规范名归一化 + FloorMemory(含arcTag/region) + 动态实体/模块/指令 + layer(0/1/2)分层"]
+        P1["Pass 1 确定性裁决 / 双形态呼吸调度核 / 可选深谋导演\nstory-director.ts (novel/dialogue + 强意图让位) · 默认 turbo 0ms 直通；deep 同源消费节拍"]
+        P2["Pass 2 纯文学流式主笔\n6层无重复上下文 Harness（6→12黄金滑窗 + L2分域活体目录 + <time_lapse_catchup>/<story_arc_compass> + <director_beats>）"]
+        P3["Pass 3 独立后台串行任务队列（AftermathQueueManager + 乐观锁 + AbortController）\n规范名归一化 + FloorMemory + 动态实体/模块/指令 + DirectorCueProvider(nextDirectorCue) + layer(0/1/2)分层"]
     end
 
     subgraph Storage["3. 事件溯源与线性时间线存储层（SaveLifecycleService · 零向后兼容）"]
@@ -109,6 +109,7 @@ flowchart TB
 ## 四、延伸文档索引
 
 * **上下文生命周期与世界包核心契约（SSOT）**：[./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
+* **剧情推进与演绎演进方案（Batch P-1–P-5 & T50–T55 已验收）**：[./docs/design/archive/[已完成]造梦工坊剧情推进与演绎演进方案.md](./docs/design/archive/[已完成]造梦工坊剧情推进与演绎演进方案.md)
 * **v0.10 创作工坊极简重构与上下文统一词条化方案（Batch 1–6 及独立主审已验收）**：[./docs/design/archive/[已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md](./docs/design/archive/[已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md)
 * **v0.9 上下文协议净化、场记流控与三段式写作预设优化方案（Batch 9A–9D / 9V 已验收）**：[./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)；主报告：[./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md](./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)
 * **v0.8 创作扩展接口与确定性结算演进方案（`v0.8-lite`，Batch 8A / 8C / 8B-lite 已落地验收）**：[./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)；SDK 速查：[./docs/guides/自定义UI面板SDK开发指南.md](./docs/guides/自定义UI面板SDK开发指南.md)

@@ -1,40 +1,42 @@
 # HANDOFF（造梦工坊 · 当前会话交接面板）
 
-> **更新时间**：2026-12-12 ｜ **当前版本**：`DreamForge v0.10.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 3` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 4`；**零 SQLite Schema 变更**）
-> **服务状态**：已构建并在本机拉起最新版服务，`GET http://127.0.0.1:3789/api/health` 核验 HTTP 200、`ok: true`、`engine: "造梦工坊 DreamForge v0.10.0"`，控制台日志位于 `logs/server-console*.log`。
-> **Git 状态**：分支 `main`；本轮记忆召回算法与精确检索升维改动尚未提交 Git；`data/` 与 `.env` 为本地忽略资产（严禁提交）。
-> **激活阶段**：**记忆召回算法与精确检索升维方案（Batch 1–4 + T46–T49 + 千轮 `bench:r2` 消融）已全部验收并归档**；下一步可直接整理提交 Git，或评估启动核心大文件渐进拆分草案。
-> **契约与方案同步**：`CONTEXT_AND_WORLDPACK_CONTRACT.md`（4.5 / 六 / 演进指针）、`docs/README.md` 已同步更新并收录 T1–T49 与新召回/逃生舱契约；`docs/design/archive/[已完成]造梦工坊记忆召回算法与精确检索升维方案.md` 全部 `[√]` 并已归档（`docs/design/` 一级目录仅余常驻契约与 `[未开工]` 拆分规划草案）。
+> **更新时间**　2026-12-13 ｜ **当前版本**　`DreamForge v0.10.0`（SAVE 8 / WORLDPACK 3 / CANON 1 / PRESET 4）
+> **当前主线**　[造梦工坊创作体验、上下文与架构优化施工方案](./docs/design/[未开工]造梦工坊创作体验、上下文与架构优化施工方案.md) 为 `[未开工]`。先修结算与历史操作，再打通从空书架到单角色试玩。随后做多开局、变量与规则、记忆与等待、各页面简化。按功能单独验收对应模块拆分。跨作品插件、TTS、生图均不在本期。
+> **工作区**　`main` 上已有前期源码、文档和本地数据改动待处理。本轮只更新原方案和导航，未改运行代码、未提交。不得批量暂存 `data/`、`.env` 或其他私人文件。
+> **上次服务核验**　2026-12-12，`http://127.0.0.1:3789/api/health` 返回 HTTP 200、`ok: true`、`engine: "造梦工坊 DreamForge v0.10.0"`。本轮未重启、未复测。
+> **契约与方案同步**　本轮没有生效行为变化，不把可选开局差异、变量引用等规划写入[核心契约](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)或[架构](./ARCHITECTURE.md)。契约第 3.6 与 4.7 节的槽位数、3.7 节与运行版本的标注差异，列入主方案第十二节。两份方案均保持 `[未开工]`，主方案均为 `[ ]`，索引和优先级已同步。
 
 ---
 
-## 1. 已完成清单
+## 1. 上阶段已完成清单（剧情推进与演绎演进 Batch P-1–P-5）
 
-- [√] **Batch 1（原语与别名正交 FTS）**：新建 `recall-primitives.ts`（桶隔离别名组、安全 FTS 短语、实体剥离、补充 `AND→OR`、时间桶分散、`±3` 行聚焦、精确回溯正则）；接入 `save-store.ts` 与 `pass0-compiler.ts`。
-- [√] **Batch 2（PMI + 2 步 PPR + 强单路保底 + 安全尾去重）**：新建 `recall-graph.ts`（`N>=6` 与 Hub 抑制、`RecallGraphCache` 4 槽键、`applySafeTailDiversity`）；接入第 5 路图扩散 RRF 与截断前 `singleFloor` 保底。
-- [√] **Batch 3（1-Shot 工具补查逃生舱）**：扩展 `save-store.ts` 只读血统/窗外/非软删探测查询；新建 `recall-escape-hatch.ts`（6 重门控、禁思考模型、JSON 轻归一化+Zod、3 工具正文字段证据拉取、单批 Jev 终审）；同源接入 `pass0-compiler.ts`。
-- [√] **Batch 4（开关、UI、T46–T49 与千轮消融验证）**：透出 `enableGraphPpr` 与 `enableAgenticEscapeHatch` 至服务端配置、API 校验（HTTP 400）、前端预设三档/复选框与透视镜徽章；补齐 `verify-invariants.ts` **T46–T49** 与 `verify-memory-v2.ts` 单测；修齐 `eval-p5-r2-matrix.ts` 消融测量口径后跑完真模型千轮对比。
+- [√] **Batch P-1（预设工艺 / 单轮数值限幅 / `options.hint`）**：`buildDefaultNativePreset()` 增 3 条 `before_history`（`syncToDirector`）控场模块、`syncBuiltinModules()` 幂等补齐 + UI；`CustomMeterDef.maxIncreasePerTurn/maxDecreasePerTurn` 累计限幅与 `user_edit/skillId` 豁免、可空清空 + 23 项 Linter；Pass 3 `options` 带入到期伏笔/指令与 `hint`（≤30 字）。
+- [√] **Batch P-2（认知误解 / 伏笔四态 / 惰性时间演化）**：`EpistemicFact.visibleClue/misconceptions`（知情/升 `public` 自动清理）及 Pass 2/Copilot 同源「本场核心信息差焦点」置顶；`OpenLoopItem.tensionStage`（支持 `clearFields`）与 Pass 3 物理在场/提及 0 号铁律；`SaveStore.getTurnL1SnapshotsForCatchup` + `time-lapse-catchup.ts` `<time_lapse_catchup>`（≤600 字，无命中 0 字节）。
+- [√] **Batch P-3（人机控场闭环 / 透视镜分通道 / 盲盒 `spoiler`）**：独立 `pinnedDirectorNote`（≤800 字，`regenerate` 继承、删回仅还单轮）、`saveDirectorPrefs` 与 `directorQuickChips` 全走 `/api/ui-state` 并随 `SaveLifecycleService.onSaveDeleted` 清理；TurnCard/Copilot 一键「写入下轮纠偏」；透视镜 `excludedEntityDiagnostics` 分通道且不误报已激活 `hidden`/`always`；`extensionBadges[].spoiler` 全链路翻牌盲盒。
+- [√] **Batch P-4（双形态呼吸调度核 / Pass 3 cue / JSON 配平）**：新建 `story-director.ts`（`novel/dialogue` 自动推导、6 级调度优先、单轮强意图让位且忽略 `pinnedDirectorNote`、仅 `activeSpark` 附 3 行护栏、废除 `turbo` 旧 3 句官话）；`DIRECTOR_PACING_STEPPED`（`layer=0`）与 `DIRECTOR_CUE_RECORDED`（`layer=1` via `pass3BundledCueProvider`，畸形跳过零 `droppedEvents`、无 `spark` 保留顺延与原 `ageTurns`）三入口守卫；`anthropic.ts` 括号配平提取兜底。
+- [√] **Batch P-5（现构火花 / 篇章指南针 / `T50–T55`）**：纯只读 `POST /api/saves/:id/director-sparks` 与 `ActionDock` 三行导演抽屉（0 新增顶层按钮）；`StoryArcCompass` + `STORY_ARC_UPDATED`（`layer=2 user_edit` 全权，`layer=1 chronicler` 单向标完成，仅剩 1 节点置顶 `costs`，`<copilot_arc_draft>` 共创与 `SandboxDrawer` 管理）；`verify-invariants.ts` 新增真实对抗回归 **T50–T55**。
 
 ---
 
-## 2. 门禁与千轮实测证据
+## 2. 上阶段门禁、隔离真模型与双端浏览器证据
 
-- **离线全量门禁 `pnpm run verify:all`**（退出码 `0`）：`tsc --noEmit`、`lint:worldpack`、`verify-invariants`（**T1–T49** 全过）、`verify-batch-d`（4/4）、`verify-lifecycle-hardening`、`verify-timeline-rollback`、`verify-memory-v2`、`verify-phase3`（4/4）、`verify-phase4`（5/5）及 `vite build` 全部通过；递归红线扫描 `src/` 与 `git diff --check` 零违规；`data/engine-settings.json` 已核验健康无残留。
-- **千轮基准与 5 组消融 `pnpm run bench:r2 -- --ablation-only`**（输出 `data/benchmarks/p5-r2-ablation-latest.json`）：
-  - **48 题真模型对比**：`pureR16 100.0%`、`arcRAll 100.0%`、`ndcg12 0.999`、D/A/M/C/`T_pure`/`T_arc`/`B_buried`/`I_multi` 全 `100.0%`、`T_latest 10/10`、`negFP 0/10`、`needleHit 38/38`、`chronoOk 48/48`、`p50Ms 7282ms`（基线 8117ms）、`p95Ms 13502ms`（基线 15087ms）。
-  - **专项消融**：别名 `A1` `0→1`；隔离 `VACUUM INTO` 跨弧 `graph_off 0 → graph_on 1`（`graphHits=1`）；纯本地降级 `D4` `0→1`（8/8 全中）；精确回溯 `B1/B2` 自然无泄漏问句首轮已达 `1→1`（真实逃生舱降级/捞回/零 `logic` 回退/血统隔离由 **T49** 强校验）。
-- **浏览器 UI 验收（`1440×900` & `390×844`）**：系统设置「模型与记忆」3 档快捷预设高亮联动、两项新增复选框切换与 `PATCH /api/settings` 持久化刷新保留均通过，已切回「均衡推荐」保存恢复；全程 0 控制台/网络报错。
+- **全量离线门禁 `pnpm run verify:all`**：退出码 `0` — `tsc --noEmit`、`lint-worldpacks`（0 error）、`verify-invariants`（**T1–T55** 全过）、`verify-batch-d`、`verify-lifecycle-hardening`、`verify-timeline-rollback`、`verify-memory-v2`、`verify-phase3`、`verify-phase4` 与 `vite build` 全部通过；递归红线扫描与 `git diff --check` 零违规，`src/web` 零新增浏览器业务存储。
+- **隔离双形态真模型冒烟（`VACUUM INTO` + `$env:TEMP`，真 `data/` 零修改）**：
+  - 长篇小说态（`jiang_daren`）：Pass 2 产出 2429 字、`<director_beats>` 动态聚焦无旧官话；Pass 3（`LOGIC_EFFORT=high`, `300s` 超时阈值，真实 `step-5` 188s）落盘 16 事件、0 丢弃、5 条 `hint` 与 `pendingCue`；`POST /director-sparks` HTTP 200（7.0s）返回 3 条具体火花。
+  - 短句对话态（`wp_mx4li06x_1a7fc4` 临时副本设 `dialogue`）：Pass 2 产出 1568 字、`微节拍` 无三幕壳子；Pass 3（115.6s）落盘 8 事件、0 丢弃、`pendingCue` 守 6 轮间距；`POST /director-sparks` HTTP 200（3.0s）返回 3 条 1 拍短火花。
+  - *实测附注*：`.env` 默认 `LOGIC_EFFORT=max` + `LOGIC_TIMEOUT_MS=180000` 时，`step-5` 非流式 Pass 3 在 `jiang_daren` 会触及 180s/300s 超时降级；`effort=high` + `300s` 可稳定全量落盘。
+- **双端浏览器只读走查（`1440×900` & `390×844`）**：`ActionDock` 0 新增顶层按钮、三行抽屉换行列全显、发送钮无遮挡、无横向滚动条；`SandboxDrawer` 无 `arcCompass` 时 0 占位；`Presets` 更多菜单「补齐官方新增模块」与 `WorldPackStudio`「叙事粒度 / 单轮增减限」可见正常；`0` 控制台报错、`0` HTTP ≥ 400。
 
 ---
 
 ## 3. 关键文件锚点
 
-- [核心契约](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [文档总索引](./docs/README.md) ｜ [已归档升维方案](./docs/design/archive/[已完成]造梦工坊记忆召回算法与精确检索升维方案.md) ｜ [拆分规划草案](./docs/design/[未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md)
-- 新增引擎模块：`src/server/engine/recall-primitives.ts`、`src/server/engine/recall-graph.ts`、`src/server/engine/recall-escape-hatch.ts`
-- 主要改动：`src/shared/types.ts`、`src/server/config.ts`、`src/server/db/save-store.ts`、`src/server/engine/pass0-compiler.ts`、`src/server/llm/retrieval.ts`、`src/server/index.ts`、`src/web/api.ts`、`src/web/components/InspectorSettingsWorkspace.tsx`、`src/web/components/TurnInspectContent.tsx`、`scripts/suites/verify-invariants.ts`、`scripts/suites/verify-memory-v2.ts`、`scripts/benchmarks/eval-p5-r2-matrix.ts`
+- [核心契约](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [系统架构](./ARCHITECTURE.md) ｜ [文档总索引](./docs/README.md) ｜ [已归档剧情推进方案](./docs/design/archive/[已完成]造梦工坊剧情推进与演绎演进方案.md) ｜ [大文件拆分规划草案](./docs/design/[未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md)
+- **上阶段新增模块**：`src/server/engine/context/story-director.ts`、`src/server/engine/context/time-lapse-catchup.ts`
+- **主要改动**：`src/shared/{types,worldpack-schemas,worldpack-linter,ui-state,open-loops}.ts`、`src/server/{index,ui-state,db/save-store,db/worldpack,preset/preset-engine,llm/anthropic}.ts`、`src/server/engine/{orchestrator,pass0-compiler,pass1-director,pass2-writer,pass3-aftermath,state-projector,copilot-context,entity-canonicalizer,save-lifecycle}.ts`、`src/server/engine/context/user-state-validation.ts`、`src/web/{api,uiState,domainLabels}.ts`、`src/web/components/{ActionDock,PlayWorkspace,CopilotDrawer,SandboxDrawer,SandboxWidgetFrame,TurnCard,TurnInspectContent,PresetsRulesWorkspace,WorldPackConfigPanel,WorldPackCapabilitiesPanel,WorldPackStudio,MemoryDagWorkspace}.tsx`、`scripts/suites/verify-invariants.ts`
 
 ---
 
-## 4. 新会话一键启动口令
+## 4. 下次开工
 
-> `接手会话：读取 AGENTS.md 与 HANDOFF.md。DreamForge v0.10.0 记忆召回算法与精确检索升维（Batch 1–4、T1–T49、千轮 bench:r2 消融与双端 UI 验证）已全部验收归档，契约与 HANDOFF 已同步。下一步请确认改动并整理提交 Git，或启动 docs/design/[未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md。`
+接手先读 `AGENTS.md`、本页、[施工方案](./docs/design/[未开工]造梦工坊创作体验、上下文与架构优化施工方案.md)与核心契约。按第一节切换状态，从 A1 重抽失败保护开始。第一阶段实用验收走完 A + B，使用方案里的单角色创作样例。G 按对应行为稳定后分批执行，原 v0.9 拆分草案仅供参考。每批通过后更新勾选，保留上阶段尚未提交的改动。

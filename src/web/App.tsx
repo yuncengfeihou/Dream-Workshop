@@ -8,6 +8,7 @@ import {
   FileText,
   List,
   Menu,
+  MoreHorizontal,
   Palette,
   PanelRight,
   Pencil,
@@ -129,6 +130,7 @@ export const App: React.FC = () => {
   const [playAuxPanel, setPlayAuxPanel] = useState<PlaySidePanel>(null);
   const [mobileAppearanceOpen, setMobileAppearanceOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobilePlayMenuOpen, setMobilePlayMenuOpen] = useState(false);
   const [coverImgError, setCoverImgError] = useState(false);
   const [confirmDeleteSaveId, setConfirmDeleteSaveId] = useState<string | null>(null);
   const [deletingSaveId, setDeletingSaveId] = useState<string | null>(null);
@@ -154,7 +156,10 @@ export const App: React.FC = () => {
       prevWidthRef.current = w;
       setViewportWidth(w);
       if (w < 1200) setRailCollapsed(true);
-      if (w >= 768) setMobileNavOpen(false);
+      if (w >= 768) {
+        setMobileNavOpen(false);
+        setMobilePlayMenuOpen(false);
+      }
       if (prev >= 1160 && w < 1160) setDrawerOpen(false);
     };
     window.addEventListener('resize', onResize);
@@ -1842,7 +1847,7 @@ export const App: React.FC = () => {
   const [studioWorldPackId, setStudioWorldPackId] = useState<string | null>(null);
   const [studioWorldPackNonce, setStudioWorldPackNonce] = useState(0);
   const [studioPresetId, setStudioPresetId] = useState<string | null>(null);
-  const [studioWorldTab, setStudioWorldTab] = useState<WorldPackStudioTab>('entities');
+  const [studioWorldTab, setStudioWorldTab] = useState<WorldPackStudioTab>('config');
   const [studioPresetTab, setStudioPresetTab] = useState<PresetStudioTab>('preset');
   const studioDirtyGuardRef = useRef<(() => string | null) | null>(null);
   const registerStudioDirtyGuard = useCallback((fn: (() => string | null) | null) => {
@@ -2100,7 +2105,7 @@ export const App: React.FC = () => {
 
   const ambientAsset = activeSave
     ? activeSave.worldPackMeta.uiConfig?.regionAssets?.[activeSave.currentRegion] ||
-      activeSave.worldPackMeta.uiConfig?.ambientAsset ||
+      (ambience.useCoverAsBackdrop ? activeCoverAsset : '') ||
       ambience.globalBackground ||
       null
     : ambience.globalBackground || null;
@@ -2115,6 +2120,7 @@ export const App: React.FC = () => {
 
   const handleSelectWorkspace = useCallback(
     async (ws: WorkspaceId) => {
+      setMobilePlayMenuOpen(false);
       if (ws === workspace) {
         setMobileNavOpen(false);
         return;
@@ -2137,6 +2143,7 @@ export const App: React.FC = () => {
 
   const handleToggleCopilot = useCallback((next?: boolean) => {
     const open = typeof next === 'boolean' ? next : !copilotOpen;
+    setMobilePlayMenuOpen(false);
     setCopilotOpen(open);
     if (open) {
       setDrawerOpen(false);
@@ -2146,6 +2153,7 @@ export const App: React.FC = () => {
 
   const handleToggleDrawer = useCallback(() => {
     const open = !drawerOpen;
+    setMobilePlayMenuOpen(false);
     setDrawerOpen(open);
     if (open) {
       setCopilotOpen(false);
@@ -2154,6 +2162,7 @@ export const App: React.FC = () => {
   }, [drawerOpen]);
 
   const handleSidePanelChange = useCallback((panel: PlaySidePanel) => {
+    setMobilePlayMenuOpen(false);
     if (panel) {
       setCopilotOpen(false);
       setDrawerOpen(false);
@@ -2186,7 +2195,7 @@ export const App: React.FC = () => {
         value: w.id,
         label: w.title,
         badge: w.workKind === 'original' ? '原创' : '改编',
-        description: `${w.genre} · ${w.openings.length} 个开场白 · ${w.entityCount} 词条`,
+        description: `${(w.tags && w.tags[0]) || w.genre || '互动叙事'} · ${w.openings.length} 个开场白 · ${w.entityCount} 词条`,
       })),
     [worldpacks],
   );
@@ -2307,9 +2316,16 @@ export const App: React.FC = () => {
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
         {workspace === 'play' && (
         <header
-          className="df-app-header df-glass flex h-13 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-xs sm:gap-3 sm:px-4"
+          className="df-app-header df-glass relative flex h-12 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-xs sm:h-13 sm:gap-3 sm:px-4"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
+          {isMobile && aftermathSyncing && (
+            <span
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 animate-pulse"
+              style={{ background: 'var(--accent-secondary)' }}
+              aria-hidden="true"
+            />
+          )}
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial">
             {isMobile && (
               <button
@@ -2317,6 +2333,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setPlayAuxPanel(null);
                   setMobileAppearanceOpen(false);
+                  setMobilePlayMenuOpen(false);
                   setMobileNavOpen((v) => !v);
                 }}
                 aria-expanded={mobileNavOpen}
@@ -2368,8 +2385,8 @@ export const App: React.FC = () => {
               emptyText="暂无聊天会话"
               variant="subtle"
               size="sm"
-              className="w-full min-w-0 max-w-[200px] font-medium sm:w-60 lg:w-72"
-              minMenuWidth={360}
+              className="w-full min-w-0 font-medium sm:w-60 lg:w-72"
+              minMenuWidth={isMobile ? 280 : 360}
               header={() => (
                 <div className="flex items-center justify-between gap-2 px-1">
                   <div className="flex items-center gap-1">
@@ -2623,9 +2640,9 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {aftermathSyncing && (
+            {!isMobile && aftermathSyncing && (
               <span
-                className={`df-pill mr-0.5 h-7 text-[11px] font-medium ${isMobile ? 'px-2' : 'mr-1 px-2.5'}`}
+                className="df-pill mr-1 h-7 px-2.5 text-[11px] font-medium"
                 style={{
                   background: 'var(--accent-secondary-soft)',
                   color: 'var(--accent-secondary)',
@@ -2636,15 +2653,15 @@ export const App: React.FC = () => {
                   className="inline-block h-1.5 w-1.5 animate-pulse rounded-full"
                   style={{ background: 'var(--accent-secondary)' }}
                 />
-                <span>{isMobile ? '记录中' : aftermathStage ? `后台记录中 · ${aftermathStage}` : '后台记录中'}</span>
+                <span>{aftermathStage ? `后台记录中 · ${aftermathStage}` : '后台记录中'}</span>
               </span>
             )}
 
-            {noticeHistory.length > 0 && (
+            {!isMobile && noticeHistory.length > 0 && (
               <button
                 type="button"
                 onClick={() => setNoticeModalOpen(true)}
-                className={`df-pill mr-0.5 h-7 gap-1 text-[11px] font-medium ${isMobile ? 'px-2' : 'mr-1 px-2.5'}`}
+                className="df-pill mr-1 h-7 gap-1 px-2.5 text-[11px] font-medium"
                 style={{
                   background: hasErrorNotice
                     ? 'rgba(239, 68, 68, 0.14)'
@@ -2655,11 +2672,7 @@ export const App: React.FC = () => {
                 aria-label={`查看异常提醒记录（${noticeHistory.length} 条）`}
               >
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                {isMobile ? (
-                  <span className="df-tabular font-mono">{noticeHistory.length}</span>
-                ) : (
-                  <span>异常提醒 ({noticeHistory.length})</span>
-                )}
+                <span>异常提醒 ({noticeHistory.length})</span>
               </button>
             )}
 
@@ -2748,65 +2761,6 @@ export const App: React.FC = () => {
               </>
             )}
 
-            {isMobile && activeSave && (
-              <button
-                type="button"
-                disabled={streaming}
-                onClick={() => handleToggleCopilot()}
-                className="df-btn-ghost h-8 w-8 p-0"
-                style={{
-                  color: copilotOpen ? 'var(--accent-primary)' : 'var(--text-muted)',
-                  background: copilotOpen ? 'var(--accent-primary-soft)' : undefined,
-                }}
-                title="灵感助手（戏外参谋）"
-                aria-label="灵感助手"
-              >
-                <Brain className="h-4 w-4" />
-              </button>
-            )}
-
-            {isMobile && activeSave && (
-              <button
-                type="button"
-                disabled={streaming}
-                onClick={() => handleSidePanelChange(playAuxPanel ? null : 'toc')}
-                className="df-btn-ghost relative h-8 w-8 p-0"
-                style={{
-                  color: playAuxPanel ? 'var(--accent-primary)' : 'var(--text-muted)',
-                  background: playAuxPanel ? 'var(--accent-primary-soft)' : undefined,
-                }}
-                title="目录、收藏与全文检索"
-                aria-label="目录、收藏与全文检索"
-              >
-                <List className="h-4 w-4" />
-                {bookmarks.length > 0 && !playAuxPanel && (
-                  <span
-                    className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full"
-                    style={{ background: 'var(--accent-primary)' }}
-                  />
-                )}
-              </button>
-            )}
-
-            {isMobile && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPlayAuxPanel(null);
-                  setMobileAppearanceOpen((v) => !v);
-                }}
-                className="df-btn-ghost h-8 w-8 p-0"
-                style={{
-                  color: mobileAppearanceOpen ? 'var(--accent-primary)' : 'var(--text-muted)',
-                  background: mobileAppearanceOpen ? 'var(--accent-primary-soft)' : undefined,
-                }}
-                title="阅读与行为设置"
-                aria-label="阅读与行为设置"
-              >
-                <Palette className="h-4 w-4" />
-              </button>
-            )}
-
             <button
               type="button"
               onClick={handleToggleDrawer}
@@ -2821,6 +2775,172 @@ export const App: React.FC = () => {
             >
               <PanelRight className="h-4 w-4" />
             </button>
+
+            {isMobile && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMobilePlayMenuOpen((v) => !v)}
+                  className="df-btn-ghost relative h-8 w-8 p-0"
+                  style={{
+                    color:
+                      mobilePlayMenuOpen || copilotOpen || Boolean(playAuxPanel) || mobileAppearanceOpen
+                        ? 'var(--accent-primary)'
+                        : 'var(--text-muted)',
+                    background:
+                      mobilePlayMenuOpen || copilotOpen || Boolean(playAuxPanel) || mobileAppearanceOpen
+                        ? 'var(--accent-primary-soft)'
+                        : undefined,
+                  }}
+                  title="更多阅读工具"
+                  aria-label="更多阅读工具"
+                  aria-expanded={mobilePlayMenuOpen}
+                  data-testid="mobile-play-more-btn"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                  {noticeHistory.length > 0 ? (
+                    <span
+                      className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full"
+                      style={{ background: hasErrorNotice ? '#ef4444' : '#f59e0b' }}
+                    />
+                  ) : (
+                    bookmarks.length > 0 &&
+                    !mobilePlayMenuOpen && (
+                      <span
+                        className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full"
+                        style={{ background: 'var(--accent-primary)' }}
+                      />
+                    )
+                  )}
+                </button>
+                {mobilePlayMenuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setMobilePlayMenuOpen(false)} />
+                    <div
+                      role="menu"
+                      className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-48 space-y-0.5 p-1.5 text-xs"
+                    >
+                      {activeSave && (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={streaming}
+                            onClick={() => {
+                              setMobilePlayMenuOpen(false);
+                              handleSidePanelChange(playAuxPanel === 'toc' ? null : 'toc');
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                            style={{
+                              color: playAuxPanel === 'toc' ? 'var(--accent-primary)' : 'var(--text-main)',
+                            }}
+                          >
+                            <span className="flex items-center gap-2">
+                              <List className="h-3.5 w-3.5 shrink-0" />
+                              <span>目录与收藏</span>
+                            </span>
+                            {bookmarks.length > 0 && (
+                              <span
+                                className="df-tabular rounded-full px-1.5 py-0.5 font-mono text-[10px]"
+                                style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                              >
+                                {bookmarks.length > 99 ? '99+' : bookmarks.length}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={streaming}
+                            onClick={() => {
+                              setMobilePlayMenuOpen(false);
+                              handleSidePanelChange(playAuxPanel === 'search' ? null : 'search');
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                            style={{
+                              color: playAuxPanel === 'search' ? 'var(--accent-primary)' : 'var(--text-main)',
+                            }}
+                          >
+                            <Search className="h-3.5 w-3.5 shrink-0" />
+                            <span>全文检索</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={streaming}
+                            onClick={() => {
+                              setMobilePlayMenuOpen(false);
+                              handleToggleCopilot();
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                            style={{
+                              color: copilotOpen ? 'var(--accent-primary)' : 'var(--text-main)',
+                            }}
+                          >
+                            <span className="flex items-center gap-2">
+                              <Brain className="h-3.5 w-3.5 shrink-0" />
+                              <span>灵感助手</span>
+                            </span>
+                            {copilotOpen && (
+                              <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} />
+                            )}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMobilePlayMenuOpen(false);
+                          setPlayAuxPanel(null);
+                          setMobileAppearanceOpen((v) => !v);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{
+                          color: mobileAppearanceOpen ? 'var(--accent-primary)' : 'var(--text-main)',
+                        }}
+                      >
+                        <Palette className="h-3.5 w-3.5 shrink-0" />
+                        <span>阅读与外观</span>
+                      </button>
+                      {noticeHistory.length > 0 && (
+                        <>
+                          <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMobilePlayMenuOpen(false);
+                              setNoticeModalOpen(true);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                            style={{ color: hasErrorNotice ? '#ef4444' : '#f59e0b' }}
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            <span>异常提醒 ({noticeHistory.length})</span>
+                          </button>
+                        </>
+                      )}
+                      {aftermathSyncing && (
+                        <>
+                          <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                          <div
+                            className="flex items-center gap-2 px-2.5 py-1.5 text-[11px]"
+                            style={{ color: 'var(--accent-secondary)' }}
+                          >
+                            <span
+                              className="inline-block h-1.5 w-1.5 animate-pulse rounded-full"
+                              style={{ background: 'var(--accent-secondary)' }}
+                            />
+                            <span>{aftermathStage ? `记录中 · ${aftermathStage}` : '后台场记记录中…'}</span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </header>
         )}
@@ -3291,7 +3411,8 @@ export const App: React.FC = () => {
                             className="df-pill h-5 px-2 text-[10.5px] font-medium"
                             style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
                           >
-                            {wp.workKind === 'original' ? '原创设定集' : '小说改编'} · {wp.genre}
+                            {wp.workKind === 'original' ? '原创设定集' : '小说改编'}
+                            {(wp.tags && wp.tags[0]) || wp.genre ? ` · ${(wp.tags && wp.tags[0]) || wp.genre}` : ''}
                           </span>
                         </div>
                         <span className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>

@@ -1,5 +1,12 @@
 import type { OpenLoopItem } from './types.js';
 
+export const OPEN_LOOP_TENSION_LABELS: Record<NonNullable<OpenLoopItem['tensionStage']>, string> = {
+  dormant: '潜伏',
+  hinted: '留痕',
+  cracking: '裂缝',
+  imminent: '临界',
+};
+
 export interface ActiveOpenLoopsSelection {
   active: OpenLoopItem[];
   due: OpenLoopItem[];

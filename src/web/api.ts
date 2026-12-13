@@ -27,6 +27,7 @@ import type {
   ReasoningEffort,
   RouterProviderKind,
   SaveMeta,
+  StorySpark,
   StoredDomainEvent,
   TextTransformRule,
   TurnAftermathStatus,
@@ -276,7 +277,6 @@ export interface PresetAgentPreview {
   afterHistoryText: string;
   postActionText: string;
   slotTexts: Record<PresetSlot, string>;
-  thinkingChecks: string[];
   activeCount: number;
   targetMinChars: number;
   targetMaxChars?: number;
@@ -630,6 +630,11 @@ export const api = {
     }),
   deletePreset: (presetId: string) =>
     req<{ ok: boolean }>(`/api/presets/${encodeURIComponent(presetId)}`, { method: 'DELETE' }),
+  syncPresetBuiltinModules: (presetId: string) =>
+    req<{ preset: PresetDocument; addedModuleIds: string[] }>(
+      `/api/presets/${encodeURIComponent(presetId)}/sync-builtin-modules`,
+      { method: 'POST' },
+    ),
   patchPresetSpec: (presetId: string, spec: { targetMinChars?: number; targetMaxChars?: number | null }) =>
     req<{ preset: PresetDocument }>(`/api/presets/${encodeURIComponent(presetId)}/spec`, {
       method: 'PATCH',
@@ -652,7 +657,6 @@ export const api = {
         | 'group'
         | 'kind'
         | 'radioGroup'
-        | 'thinkingCheck'
         | 'order'
         | 'content'
         | 'name'
@@ -700,7 +704,6 @@ export const api = {
     return req<{
       presetId: string;
       vars: { protagonist: string };
-      thinkingChecks: string[];
       lengthVars: PresetLengthVars;
       slots: Record<PresetSlot, string>;
       agents: Record<PresetPreviewAgent, PresetAgentPreview>;
@@ -806,6 +809,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ presetId }),
     }),
+  generateDirectorSparks: (saveId: string, focusHint?: string) =>
+    req<{ sparks: StorySpark[]; cadence: 'novel' | 'dialogue' }>(
+      `/api/saves/${encodeURIComponent(saveId)}/director-sparks`,
+      { method: 'POST', body: JSON.stringify({ focusHint }) },
+    ),
   deleteTurn: (saveId: string, turnId: string, expectedRevision?: number) =>
     req<{
       removedTurnIds: string[];
@@ -868,12 +876,13 @@ export const api = {
   patchOpenLoop: (
     saveId: string,
     loopId: string,
-    patch: Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay'>> & {
+    patch: Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage'>> & {
       owner?: string | null;
       counterparty?: string | null;
       dueHint?: string | null;
       resolutionNote?: string | null;
       triggerAfterDay?: number | null;
+      tensionStage?: OpenLoopItem['tensionStage'] | null;
     },
   ) =>
     req<{ event: StoredDomainEvent; openLoops: OpenLoopItem[]; state: LiveWorldState }>(
@@ -998,6 +1007,11 @@ export const api = {
         ...(options?.rejectIfAftermathBusy ? { rejectIfAftermathBusy: true } : {}),
       }),
     }),
+  postStateEvents: (saveId: string, events: DomainEventPayload[]) =>
+    req<{ events: StoredDomainEvent[]; state: LiveWorldState }>(
+      `/api/saves/${encodeURIComponent(saveId)}/state-events`,
+      { method: 'POST', body: JSON.stringify({ events }) },
+    ),
   promoteEntity: (saveId: string, body: PromoteEntityPayload) =>
     req<{
       ok: boolean;

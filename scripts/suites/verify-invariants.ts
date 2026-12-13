@@ -1,7 +1,6 @@
 /**
  * DreamForge v0.4.9–v0.7 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T30：A1–A5、B1–B4、C1/C4/D1、WorldPack Linter 与 v0.4.9 复审缺陷回归（R1–R4）、
- * Batch A 状态记忆精度收口（T15–T20）与 v0.7 Batch B/C 统一世界引擎（V-3/V-4/V-5：T21–T30）。
+ * 覆盖 T1–T55：上下文生命周期、WorldPack 契约、状态记忆、召回升维与剧情推进/演绎全链路回归。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -36,7 +35,9 @@ import type {
   LiveWorldState,
   OpenLoopItem,
   StoredDomainEvent,
+  StoryArcCompass,
   StoryDirective,
+  StorySpark,
   TurnRecord,
   TurnTraceStep,
   WorldPackEntity,
@@ -72,6 +73,13 @@ import {
   evaluateStoryDirectives,
 } from '../../src/server/engine/context/condition-evaluator.js';
 import { buildSharedContextFrame } from '../../src/server/engine/context/context-frame.js';
+import { buildTimeLapseCatchupText } from '../../src/server/engine/context/time-lapse-catchup.js';
+import {
+  buildStoryArcCompassText,
+  renderDirectorBeatsSection,
+  resolveEffectiveNarrativeCadence,
+  stepDirectorOnTurn,
+} from '../../src/server/engine/context/story-director.js';
 import {
   evaluateAutoEntityActivation,
   evaluateCharacterPresence,
@@ -85,6 +93,7 @@ import {
 } from '../../src/server/engine/context/entity-renderer.js';
 import {
   buildWorldExtensionContextText,
+  formatLayer0SettledReceipt,
   sanitizeInheritedActionIntent,
   validateAndNormalizeActionIntent,
   validateUserStateEventsAgainstMeta,
@@ -112,11 +121,17 @@ import { assemblePass2WriterPrompt } from '../../src/server/engine/pass2-writer.
 import {
   buildChroniclerPromptInputs,
   buildL2SliceDigest,
+  parseManualStateInstruction,
+  pass3BundledCueProvider,
   runChroniclerAndOptions,
   runPass3Aftermath,
   sanitizeRawDomainEvent,
 } from '../../src/server/engine/pass3-aftermath.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
+import { SaveLifecycleService } from '../../src/server/engine/save-lifecycle.js';
+import { mergeWorldPackMetaPatch } from '../../src/server/db/worldpack.js';
+import { WorldPackMetaPatchSchema } from '../../src/shared/worldpack-schemas.js';
+import { createDefaultUiState, mergeUiStatePatch } from '../../src/shared/ui-state.js';
 import { TurnTrace } from '../../src/server/engine/turn-trace.js';
 import { buildAliasGroups, stripEntitySpans, toFtsPhrase } from '../../src/server/engine/recall-primitives.js';
 import { applySafeTailDiversity, buildStatisticalPmiGraph, runTwoStepHeteroPpr } from '../../src/server/engine/recall-graph.js';
@@ -413,6 +428,21 @@ function makeStoredEvent(
   };
 }
 
+function makeTestDirectorSheet(overrides: Partial<DirectorBeatSheet> = {}): DirectorBeatSheet {
+  return {
+    generatedBy: 'turbo_deterministic',
+    sceneSummary: '测试场景',
+    presentCharacters: ['沈砚'],
+    beats: [{ act: 1, goal: '推进测试局势', tensionOrTwist: '出现现实阻力', characterAgendas: [] }],
+    skillDecision: { allowed: false, skillId: null, cost: 0 },
+    antiComplianceNotes: [],
+    safetyNails: [],
+    handoffHook: '在关键抉择前交权',
+    targetMinChars: 1200,
+    ...overrides,
+  };
+}
+
 function kvEntriesOf(state: LiveWorldState, moduleId: string): Record<string, string> {
   const m = state.modules?.[moduleId];
   return m && m.kind === 'kv_map' ? m.entries : {};
@@ -431,7 +461,7 @@ function moduleItemsOf(state: LiveWorldState, moduleId: string): Array<{ name: s
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.4.9–v0.8 不变量与资产契约对抗测试（T1–T34）...\n');
+    console.log('🛡️ 启动 DreamForge v0.4.9–v0.10.1 不变量与资产契约对抗测试（T1–T55）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -2239,6 +2269,45 @@ async function runTests() {
       assert.equal(guardSt.protagonist.meters.sanity, 90, 'T23: 场记禁降槽必须拦截负数 delta 与向下 setValue（仅 user_edit 可降）');
       assert.equal(guardSt.characters['守塔人']?.metrics?.loyalty, 50, 'T23: character 作用域禁降槽必须拦截场记负数 delta');
       assert.equal(guardSt.worldEntities?.['faction:红月塔会']?.metrics?.['grip'], 50, 'T23: faction 作用域禁降槽必须拦截场记负数 delta');
+      const limitedMeta: WorldPackMeta = {
+        ...t23Meta,
+        meters: [...t23Meta.meters,
+          { key: 'drive', label: '动力', min: 0, max: 100, defaultValue: 50, maxIncreasePerTurn: 6, maxDecreasePerTurn: 4 },
+          { key: 'favor', label: '主角好感', min: 0, max: 100, defaultValue: 50, maxIncreasePerTurn: 2 },
+        ],
+        characterMetrics: (t23Meta.characterMetrics || []).map((m) => m.key === 'favor' ? { ...m, maxIncreasePerTurn: 2 } : m),
+        factionMetrics: (t23Meta.factionMetrics || []).map((m) => m.key === 'prestige' ? { ...m, maxDecreasePerTurn: 2 } : m),
+      };
+      const turnLimitState = makeMinimalKernelState('红月城·塔下广场');
+      turnLimitState.protagonist.meters = { mood: 0, sanity: 100, drive: 50 };
+      const limitedSt = projectWorldState(turnLimitState, [
+        makeStoredEvent('l1', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', delta: 5 }),
+        makeStoredEvent('l2', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', setValue: 60 }),
+        makeStoredEvent('l3', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', delta: 9 }),
+        makeStoredEvent('l4', 't2', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', delta: 9 }),
+        makeStoredEvent('l5', 't2', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', delta: -20 }),
+        makeStoredEvent('l6', 't2', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', setValue: 30 }),
+        makeStoredEvent('l7', 't3', 'user_edit', { type: 'METER_CHANGED', meterKey: 'drive', delta: 50 }),
+        makeStoredEvent('l8', 't3', 'system_rule', { type: 'METER_CHANGED', meterKey: 'drive', delta: -50 }),
+        makeStoredEvent('l9', 't3', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', delta: -50, skillId: 'skill_drain' }),
+      ], { meta: limitedMeta, allEntities: t23Entities });
+      assert.equal(limitedSt.protagonist.meters.drive, 0, 'T23: 单轮增/减预算必须跨 delta 与 setValue 累计，user_edit/system_rule/skillId 豁免');
+      const scopedLimitSt = projectWorldState(turnLimitState, [
+        makeStoredEvent('sl1', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'character', target: '守塔人', meterKey: 'favor', delta: 2 }),
+        makeStoredEvent('sl2', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'character', target: '守塔人', meterKey: 'favor', delta: 2 }),
+        makeStoredEvent('sl3', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'character', target: '阿禾', meterKey: 'favor', delta: 2 }),
+        makeStoredEvent('sl4', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'character', target: '阿禾', meterKey: 'favor', delta: 2 }),
+        makeStoredEvent('sl5', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'faction', target: '红月塔会', meterKey: 'prestige', delta: -2 }),
+        makeStoredEvent('sl6', 't1', 'chronicler', { type: 'METER_CHANGED', scope: 'faction', target: '红月塔会', meterKey: 'prestige', delta: -2 }),
+      ], { meta: limitedMeta, allEntities: t23Entities });
+      assert.equal(scopedLimitSt.characters['守塔人']?.metrics?.favor, 52, 'T23: 角色作用域必须累计限幅');
+      assert.equal(scopedLimitSt.protagonist.meters.favor, 52, 'T23: character 主角别名分支必须复用主角槽限幅');
+      assert.equal(scopedLimitSt.worldEntities?.['faction:红月塔会']?.metrics?.prestige, 48, 'T23: 势力作用域必须累计限幅');
+      const patchParsed = WorldPackMetaPatchSchema.parse({ meters: [{ key: 'drive', label: '动力', maxIncreasePerTurn: null, maxDecreasePerTurn: '' }] });
+      const clearedMeter = mergeWorldPackMetaPatch(limitedMeta, patchParsed as unknown as Partial<WorldPackMeta>).meters.find((m) => m.key === 'drive');
+      assert.equal(clearedMeter?.maxIncreasePerTurn, undefined, 'T23: null 清空必须删除单轮增幅键');
+      assert.equal(clearedMeter?.maxDecreasePerTurn, undefined, 'T23: 空串清空必须删除单轮减幅键');
+      assert.ok(lintWorldPack({ meta: { ...limitedMeta, meters: [{ key: 'bad', label: '坏指标', maxIncreasePerTurn: -1 }] }, initialState: t23State, entities: t23Entities, relations: [], openings: [] }).errors.some((i) => i.code === 'INVALID_METER_TURN_LIMIT'), 'T23: 非法单轮限幅必须被 Linter 拦截');
       console.log('✅ T23 (V-3) 三作用域 METER_CHANGED：负下限/水合基准/幻觉拦截/sanitize 防呆/禁降护栏 PASSED');
     }
 
@@ -2364,7 +2433,7 @@ async function runTests() {
             sink.system = req.system.map((b) => b.text).join('\n');
             sink.user = req.messages.map((m) => m.content).join('\n');
             return {
-              data: { floorMemory: { summary: '阿禾查看丹炉，记录炉温与充能。' }, events: [] },
+              data: { floorMemory: { summary: '阿禾查看丹炉，记录炉温与充能。' }, events: [], nextOptions: [{ dimension: '探查', label: '查看', actionText: '查看丹炉', hint: '甲乙丙丁戊己庚辛壬癸'.repeat(4) }] },
               rawText: '{}',
               usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 },
               latencyMs: 1,
@@ -2378,9 +2447,9 @@ async function runTests() {
           skillDecision: { allowed: false, skillId: null, cost: 0 },
           antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 300,
         };
-        await runChroniclerAndOptions({
+        const resultA = await runChroniclerAndOptions({
           meta: t24Meta, allEntities: t24Entities, currentRegion: '', preset, presetEngine,
-          state: { ...t24State, modules: { mod_core: { kind: 'metric_map', values: { heat: 20, charge: 0 } } } },
+          state: { ...t24State, openLoops: [{ loopId: 'loop_due', kind: 'clue', title: '到期线索', detail: '旧物出现', status: 'open', triggerAfterDay: 0, createdTurnId: 't0', updatedTurnId: 't0' }], modules: { mod_core: { kind: 'metric_map', values: { heat: 20, charge: 0 } } } },
           actionIntent: { text: '查看丹炉' }, directorSheet: chroniclerSheet,
           proseText: '阿禾查看丹炉。', presentHints: ['阿禾'], recentArcTags: [],
           deps: { callAnthropicJson: captureCall(sinkA) },
@@ -2398,6 +2467,9 @@ async function runTests() {
         assert.equal(sinkA.user.includes('"heat":20'), true, 'T24: Pass 3 user 必须携带模块当前值');
         assert.equal(sinkB.user.includes('"heat":88'), true, 'T24: Pass 3 user 必须随模块状态动态更新');
         assert.equal(`${sinkA.user}\n${sinkB.user}`.includes('副本巡查表'), false, 'T24: 休眠模块在 Pass 3 user 中必须 0 字出现');
+        assert.equal(sinkA.user.includes('选项策划伏笔与指令') && sinkA.user.includes('到期线索'), true, 'T24: 到期伏笔必须进入 Pass 3 user 选项策划段');
+        assert.equal(sinkA.system.includes('到期线索'), false, 'T24: 动态伏笔严禁污染 Pass 3 system 缓存');
+        assert.equal(resultA.options[0]?.hint, '甲乙丙丁戊己庚辛壬癸'.repeat(4).slice(0, 30), 'T24: nextOptions hint 必须安全截断到 30 字');
       } finally {
         s24.close();
       }
@@ -4950,7 +5022,6 @@ async function runTests() {
         kind: 'toggle',
         enabled: true,
         slot: 'before_history',
-        thinkingCheck: '核查测试检查点A（主角={{protagonist}}）',
         order: 901,
         content: '冷区不应展开：{{random::甲::乙}} 与 {{roll:1d6}}',
       });
@@ -5008,16 +5079,8 @@ async function runTests() {
         compiledW.postActionText.includes('临笔热区展开：') && !compiledW.postActionText.includes('{{random::'),
         'T36: post_action 必须正常展开随机宏',
       );
-      // 2. {{thinking_checklist}} 聚合主写作槽自检项且无残留占位符
-      assert.ok(!compiledW.postActionText.includes('{{thinking_checklist}}'), 'T36: {{thinking_checklist}} 必须被替换');
-      assert.ok(
-        compiledW.thinkingChecks.includes('核查测试检查点A（主角=沈砚）'),
-        'T36: writer 模块 thinkingCheck 应插值并聚合',
-      );
-      assert.ok(
-        compiledW.thinkingChecks.some((c) => c.includes('严格受限于其当场五感与已知信息')),
-        'T36: 主写作槽启用模块的 thinkingCheck 必须聚合进 writer 清单',
-      );
+      // 2. 写前自查方式采用所见即所得直改清单，不得残留未展开的 {{thinking_checklist}}
+      assert.ok(!compiledW.postActionText.includes('{{thinking_checklist}}'), 'T36: postActionText 不得包含 {{thinking_checklist}}');
       // 篇幅宏由独立可编辑模块展开，并随 spec 更新
       assert.ok(compiledW.postActionText.includes('不少于 2200 汉字'), 'T36: 默认篇幅模块应展开 length_range_text');
       const resized = pe36.patchSpec(base36.id, { targetMinChars: 1800, targetMaxChars: 2400 });
@@ -5062,16 +5125,20 @@ async function runTests() {
         );
       }
 
-      // 4. 默认原生预设必须渲染 {{thinking_checklist}} 扩展要点，且 resolveLengthVars / resolveTargetCharBounds 守住边界
+      // 4. 默认原生预设的写前自查清单采用所见即所得直改文案（可编辑即时生效），且 resolveLengthVars / resolveTargetCharBounds 守住边界
       const nativeCompiled36 = pe36.compileForAgent(buildDefaultNativePreset(), 'writer', { protagonist: '沈砚' });
       assert.ok(
-        nativeCompiled36.thinkingChecks.length > 0 &&
-          nativeCompiled36.postActionText.includes(nativeCompiled36.thinkingChecks[0]),
-        'T36: 默认原生预设必须在 postActionText 中展开 {{thinking_checklist}} 检查要点',
+        nativeCompiled36.postActionText.includes('紧扣本轮玩家行动的戏眼') &&
+          !nativeCompiled36.postActionText.includes('{{thinking_checklist}}'),
+        'T36: 默认原生预设必须在 postActionText 中直接包含写前自查清单且无残留占位符',
       );
+      pe36.patchModule(base36.id, 'native_cot_implicit', {
+        content: '直改自查测试：\n1. 仅核查角色当下反应。',
+      });
+      const editedCot36 = pe36.compileForAgent(pe36.get(base36.id)!, 'writer', { protagonist: '沈砚' });
       assert.ok(
-        !nativeCompiled36.postActionText.includes('{{thinking_checklist}}'),
-        'T36: 默认原生预设不得残留未展开的 {{thinking_checklist}}',
+        editedCot36.postActionText.includes('仅核查角色当下反应'),
+        'T36: 直改写前自查模块正文后必须立即体现到 postActionText',
       );
       const clampedSpecCompiled36 = pe36.compileForAgent(latest36, 'writer', {
         protagonist: '沈砚',
@@ -6895,7 +6962,7 @@ async function runTests() {
       const clearOpeningLoc44 = (await clearOpeningLocRes44.json()) as { opening: WorldPackOpening };
       assert.equal(clearOpeningLoc44.opening.initialLocation, undefined, 'T44: PUT /openings 传 initialLocation: null 必须清空为 undefined');
 
-      // (c) /api/presets/:id/modules/:moduleId 支持清空 radioGroup/thinkingCheck + /preview 返回全部 5 槽位
+      // (c) /api/presets/:id/modules/:moduleId 支持清空 radioGroup + /preview 返回全部 7 槽位
       const createdPreset44Res = await t44Ctx.app.request('/api/presets', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -6910,7 +6977,6 @@ async function runTests() {
           kind: 'radio',
           radioGroup: 'g_clear',
           slot: 'options',
-          thinkingCheck: '自查一点',
           content: '选项内容',
         }),
       });
@@ -6920,9 +6986,9 @@ async function runTests() {
       const clearRadioRes44 = await t44Ctx.app.request(`/api/presets/${createdPreset44.id}/modules/${targetMod44.id}`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ kind: 'toggle', radioGroup: '', thinkingCheck: null }),
+        body: JSON.stringify({ kind: 'toggle', radioGroup: '' }),
       });
-      assert.equal(clearRadioRes44.status, 200, 'T44: PATCH /modules 传入空串 radioGroup/null thinkingCheck 不得误报 400');
+      assert.equal(clearRadioRes44.status, 200, 'T44: PATCH /modules 传入空串 radioGroup 不得误报 400');
       const preview44Res = await t44Ctx.app.request(`/api/presets/${createdPreset44.id}/preview`);
       const preview44 = (await preview44Res.json()) as { slots: Record<string, string> };
       assert.ok(preview44.slots.options.includes('选项内容'), 'T44: GET /preview slots.options 必须包含 options 槽位编译正文');
@@ -6955,6 +7021,8 @@ async function runTests() {
       assert.equal(nativeDoc.schemaVersion, 4, 'T45: 默认原生预设 schemaVersion 必须为 4');
       assert.ok(nativeDoc.modules.some((m) => m.slot === 'system_top' && m.enabled), 'T45: 默认预设必须包含启用的 system_top 模块');
       assert.ok(nativeDoc.modules.some((m) => m.slot === 'director' && m.enabled), 'T45: 默认预设必须包含启用的 director 专属模块');
+      const craftIds = ['native_craft_scene_framing', 'native_craft_committed_action', 'native_craft_improv_gm'];
+      assert.ok(craftIds.every((id) => nativeDoc.modules.some((m) => m.id === id && m.enabled && m.slot === 'before_history' && m.syncToDirector && !/\{\{(?:random|roll)/.test(m.content))), 'T45: 三条戏剧控场模块必须默认开启、同步导演且不含随机宏');
 
       const t45Dir = path.join(tmpDir, 't45_presets');
       fs.mkdirSync(t45Dir, { recursive: true });
@@ -6966,6 +7034,11 @@ async function runTests() {
         estimateTokens(compiledWriter.afterHistoryText) +
         estimateTokens(compiledWriter.postActionText);
       assert.ok(writerEnabledTok >= 2000, `T45: 默认启用主笔提示词应达到完整标准 (>= 2000 tok)，当前仅 ${writerEnabledTok}`);
+      const legacyPreset = pe45.save({ ...structuredClone(nativeDoc), id: 'preset_t45_legacy', modules: nativeDoc.modules.filter((m) => !craftIds.includes(m.id)).map((m) => m.id === 'native_pacing_slow' ? { ...m, enabled: true, content: '用户自定义慢写' } : m) });
+      const synced = pe45.syncBuiltinModules(legacyPreset.id);
+      assert.deepEqual(synced.addedModuleIds, craftIds, 'T45: 同步必须只补齐缺失的官方模块 ID');
+      assert.equal(synced.preset.modules.find((m) => m.id === 'native_pacing_slow')?.content, '用户自定义慢写', 'T45: 同步不得覆盖用户编辑内容或开关');
+      assert.deepEqual(pe45.syncBuiltinModules(legacyPreset.id).addedModuleIds, [], 'T45: 重复同步必须保持幂等');
 
       const kvPreset = pe45.save({
         ...structuredClone(nativeDoc),
@@ -7143,6 +7216,17 @@ async function runTests() {
         coordinator: new SaveMutationCoordinator(),
         skipProcessHooks: true,
       });
+
+      new PresetEngine(t45PresetDir).save({
+        ...structuredClone(nativeDoc),
+        id: 'preset_t45_api_sync',
+        modules: nativeDoc.modules.filter((m) => !craftIds.includes(m.id)),
+      });
+      const syncMissingRes = await t45AppCtx.app.request('/api/presets/preset_t45_missing/sync-builtin-modules', { method: 'POST' });
+      assert.equal(syncMissingRes.status, 404, 'T45: 同步不存在的预设必须返回 HTTP 404');
+      const syncApiRes = await t45AppCtx.app.request('/api/presets/preset_t45_api_sync/sync-builtin-modules', { method: 'POST' });
+      assert.equal(syncApiRes.status, 200, 'T45: 同步官方模块 API 必须成功');
+      assert.deepEqual(((await syncApiRes.json()) as { addedModuleIds: string[] }).addedModuleIds, craftIds, 'T45: 同步 API 必须返回新增模块 ID');
 
       const patchRestoredRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/meta`, {
         method: 'PUT',
@@ -7480,7 +7564,445 @@ async function runTests() {
       updateRetrievalConfig(previousRetrieval, false);
     }
 
-    console.log('\n🎉 DreamForge v0.4.9–v0.10.1 全站缺陷修复与上下文契约对抗套件（T1–T49）全部通过！');
+    // ==================== T50: 数值单轮限幅、双豁免与官方模块补齐 ====================
+    {
+      const craftIds = ['native_craft_scene_framing', 'native_craft_committed_action', 'native_craft_improv_gm'];
+      const syncEngine = new PresetEngine(path.join(tmpDir, 't50_presets'));
+      const native = buildDefaultNativePreset();
+      const legacy = syncEngine.save({
+        ...structuredClone(native),
+        id: 't50_legacy',
+        modules: native.modules.filter((item) => !craftIds.includes(item.id)).map((item) => item.id === 'native_pacing_slow'
+          ? { ...item, enabled: true, content: '用户自定义慢写内容' }
+          : item),
+      });
+      const synced = syncEngine.syncBuiltinModules(legacy.id);
+      assert.deepEqual(synced.addedModuleIds, craftIds, 'T50: 旧预设必须只补齐三条缺失官方模块');
+      assert.equal(synced.preset.modules.find((item) => item.id === 'native_pacing_slow')?.content, '用户自定义慢写内容', 'T50: 同步不得覆盖用户编辑内容');
+      assert.equal(synced.preset.modules.find((item) => item.id === 'native_pacing_slow')?.enabled, true, 'T50: 同步不得覆盖用户开关');
+      assert.deepEqual(syncEngine.syncBuiltinModules(legacy.id).addedModuleIds, [], 'T50: 二次同步必须幂等');
+
+      const meterMeta = makeMinimalKernelMeta();
+      meterMeta.capabilities = { entityMetrics: { protagonist: true } };
+      meterMeta.meters = [{ key: 'drive', label: '动力', min: 0, max: 100, defaultValue: 50, maxIncreasePerTurn: 6, maxDecreasePerTurn: 4 }];
+      const meterState = makeMinimalKernelState();
+      meterState.protagonist.meters = { drive: 50 };
+      const meterEvents = [
+        makeStoredEvent('t50_m1', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', delta: 5 }),
+        makeStoredEvent('t50_m2', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', setValue: 60 }),
+        makeStoredEvent('t50_m3', 't1', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', delta: 9 }),
+        makeStoredEvent('t50_m4', 't2', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', delta: -5 }),
+        makeStoredEvent('t50_m5', 't2', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', setValue: 40 }),
+        makeStoredEvent('t50_m6', 't2', 'user_edit', { type: 'METER_CHANGED', meterKey: 'drive', delta: 20 }),
+        makeStoredEvent('t50_m7', 't2', 'system_rule', { type: 'METER_CHANGED', meterKey: 'drive', delta: -25, skillId: 'skill_drain' }),
+        makeStoredEvent('t50_m8', 't3', 'chronicler', { type: 'METER_CHANGED', meterKey: 'drive', delta: -50 }),
+      ];
+      const limited = projectWorldState(meterState, meterEvents, meterMeta);
+      assert.equal(limited.protagonist.meters.drive, 43, 'T50: 同回合 delta/setValue 必须累计限幅，user_edit 与 skillId 必须豁免');
+      const clearedPatch = WorldPackMetaPatchSchema.parse({ meters: [{ key: 'drive', label: '动力', maxIncreasePerTurn: null, maxDecreasePerTurn: '' }] });
+      const clearedMeta = mergeWorldPackMetaPatch(meterMeta, clearedPatch as unknown as Partial<WorldPackMeta>);
+      assert.equal(clearedMeta.meters[0].maxIncreasePerTurn, undefined, 'T50: null 必须删除增幅上限');
+      assert.equal(clearedMeta.meters[0].maxDecreasePerTurn, undefined, 'T50: 空串必须删除降幅上限');
+      assert.equal(projectWorldState(meterState, meterEvents, clearedMeta).protagonist.meters.drive, 0, 'T50: 清空限幅后不得继续钳制');
+      for (const invalid of [-1, Number.POSITIVE_INFINITY]) {
+        const report = lintWorldPack({
+          meta: { ...meterMeta, meters: [{ key: 'bad', label: '非法指标', maxIncreasePerTurn: invalid }] },
+          initialState: meterState, entities: [], relations: [], openings: [],
+        });
+        assert.ok(report.errors.some((issue) => issue.code === 'INVALID_METER_TURN_LIMIT'), 'T50: 非法单轮限幅必须被 Linter 捕获');
+      }
+      console.log('✅ T50 数值单轮限幅 / 双豁免 / 可空清空 / 官方模块同步 PASSED');
+    }
+
+    // ==================== T51: 认知误解、物理痕迹与在场焦点 ====================
+    {
+      const meta51 = makeGenericMeta();
+      const state51 = makeGenericState();
+      const aliasEntity = makeStaticEntity({ id: 'ent_t51_lu', comment: '陆青', category: 'character', mvuNames: ['陆青'], aliases: ['阿青'], keywords: ['陆青'] });
+      const cleaned = sanitizeRawDomainEvent({
+        type: 'FACT_LEARNED', factId: 'fact_t51', summary: '旧物藏着暗号', visibility: 'local', knownBy: ['沈砚'],
+        visibleClue: '痕'.repeat(130),
+        misconceptions: [
+          { holder: '阿青', belief: '信'.repeat(170), source: 'rumor' },
+          { holder: '', belief: '无主误解' },
+          { holder: '白羽', belief: '错误来源', source: 'invalid' },
+        ],
+      });
+      assert.ok(cleaned, 'T51: 单条非法误解不得吞掉整条事实');
+      const parsedCleaned = DomainEventSchema.parse(cleaned);
+      assert.equal(parsedCleaned.type === 'FACT_LEARNED' && parsedCleaned.visibleClue?.length, 120, 'T51: visibleClue 必须截断到 120 字');
+      assert.equal(parsedCleaned.type === 'FACT_LEARNED' && parsedCleaned.misconceptions?.length, 1, 'T51: 非法误解必须逐条剔除');
+      assert.equal(parsedCleaned.type === 'FACT_LEARNED' && parsedCleaned.misconceptions?.[0]?.belief.length, 160, 'T51: belief 必须截断到 160 字');
+      const canonicalizer = new EntityCanonicalizer({ entities: [aliasEntity], state: state51 });
+      const canonicalEvent = canonicalizer.canonicalizeEvent(parsedCleaned);
+      assert.equal(canonicalEvent.type === 'FACT_LEARNED' ? canonicalEvent.misconceptions?.[0]?.holder : undefined, '陆青', 'T51: 误解 holder 必须归一化规范名');
+
+      const newFact = makeStoredEvent('t51_f1', 't1', 'chronicler', {
+        type: 'FACT_LEARNED', factId: 'fact_t51', summary: '旧物藏着暗号', visibility: 'local', knownBy: ['沈砚'],
+        misconceptions: [{ holder: '陆青', belief: '这是封邀请函' }],
+      });
+      const withMisconception = projectWorldState(state51, [newFact], { meta: meta51, allEntities: [aliasEntity] });
+      assert.equal(withMisconception.epistemicFacts[0].misconceptions?.[0]?.holder, '陆青', 'T51: 新建事实必须保留有效误解');
+      const knowerUpdate = makeStoredEvent('t51_f2', 't2', 'chronicler', {
+        type: 'FACT_LEARNED', factId: 'fact_t51', summary: '旧物藏着暗号', visibility: 'local', knownBy: ['沈砚', '陆青'],
+        misconceptions: [{ holder: '陆青', belief: '这是封邀请函' }],
+      });
+      const afterKnower = projectWorldState(withMisconception, [knowerUpdate], { meta: meta51, allEntities: [aliasEntity] });
+      assert.equal(afterKnower.epistemicFacts[0].misconceptions, undefined, 'T51: holder 进入 knownBy 后必须剔除过时误解');
+      const publicUpdate = makeStoredEvent('t51_f3', 't3', 'chronicler', {
+        type: 'FACT_LEARNED', factId: 'fact_t51', summary: '旧物藏着暗号', visibility: 'public', knownBy: ['沈砚'],
+        misconceptions: [{ holder: '陆青', belief: '这是封邀请函' }],
+      });
+      assert.equal(projectWorldState(withMisconception, [publicUpdate], { meta: meta51, allEntities: [aliasEntity] }).epistemicFacts[0].misconceptions, undefined, 'T51: 非人工升格 public 必须清空误解');
+      const manualPublic = makeStoredEvent('t51_f4', 't3', 'user_edit', {
+        type: 'FACT_LEARNED', factId: 'fact_t51', summary: '旧物藏着暗号', visibility: 'public', knownBy: ['沈砚'],
+        misconceptions: [{ holder: '陆青', belief: '这是封邀请函' }],
+      });
+      assert.equal(projectWorldState(withMisconception, [manualPublic], { meta: meta51, allEntities: [aliasEntity] }).epistemicFacts[0].misconceptions?.length, 1, 'T51: user_edit 显式 public 误解必须保留');
+
+      const matrixState = structuredClone(state51);
+      matrixState.epistemicFacts = Array.from({ length: 7 }, (_, index) => ({
+        factId: `fact_focus_${index}`, summary: `焦点事实${index}`, visibility: 'private', knownBy: ['沈砚'], turnId: 't1',
+        misconceptions: [{ holder: '陆青', belief: `误解${index}` }],
+      }));
+      const matrix = buildEpistemicMatrix(matrixState, ['沈砚', '陆青', '白羽']);
+      const focusBlock = matrix.split('0. 本场核心信息差焦点')[1]?.split('\n1.')[0] || '';
+      const focusLines = focusBlock.split('\n').filter((line) => line.startsWith('   - '));
+      assert.ok(focusLines.length > 0 && focusLines.length <= 5, 'T51: 在场焦点必须置顶且最多 5 条');
+      assert.ok(matrix.includes('陆青误以为“误解0”') || matrix.includes('误解0'), 'T51: 焦点必须呈现有效误解');
+      const compiled51 = { ...makeMinimalCompiled(), epistemicMatrixText: matrix, presentCharacterHints: ['沈砚', '陆青', '白羽'] };
+      const p2 = assemblePass2WriterPrompt({ meta: meta51, constantEntities: [], preset, presetEngine, state: matrixState, l2Volumes: [], windowTurns: [], compiled: compiled51, directorSheet: makeTestDirectorSheet(), actionIntent: { text: '观察旧物' } });
+      const copilot = assembleCopilotPrompt({ meta: meta51, constantEntities: [], preset, state: matrixState, l2Volumes: [], windowTurns: [], compiled: compiled51, history: [], question: '旧物是什么' });
+      const p2Text = String(p2.messages[p2.messages.length - 1].content);
+      const copilotText = String(copilot.messages[copilot.messages.length - 1].content);
+      const p2Firewall = p2Text.match(/<epistemic_firewall>([\s\S]*?)<\/epistemic_firewall>/)?.[1];
+      const copilotFirewall = copilotText.match(/<epistemic_firewall>([\s\S]*?)<\/epistemic_firewall>/)?.[1];
+      assert.equal(p2Firewall, copilotFirewall, 'T51: Pass 2 与 Copilot 必须同源渲染信息差防火墙');
+      assert.ok(p2Firewall?.includes('本场核心信息差焦点'), 'T51: Pass 2 必须包含置顶焦点');
+      console.log('✅ T51 认知误解清洗 / 规范名 / 知情清理 / 同源在场焦点 PASSED');
+    }
+
+    // ==================== T52: memory_l1 惰性时间演化与 hint 边界 ====================
+    {
+      const meta52 = makeGenericMeta();
+      const state52 = makeGenericState();
+      state52.characters.从未登场 = { ...state52.characters.白羽, role: '首次登场角色', location: '北境·雪原驿' };
+      const buildCatchupStore = (name: string, specs: Array<{ days: number; region?: string; present: string[] }>) => {
+        const store = new SaveStore(path.join(tmpDir, `${name}.sqlite`));
+        openStores.push(store);
+        const { rootTurn } = store.initNewSave({ id: name, title: name, worldPackId: meta52.id, presetId: preset.id, openingId: 'op_1', openingProse: '序幕', initialState: state52 });
+        const turns: TurnRecord[] = [rootTurn];
+        let parent = rootTurn.id;
+        for (const [index, spec] of specs.entries()) {
+          const turn = store.appendTurn({ parentId: parent, userInput: `行动${index + 1}`, actionIntent: null, proseText: '推进', directorSheet: null, activatedLoreIds: [], metrics: {} });
+          parent = turn.id;
+          turns.push(turn);
+          store.upsertFloorMemory({
+            turnId: turn.id, turnIndex: index + 1, eraDate: '元年', elapsedDays: spec.days, location: spec.region || '北境·雪原驿',
+            region: spec.region, summary: '时间演化记录', presentEntities: spec.present, mentionedEntities: [], locations: [],
+            keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
+          });
+        }
+        return { store, turns, head: parent };
+      };
+      const near = buildCatchupStore('t52_near', [
+        { days: 1, region: '北境', present: ['沈砚', '陆青'] },
+        { days: 2, region: '北境', present: ['沈砚', '陆青'] },
+        { days: 3, region: '北境', present: ['沈砚', '陆青'] },
+      ]);
+      const nearState = { ...structuredClone(state52), world: { ...state52.world, elapsedDays: 3, region: '北境' } };
+      const nearSnapshots = near.store.getTurnL1SnapshotsForCatchup(near.head);
+      const nearText = buildTimeLapseCatchupText({ state: nearState, initialWorld: state52.world, currentRegion: '北境', currentTurnIndex: 4, presentHints: ['陆青', '从未登场'], mentionedContextNames: [], l1Snapshots: nearSnapshots });
+      assert.equal(nearText, '', 'T52: 近两回同伴与从未出场角色不得误触发');
+
+      const absence = buildCatchupStore('t52_absence', Array.from({ length: 16 }, (_, index) => ({ days: index + 1, region: '北境', present: index === 0 ? ['沈砚', '陆青'] : ['沈砚'] })));
+      const absenceState = { ...structuredClone(state52), world: { ...state52.world, elapsedDays: 16, region: '北境' } };
+      const absenceText = buildTimeLapseCatchupText({ state: absenceState, initialWorld: state52.world, currentRegion: '北境', currentTurnIndex: 17, presentHints: ['陆青', '从未登场'], mentionedContextNames: [], l1Snapshots: absence.store.getTurnL1SnapshotsForCatchup(absence.head) });
+      assert.ok(absenceText.includes('陆青') && !absenceText.includes('从未登场'), 'T52: 真实久别角色必须触发，从未出场角色必须跳过');
+      assert.ok(absenceText.length <= 600, 'T52: 时间演化提醒不得超过 600 字');
+
+      const jump = buildCatchupStore('t52_jump', [
+        { days: 1, region: '北境', present: ['沈砚'] },
+        { days: 7, region: '王都', present: ['沈砚'] },
+      ]);
+      const jumpState = { ...structuredClone(state52), world: { ...state52.world, elapsedDays: 7, region: '王都' } };
+      const jumpText = buildTimeLapseCatchupText({ state: jumpState, initialWorld: state52.world, currentRegion: '王都', currentTurnIndex: 3, presentHints: [], mentionedContextNames: [], l1Snapshots: jump.store.getTurnL1SnapshotsForCatchup(jump.head) });
+      assert.ok(jumpText.includes('6 日') && jumpText.includes('切换至「王都」'), 'T52: 跨日与大区切换必须真实触发');
+
+      const future = absence.store.appendTurn({ parentId: absence.head, userInput: '未来', actionIntent: null, proseText: '未来', directorSheet: null, activatedLoreIds: [], metrics: {} });
+      absence.store.upsertFloorMemory({ turnId: future.id, turnIndex: 17, eraDate: '元年', elapsedDays: 99, location: '未来', summary: '未来', presentEntities: ['陆青'], mentionedEntities: [], locations: [], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [] });
+      absence.store.deleteFloorMemory(absence.store.getFloorMemoryByTurnId(absence.turns[2].id)!.id, 'suppress');
+      const isolatedSnapshots = absence.store.getTurnL1SnapshotsForCatchup(absence.head);
+      assert.ok(!isolatedSnapshots.snapshots.some((snapshot) => snapshot.turnId === future.id || snapshot.turnId === absence.turns[2].id), 'T52: 快照查询必须锁死父血统并排除软删/未来分支');
+
+      const compiled52 = { ...makeMinimalCompiled(), timeLapseCatchupText: '' };
+      const p2Empty = assemblePass2WriterPrompt({ meta: meta52, constantEntities: [], preset, presetEngine, state: state52, l2Volumes: [], windowTurns: [], compiled: compiled52, directorSheet: makeTestDirectorSheet(), actionIntent: { text: '继续' } });
+      const copilotEmpty = assembleCopilotPrompt({ meta: meta52, constantEntities: [], preset, state: state52, l2Volumes: [], windowTurns: [], compiled: compiled52, history: [], question: '继续' });
+      assert.equal(flattenPromptText([p2Empty, copilotEmpty]).includes('<time_lapse_catchup>'), false, 'T52: 无命中时 Pass 2 与 Copilot 均不得渲染时间演化标签');
+      const hintStub = (async () => ({
+        data: { floorMemory: { summary: '记录 hint 边界。' }, events: [], nextOptions: [{ dimension: '观察', label: '查看', actionText: '查看线索', hint: '甲乙丙丁戊己庚辛壬癸'.repeat(4) }] },
+        rawText: '{}', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 }, latencyMs: 1,
+      })) as never;
+      const hintResult = await runChroniclerAndOptions({ meta: meta52, preset, presetEngine, state: state52, actionIntent: { text: '查看' }, directorSheet: makeTestDirectorSheet(), proseText: '查看线索。', presentHints: ['沈砚'], recentArcTags: [], deps: { callAnthropicJson: hintStub } });
+      assert.equal(hintResult.options[0]?.hint?.length, 30, 'T52: nextOptions hint 必须安全截断到 30 字并可挂载');
+      console.log('✅ T52 惰性时间演化 / 血统隔离 / 0 字节渲染 / hint 边界 PASSED');
+    }
+
+    // ==================== T53: 独立常驻纸条、透视镜诊断、spoiler 与删档清理 ====================
+    {
+      const meta53 = makeGenericMeta();
+      const state53 = makeGenericState();
+      const longSingle = '甲'.repeat(900);
+      const longPinned = '乙'.repeat(900);
+      const normalized = validateAndNormalizeActionIntent({ text: '行动', directorNote: longSingle, pinnedDirectorNote: longPinned }, meta53);
+      assert.equal(normalized.ok, true, 'T53: 独立导演纸条必须通过校验');
+      if (normalized.ok) {
+        assert.equal(normalized.intent.directorNote?.length, 800, 'T53: 单轮纸条必须独立截断到 800 字');
+        assert.equal(normalized.intent.pinnedDirectorNote?.length, 800, 'T53: 常驻纸条必须独立截断到 800 字');
+        assert.notEqual(normalized.intent.directorNote, normalized.intent.pinnedDirectorNote, 'T53: 两条纸条不得互相覆盖或截断');
+      }
+      const manualSpark: StorySpark = { id: 'spark_t53', source: 'manual_ai', title: '测试火花', setup: '让旧线索产生新阻力', occupyTurns: 2 };
+      const inherited = sanitizeInheritedActionIntent({
+        intent: { text: '行动', pinnedDirectorNote: longPinned, directorIntensity: 'dramatic', suppressSpark: true, manualSpark, endActiveSpark: true },
+        wpMeta: meta53,
+        charCanonicalizer: new EntityCanonicalizer({ state: state53 }),
+        weCanonicalizer: new WorldEntityCanonicalizer({ state: state53 }),
+      });
+      assert.equal(inherited.pinnedDirectorNote?.length, 800, 'T53: regenerate 必须继承并清洗常驻纸条');
+      assert.equal(inherited.directorIntensity, 'dramatic', 'T53: regenerate 必须继承强度');
+      assert.equal(inherited.suppressSpark, true, 'T53: regenerate 必须继承暂缓');
+      assert.deepEqual(inherited.manualSpark, manualSpark, 'T53: regenerate 必须继承手动火花');
+      assert.equal(inherited.endActiveSpark, true, 'T53: regenerate 必须继承提前结束');
+      const spoilerIntent = validateAndNormalizeActionIntent({ text: '行动', extensionBadges: [{ extensionId: 'ext_t53', text: '盲盒', spoiler: true }] }, meta53);
+      assert.equal(spoilerIntent.ok && spoilerIntent.intent.extensionBadges?.[0]?.spoiler, true, 'T53: spoiler 必须完整通过 ActionIntent 校验与截断链路');
+
+      const rollbackStore = new SaveStore(path.join(tmpDir, 't53_rollback.sqlite'));
+      openStores.push(rollbackStore);
+      const { rootTurn: rollbackRoot } = rollbackStore.initNewSave({ id: 't53_rollback', title: 'rollback', worldPackId: meta53.id, presetId: preset.id, openingId: 'op_1', openingProse: '序幕', initialState: state53 });
+      const rollbackTurn = rollbackStore.appendTurn({ parentId: rollbackRoot.id, userInput: '回滚行动', actionIntent: { text: '回滚行动', directorNote: '单轮纸条', pinnedDirectorNote: '常驻纸条' }, proseText: '正文', directorSheet: null, activatedLoreIds: [], metrics: {} });
+      const rollback = rollbackStore.deleteTurnAndDescendants({ turnId: rollbackTurn.id });
+      assert.deepEqual(rollback.restoredDraft, { text: '回滚行动', directorNote: '单轮纸条' }, 'T53: 回滚只能还原单轮 directorNote');
+      assert.equal('pinnedDirectorNote' in rollback.restoredDraft, false, 'T53: 常驻纸条不得混入一次性草稿');
+
+      const entities53 = [
+        makeStaticEntity({ id: 'ent_t53_hidden_active', comment: '隐藏客人', category: 'character', mvuNames: ['隐藏客人'], keywords: ['暗号词'], directoryVisibility: 'hidden' }),
+        makeStaticEntity({ id: 'ent_t53_always', comment: '常驻法则', category: 'rule', constant: true, activationPolicy: 'always' }),
+        makeStaticEntity({ id: 'ent_t53_gate', comment: '阶段门控词条', category: 'item', minPhase: 2 }),
+        makeStaticEntity({ id: 'ent_t53_auto', comment: '未命中自动词条', category: 'item', activationPolicy: 'auto' }),
+        makeStaticEntity({ id: 'ent_t53_hidden_idle', comment: '隐藏未激活词条', category: 'item', directoryVisibility: 'hidden' }),
+      ];
+      const wp53 = seedWorldPack(path.join(tmpDir, 't53_wp.sqlite'), meta53, state53, entities53, [], [{ id: 'op_1', title: '序幕', description: 'd', content: '序幕', initialLocation: '北境·雪原驿' }]);
+      openStores.push(wp53);
+      const store53 = new SaveStore(path.join(tmpDir, 't53_compile.sqlite'));
+      openStores.push(store53);
+      const { rootTurn: root53 } = store53.initNewSave({ id: 't53_compile', title: 'compile', worldPackId: meta53.id, presetId: preset.id, openingId: 'op_1', openingProse: '序幕', initialState: state53 });
+      const compiled53 = await runPass0Compiler({ worldPack: wp53, meta: meta53, saveStore: store53, state: state53, lineageTurns: [root53], actionIntent: { text: '调查暗号词' }, l1WindowTurnIds: new Set([root53.id]), routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off' });
+      assert.ok(compiled53.activatedEntityIds.includes('ent_t53_hidden_active'), 'T53: hidden 词条必须能经语义通道激活');
+      assert.ok(!compiled53.excludedEntityDiagnostics?.some((item) => item.id === 'ent_t53_hidden_active'), 'T53: 已激活 hidden 词条不得误报排除');
+      assert.ok(!compiled53.excludedEntityDiagnostics?.some((item) => item.id === 'ent_t53_always'), 'T53: 已激活 always 常驻词条不得误报排除');
+      assert.equal(compiled53.excludedEntityDiagnostics?.find((item) => item.id === 'ent_t53_gate')?.channel, 'gate_blocked', 'T53: 阶段门控必须归入 gate_blocked');
+      assert.equal(compiled53.excludedEntityDiagnostics?.find((item) => item.id === 'ent_t53_auto')?.channel, 'auto_unmatched', 'T53: 自动未命中必须归入 auto_unmatched');
+      assert.equal(compiled53.excludedEntityDiagnostics?.find((item) => item.id === 'ent_t53_hidden_idle')?.channel, 'directory_hidden', 'T53: 隐藏未激活必须归入 directory_hidden');
+      const prompt53 = assemblePass2WriterPrompt({ meta: meta53, constantEntities: [], preset, presetEngine, state: state53, l2Volumes: [], windowTurns: [root53], compiled: compiled53, directorSheet: makeTestDirectorSheet(), actionIntent: { text: '调查暗号词' } });
+      assert.equal(flattenPromptText([prompt53]).includes('excludedEntityDiagnostics'), false, 'T53: 排除诊断不得进入 Pass 2 上下文');
+
+      const lifecycleDir = path.join(tmpDir, 't53_delete');
+      fs.mkdirSync(lifecycleDir, { recursive: true });
+      const uiDoc = createDefaultUiState();
+      uiDoc.saveDirectorPrefs = { save_t53: { pinnedNote: '待清理' }, save_keep: { pinnedNote: '保留' } };
+      let cleanedDoc = uiDoc;
+      let deletedId = '';
+      const lifecycle = new SaveLifecycleService({
+        openSave: () => { throw new Error('unused'); },
+        closeAndEvictSave: () => undefined,
+        getSavesDir: () => lifecycleDir,
+        unlinkWithRetry: async () => undefined,
+        coordinator: new SaveMutationCoordinator(),
+        aftermathQueue: new AftermathQueueManager(),
+        onSaveDeleted: (saveId) => {
+          deletedId = saveId;
+          cleanedDoc = mergeUiStatePatch(cleanedDoc, { saveDirectorPrefs: { [saveId]: null } });
+        },
+      });
+      await lifecycle.deleteSaveCompletely('save_t53');
+      assert.equal(deletedId, 'save_t53', 'T53: deleteSaveCompletely 必须触发 onSaveDeleted');
+      assert.equal(cleanedDoc.saveDirectorPrefs?.save_t53, undefined, 'T53: 删档必须清理对应导演偏好');
+      assert.equal(cleanedDoc.saveDirectorPrefs?.save_keep?.pinnedNote, '保留', 'T53: 删档不得清理其他存档偏好');
+      console.log('✅ T53 独立常驻纸条 / 透视镜分通道 / spoiler / 删档清理 PASSED');
+    }
+
+    // ==================== T54: 双形态呼吸阀、让位裁判与来源守卫 ====================
+    {
+      const meta54 = makeGenericMeta();
+      const preset54 = buildDefaultNativePreset();
+      assert.equal(resolveEffectiveNarrativeCadence(meta54, preset54), 'novel', 'T54: auto 长篇必须推导为 novel');
+      assert.equal(resolveEffectiveNarrativeCadence({ ...meta54, narrativeGuidance: { ...meta54.narrativeGuidance, narrativeCadence: 'dialogue' } }, preset54), 'dialogue', 'T54: 显式 dialogue 必须优先');
+      assert.equal(resolveEffectiveNarrativeCadence({ ...meta54, styleFingerprint: { targetMinChars: 120, targetMaxChars: 300, actionRepeatBlacklist: [] } }, preset54), 'dialogue', 'T54: 短句上限必须推导为 dialogue');
+      for (const cadence of ['auto', null, ''] as const) {
+        const patch = WorldPackMetaPatchSchema.parse({ narrativeGuidance: { narrativeCadence: cadence } });
+        assert.equal(mergeWorldPackMetaPatch(meta54, patch as unknown as Partial<WorldPackMeta>).narrativeGuidance.narrativeCadence, undefined, 'T54: auto/null/空串必须归一为缺省自动');
+      }
+      const state54 = makeGenericState();
+      const compiled54 = { ...makeMinimalCompiled(), presentCharacterHints: ['沈砚', '陆青'], triggeredOnceDirectiveIds: [] };
+      const runStep = (state: LiveWorldState, actionIntent: ActionIntent, parentTurnEvents: StoredDomainEvent[] = [], parentTurnId = 'parent') => stepDirectorOnTurn({
+        stateBefore: state, parentTurnEvents, actionIntent, compiled: compiled54, meta: meta54, preset: preset54, recentTurns: [], parentTurnId,
+      });
+      const spark: StorySpark = { id: 'spark_t54', source: 'manual_ai', title: '旧信重见', setup: '旧信背面浮现出新的坐标', occupyTurns: 2, severity: 'ordinary' };
+      const idle = runStep(state54, { text: '继续' });
+      assert.deepEqual(idle.directorPacket.guardrails, [], 'T54: 无 activeSpark 时不得输出护栏');
+      const novelText = renderDirectorBeatsSection(makeTestDirectorSheet(), idle.directorPacket, 'turbo');
+      assert.ok(novelText.includes('当下戏剧聚焦') && novelText.includes('节拍推进'), 'T54: novel 必须输出动态聚焦与节拍');
+      assert.equal(novelText.includes('即时承接玩家本轮行动'), false, 'T54: 不得恢复旧固定三句官话');
+      const manual = runStep(state54, { text: '继续', manualSpark: spark });
+      assert.equal(manual.directorPacket.pacing.activeSpark?.turnsLeft, 2, 'T54: 手动火花激活首回合不得提前扣拍');
+      assert.ok(manual.directorPacket.guidance.includes(spark.setup), 'T54: guidance 必须包含 activeSpark.setup');
+      assert.ok(renderDirectorBeatsSection(makeTestDirectorSheet(), manual.directorPacket, 'turbo').includes(spark.setup), 'T54: 主笔节拍必须看到火花设定');
+      const single = runStep(state54, { text: '继续', manualSpark: { ...spark, occupyTurns: 1 } });
+      assert.equal(single.directorPacket.pacing.activeSpark?.turnsLeft, 1, 'T54: 单拍火花首回合不得扣拍');
+      assert.ok(single.directorPacket.guidance.includes('单拍推进'), 'T54: 单拍火花必须使用独立引导');
+      const dialogueMeta = { ...meta54, narrativeGuidance: { ...meta54.narrativeGuidance, narrativeCadence: 'dialogue' as const } };
+      const dialogueStep = stepDirectorOnTurn({ stateBefore: state54, parentTurnEvents: [], actionIntent: { text: '继续', manualSpark: { ...spark, setup: '门口传来轻响' } }, compiled: compiled54, meta: dialogueMeta, preset: preset54, recentTurns: [], parentTurnId: 'p' });
+      assert.ok(dialogueStep.directorPacket.guidance.length <= 80, 'T54: dialogue 核心指引不得超过 80 字');
+      assert.ok(renderDirectorBeatsSection(makeTestDirectorSheet(), dialogueStep.directorPacket, 'turbo').includes('微节拍'), 'T54: dialogue 必须输出单句微节拍');
+
+      const occupiedState: LiveWorldState = {
+        ...structuredClone(state54),
+        director: {
+          pacing: { phase: 'occupied', remainingTurns: 2, turnsSinceLastSpark: 0, activeSpark: { ...spark, turnsLeft: 2, totalTurns: 2 }, recentHistory: [], recentFocusKeys: [] },
+          pendingCue: { sourceTurnId: 'old', pace: 'spark', spark: { ...spark, id: 'spark_pending', title: '待采纳火花' }, ageTurns: 0 },
+        },
+      };
+      const occupied = runStep(occupiedState, { text: '继续' });
+      assert.equal(occupied.directorPacket.pacing.activeSpark?.id, spark.id, 'T54: occupied 期间必须延续当前火花');
+      assert.equal(occupied.directorPacket.pacing.activeSpark?.turnsLeft, 1, 'T54: occupied 延续应正常扣拍');
+      assert.equal(occupied.directorPacket.pendingCue?.ageTurns, 1, 'T54: occupied 必须顺延 pendingCue 年龄');
+      assert.equal(runStep(occupiedState, { text: '继续', endActiveSpark: true }).directorPacket.pacing.phase, 'idle', 'T54: endActiveSpark 必须提前复位 idle');
+      const majorState: LiveWorldState = { ...structuredClone(state54), director: { pacing: { phase: 'occupied', remainingTurns: 1, turnsSinceLastSpark: 0, activeSpark: { ...spark, severity: 'major', turnsLeft: 1, totalTurns: 2 }, recentHistory: [], recentFocusKeys: [] } } };
+      const majorEnd = runStep(majorState, { text: '继续' });
+      assert.equal(majorEnd.directorPacket.pacing.phase, 'breathe', 'T54: major 火花结束必须进入 breathe');
+      assert.equal(majorEnd.directorPacket.pacing.remainingTurns, 1, 'T54: major 余韵必须为 1 轮');
+      assert.equal(runStep({ ...state54, director: { pacing: majorEnd.directorPacket.pacing } }, { text: '继续' }).directorPacket.pacing.phase, 'idle', 'T54: breathe 不得锁死');
+      const deathEvent = makeStoredEvent('t54_death', 'parent', 'chronicler', { type: 'ENTITY_DIED', name: '路人', tombstone: '路人（退场）' });
+      assert.equal(runStep(state54, { text: '继续' }, [deathEvent]).directorPacket.pacing.phase, 'breathe', 'T54: 父回死亡必须触发 1 轮 breathe');
+
+      const pendingState: LiveWorldState = {
+        ...structuredClone(state54),
+        director: {
+          pacing: { phase: 'idle', remainingTurns: 0, turnsSinceLastSpark: 10, recentHistory: [], recentFocusKeys: [] },
+          pendingCue: { sourceTurnId: 'source_old', pace: 'spark', spark, ageTurns: 0 },
+        },
+      };
+      const strong = runStep(pendingState, { text: '继续', directorNote: '单轮强意图' });
+      assert.equal(strong.directorPacket.pacing.activeSpark, undefined, 'T54: 单轮 directorNote 必须阻止新火花采纳');
+      assert.equal(strong.directorPacket.pendingCue?.ageTurns, 1, 'T54: 强意图必须顺延 pendingCue');
+      const adopted = runStep({ ...pendingState, director: { ...pendingState.director, pendingCue: strong.directorPacket.pendingCue } }, { text: '继续' }, [], 'different_parent');
+      assert.equal(adopted.directorPacket.pacing.activeSpark?.id, spark.id, 'T54: 未过期 pendingCue 可跨不同 sourceTurnId 采纳');
+      assert.equal(runStep(pendingState, { text: '继续', pinnedDirectorNote: '常驻基调' }).directorPacket.pacing.activeSpark?.id, spark.id, 'T54: pinnedDirectorNote 不得触发让位');
+      const expired = runStep({ ...pendingState, director: { ...pendingState.director, pendingCue: { ...pendingState.director!.pendingCue!, ageTurns: 2 } } }, { text: '继续', directorNote: '强意图' });
+      assert.equal(expired.directorPacket.pendingCue, undefined, 'T54: pendingCue 超过 2 轮必须作废');
+      const deepText = renderDirectorBeatsSection(makeTestDirectorSheet({ beats: [{ act: 1, goal: '深谋分镜目标', tensionOrTwist: '深谋转折', characterAgendas: [] }] }), manual.directorPacket, 'deep');
+      assert.ok(deepText.includes('深谋分镜目标'), 'T54: deep 模式必须保留 sheet.beats 分镜');
+
+      const pacingPayload = manual.birthPacingEvent;
+      const cuePayload = DomainEventSchema.parse({ type: 'DIRECTOR_CUE_RECORDED', sourceTurnId: 't', pace: 'zoom_in' });
+      assert.equal(validateUserStateEventsAgainstMeta([pacingPayload], meta54).ok, false, 'T54: 用户不得提交 DIRECTOR_PACING_STEPPED');
+      assert.equal(validateUserStateEventsAgainstMeta([cuePayload], meta54).ok, false, 'T54: 用户不得提交 DIRECTOR_CUE_RECORDED');
+      assert.equal(formatLayer0SettledReceipt([makeStoredEvent('t54_pacing', 't', 'system_rule', pacingPayload)], meta54), '', 'T54: layer0 回执必须跳过导演节奏事件');
+      const manualStub = (async () => ({ data: { events: [pacingPayload, cuePayload] }, rawText: '{}', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 }, latencyMs: 1 })) as never;
+      assert.deepEqual(await parseManualStateInstruction({ instruction: '修改导演状态', state: state54, meta: meta54, deps: { callAnthropicJson: manualStub } }), [], 'T54: 上帝指令必须拦截导演节奏与 cue 事件');
+      console.log('✅ T54 双形态呼吸阀 / 让位与顺延 / 来源守卫 PASSED');
+    }
+
+    // ==================== T55: Pass 3 cue 容错、顺延保护与篇章指南针 ====================
+    {
+      const meta55 = makeGenericMeta();
+      const state55 = makeGenericState();
+      const preset55 = buildDefaultNativePreset();
+      const spark: StorySpark = { id: 'spark_t55', source: 'context_director', title: '门后脚步声', setup: '门外脚步声在旧信落下时停住', occupyTurns: 1 };
+      const parsedCue = pass3BundledCueProvider.parse({ pace: 'spark', spark, note: '保留旧信' }, 'turn_t55');
+      assert.equal(parsedCue?.type, 'DIRECTOR_CUE_RECORDED', 'T55: 合法 cue 必须可解析');
+      assert.equal(pass3BundledCueProvider.parse({ pace: 'spark', spark: { id: 'bad' } }, 'turn_t55'), null, 'T55: 畸形 cue 必须静默跳过');
+      const pacingPayload = DomainEventSchema.parse({ type: 'DIRECTOR_PACING_STEPPED', pacing: { phase: 'idle', remainingTurns: 0, turnsSinceLastSpark: 0, recentHistory: [], recentFocusKeys: [] } });
+      const cuePayload = DomainEventSchema.parse({ type: 'DIRECTOR_CUE_RECORDED', sourceTurnId: 'turn_t55', pace: 'zoom_in' });
+      const makeStub = (data: unknown, sink?: { system: string; user: string }) => (async (req: { system: Array<{ text: string }>; messages: Array<{ content: string }> }) => {
+        if (sink) {
+          sink.system = req.system.map((block) => block.text).join('\n');
+          sink.user = req.messages.map((message) => message.content).join('\n');
+        }
+        return { data, rawText: '{}', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 }, latencyMs: 1 };
+      }) as never;
+      const runChronicler = (data: unknown, context?: { cadence: 'novel' | 'dialogue'; shouldPlanCue: boolean; recentHistory: Array<{ title: string; triggerSource?: string }> }, sink?: { system: string; user: string }) => runChroniclerAndOptions({
+        meta: meta55, preset: preset55, presetEngine, state: state55, actionIntent: { text: '继续' }, directorSheet: makeTestDirectorSheet(),
+        proseText: '门外脚步声停住。', presentHints: ['沈砚'], recentArcTags: [], directorCueContext: context, sourceTurnId: 'turn_t55', deps: { callAnthropicJson: makeStub(data, sink) },
+      });
+      const missingCue = await runChronicler({ floorMemory: { summary: '正常场记摘要' }, events: [{ type: 'CLOCK_ADVANCED', daysDelta: 1, newYearCrossed: false }] }, { cadence: 'novel', shouldPlanCue: true, recentHistory: [] });
+      assert.equal(missingCue.droppedEvents.length, 0, 'T55: 缺失 cue 不得计入 droppedEvents');
+      assert.equal(missingCue.events.length, 1, 'T55: 缺失 cue 不得影响正常场记事件');
+      assert.ok(missingCue.floorMemory.summary.includes('正常场记摘要'), 'T55: 缺失 cue 不得影响 FloorMemory');
+      const malformedCue = await runChronicler({ floorMemory: { summary: '正常场记摘要' }, events: [], nextDirectorCue: { pace: 'spark', spark: { id: 'bad' } } }, { cadence: 'novel', shouldPlanCue: true, recentHistory: [] });
+      assert.equal(malformedCue.droppedEvents.length, 0, 'T55: 畸形 cue 不得计入 droppedEvents');
+      const badEvents = await runChronicler({ floorMemory: { summary: '正常场记摘要' }, events: [pacingPayload, cuePayload] });
+      assert.equal(badEvents.droppedEvents.length, 2, 'T55: events[] 中误吐导演事件必须明确丢弃');
+      assert.ok(badEvents.droppedEvents.some((item) => item.reason === 'use_nextDirectorCue_field'), 'T55: cue 必须引导到 nextDirectorCue 字段');
+      const sinkA = { system: '', user: '' };
+      const sinkB = { system: '', user: '' };
+      await runChronicler({ floorMemory: { summary: '摘要' }, events: [] }, undefined, sinkA);
+      await runChronicler({ floorMemory: { summary: '摘要' }, events: [] }, { cadence: 'novel', shouldPlanCue: true, recentHistory: [{ title: '旧火花' }] }, sinkB);
+      assert.equal(sinkA.system, sinkB.system, 'T55: cue 规划不得修改 Pass 3 system 缓存');
+      assert.ok(sinkB.user.includes('旧火花') && sinkB.user.includes('nextDirectorCue'), 'T55: recentHistory 与 cue 规范只能进入 user 消息');
+
+      const store55 = new SaveStore(path.join(tmpDir, 't55_pass3.sqlite'));
+      openStores.push(store55);
+      const { rootTurn: root55 } = store55.initNewSave({ id: 't55_pass3', title: 'pass3', worldPackId: meta55.id, presetId: preset55.id, openingId: 'op_1', openingProse: '序幕', initialState: state55 });
+      const turn55 = store55.appendTurn({ parentId: root55.id, userInput: '继续', actionIntent: null, proseText: '门外脚步声停住。', directorSheet: null, activatedLoreIds: [], metrics: {} });
+      const aftermath = await runPass3Aftermath({
+        meta: meta55, preset: preset55, presetEngine, saveStore: store55, stateBeforeTurn: state55, compiled: makeMinimalCompiled(), turn: turn55,
+        actionIntent: { text: '继续' }, directorSheet: makeTestDirectorSheet(),
+        deps: { callAnthropicJson: makeStub({ floorMemory: { summary: 'Pass3 正常落盘摘要' }, events: [{ type: 'CLOCK_ADVANCED', daysDelta: 1, newYearCrossed: false }], nextDirectorCue: { pace: 'bad' } }), embedSingle: async () => null },
+      });
+      assert.equal(aftermath.droppedEvents.length, 0, 'T55: Pass3 畸形 cue 不得影响正常落盘');
+      assert.ok(aftermath.events.some((event) => event.payload.type === 'CLOCK_ADVANCED'), 'T55: Pass3 正常事件必须落盘');
+      assert.ok(store55.getFloorMemoryByTurnId(turn55.id)?.summary.includes('Pass3 正常落盘摘要'), 'T55: Pass3 FloorMemory 必须正常落盘');
+
+      const pendingState: LiveWorldState = {
+        ...structuredClone(state55),
+        director: { pendingCue: { sourceTurnId: 'old_source', pace: 'spark', spark, ageTurns: 2 } },
+      };
+      const carried = projectWorldState(pendingState, [makeStoredEvent('t55_cue', 't', 'chronicler', { type: 'DIRECTOR_CUE_RECORDED', sourceTurnId: 'new_source', pace: 'zoom_in' })], meta55);
+      assert.equal(carried.director?.pendingCue?.spark?.id, spark.id, 'T55: 无 spark 的后续 cue 必须保留顺延火花');
+      assert.equal(carried.director?.pendingCue?.ageTurns, 2, 'T55: 无 spark 的后续 cue 不得重置 ageTurns');
+      assert.equal(carried.director?.pendingCue?.sourceTurnId, 'old_source', 'T55: 无 spark 的后续 cue 不得重置 sourceTurnId');
+
+      const arc: StoryArcCompass = { arcId: 'arc_t55', title: '旧信之路', goal: '查清旧信来源', bottleneck: '缺少可验证的物证', milestones: [{ id: 'm1', text: '找到旧信', done: true }, { id: 'm2', text: '验证笔迹', done: false }], costs: ['暴露隐藏身份'] };
+      assert.equal(buildStoryArcCompassText(), '', 'T55: 未创建篇章指南针必须返回 0 字节');
+      const arcText = buildStoryArcCompassText(arc);
+      assert.ok(arcText.indexOf('【收束必兑现代价】') < arcText.indexOf('目标：'), 'T55: 仅剩最后里程碑时必须置顶收束代价');
+      let arcState = projectWorldState(state55, [makeStoredEvent('t55_arc_create', 't', 'user_edit', { type: 'STORY_ARC_UPDATED', arcCompass: arc }, { layer: 2 })], meta55);
+      assert.equal(arcState.director?.arcCompass?.title, arc.title, 'T55: user_edit 必须创建篇章指南针');
+      const editedArc = { ...arc, title: '旧信之路·修订', goal: '查清来源并保护同伴' };
+      arcState = projectWorldState(arcState, [makeStoredEvent('t55_arc_edit', 't', 'user_edit', { type: 'STORY_ARC_UPDATED', arcCompass: editedArc }, { layer: 2 })], meta55);
+      assert.equal(arcState.director?.arcCompass?.goal, editedArc.goal, 'T55: user_edit 必须允许编辑篇章指南针');
+      const arcLastOneState = arcState;
+      arcState = projectWorldState(arcState, [makeStoredEvent('t55_arc_done', 't', 'chronicler', { type: 'STORY_ARC_UPDATED', arcCompass: { ...editedArc, title: '篡改标题', costs: ['篡改代价'] }, completedMilestoneIds: ['m2'] }, { layer: 1 })], meta55);
+      assert.equal(arcState.director?.arcCompass?.title, editedArc.title, 'T55: chronicler 不得改写标题');
+      assert.equal(arcState.director?.arcCompass?.goal, editedArc.goal, 'T55: chronicler 不得改写目标');
+      assert.deepEqual(arcState.director?.arcCompass?.costs, editedArc.costs, 'T55: chronicler 不得改写代价');
+      assert.equal(arcState.director?.arcCompass?.milestones.find((item) => item.id === 'm2')?.done, true, 'T55: chronicler 必须单向标记里程碑完成');
+      arcState = projectWorldState(arcState, [makeStoredEvent('t55_arc_flip', 't', 'chronicler', { type: 'STORY_ARC_UPDATED', arcCompass: { ...editedArc, milestones: editedArc.milestones.map((item) => ({ ...item, done: false })) } }, { layer: 1 })], meta55);
+      assert.equal(arcState.director?.arcCompass?.milestones.find((item) => item.id === 'm2')?.done, true, 'T55: chronicler 不得把已完成里程碑翻回 false');
+      const compiled55 = { ...makeMinimalCompiled(), timeLapseCatchupText: '' };
+      const p2Arc = assemblePass2WriterPrompt({ meta: meta55, constantEntities: [], preset: preset55, presetEngine, state: arcLastOneState, l2Volumes: [], windowTurns: [], compiled: compiled55, directorSheet: makeTestDirectorSheet(), actionIntent: { text: '继续' } });
+      const copilotArc = assembleCopilotPrompt({ meta: meta55, constantEntities: [], preset: preset55, state: arcLastOneState, l2Volumes: [], windowTurns: [], compiled: compiled55, history: [], question: '主线怎么收束' });
+      assert.ok(flattenPromptText([p2Arc, copilotArc]).includes('【收束必兑现代价】'), 'T55: Pass 2 与 Copilot 必须同源置顶收束代价');
+      const p2NoArc = assemblePass2WriterPrompt({ meta: meta55, constantEntities: [], preset: preset55, presetEngine, state: state55, l2Volumes: [], windowTurns: [], compiled: compiled55, directorSheet: makeTestDirectorSheet(), actionIntent: { text: '继续' } });
+      const copilotNoArc = assembleCopilotPrompt({ meta: meta55, constantEntities: [], preset: preset55, state: state55, l2Volumes: [], windowTurns: [], compiled: compiled55, history: [], question: '继续' });
+      assert.equal(flattenPromptText([p2NoArc, copilotNoArc]).includes('<story_arc_compass>'), false, 'T55: 未创建指南针时 Pass 2 与 Copilot 均不得渲染标签');
+      arcState = projectWorldState(arcState, [makeStoredEvent('t55_arc_clear', 't', 'user_edit', { type: 'STORY_ARC_UPDATED', arcCompass: null }, { layer: 2 })], meta55);
+      assert.equal(arcState.director?.arcCompass, undefined, 'T55: user_edit 必须可归档清空篇章指南针');
+      console.log('✅ T55 Pass3 cue 容错 / 顺延保护 / 篇章指南针单向契约 PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.4.9–v0.10.1 全站缺陷修复与上下文契约对抗套件（T1–T55）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

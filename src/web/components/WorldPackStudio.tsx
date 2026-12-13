@@ -220,11 +220,15 @@ function extractConfigMetaSlice(meta: WorldPackMeta) {
     headerFormatHint: meta.headerFormatHint,
     narrativeGuidance: {
       ...meta.narrativeGuidance,
+      narrativeCadence: meta.narrativeGuidance.narrativeCadence === 'novel' || meta.narrativeGuidance.narrativeCadence === 'dialogue'
+        ? meta.narrativeGuidance.narrativeCadence
+        : null,
       antiComplianceDefault: meta.narrativeGuidance.antiComplianceDefault?.trim()
         ? meta.narrativeGuidance.antiComplianceDefault.trim()
         : null,
     },
     styleFingerprint: normalizeStyleFingerprintSlice(meta),
+    guardrailEnabled: meta.guardrailEnabled ?? meta.guardrailRules.length > 0,
     guardrailRules: meta.guardrailRules,
     uiConfig: {
       themePreset: meta.uiConfig?.themePreset,
@@ -391,7 +395,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [selectedWpId, setSelectedWpId] = useState<string>(
     preferredWorldPackId || activeWorldPackId || worldpacks[0]?.id || '',
   );
-  const [internalTab, setInternalTab] = useState<WorldPackStudioTab>('entities');
+  const [internalTab, setInternalTab] = useState<WorldPackStudioTab>('config');
   const tab = activeTab ?? internalTab;
   const setTab = useCallback(
     (next: WorldPackStudioTab) => {
@@ -721,10 +725,11 @@ export const WorldPackStudio: React.FC<Props> = ({
     return [...set];
   }, [detail, metaDraft?.regions]);
 
-  const visualRegions = useMemo(
-    () => allRegions.filter((r) => r && r !== '通用').sort(),
-    [allRegions],
-  );
+  const visualRegions = useMemo(() => {
+    const effectiveMeta = metaDraft || detail?.meta;
+    if (!effectiveMeta || !resolveWorldCapabilities(effectiveMeta).regions) return [];
+    return allRegions.filter((r) => r && r !== '通用').sort();
+  }, [allRegions, metaDraft, detail?.meta]);
 
   const declaredRegions = useMemo(
     () => (metaDraft?.regions || detail?.meta.regions || []).map((region) => region.name).filter(Boolean),
@@ -1740,15 +1745,16 @@ export const WorldPackStudio: React.FC<Props> = ({
   const studioTabs: Array<{
     id: WorldPackStudioTab;
     label: string;
+    shortLabel: string;
     icon: React.ComponentType<{ className?: string }>;
     count?: number;
     dirty?: boolean;
   }> = [
-    { id: 'entities', label: '设定词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
-    { id: 'relations', label: '人物关系', icon: GitFork, count: detail?.relations.length, dirty: relDirty },
-    { id: 'openings', label: '开场白', icon: BookOpen, count: detail?.openings.length, dirty: openingDirty },
-    { id: 'config', label: '作品档案', icon: Palette, dirty: configMetaDirty || initialStateDirty },
-    { id: 'mechanics', label: '玩法机制', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
+    { id: 'config', label: '作品档案', shortLabel: '档案', icon: Palette, dirty: configMetaDirty || initialStateDirty },
+    { id: 'entities', label: '设定词条', shortLabel: '词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
+    { id: 'relations', label: '人物关系', shortLabel: '关系', icon: GitFork, count: detail?.relations.length, dirty: relDirty },
+    { id: 'openings', label: '开场白', shortLabel: '开场白', icon: BookOpen, count: detail?.openings.length, dirty: openingDirty },
+    { id: 'mechanics', label: '玩法机制', shortLabel: '机制', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
   ];
 
   const activeTabDirtyLabel =
@@ -2036,157 +2042,188 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   useEffect(() => () => onMobileSubViewChange?.(false), [onMobileSubViewChange]);
 
-  return (
-    <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* 行 1：统一工坊页头（分区切换 + 作品选择器 + 体检/试演/更多） */}
-      <div
-        className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:flex-nowrap sm:px-4"
-        style={{ borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
+  const wpSelectorNode = (
+    <div className="relative flex min-w-0 flex-1 items-center sm:max-w-[280px]">
+      <DfSelect
+        value={selectedWpId}
+        onChange={handleSelectWorldPack}
+        variant="subtle"
+        size="sm"
+        className="min-w-0 w-full font-medium"
+        minMenuWidth={240}
+        options={worldpacks.map((wp) => ({
+          value: wp.id,
+          label: wp.title,
+          badge: `${wp.entityCount}条`,
+          description: `${(wp.tags && wp.tags[0]) || wp.genre || '互动叙事'} · ${wp.relationCount}条关系`,
+        }))}
+      />
+      {hasAnyDirtyDraft && (
+        <span
+          className="pointer-events-none absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-panel)]"
+          style={{ background: 'var(--log-warn)' }}
+          title="当前作品存在未保存改动"
+        />
+      )}
+    </div>
+  );
+
+  const lintButtonNode = (
+    <button
+      type="button"
+      disabled={!selectedWpId || lintLoading}
+      onClick={() => void handleManualLintClick()}
+      data-testid="worldpack-lint-btn"
+      className={`df-btn h-8 text-xs ${isMobile ? 'w-8 shrink-0 p-0' : 'px-2.5'}`}
+      style={
+        lintReport
+          ? !lintReport.ok
+            ? { background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }
+            : lintReport.warnings.length > 0
+              ? { background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }
+              : { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
+          : undefined
+      }
+      title="调用 /api/worldpacks/:id/lint 实时检查 22 项契约完整性"
+      aria-label="设定完整度检查"
+    >
+      {lintReport && !lintReport.ok ? (
+        <AlertTriangle className="h-3.5 w-3.5" />
+      ) : (
+        <ShieldCheck className="h-3.5 w-3.5" />
+      )}
+      <span className="hidden sm:inline">
+        {lintLoading
+          ? '体检中…'
+          : !lintReport
+            ? '体检'
+            : !lintReport.ok
+              ? `体检(${lintReport.errors.length}错)`
+              : lintReport.warnings.length > 0
+                ? `体检(${lintReport.warnings.length}警)`
+                : '体检通过'}
+      </span>
+    </button>
+  );
+
+  const simulatorButtonNode = (
+    <button
+      type="button"
+      disabled={!detail}
+      onClick={() => setSimulatorOpen(true)}
+      data-testid="worldpack-simulator-btn"
+      className={`df-btn h-8 text-xs ${isMobile ? 'w-8 shrink-0 p-0' : 'px-2.5'}`}
+      style={
+        simulatorOpen
+          ? { background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }
+          : undefined
+      }
+      title="打开确定性规则试演台（支持实时试演未保存草稿）"
+      aria-label="打开规则试演台"
+    >
+      <Eye className="h-3.5 w-3.5" />
+      <span className="hidden sm:inline">试演</span>
+    </button>
+  );
+
+  const wpMoreMenuNode = (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setMoreMenuOpen((v) => !v)}
+        className="df-btn h-8 w-8 p-0 text-xs"
+        title="更多操作"
+        aria-label="更多作品操作"
+        aria-expanded={moreMenuOpen}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          {headerLeading}
-          <div className="relative flex min-w-0 flex-1 items-center sm:max-w-[280px]">
-            <DfSelect
-              value={selectedWpId}
-              onChange={handleSelectWorldPack}
-              variant="subtle"
-              size="sm"
-              className="min-w-0 w-full font-medium"
-              minMenuWidth={240}
-              options={worldpacks.map((wp) => ({
-                value: wp.id,
-                label: wp.title,
-                badge: `${wp.entityCount}条`,
-                description: `${wp.genre} · ${wp.relationCount}条关系`,
-              }))}
-            />
-            {hasAnyDirtyDraft && (
-              <span
-                className="pointer-events-none absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-panel)]"
-                style={{ background: 'var(--log-warn)' }}
-                title="当前作品存在未保存改动"
-              />
-            )}
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            disabled={!selectedWpId || lintLoading}
-            onClick={() => void handleManualLintClick()}
-            data-testid="worldpack-lint-btn"
-            className="df-btn h-8 px-2.5 text-xs"
-            style={
-              lintReport
-                ? !lintReport.ok
-                  ? { background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }
-                  : lintReport.warnings.length > 0
-                    ? { background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }
-                    : { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
-                : undefined
-            }
-            title="调用 /api/worldpacks/:id/lint 实时检查 22 项契约完整性"
-            aria-label="设定完整度检查"
+        <MoreHorizontal className="h-4 w-4" />
+      </button>
+      {moreMenuOpen && (
+        <>
+          <div className="fixed inset-0 z-30" onClick={() => setMoreMenuOpen(false)} />
+          <div
+            role="menu"
+            className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-44 p-1.5 text-xs"
           >
-            {lintReport && !lintReport.ok ? (
-              <AlertTriangle className="h-3.5 w-3.5" />
-            ) : (
-              <ShieldCheck className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden sm:inline">
-              {lintLoading
-                ? '体检中…'
-                : !lintReport
-                  ? '体检'
-                  : !lintReport.ok
-                    ? `体检(${lintReport.errors.length}错)`
-                    : lintReport.warnings.length > 0
-                      ? `体检(${lintReport.warnings.length}警)`
-                      : '体检通过'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!detail}
-            onClick={() => setSimulatorOpen(true)}
-            data-testid="worldpack-simulator-btn"
-            className="df-btn h-8 px-2.5 text-xs"
-            style={
-              simulatorOpen
-                ? { background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }
-                : undefined
-            }
-            title="打开确定性规则试演台（支持实时试演未保存草稿）"
-            aria-label="打开规则试演台"
-          >
-            <Eye className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">试演</span>
-          </button>
-
-          <div className="relative">
             <button
               type="button"
-              onClick={() => setMoreMenuOpen((v) => !v)}
-              className="df-btn h-8 w-8 p-0 text-xs"
-              title="更多操作"
-              aria-label="更多作品操作"
-              aria-expanded={moreMenuOpen}
+              role="menuitem"
+              disabled={!selectedWpId || loading}
+              onClick={() => {
+                setMoreMenuOpen(false);
+                handleRefreshAll();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              style={{ color: 'var(--text-main)' }}
             >
-              <MoreHorizontal className="h-4 w-4" />
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>刷新作品设定</span>
             </button>
-            {moreMenuOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setMoreMenuOpen(false)} />
-                <div
-                  role="menu"
-                  className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-44 p-1.5 text-xs"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={!selectedWpId || loading}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      handleRefreshAll();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                    style={{ color: 'var(--text-main)' }}
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-                    <span>刷新作品设定</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={!selectedWpId}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      if (!selectedWpId) return;
-                      const anchor = document.createElement('a');
-                      anchor.href = api.exportWorldPackJsonUrl(selectedWpId);
-                      anchor.download = '';
-                      anchor.click();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                    style={{ color: 'var(--text-main)' }}
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>导出作品包（JSON）</span>
-                  </button>
-                </div>
-              </>
-            )}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!selectedWpId}
+              onClick={() => {
+                setMoreMenuOpen(false);
+                if (!selectedWpId) return;
+                const anchor = document.createElement('a');
+                anchor.href = api.exportWorldPackJsonUrl(selectedWpId);
+                anchor.download = '';
+                anchor.click();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              style={{ color: 'var(--text-main)' }}
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>导出作品包（JSON）</span>
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  return (
+    <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* 行 1：统一工坊页头（移动端对称双行，桌面端单行） */}
+      {isMobile ? (
+        <div
+          className="df-glass shrink-0 space-y-2 border-b px-3 py-2"
+          style={{ borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
+        >
+          <div className="grid grid-cols-[32px_1fr_32px] items-center gap-2">
+            <div className="w-8" aria-hidden="true" />
+            <div className="flex justify-center">{headerLeading}</div>
+            <div className="flex justify-end">{wpMoreMenuNode}</div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {wpSelectorNode}
+            {lintButtonNode}
+            {simulatorButtonNode}
           </div>
         </div>
-      </div>
+      ) : (
+        <div
+          className="df-glass flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {headerLeading}
+            {wpSelectorNode}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {lintButtonNode}
+            {simulatorButtonNode}
+            {wpMoreMenuNode}
+          </div>
+        </div>
+      )}
 
-      {/* 行 2：固定 5 主页签（全工坊永远只有这一排子标签） */}
+      {/* 行 2：固定 5 主页签（移动端 5 列等宽对称，桌面自适应左排） */}
       <div
         role="tablist"
         aria-label="作品编辑页签"
-        className="df-hscroll flex shrink-0 items-center gap-0.5 border-b px-3 sm:px-4"
+        className="grid shrink-0 grid-cols-5 border-b px-1 sm:df-hscroll sm:flex sm:items-center sm:gap-0.5 sm:px-4"
         style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
       >
         {studioTabs.map((t) => {
@@ -2199,17 +2236,18 @@ export const WorldPackStudio: React.FC<Props> = ({
               role="tab"
               aria-selected={active}
               onClick={() => void handleSwitchTab(t.id)}
-              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors"
+              className="flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] font-medium transition-colors sm:h-auto sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-2 sm:text-xs"
               style={{
                 borderColor: active ? 'var(--accent-primary)' : 'transparent',
                 color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
               }}
             >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{t.label}</span>
+              <Icon className="hidden h-3.5 w-3.5 sm:inline-block" />
+              <span className="truncate sm:hidden">{t.shortLabel}</span>
+              <span className="hidden sm:inline">{t.label}</span>
               {t.count !== undefined && (
                 <span
-                  className="rounded-full px-1.5 py-0.5 font-mono text-[10px]"
+                  className="hidden rounded-full px-1.5 py-0.5 font-mono text-[10px] sm:inline"
                   style={{
                     background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
                     color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -2220,7 +2258,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               )}
               {t.dirty && (
                 <span
-                  className="h-1.5 w-1.5 rounded-full"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
                   style={{ background: 'var(--log-warn)' }}
                   title="有未保存改动"
                 />
@@ -3946,10 +3984,6 @@ export const WorldPackStudio: React.FC<Props> = ({
           onError={pushError}
           onToast={showToast}
           onOpenTextRules={onOpenTextRules}
-          onOpenEntities={() => {
-            setEntPolicy('always');
-            void handleSwitchTab('entities');
-          }}
         />
       )}
 

@@ -6,6 +6,7 @@ import { hasAnyCondition } from '../../shared/world-capabilities.js';
 import type {
   ActivationPolicy,
   CanonArcHint,
+  CustomMeterDef,
   DirectoryVisibility,
   EntityTriggers,
   LiveWorldState,
@@ -64,6 +65,19 @@ function cleanNullableRecord(
     if (s) next[k] = s;
   }
   return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function normalizeMeterTurnLimits(defs: CustomMeterDef[]): CustomMeterDef[] {
+  return defs.map((def) => {
+    const raw = def as unknown as Record<string, unknown>;
+    const next = { ...def };
+    for (const key of ['maxIncreasePerTurn', 'maxDecreasePerTurn'] as const) {
+      const value = raw[key];
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) next[key] = value;
+      else delete next[key];
+    }
+    return next;
+  });
 }
 
 /**
@@ -195,6 +209,11 @@ export function mergeWorldPackMetaPatch(
     if ('optionDimensions' in rawGuidancePatch) {
       mergedGuidance.optionDimensions = normalizeStringList(rawGuidancePatch.optionDimensions);
     }
+    if ('narrativeCadence' in rawGuidancePatch) {
+      const cadence = rawGuidancePatch.narrativeCadence;
+      if (cadence === 'novel' || cadence === 'dialogue') mergedGuidance.narrativeCadence = cadence;
+      else delete mergedGuidance.narrativeCadence;
+    }
     for (const key of [
       'antiComplianceDefault',
       'chroniclerExtraRules',
@@ -247,6 +266,15 @@ export function mergeWorldPackMetaPatch(
     narrativeGuidance: nextNarrativeGuidance,
     styleFingerprint: nextStyleFingerprint,
     uiConfig: nextUiConfig,
+    meters: patch.meters !== undefined ? normalizeMeterTurnLimits(patch.meters) : cur.meters,
+    characterMetrics:
+      patch.characterMetrics !== undefined
+        ? normalizeMeterTurnLimits(patch.characterMetrics)
+        : cur.characterMetrics,
+    factionMetrics:
+      patch.factionMetrics !== undefined
+        ? normalizeMeterTurnLimits(patch.factionMetrics)
+        : cur.factionMetrics,
   };
 
   return merged;

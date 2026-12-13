@@ -59,3 +59,11 @@ export function dropUiStateForWorldPack(worldPackId: string): void {
   doc.updatedAt = Date.now();
   writeUiState(doc);
 }
+
+export function dropUiStateForSave(saveId: string): void {
+  const doc = readUiState();
+  if (!doc.saveDirectorPrefs?.[saveId]) return;
+  delete doc.saveDirectorPrefs[saveId];
+  doc.updatedAt = Date.now();
+  writeUiState(doc);
+}

@@ -526,38 +526,40 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:overflow-hidden">
       {/* ========== 工具栏 ========== */}
       <div
-        className="shrink-0 space-y-2.5 border-b px-3 py-3 sm:px-5"
+        className="shrink-0 space-y-2 border-b px-3 py-2.5 sm:space-y-2.5 sm:px-5 sm:py-3"
         style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
       >
         {/* 级别筛选 chips（带颜色与计数） */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {LEVELS.map((lv) => {
-            const on = levels.has(lv);
-            const meta = LEVEL_META[lv];
-            return (
-              <button
-                key={lv}
-                type="button"
-                title={meta.desc}
-                onClick={() => toggleLevel(lv)}
-                className="df-pill h-7 gap-1.5 px-2.5 text-[11px] font-semibold transition-opacity"
-                style={{
-                  background: on ? `color-mix(in srgb, ${meta.color} 18%, transparent)` : 'var(--bg-elevated)',
-                  color: on ? meta.color : 'var(--text-muted)',
-                  opacity: on ? 1 : 0.65,
-                  boxShadow: on ? `inset 0 0 0 1px color-mix(in srgb, ${meta.color} 45%, transparent)` : 'none',
-                }}
-              >
-                <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: meta.color }} />
-                <span>{meta.label}</span>
-                <span className="df-tabular font-mono text-[10.5px] opacity-80">{stats?.byLevel[lv] ?? 0}</span>
-              </button>
-            );
-          })}
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5">
+          <div className="df-hscroll flex items-center gap-1.5 sm:flex-wrap">
+            {LEVELS.map((lv) => {
+              const on = levels.has(lv);
+              const meta = LEVEL_META[lv];
+              return (
+                <button
+                  key={lv}
+                  type="button"
+                  title={meta.desc}
+                  onClick={() => toggleLevel(lv)}
+                  className="df-pill h-7 shrink-0 gap-1.5 px-2.5 text-[11px] font-semibold transition-opacity"
+                  style={{
+                    background: on ? `color-mix(in srgb, ${meta.color} 18%, transparent)` : 'var(--bg-elevated)',
+                    color: on ? meta.color : 'var(--text-muted)',
+                    opacity: on ? 1 : 0.65,
+                    boxShadow: on ? `inset 0 0 0 1px color-mix(in srgb, ${meta.color} 45%, transparent)` : 'none',
+                  }}
+                >
+                  <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: meta.color }} />
+                  <span>{meta.label}</span>
+                  <span className="df-tabular font-mono text-[10.5px] opacity-80">{stats?.byLevel[lv] ?? 0}</span>
+                </button>
+              );
+            })}
+          </div>
 
           <span className="mx-1 hidden h-4 w-px sm:inline-block" style={{ background: 'var(--border-subtle)' }} />
 
-          <div className="df-segmented text-[11px]">
+          <div className="df-segmented grid w-full grid-cols-3 text-[11px] sm:inline-flex sm:w-auto">
             {(
               [
                 ['all', '全部来源'],
@@ -580,8 +582,8 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
         </div>
 
         {/* 搜索 + 类别 + 时间范围 + 条数 */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[180px] flex-1">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="relative min-w-0 w-full sm:min-w-[180px] sm:flex-1">
             <Search
               className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
               style={{ color: 'var(--text-muted)' }}
@@ -604,37 +606,39 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
               </button>
             )}
           </div>
-          <DfSelect
-            value={category}
-            onChange={setCategory}
-            size="sm"
-            variant="subtle"
-            title="按类别筛选"
-            className="w-36"
-            options={[
-              { value: '', label: '全部类别' },
-              ...categories.map(([c, n]) => ({ value: c, label: c, badge: String(n) })),
-            ]}
-          />
-          <DfSelect
-            value={range}
-            onChange={setRange}
-            size="sm"
-            variant="subtle"
-            title="时间范围"
-            className="w-28"
-            options={RANGES.map((r) => ({ value: r.value, label: `近 ${r.label}`.replace('近 全部', '全部时间') }))}
-          />
-          <DfSelect
-            value={String(limit)}
-            onChange={(v) => setLimit(Number(v))}
-            size="sm"
-            variant="subtle"
-            title="最多显示条数"
-            className="w-28"
-            options={LIMITS.map((n) => ({ value: String(n), label: `${n} 条` }))}
-          />
-          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <div className="grid w-full grid-cols-3 gap-1.5 sm:flex sm:w-auto sm:gap-2">
+            <DfSelect
+              value={category}
+              onChange={setCategory}
+              size="sm"
+              variant="subtle"
+              title="按类别筛选"
+              className="w-full sm:w-36"
+              options={[
+                { value: '', label: '全部类别' },
+                ...categories.map(([c, n]) => ({ value: c, label: c, badge: String(n) })),
+              ]}
+            />
+            <DfSelect
+              value={range}
+              onChange={setRange}
+              size="sm"
+              variant="subtle"
+              title="时间范围"
+              className="w-full sm:w-28"
+              options={RANGES.map((r) => ({ value: r.value, label: `近 ${r.label}`.replace('近 全部', '全部时间') }))}
+            />
+            <DfSelect
+              value={String(limit)}
+              onChange={(v) => setLimit(Number(v))}
+              size="sm"
+              variant="subtle"
+              title="最多显示条数"
+              className="w-full sm:w-28"
+              options={LIMITS.map((n) => ({ value: String(n), label: `${n} 条` }))}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:ml-auto sm:justify-end">
             <button
               type="button"
               onClick={() => setLive((v) => !v)}
@@ -678,7 +682,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <button type="button" onClick={() => void handleCopyDiagnostic()} className="df-btn h-8 px-2.5 text-xs" title="环境 + 配置摘要 + 近期异常 + 浏览器弹窗，一键复制给 AI">
+            <button type="button" onClick={() => void handleCopyDiagnostic()} className="df-btn h-8 flex-1 px-2.5 text-xs sm:flex-none" title="环境 + 配置摘要 + 近期异常 + 浏览器弹窗，一键复制给 AI">
               <Stethoscope className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
               <span>复制诊断包</span>
             </button>

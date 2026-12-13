@@ -7,9 +7,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Dices,
   Eye,
   Lightbulb,
   Loader2,
+  Pencil,
+  Pin,
   Puzzle,
   Send,
   Sparkles,
@@ -19,14 +22,19 @@ import {
   Zap,
 } from 'lucide-react';
 import { formatTokens } from '../../shared/tokens.js';
+import { DEFAULT_DIRECTOR_QUICK_CHIPS, type DirectorQuickChip } from '../../shared/ui-state.js';
+import { getUiStateCache, queueUiStatePatch } from '../uiState.js';
+import { api } from '../api.js';
 import type {
   ActionExtensionBadge,
   ActionExtensionContextItem,
   ActionIntent,
   DirectorMode,
+  DirectorPacingState,
   DomainEventPayload,
   DreamForgeWidgetSnapshot,
   LiveWorldState,
+  StorySpark,
   TurnOptionsItem,
   TurnRecord,
   WorldPackMeta,
@@ -72,6 +80,7 @@ interface Props {
   saveId: string;
   worldPackMeta: WorldPackMeta;
   state: LiveWorldState;
+  directorPacing?: DirectorPacingState;
   options: TurnOptionsItem[];
   streaming: boolean;
   /** 历史回合场记重抽中：仅轻禁输入发送，不接管流式渲染态 */
@@ -135,18 +144,11 @@ const DIRECTOR_MODES: Array<{
   },
 ];
 
-const DIRECTOR_NOTE_QUICK_CHIPS: Array<{ id: string; label: string; snippet: string }> = [
-  { id: 'slow_detail', label: '慢写细节', snippet: '本轮放慢节奏，细写环境质感、微表情与潜台词。' },
-  { id: 'fast_forward', label: '快进过场', snippet: '本轮简略过渡，快速推进至下一关键节点或会面。' },
-  { id: 'raise_conflict', label: '拉满冲突', snippet: '本轮放大各方立场分歧与现实阻力，不轻易妥协圆场。' },
-  { id: 'daily_breath', label: '纯日常喘息', snippet: '本轮聚焦轻松日常与烟火互动，不额外插入突发危机。' },
-  { id: 'restrained_ending', label: '本轮克制留白', snippet: '本轮情绪克制收敛、点到为止，结尾留出余韵与交权空间。' },
-];
-
 export const ActionDock: React.FC<Props> = ({
   saveId,
   worldPackMeta,
   state,
+  directorPacing = state.director?.pacing,
   options,
   streaming,
   resyncing = false,
@@ -188,7 +190,19 @@ export const ActionDock: React.FC<Props> = ({
   const [mountedPopoverIds, setMountedPopoverIds] = useState<string[]>([]);
   const [popoverMenuOpen, setPopoverMenuOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [noteFocused, setNoteFocused] = useState(false);
   const [directorNote, setDirectorNote] = useState('');
+  const [notePinned, setNotePinned] = useState(false);
+  const [pinnedNote, setPinnedNote] = useState(() => getUiStateCache()?.saveDirectorPrefs?.[saveId]?.pinnedNote || '');
+  const [directorIntensity, setDirectorIntensity] = useState<NonNullable<ActionIntent['directorIntensity']>>(() => getUiStateCache()?.saveDirectorPrefs?.[saveId]?.intensity || 'balanced');
+  const [suppressSpark, setSuppressSpark] = useState(false);
+  const [manualSpark, setManualSpark] = useState<StorySpark | null>(null);
+  const [endActiveSpark, setEndActiveSpark] = useState(false);
+  const [generatingSparks, setGeneratingSparks] = useState(false);
+  const [sparkCandidates, setSparkCandidates] = useState<StorySpark[]>([]);
+  const [quickChips, setQuickChips] = useState<DirectorQuickChip[]>(() => getUiStateCache()?.directorQuickChips || DEFAULT_DIRECTOR_QUICK_CHIPS);
+  const [editingChips, setEditingChips] = useState(false);
+  const [revealedBadgeIds, setRevealedBadgeIds] = useState<Set<string>>(() => new Set());
   const [selectedSkillId, setSelectedSkillId] = useState<string>('');
   const [skillTarget, setSkillTarget] = useState('');
   const [bridgeToast, setBridgeToast] = useState<string | null>(null);
@@ -211,8 +225,62 @@ export const ActionDock: React.FC<Props> = ({
   // externalDraft 是跨组件异步通道：effect 闭包必须读取最新草稿，避免互相覆盖
   const textRef = useRef(text);
   const noteRef = useRef(directorNote);
+  const saveIdRef = useRef(saveId);
+  saveIdRef.current = saveId;
   textRef.current = text;
   noteRef.current = directorNote;
+  const activeNote = notePinned ? pinnedNote : directorNote;
+
+  useEffect(() => {
+    const doc = getUiStateCache();
+    const pinned = doc?.saveDirectorPrefs?.[saveId]?.pinnedNote || '';
+    setPinnedNote(pinned);
+    setNotePinned(Boolean(pinned));
+    setQuickChips(doc?.directorQuickChips || DEFAULT_DIRECTOR_QUICK_CHIPS);
+    setDirectorIntensity(doc?.saveDirectorPrefs?.[saveId]?.intensity || 'balanced');
+    setSuppressSpark(false);
+    setManualSpark(null);
+    setEndActiveSpark(false);
+    setSparkCandidates([]);
+  }, [saveId]);
+
+  const updateActiveNote = (value: string) => {
+    if (notePinned) {
+      setPinnedNote(value);
+      queueUiStatePatch({ saveDirectorPrefs: { [saveId]: { pinnedNote: value } } });
+    } else {
+      setDirectorNote(value);
+      onDraftChange?.({ text, directorNote: value });
+    }
+  };
+
+  const updateQuickChips = (next: DirectorQuickChip[]) => {
+    setQuickChips(next.slice(0, 16));
+    queueUiStatePatch({ directorQuickChips: next.slice(0, 16) });
+  };
+
+  const updateDirectorIntensity = (intensity: NonNullable<ActionIntent['directorIntensity']>) => {
+    setDirectorIntensity(intensity);
+    queueUiStatePatch({ saveDirectorPrefs: { [saveId]: { intensity } } });
+  };
+
+  const handleGenerateSparks = async () => {
+    if (generatingSparks || streaming || aftermathPending) return;
+    setGeneratingSparks(true);
+    try {
+      const result = await api.generateDirectorSparks(saveId, directorNote.trim().slice(0, 200) || undefined);
+      if (saveIdRef.current === saveId) setSparkCandidates(result.sparks.slice(0, 3));
+    } catch (err) {
+      if (saveIdRef.current === saveId) setBridgeToast(`现构火花失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setGeneratingSparks(false);
+    }
+  };
+
+  const stageSpark = (spark: StorySpark, blind: boolean) => {
+    setManualSpark({ ...spark, source: 'manual_ai', blind });
+    setSparkCandidates([]);
+  };
 
   const popoverExtensions = useMemo(
     () =>
@@ -278,7 +346,7 @@ export const ActionDock: React.FC<Props> = ({
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(112, Math.max(30, el.scrollHeight))}px`;
-  }, [directorNote, noteOpen]);
+  }, [activeNote, noteOpen]);
 
   useEffect(() => {
     if (!skillOpen && !telemetryOpen && !directorMenuOpen && !activePopoverExtId && !popoverMenuOpen) {
@@ -393,6 +461,7 @@ export const ActionDock: React.FC<Props> = ({
       noteRef.current = nextNote;
       setText(nextText);
       setDirectorNote(nextNote);
+      if (externalDraft.directorNote !== undefined && nextNote.trim()) setNotePinned(false);
       setNoteOpen(externalDraft.openNote !== undefined ? externalDraft.openNote : Boolean(nextNote.trim()));
     } else {
       if (externalDraft.directorNote !== undefined) {
@@ -409,6 +478,7 @@ export const ActionDock: React.FC<Props> = ({
         }
         noteRef.current = nextNote;
         setDirectorNote(nextNote);
+        setNotePinned(false);
         if (externalDraft.openNote !== false) setNoteOpen(true);
       }
       if (externalDraft.text !== undefined) {
@@ -462,7 +532,7 @@ export const ActionDock: React.FC<Props> = ({
     return worldPackMeta.meters.find((m) => m.key === key)?.label || key;
   };
 
-  const handleSend = (overrideText?: string) => {
+  const handleSend = async (overrideText?: string) => {
     const finalText = (overrideText ?? text).trim();
     if (!finalText || streaming || resyncing || aftermathPending) return;
 
@@ -485,6 +555,11 @@ export const ActionDock: React.FC<Props> = ({
       text: finalText,
       directorMode,
       directorNote: directorNote.trim() || undefined,
+      pinnedDirectorNote: pinnedNote.trim() || undefined,
+      directorIntensity,
+      suppressSpark,
+      manualSpark: manualSpark || undefined,
+      endActiveSpark,
       explicitSkill:
         activeSkill && canAffordSkill(activeSkill.id)
           ? {
@@ -502,12 +577,19 @@ export const ActionDock: React.FC<Props> = ({
     setActivePopoverExtId(null);
     setPopoverMenuOpen(false);
     // 流式推演期间冻结草稿与暂存槽；仅在 prose_done 确认新回合落盘后统一清空（报错/中止无损恢复）
-    void onSubmit(intent);
+    const result = await onSubmit(intent);
+    if (result && result.ok) {
+      setSuppressSpark(false);
+      setManualSpark(null);
+      setEndActiveSpark(false);
+      setSparkCandidates([]);
+    }
   };
   void onDraftClear;
 
-  const hasNoteDraft = Boolean(directorNote.trim());
-  const notePreview = directorNote.trim().replace(/\s+/g, ' ').slice(0, 10);
+  const hasActiveNoteDraft = Boolean(activeNote.trim());
+  const hasNoteDraft = Boolean(directorNote.trim() || pinnedNote.trim());
+  const notePreview = (activeNote || directorNote).trim().replace(/\s+/g, ' ').slice(0, 10);
   const elapsedMs = streaming && streamingStartedAt ? Math.max(0, now - streamingStartedAt) : 0;
   const telemetry = buildTelemetryMetrics({
     latestTurn,
@@ -668,6 +750,14 @@ export const ActionDock: React.FC<Props> = ({
                   </span>
                   <span className="leading-none opacity-35">·</span>
                   <span className="leading-none">{opt.label}</span>
+                  {opt.hint && (
+                    <span
+                      className="max-w-[7rem] truncate text-[10px] leading-none opacity-55 sm:max-w-[10rem]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {opt.hint}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -725,6 +815,7 @@ export const ActionDock: React.FC<Props> = ({
                           color: 'var(--accent-primary)',
                         };
               const labelText = slot.extensionBadge?.text || slot.extensionTitle;
+              const hiddenBadge = Boolean(slot.extensionBadge?.spoiler && !revealedBadgeIds.has(slot.extensionId));
               const detailParts: string[] = [];
               if (slot.extensionContext) detailParts.push('附上下文');
               if (evCount > 0) detailParts.push(`${evCount} 项状态`);
@@ -733,10 +824,20 @@ export const ActionDock: React.FC<Props> = ({
                   key={slot.extensionId}
                   className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium"
                   style={toneStyle}
-                  title={slot.extensionContext?.content || `${slot.extensionTitle} 已暂存本回合内容`}
+                  title={hiddenBadge ? '点击揭晓盲盒附注' : slot.extensionContext?.content || `${slot.extensionTitle} 已暂存本回合内容`}
                 >
                   <Puzzle className="h-3 w-3 shrink-0" />
-                  <span className="max-w-[200px] truncate leading-none">{labelText}</span>
+                  <button
+                    type="button"
+                    disabled={!slot.extensionBadge?.spoiler}
+                    onClick={() => {
+                      if (!slot.extensionBadge?.spoiler) return;
+                      setRevealedBadgeIds((prev) => new Set(prev).add(slot.extensionId));
+                    }}
+                    className="max-w-[200px] truncate text-left leading-none disabled:cursor-default"
+                  >
+                    {hiddenBadge ? '盲盒附注 · 点击揭晓' : labelText}
+                  </button>
                   {detailParts.length > 0 && (
                     <span className="shrink-0 text-[10px] opacity-80 leading-none">
                       · {detailParts.join(' / ')}
@@ -846,10 +947,10 @@ export const ActionDock: React.FC<Props> = ({
             </div>
           )}
 
-          {/* 幕后导演纸条（卡片顶部内嵌多行便签区，绝不堆叠外部灰框） */}
+          {/* 幕后导演台（卡片顶部内嵌双分区抽屉，平时自动推进，按需手动控场） */}
           {noteOpen && (
             <div
-              className="df-fade-in border-b px-3 py-2 sm:px-3.5"
+              className="df-fade-in max-h-[48vh] overflow-y-auto border-b px-3.5 py-3 sm:max-h-[54vh] sm:px-4 sm:py-3.5"
               style={{
                 borderColor: 'var(--border-subtle)',
                 background: 'var(--prose-bg-accent)',
@@ -857,24 +958,24 @@ export const ActionDock: React.FC<Props> = ({
                 borderTopRightRadius: activeSkill ? 0 : 'inherit',
               }}
             >
-              <div className="border-l-2 pl-2.5" style={{ borderColor: 'var(--accent-primary)' }}>
-                <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
-                  <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: 'var(--accent-primary)' }}>
-                    <StickyNote className="h-3 w-3 shrink-0" />
-                    <span>幕后导演纸条</span>
-                    <span className="font-normal opacity-75" style={{ color: 'var(--text-muted)' }}>
-                      · 不进正文对话流 · 仅本轮
+              <div className="space-y-3">
+                {/* 顶栏 */}
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                    <StickyNote className="h-3.5 w-3.5 shrink-0" />
+                    <span className="shrink-0">幕后导演台</span>
+                    <span className="truncate text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                      · 平时自动推进，按需手动控场
                     </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1">
-                    {hasNoteDraft && (
+                    {hasActiveNoteDraft && (
                       <button
                         type="button"
                         onClick={() => {
-                          setDirectorNote('');
-                          onDraftChange?.({ text, directorNote: '' });
+                          updateActiveNote('');
                         }}
-                        className="df-btn-ghost h-5 px-1.5 text-[10.5px]"
+                        className="df-btn-ghost h-6 px-2 text-[11px]"
                         style={{ color: 'var(--text-muted)' }}
                       >
                         清空
@@ -883,59 +984,359 @@ export const ActionDock: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => setNoteOpen(false)}
-                      className="df-btn-ghost h-5 px-1.5 text-[10.5px]"
+                      className="df-btn-ghost h-6 px-2 text-[11px]"
                       style={{ color: 'var(--text-muted)' }}
                     >
                       收起
                     </button>
                   </span>
                 </div>
-                <textarea
-                  ref={noteTextareaRef}
-                  value={directorNote}
-                  onChange={(e) => {
-                    setDirectorNote(e.target.value);
-                    onDraftChange?.({ text, directorNote: e.target.value });
+
+                {/* 分区一：自动剧情节奏控场卡 */}
+                <div
+                  className="space-y-2.5 rounded-xl border px-3 py-2.5"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    background: 'var(--bg-page)',
                   }}
-                  rows={1}
-                  placeholder={
-                    worldPackMeta.narrativeGuidance.oocPlaceholder ||
-                    '输入希望本轮自然融入的节奏、伏笔或互动风味指引（支持多行）……'
-                  }
-                  className="w-full resize-none bg-transparent py-0.5 text-[12.5px] leading-relaxed outline-none"
-                  style={{ color: 'var(--text-main)', minHeight: 30 }}
-                />
-                <div className="mt-1.5 flex flex-wrap items-center gap-1" data-director-note-chips="true">
-                  {DIRECTOR_NOTE_QUICK_CHIPS.map((chip) => {
-                    const active = directorNote.includes(chip.snippet);
-                    return (
-                      <button
-                        key={chip.id}
-                        type="button"
-                        data-director-note-chip={chip.id}
-                        onClick={() => {
-                          const cur = directorNote.trim();
-                          if (cur.includes(chip.snippet)) {
-                            noteTextareaRef.current?.focus();
-                            return;
-                          }
-                          const next = cur ? `${cur}\n${chip.snippet}` : chip.snippet;
-                          setDirectorNote(next);
-                          onDraftChange?.({ text, directorNote: next });
-                          setTimeout(() => noteTextareaRef.current?.focus(), 10);
-                        }}
-                        className="inline-flex h-5 items-center rounded-md border px-2 text-[10.5px] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
-                        style={{
-                          background: active ? 'var(--accent-primary-soft)' : 'var(--bg-page)',
-                          borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                          color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
-                        }}
-                        title={`追加一次性纸条：${chip.snippet}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2" data-director-control-row="true">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        剧情节奏
+                      </span>
+                      <span
+                        className="inline-flex rounded-lg p-0.5"
+                        style={{ background: 'var(--bg-elevated)' }}
                       >
-                        + {chip.label}
+                        {([
+                          ['off', '关闭', '关闭后台自动加戏，仅按玩家行动自然推演'],
+                          ['balanced', '自然', '默认自动推进节奏，不写纸条也会生效'],
+                          ['dramatic', '强戏剧', '更高频地自动触发伏笔与局势冲突'],
+                        ] as const).map(([value, label, tip]) => {
+                          const active = directorIntensity === value;
+                          return (
+                            <button
+                              key={value}
+                              type="button"
+                              title={tip}
+                              onClick={() => updateDirectorIntensity(value)}
+                              className="h-6 rounded-md px-2.5 text-[11px] font-medium transition-all"
+                              style={{
+                                background: active ? 'var(--bg-page)' : 'transparent',
+                                color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                boxShadow: active ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined,
+                              }}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSuppressSpark((value) => !value)}
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors"
+                        style={{
+                          background: suppressSpark ? 'var(--accent-primary-soft)' : 'transparent',
+                          borderColor: suppressSpark ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                          color: suppressSpark ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                        }}
+                        title="本轮不让后台自动插入新事件，把舞台全留给你的动作"
+                      >
+                        {suppressSpark && <Check className="h-3 w-3 shrink-0" />}
+                        <span>{suppressSpark ? '已暂缓本轮' : '本轮暂缓'}</span>
                       </button>
-                    );
-                  })}
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateSparks()}
+                        disabled={streaming || aftermathPending || generatingSparks}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors disabled:opacity-40"
+                        style={{
+                          background: 'var(--accent-primary-soft)',
+                          borderColor: 'color-mix(in srgb, var(--accent-primary) 35%, transparent)',
+                          color: 'var(--accent-primary)',
+                        }}
+                        title="临时想加戏？根据当前局势即时构思 3 条可选变故或盲盒"
+                      >
+                        {generatingSparks ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                        ) : (
+                          <Dices className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{generatingSparks ? '构思中…' : '现构火花'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {((directorPacing?.phase === 'occupied' || directorPacing?.phase === 'breathe') || manualSpark || sparkCandidates.length > 0) && (
+                    <div className="space-y-2 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                      {(directorPacing?.phase === 'occupied' || directorPacing?.phase === 'breathe') && (
+                        <div
+                          className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px]"
+                          style={{
+                            background: endActiveSpark ? 'var(--accent-danger-soft)' : 'var(--accent-secondary-soft)',
+                            color: endActiveSpark ? 'var(--accent-danger)' : 'var(--accent-secondary)',
+                          }}
+                        >
+                          <span className="min-w-0 truncate font-medium">
+                            {directorPacing.phase === 'breathe'
+                              ? '余韵留白期 · 本轮自然消化上一轮余波'
+                              : `正在推进「${directorPacing.activeSpark?.title || '局势火花'}」（余 ${directorPacing.activeSpark?.turnsLeft ?? 0} 拍）`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setEndActiveSpark((value) => !value)}
+                            className="shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-opacity hover:opacity-80"
+                            style={{ background: 'var(--bg-page)', color: endActiveSpark ? 'var(--accent-danger)' : 'var(--accent-secondary)' }}
+                            title="点击切换是否在本轮提前结束当前节奏"
+                          >
+                            {endActiveSpark ? '已标定提前结束' : '提前结束'}
+                          </button>
+                        </div>
+                      )}
+
+                      {manualSpark && (
+                        <div
+                          className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]"
+                          style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                            {manualSpark.blind ? <Dices className="h-3.5 w-3.5 shrink-0" /> : <Sparkles className="h-3.5 w-3.5 shrink-0" />}
+                            <span className="truncate">
+                              {manualSpark.blind ? '盲盒火花已挂入 · 出字时揭晓' : `已挂入火花：${manualSpark.title}`}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setManualSpark(null)}
+                            className="shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-opacity hover:opacity-80"
+                            style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}
+                          >
+                            撤销
+                          </button>
+                        </div>
+                      )}
+
+                      {sparkCandidates.length > 0 && (
+                        <div className="space-y-1.5" data-director-spark-candidates="true">
+                          <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            <span>选一条挂入本轮（也可盲盒隐藏剧透）</span>
+                            <button
+                              type="button"
+                              onClick={() => setSparkCandidates([])}
+                              className="df-btn-ghost h-5 px-1.5 text-[10.5px]"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              收起
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            {sparkCandidates.map((spark) => (
+                              <div
+                                key={spark.id}
+                                className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border p-2.5"
+                                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate text-[12px] font-medium" style={{ color: 'var(--text-main)' }}>
+                                    {spark.title}
+                                  </div>
+                                  <div className="mt-1 line-clamp-2 text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                    {spark.setup}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => stageSpark(spark, false)}
+                                    className="df-btn h-6 flex-1 px-2 text-[10.5px] font-medium"
+                                  >
+                                    挂入
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => stageSpark(spark, true)}
+                                    className="df-btn h-6 flex-1 gap-1 px-2 text-[10.5px] font-medium"
+                                    style={{ color: 'var(--accent-primary)' }}
+                                  >
+                                    <Dices className="h-3 w-3 shrink-0" />
+                                    <span>盲盒</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 分区二：可选导演纸条区 */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className="inline-flex rounded-lg p-0.5"
+                      style={{ background: 'var(--bg-elevated)' }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setNotePinned(false)}
+                        className="inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition-all"
+                        style={{
+                          background: !notePinned ? 'var(--bg-page)' : 'transparent',
+                          color: !notePinned ? 'var(--accent-primary)' : 'var(--text-muted)',
+                          boxShadow: !notePinned ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined,
+                        }}
+                      >
+                        <span>仅本轮生效</span>
+                        {notePinned && Boolean(directorNote.trim()) && (
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} title="当前有单轮草稿" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNotePinned(true)}
+                        className="inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition-all"
+                        style={{
+                          background: notePinned ? 'var(--bg-page)' : 'transparent',
+                          color: notePinned ? 'var(--accent-primary)' : 'var(--text-muted)',
+                          boxShadow: notePinned ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined,
+                        }}
+                      >
+                        <Pin className="h-3 w-3 shrink-0" />
+                        <span>常驻基调</span>
+                        {!notePinned && Boolean(pinnedNote.trim()) && (
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} title="已保存常驻基调" />
+                        )}
+                      </button>
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => setEditingChips((v) => !v)}
+                      className="df-btn-ghost h-6 gap-1 px-2 text-[11px]"
+                      style={{ color: editingChips ? 'var(--accent-primary)' : 'var(--text-muted)' }}
+                    >
+                      <Pencil className="h-3 w-3 shrink-0" />
+                      <span>{editingChips ? '完成编辑' : '自定义芯片'}</span>
+                    </button>
+                  </div>
+
+                  <div
+                    className="rounded-xl border px-3 py-2 transition-colors"
+                    style={{
+                      background: 'var(--bg-page)',
+                      borderColor: noteFocused ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                    }}
+                  >
+                    <textarea
+                      ref={noteTextareaRef}
+                      value={activeNote}
+                      onFocus={() => setNoteFocused(true)}
+                      onBlur={() => setNoteFocused(false)}
+                      onChange={(e) => updateActiveNote(e.target.value)}
+                      rows={2}
+                      placeholder={
+                        notePinned
+                          ? '输入跨轮常驻的导演基调（与单轮纸条独立保存，写完每轮自动生效）……'
+                          : (worldPackMeta.narrativeGuidance.oocPlaceholder || '（可选）输入仅本轮生效的节奏、伏笔或互动指引……')
+                      }
+                      className="w-full resize-none bg-transparent text-[12.5px] leading-relaxed outline-none"
+                      style={{ color: 'var(--text-main)', minHeight: 46 }}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5" data-director-note-chips="true">
+                    {quickChips.map((chip) => {
+                      const active = activeNote.includes(chip.snippet);
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          data-director-note-chip={chip.id}
+                          onClick={() => {
+                            const cur = activeNote.trim();
+                            if (cur.includes(chip.snippet)) {
+                              noteTextareaRef.current?.focus();
+                              return;
+                            }
+                            const next = cur ? `${cur}\n${chip.snippet}` : chip.snippet;
+                            updateActiveNote(next);
+                            setTimeout(() => noteTextareaRef.current?.focus(), 10);
+                          }}
+                          className="inline-flex h-6 items-center rounded-lg border px-2.5 text-[11px] font-medium transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                          style={{
+                            background: active ? 'var(--accent-primary-soft)' : 'var(--bg-page)',
+                            borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                            color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                          }}
+                          title={`追加${notePinned ? '常驻' : '单轮'}纸条：${chip.snippet}`}
+                        >
+                          + {chip.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {editingChips && (
+                    <div
+                      className="space-y-2 rounded-xl border p-2.5"
+                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-page)' }}
+                      data-director-chip-editor="true"
+                    >
+                      {quickChips.map((chip) => (
+                        <div key={chip.id} className="flex items-center gap-1.5">
+                          <input
+                            value={chip.label}
+                            onChange={(e) => updateQuickChips(quickChips.map((item) => item.id === chip.id ? { ...item, label: e.target.value } : item))}
+                            className="df-input h-7 w-24 px-2 text-[11px] sm:w-28"
+                            placeholder="标签"
+                          />
+                          <input
+                            value={chip.snippet}
+                            onChange={(e) => updateQuickChips(quickChips.map((item) => item.id === chip.id ? { ...item, snippet: e.target.value } : item))}
+                            className="df-input h-7 min-w-0 flex-1 px-2 text-[11px]"
+                            placeholder="点击芯片后填入的导演指令文本"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => updateQuickChips(quickChips.filter((item) => item.id !== chip.id))}
+                            className="df-btn-ghost h-7 w-7 shrink-0 p-0"
+                            title="删除芯片"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                      <div className="flex items-center justify-between pt-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={quickChips.length >= 16}
+                            onClick={() => updateQuickChips([...quickChips, { id: `chip_${Date.now().toString(36)}`, label: '新芯片', snippet: '新的导演风味指引' }])}
+                            className="df-btn h-6 px-2.5 text-[11px] disabled:opacity-40"
+                          >
+                            + 添加芯片
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateQuickChips(DEFAULT_DIRECTOR_QUICK_CHIPS.map((chip) => ({ ...chip })))}
+                            className="df-btn-ghost h-6 px-2 text-[11px]"
+                          >
+                            恢复默认
+                          </button>
+                        </div>
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {quickChips.length}/16
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

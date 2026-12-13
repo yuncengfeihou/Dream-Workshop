@@ -114,6 +114,19 @@ export class RevisionConflictError extends Error {
   }
 }
 
+export interface TurnL1CatchupSnapshot {
+  turnId: string;
+  turnIndex: number;
+  elapsedDays: number;
+  region?: string;
+  presentEntities: string[];
+}
+
+export interface TurnL1CatchupSnapshots {
+  snapshots: TurnL1CatchupSnapshot[];
+  recentWindow: TurnL1CatchupSnapshot[];
+}
+
 export class SaveStore {
   private static readonly IN_CHUNK_SIZE = 900;
   private db: DatabaseSync;
@@ -678,6 +691,31 @@ export class SaveStore {
       parentId: r.parent_id ? String(r.parent_id) : null,
       turnIndex: Number(r.turn_index),
     }));
+  }
+
+  public getTurnL1SnapshotsForCatchup(parentTurnId: string): TurnL1CatchupSnapshots {
+    if (!parentTurnId) return { snapshots: [], recentWindow: [] };
+    const rows = this.db.prepare(
+      `WITH RECURSIVE chain(id, parent_id, turn_index) AS (
+         SELECT id, parent_id, turn_index FROM turns WHERE id = ?
+         UNION ALL
+         SELECT t.id, t.parent_id, t.turn_index
+         FROM turns t JOIN chain ON t.id = chain.parent_id
+         WHERE chain.parent_id IS NOT NULL
+       )
+       SELECT chain.id AS turn_id, chain.turn_index, m.elapsed_days, m.region, m.entities_json
+       FROM chain JOIN memory_l1 m ON m.turn_id = chain.id
+       WHERE m.source != 'user_deleted'
+       ORDER BY chain.turn_index ASC`,
+    ).all(parentTurnId) as Array<Record<string, unknown>>;
+    const snapshots = rows.map((row) => ({
+      turnId: String(row.turn_id),
+      turnIndex: Number(row.turn_index),
+      elapsedDays: Number(row.elapsed_days ?? 0),
+      region: row.region ? String(row.region) : undefined,
+      presentEntities: JSON.parse(String(row.entities_json || '[]')) as string[],
+    }));
+    return { snapshots, recentWindow: snapshots.slice(-2) };
   }
 
   public getTurnsByIds(turnIds: string[]): TurnRecord[] {

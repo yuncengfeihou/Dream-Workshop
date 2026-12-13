@@ -4,6 +4,7 @@ import type {
   UiStateDocument,
   UiStatePatch,
 } from '../shared/ui-state.js';
+import { mergeUiStatePatch } from '../shared/ui-state.js';
 
 type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
 
@@ -73,7 +74,9 @@ function hasPending(patch: UiStatePatch): boolean {
       patch.theme ||
       patch.ambience ||
       patch.input ||
-      patch.shelf,
+      patch.shelf ||
+      patch.directorQuickChips !== undefined ||
+      patch.saveDirectorPrefs !== undefined,
   );
 }
 
@@ -84,12 +87,31 @@ function mergePending(older: UiStatePatch, newer: UiStatePatch): UiStatePatch {
     ...(older.ambience ? { ambience: { ...older.ambience } } : {}),
     ...(older.input ? { input: { ...older.input } } : {}),
     ...(older.shelf ? { shelf: { ...older.shelf } } : {}),
+    ...(older.directorQuickChips !== undefined ? { directorQuickChips: older.directorQuickChips?.map((chip) => ({ ...chip })) ?? null } : {}),
+    ...(older.saveDirectorPrefs !== undefined ? { saveDirectorPrefs: older.saveDirectorPrefs === null ? null : { ...older.saveDirectorPrefs } } : {}),
   };
   if (newer.activeSaveId !== undefined) next.activeSaveId = newer.activeSaveId;
   if (newer.theme) next.theme = { ...(next.theme || {}), ...newer.theme };
   if (newer.ambience) next.ambience = { ...(next.ambience || {}), ...newer.ambience };
   if (newer.input) next.input = { ...(next.input || {}), ...newer.input };
   if (newer.shelf) next.shelf = { ...(next.shelf || {}), ...newer.shelf };
+  if (newer.directorQuickChips !== undefined) next.directorQuickChips = newer.directorQuickChips?.map((chip) => ({ ...chip })) ?? null;
+  if (newer.saveDirectorPrefs !== undefined) {
+    next.saveDirectorPrefs = newer.saveDirectorPrefs === null
+      ? null
+      : (() => {
+          const mergedPrefs = { ...(next.saveDirectorPrefs || {}) };
+          for (const [saveId, newVal] of Object.entries(newer.saveDirectorPrefs)) {
+            const prevVal = mergedPrefs[saveId];
+            mergedPrefs[saveId] = newVal === null
+              ? null
+              : prevVal && newVal && typeof prevVal === 'object' && typeof newVal === 'object' && !Array.isArray(prevVal) && !Array.isArray(newVal)
+                ? { ...prevVal, ...newVal }
+                : newVal;
+          }
+          return mergedPrefs;
+        })();
+  }
   return next;
 }
 
@@ -167,6 +189,7 @@ async function flushNow(keepalive: boolean): Promise<void> {
 
 export function queueUiStatePatch(patch: UiStatePatch): void {
   pending = mergePending(pending, patch);
+  if (cachedDoc) cachedDoc = mergeUiStatePatch(cachedDoc, patch);
   globalRetryCount = 0;
   if (timer !== null) globalThis.clearTimeout(timer);
   timer = globalThis.setTimeout(() => {

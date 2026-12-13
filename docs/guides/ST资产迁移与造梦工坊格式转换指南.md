@@ -14,7 +14,7 @@
 | **世界书蓝灯**（`constant: true`） | `activationPolicy: 'always'` **`[v0.4]`**（v0.3 为 `constant: true`） | **仅保留**世界公理/红线、主角团核心底卡、核心大本营/舞台总览；删除一切 `[mvu_update]`/`[initvar]`/`@@preprocessing` 蓝灯！ |
 | **世界书绿灯**（关键词触发） | `entities`（`auto` / `semantic`）+ `entity_relations` | **拆散多人群像合辑为一实体一行**；静动剥离后期剧透至 `canonArcHints`；提取关系边与 `card`（80–140 字语义简卡）。 |
 | **MVU / MVU Zod 变量系统** | `initialState` + `meters` / `buckets` / `lists` + `calendarConfig` + `explicitSkills` | 改为极简三原子声明式配置，删除好感数值、碎银、XML 输出规则与手写 JSONPatch 提示词。 |
-| **对话预设**（Mirror / Ariadne 等 JSON） | `PresetDocument v3`（`data/presets/*.preset.json`） | 剥离 `setvar/getvar` 宏、JS 脚本与单 Pass 外壳，分流至极简字数 `spec` + 三段注入位（`before_history` / `after_history` / `post_action`）+ `thinkingCheck`；**严禁硬编码具体作品人名**。 |
+| **对话预设**（Mirror / Ariadne 等 JSON） | `PresetDocument v4`（`data/presets/*.preset.json`） | 剥离 `setvar/getvar` 宏、JS 脚本与单 Pass 外壳，分流至极简字数 `spec` + 注入位（`system_top` / `before_history` / `after_history` / `post_action` 等）；**严禁硬编码具体作品人名**。 |
 | **正则脚本**（`regex_scripts`） | 三作用域文本管线 **`[v0.4]`**（`on_store` / `for_prompt` / `for_display`） | 淘汰隐藏 `<Thoughtchain>/<UpdateVariable>` 的旧正则；保留标签净化与富文本组件美化规则。 |
 | **内嵌脚本 / HTML 状态栏 / 手机界面** | 90% 转 `uiConfig`（声明式皮肤+术语+组件）；10% 转 `uiExtensions` 沙盒微件 **`[v0.4]`** | 普通状态栏直接删代码、由引擎右侧沙盘自动渲染；仅手机/论坛/地图等强交互面板迁入沙盒 iframe SDK。 |
 
@@ -71,7 +71,7 @@ ST 预设中真正值钱的是**文风滤镜、去油腻校准卡、人物本心
    * **极简篇幅规格（`spec`）**：仅声明 `targetMinChars` 与可选 `targetMaxChars`；人称视角、镜头重心、主角行动边界与玩家输入承接全部作为可编辑 `radioGroup` 模块置于前置区；
    * **前置常驻（`placement: 'before_history'` · L0 极冷吃缓存）**：基础叙事协议、主文风与体裁、叙事节奏与氛围、戏剧与人物准则（`targetAgent: 'director'`，极速/深谋均驻留 L0 极冷前缀，绝不展开随机宏）；
    * **后置背景热区（`placement: 'after_history'` · L2 输入前）**：仅放含 `{{roll:...}}` / `{{random::...}}` 的动态戏剧熵源；
-   * **后置临笔锚定区（`placement: 'post_action'` · L2 输入后紧贴落笔前）**：放精炼高权重的去 AI 味校准卡、结尾交互落点与含 `{{thinking_checklist}}` 的落笔自检模块（建议合计 ≤ 1,000 字），重要规则可附一句话 `thinkingCheck` 自动跨 `writer + director` 聚合。
+   * **后置临笔锚定区（`slot: 'post_action'` · L2 输入后紧贴落笔前）**：放精炼高权重的去 AI 味校准卡、结尾交互落点与所见即所得的落笔自检模块（建议合计 ≤ 1,000 字）。
 
 > **实操提示（v0.9 生效）**：主程序已移除旧版 `st-importer.ts` 与 `/api/presets/import-st`；社区 ST 预设方言众多，请由 AI Agent 或独立转换工具语义提炼为标准 `PresetDocument v3` JSON 后，通过预设工坊「导入 JSON」（`POST /api/presets/import`）严格校验导入，并可使用「缝合模块」跨预设按需挑选单个模块复用。
 

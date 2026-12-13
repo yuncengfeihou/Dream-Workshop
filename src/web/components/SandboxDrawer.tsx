@@ -35,9 +35,11 @@ import type {
   LiveWorldState,
   OpenLoopItem,
   PipelineNotice,
+  StoryArcCompass,
   StoredDomainEvent,
   WorldPackMeta,
 } from '../../shared/types.js';
+import { OPEN_LOOP_TENSION_LABELS } from '../../shared/open-loops.js';
 import { api, type PromoteEntityPayload } from '../api.js';
 import { getCharacterStatusStyle } from '../characterStatus.js';
 import {
@@ -139,6 +141,10 @@ export const SandboxDrawer: React.FC<Props> = ({
   const [editingMeterKey, setEditingMeterKey] = useState<string | null>(null);
   const [editingMeterVal, setEditingMeterVal] = useState<string>('');
   const [promoteTarget, setPromoteTarget] = useState<PromoteEntityTarget | null>(null);
+  const [arcDraft, setArcDraft] = useState<StoryArcCompass | null>(null);
+  const [arcMilestonesText, setArcMilestonesText] = useState('');
+  const [arcCostsText, setArcCostsText] = useState('');
+  const [arcBusy, setArcBusy] = useState(false);
 
   const [canonQuery, setCanonQuery] = useState('');
   const [canonSource, setCanonSource] = useState<'all' | 'chapter' | 'wiki'>('all');
@@ -222,6 +228,48 @@ export const SandboxDrawer: React.FC<Props> = ({
       pushError('数值微调', '更新数值失败', err);
     } finally {
       setMeterBusyKey(null);
+    }
+  };
+
+  const arcCompass = state.director?.arcCompass;
+  const startArcEdit = () => {
+    if (!arcCompass) return;
+    setArcDraft(structuredClone(arcCompass));
+    setArcMilestonesText(arcCompass.milestones.map((milestone) => milestone.text).join('\n'));
+    setArcCostsText(arcCompass.costs.join('\n'));
+  };
+  const saveArcDraft = async () => {
+    if (!arcDraft || !onApplyStateEvents || arcBusy) return;
+    const milestones = arcMilestonesText.split('\n').map((text) => text.trim()).filter(Boolean).map((text, index) => ({
+      id: arcDraft.milestones[index]?.id || `m_${Date.now().toString(36)}_${index}`,
+      text,
+      done: arcDraft.milestones[index]?.done || false,
+    }));
+    setArcBusy(true);
+    try {
+      await onApplyStateEvents([{ type: 'STORY_ARC_UPDATED', arcCompass: { ...arcDraft, milestones, costs: arcCostsText.split('\n').map((cost) => cost.trim()).filter(Boolean) } }]);
+      setArcDraft(null);
+    } finally {
+      setArcBusy(false);
+    }
+  };
+  const updateArcMilestone = async (milestoneId: string) => {
+    if (!onApplyStateEvents || arcBusy) return;
+    setArcBusy(true);
+    try {
+      await onApplyStateEvents([{ type: 'STORY_ARC_UPDATED', completedMilestoneIds: [milestoneId] }]);
+    } finally {
+      setArcBusy(false);
+    }
+  };
+  const clearArcCompass = async () => {
+    if (!onApplyStateEvents || arcBusy) return;
+    setArcBusy(true);
+    try {
+      await onApplyStateEvents([{ type: 'STORY_ARC_UPDATED', arcCompass: null }]);
+      setArcDraft(null);
+    } finally {
+      setArcBusy(false);
     }
   };
 
@@ -1133,6 +1181,50 @@ export const SandboxDrawer: React.FC<Props> = ({
 
         {tab === 'memory' && (
           <div className="space-y-5">
+            {arcCompass && (
+              <section className="df-surface p-3" data-story-arc-panel="true">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--accent-primary)' }}>篇章指南针 · {arcCompass.title}</span>
+                  <div className="flex items-center gap-1">
+                    <button type="button" onClick={startArcEdit} disabled={!onApplyStateEvents || arcBusy} className="df-btn h-6 px-2 text-[10px] disabled:opacity-40">编辑</button>
+                    <button type="button" onClick={() => void clearArcCompass()} disabled={!onApplyStateEvents || arcBusy} className="df-btn-ghost h-6 px-2 text-[10px]" style={{ color: 'var(--accent-danger)' }}>归档清空</button>
+                  </div>
+                </div>
+                {arcDraft ? (
+                  <div className="space-y-1.5">
+                    <input value={arcDraft.title} onChange={(event) => setArcDraft({ ...arcDraft, title: event.target.value })} className="df-input h-7 px-2 text-[11px]" placeholder="篇名" />
+                    <textarea rows={2} value={arcDraft.goal} onChange={(event) => setArcDraft({ ...arcDraft, goal: event.target.value })} className="df-input w-full p-2 text-[11px]" placeholder="目标" />
+                    <textarea rows={2} value={arcDraft.bottleneck} onChange={(event) => setArcDraft({ ...arcDraft, bottleneck: event.target.value })} className="df-input w-full p-2 text-[11px]" placeholder="瓶颈" />
+                    <textarea rows={4} value={arcMilestonesText} onChange={(event) => setArcMilestonesText(event.target.value)} className="df-input w-full p-2 text-[11px]" placeholder="里程碑，每行一条" />
+                    <textarea rows={2} value={arcCostsText} onChange={(event) => setArcCostsText(event.target.value)} className="df-input w-full p-2 text-[11px]" placeholder="因果代价，每行一条" />
+                    <div className="flex justify-end gap-1.5">
+                      <button type="button" onClick={() => setArcDraft(null)} className="df-btn h-6 px-2 text-[10px]">取消</button>
+                      <button type="button" onClick={() => void saveArcDraft()} disabled={arcBusy} className="df-btn-primary h-6 px-2 text-[10px] disabled:opacity-40">{arcBusy ? '保存中…' : '保存'}</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 text-[11px]">
+                    <div><span style={{ color: 'var(--text-muted)' }}>目标：</span>{arcCompass.goal}</div>
+                    <div><span style={{ color: 'var(--text-muted)' }}>瓶颈：</span>{arcCompass.bottleneck}</div>
+                    <div className="space-y-1">
+                      {arcCompass.milestones.map((milestone) => (
+                        <label key={milestone.id} className="flex items-start gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={milestone.done}
+                            disabled={milestone.done || !onApplyStateEvents || arcBusy}
+                            onChange={() => void updateArcMilestone(milestone.id)}
+                            className="mt-0.5"
+                          />
+                          <span style={{ color: milestone.done ? 'var(--text-muted)' : 'var(--text-main)', textDecoration: milestone.done ? 'line-through' : 'none' }}>{milestone.text}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {arcCompass.costs.length > 0 && <div><span style={{ color: 'var(--text-muted)' }}>因果代价：</span>{arcCompass.costs.join('；')}</div>}
+                  </div>
+                )}
+              </section>
+            )}
             <section>
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
@@ -1186,6 +1278,11 @@ export const SandboxDrawer: React.FC<Props> = ({
                           >
                             {OPEN_LOOP_KIND_LABELS[l.kind] || l.kind}
                           </span>
+                          {l.tensionStage && (
+                            <span className="df-badge h-5 px-1.5 text-[10px]" style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}>
+                              [{OPEN_LOOP_TENSION_LABELS[l.tensionStage]}]
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>

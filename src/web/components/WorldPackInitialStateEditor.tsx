@@ -176,16 +176,15 @@ export const WorldPackInitialStateEditor: React.FC<Props> = ({ value, meta, onCh
       </div>
 
       <div className="border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
-        <div className="mb-3 text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>主角开局态</div>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>
+            主角开局态{meta.protagonistName || value.protagonist.name ? ` · ${meta.protagonistName || value.protagonist.name}` : ''}
+          </span>
+          <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+            主角名可在上方「作品信息」统一修改
+          </span>
+        </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>主角名</span>
-            <input
-              value={value.protagonist.name}
-              onChange={(event) => patchProtagonist({ name: event.target.value })}
-              className="df-input w-full px-3 py-1.5 text-xs"
-            />
-          </label>
           {caps.calendarAging && (
             <label className="flex flex-col gap-1.5">
               <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>开局年龄</span>

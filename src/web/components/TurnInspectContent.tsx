@@ -313,6 +313,22 @@ export const TurnInspectContent: React.FC<Props> = ({
                 </div>
               </div>
             )}
+            {(snapshot.excludedEntityDiagnostics?.length ?? 0) > 0 && (
+              <details className="df-surface px-3.5 py-2.5 text-[11px]">
+                <summary className="cursor-pointer font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  分通道排除原因（{snapshot.excludedEntityDiagnostics!.length}）
+                </summary>
+                <div className="mt-2 space-y-1.5">
+                  {snapshot.excludedEntityDiagnostics!.map((entity) => (
+                    <div key={`${entity.channel}_${entity.id}`} className="flex flex-wrap items-center gap-1.5">
+                      <span className="df-badge h-5 px-1.5 text-[10px]" style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>{entity.channel}</span>
+                      <span className="font-medium">{entity.comment}</span>
+                      <span style={{ color: 'var(--text-muted)' }}>[{entity.category}] · {entity.reason}</span>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
           </div>
         )}
 

@@ -2,9 +2,11 @@ import type {
   ActionIntent,
   DirectorBeatSheet,
   DirectorMode,
+  DirectorPacket,
   LiveWorldState,
   PresetDocument,
   SkillExecutionDecision,
+  StoredDomainEvent,
   TurnRecord,
   WorldPackEntity,
   WorldPackMeta,
@@ -17,6 +19,7 @@ import { formatRecalledMemoriesWithBudget, wrapXmlSection } from '../llm/retriev
 import type { PresetEngine } from '../preset/preset-engine.js';
 import { evaluateCharacterPresence, evaluateEntityAccess } from './context/entity-gate.js';
 import { renderConstantLore } from './context/entity-renderer.js';
+import { stepDirectorOnTurn } from './context/story-director.js';
 import type { CompiledTurnContext } from './pass0-compiler.js';
 
 export function clampDirectorTargetMinChars(
@@ -218,6 +221,9 @@ export async function runPass1Director(params: {
   currentRegion?: string;
   canonicalizeName?: (name: string) => string;
   worldExtensionContextText?: string;
+  directorPacket?: DirectorPacket;
+  parentTurnEvents?: StoredDomainEvent[];
+  parentTurnId?: string;
   signal?: AbortSignal;
 }): Promise<{
   sheet: DirectorBeatSheet;
@@ -264,38 +270,35 @@ export async function runPass1Director(params: {
     ...compiled.overusedMotifs,
     ...(meta.narrativeGuidance.safetyNailsDefault || []),
   ];
+  const directorPacket = params.directorPacket || stepDirectorOnTurn({
+    stateBefore: state,
+    parentTurnEvents: params.parentTurnEvents || [],
+    actionIntent,
+    compiled,
+    meta,
+    preset,
+    recentTurns,
+    parentTurnId: params.parentTurnId || recentTurns[recentTurns.length - 1]?.id || '',
+  }).directorPacket;
 
   // ==================== 默认模式：极速两段式（0ms 同步导演，预设导演积木交由 Pass 2 合流） ====================
   if (directorMode === 'turbo') {
+    const noteSummary = [actionIntent.directorNote?.trim(), actionIntent.pinnedDirectorNote?.trim().slice(0, 120)].filter(Boolean).join('｜');
     return {
       directorMode: 'turbo',
       latencyMs: 0,
       sheet: {
         generatedBy: 'turbo_deterministic',
-        sceneSummary: actionIntent.directorNote?.trim()
-          ? `极速两段式（幕后纸条：${actionIntent.directorNote.trim()}）`
-          : `承接上回自然推进（${state.world.eraDate} · ${state.world.location}）`,
+        sceneSummary: noteSummary
+          ? `极速两段式（幕后纸条：${noteSummary}）`
+          : directorPacket.guidance,
         presentCharacters: compiled.presentCharacterHints,
-        beats: [
-          {
-            act: 1,
-            goal: '即时承接玩家本轮行动，展开贴合场景与人物立场的实景互动',
-            tensionOrTwist: actionIntent.directorNote?.trim() || activeSeed,
-            characterAgendas: [],
-          },
-          {
-            act: 2,
-            goal: '顺势推进当前互动或紧邻小幕，展现人物独立意志与真实因果反应',
-            tensionOrTwist: '兼顾现实约束、信息差边界与未决线索自然呼应',
-            characterAgendas: [],
-          },
-          {
-            act: 3,
-            goal: '在关键抉择、表态或新变局前自然收束留钩交权给玩家',
-            tensionOrTwist: '不替玩家代做重大决定',
-            characterAgendas: [],
-          },
-        ],
+        beats: directorPacket.cadence === 'dialogue' ? [] : [{
+          act: 1,
+          goal: directorPacket.guidance,
+          tensionOrTwist: directorPacket.focusKey || noteSummary || activeSeed,
+          characterAgendas: [],
+        }],
         skillDecision,
         triggeredOnceDirectiveIds: compiled.triggeredOnceDirectiveIds,
         resolvedDirectiveIds: compiled.preTurnResolvedDirectiveIds,
@@ -303,6 +306,7 @@ export async function runPass1Director(params: {
         safetyNails: defaultSafetyNails,
         handoffHook: '在需要玩家定策、表态或行动的关键节点自然留白交权',
         targetMinChars,
+        directorPacket,
       },
     };
   }
@@ -427,12 +431,18 @@ ${directorRulesList.join('\n')}`,
   dirContextSections.push(
     wrapXmlSection('hot_perturbations', directorHotCombined || fallbackSeed),
   );
+  dirContextSections.push(wrapXmlSection('director_packet', JSON.stringify(directorPacket)));
   if (actionIntent.directorNote?.trim()) {
     dirContextSections.push(
       wrapXmlSection(
         'ooc_director_note',
         `（最高风味指引！自然融入分镜安排，绝不可让角色在对话里说出纸条本身）\n${actionIntent.directorNote.trim()}`,
       ),
+    );
+  }
+  if (actionIntent.pinnedDirectorNote?.trim()) {
+    dirContextSections.push(
+      wrapXmlSection('pinned_director_note', `（常驻导演基调，与本轮纸条分栏，绝不让角色说出）\n${actionIntent.pinnedDirectorNote.trim()}`),
     );
   }
   if (params.worldExtensionContextText?.trim()) {
@@ -536,6 +546,7 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
           targetMinChars,
           targetMaxChars,
         ),
+        directorPacket,
       },
     };
   } catch (err) {
@@ -550,20 +561,12 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
         generatedBy: 'turbo_deterministic',
         sceneSummary: `承接玩家行动推进（${state.world.eraDate} · ${state.world.location}）`,
         presentCharacters: compiled.presentCharacterHints,
-        beats: [
-          {
-            act: 1,
-            goal: '即时回应玩家当前行动，展开自然场景互动',
-            tensionOrTwist: '暗中试探与现实阻力浮现',
-            characterAgendas: [],
-          },
-          {
-            act: 2,
-            goal: '顺势切入紧邻小幕，推高张力并在关键落子前留钩',
-            tensionOrTwist: '外部变量介入',
-            characterAgendas: [],
-          },
-        ],
+        beats: directorPacket.cadence === 'dialogue' ? [] : [{
+          act: 1,
+          goal: directorPacket.guidance,
+          tensionOrTwist: directorPacket.focusKey || '现实阻力与人物私心',
+          characterAgendas: [],
+        }],
         skillDecision,
         triggeredOnceDirectiveIds: compiled.triggeredOnceDirectiveIds,
         resolvedDirectiveIds: compiled.preTurnResolvedDirectiveIds,
@@ -571,6 +574,7 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistNa
         safetyNails: defaultSafetyNails,
         handoffHook: '在关键抉择前留钩交权',
         targetMinChars,
+        directorPacket,
       },
     };
   }

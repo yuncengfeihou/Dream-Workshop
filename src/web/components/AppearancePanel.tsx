@@ -182,13 +182,17 @@ export const AppearancePanel: React.FC<Props> = ({
   }));
 
   const selectWidth = mode === 'sheet' ? 'w-[176px]' : 'w-[148px]';
-  const ambienceSummary = ambience.globalBackground
+  const ambienceSummary = ambience.useCoverAsBackdrop
     ? ambience.immersiveChrome
-      ? '自定义图 · 沉浸'
-      : '自定义图'
-    : ambience.immersiveChrome
-      ? '纯色 · 沉浸'
-      : '纯色背景';
+      ? '作品封面 · 沉浸'
+      : '作品封面'
+    : ambience.globalBackground
+      ? ambience.immersiveChrome
+        ? '自定义图 · 沉浸'
+        : '自定义图'
+      : ambience.immersiveChrome
+        ? '纯色 · 沉浸'
+        : '纯色背景';
 
   const headerNode =
     view === 'main' ? (
@@ -474,8 +478,15 @@ export const AppearancePanel: React.FC<Props> = ({
         />
       </div>
 
-      {/* 3. 全屏沉浸毛玻璃开关 */}
-      <div className="df-surface rounded-xl px-3 py-2.5">
+      {/* 3. 背景行为开关 */}
+      <div className="df-surface space-y-2.5 rounded-xl px-3 py-2.5">
+        <DfSwitch
+          checked={ambience.useCoverAsBackdrop}
+          onChange={(checked) => onAmbienceChange({ useCoverAsBackdrop: checked })}
+          label="使用作品封面作为聊天背景"
+          description="优先展示当前作品封面（分大区场景图仍优先）"
+        />
+        <div className="h-px w-full" style={{ background: 'var(--border-subtle)' }} />
         <DfSwitch
           checked={ambience.immersiveChrome}
           onChange={(checked) => onAmbienceChange({ immersiveChrome: checked })}

@@ -101,11 +101,11 @@ function normalizeWidgetBadgeItem(
     return text ? { extensionId, text } : undefined;
   }
   if (raw && typeof raw === 'object') {
-    const obj = raw as { text?: unknown; tone?: unknown };
+    const obj = raw as { text?: unknown; tone?: unknown; spoiler?: unknown };
     const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 120) : '';
     if (!text) return undefined;
     const tone = normalizeWidgetBadgeTone(obj.tone);
-    return { extensionId, text, ...(tone ? { tone } : {}) };
+    return { extensionId, text, ...(tone ? { tone } : {}), ...(obj.spoiler === true ? { spoiler: true } : {}) };
   }
   return undefined;
 }

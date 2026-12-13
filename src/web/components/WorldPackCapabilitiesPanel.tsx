@@ -43,16 +43,21 @@ const COLOR_OPTIONS: Array<{ value: NonNullable<CustomMeterDef['color']>; label:
   { value: 'neutral', label: '中性灰白' },
 ];
 
+type MeterEditorDef = Omit<CustomMeterDef, 'maxIncreasePerTurn' | 'maxDecreasePerTurn'> & {
+  maxIncreasePerTurn?: number | null;
+  maxDecreasePerTurn?: number | null;
+};
+
 function MeterListEditor(props: {
   title: string;
   subtitle: string;
-  meters: CustomMeterDef[];
-  onChange: (next: CustomMeterDef[]) => void;
+  meters: MeterEditorDef[];
+  onChange: (next: MeterEditorDef[]) => void;
 }) {
   const { title, subtitle, meters, onChange } = props;
   const [advancedOpen, setAdvancedOpen] = useState<Record<number, boolean>>({});
 
-  const updateAt = (idx: number, patch: Partial<CustomMeterDef>) => {
+  const updateAt = (idx: number, patch: Partial<MeterEditorDef>) => {
     const next = [...meters];
     next[idx] = { ...next[idx], ...patch };
     onChange(next);
@@ -188,6 +193,30 @@ function MeterListEditor(props: {
                     </label>
                     <DfSelect value={m.color || 'gold'} onChange={(next) => updateAt(idx, { color: next as CustomMeterDef['color'] })} options={[...COLOR_OPTIONS.map((c) => ({ value: c.value, label: c.label }))]} size="sm" />
                   </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>单轮增幅上限</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={m.maxIncreasePerTurn ?? ''}
+                        onChange={(e) => updateAt(idx, { maxIncreasePerTurn: e.target.value === '' ? null : Number(e.target.value) })}
+                        className="df-input h-7 px-2 text-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>单轮减幅上限</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={m.maxDecreasePerTurn ?? ''}
+                        onChange={(e) => updateAt(idx, { maxDecreasePerTurn: e.target.value === '' ? null : Number(e.target.value) })}
+                        className="df-input h-7 px-2 text-[11px]"
+                      />
+                    </label>
+                  </div>
                   <div className="flex flex-wrap items-center gap-3">
                     <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
                       <input
@@ -234,6 +263,16 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
         ...partial,
       },
     });
+  };
+
+  const patchMeters = (
+    key: 'meters' | 'characterMetrics' | 'factionMetrics',
+    meters: MeterEditorDef[],
+    capabilities: WorldPackCapabilities = rawCaps,
+  ) => {
+    const next = { ...meta, capabilities };
+    Object.assign(next, { [key]: meters });
+    onChange(next);
   };
 
   const toggleWorldEntityKind = (kind: WorldEntityKind) => {
@@ -446,17 +485,9 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
             onChange={(meters) => {
               const added = meters.length > meta.meters.length;
               if (added && !caps.protagonistMetrics) onToast?.('已自动开启主角数值条');
-              onChange({
-                ...meta,
-                meters,
-                capabilities:
-                  added && !caps.protagonistMetrics
-                    ? {
-                        ...rawCaps,
-                        entityMetrics: { ...(rawCaps.entityMetrics || {}), protagonist: true },
-                      }
-                    : rawCaps,
-              });
+              patchMeters('meters', meters, added && !caps.protagonistMetrics
+                ? { ...rawCaps, entityMetrics: { ...(rawCaps.entityMetrics || {}), protagonist: true } }
+                : rawCaps);
             }}
           />
         )}
@@ -469,17 +500,9 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
               const prevLen = meta.characterMetrics?.length ?? 0;
               const added = characterMetrics.length > prevLen;
               if (added && !caps.characterMetrics) onToast?.('已自动开启角色数值条');
-              onChange({
-                ...meta,
-                characterMetrics,
-                capabilities:
-                  added && !caps.characterMetrics
-                    ? {
-                        ...rawCaps,
-                        entityMetrics: { ...(rawCaps.entityMetrics || {}), character: true },
-                      }
-                    : rawCaps,
-              });
+              patchMeters('characterMetrics', characterMetrics, added && !caps.characterMetrics
+                ? { ...rawCaps, entityMetrics: { ...(rawCaps.entityMetrics || {}), character: true } }
+                : rawCaps);
             }}
           />
         )}
@@ -492,17 +515,9 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
               const prevLen = meta.factionMetrics?.length ?? 0;
               const added = factionMetrics.length > prevLen;
               if (added && !caps.factionMetrics) onToast?.('已自动开启势力数值条');
-              onChange({
-                ...meta,
-                factionMetrics,
-                capabilities:
-                  added && !caps.factionMetrics
-                    ? {
-                        ...rawCaps,
-                        entityMetrics: { ...(rawCaps.entityMetrics || {}), faction: true },
-                      }
-                    : rawCaps,
-              });
+              patchMeters('factionMetrics', factionMetrics, added && !caps.factionMetrics
+                ? { ...rawCaps, entityMetrics: { ...(rawCaps.entityMetrics || {}), faction: true } }
+                : rawCaps);
             }}
           />
         )}

@@ -90,8 +90,35 @@ export function extractJsonFromText<T = unknown>(raw: string): T {
     }
   };
 
+  const firstBalancedObject = (text: string): string | null => {
+    const start = text.indexOf('{');
+    if (start < 0) return null;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < text.length; i += 1) {
+      const char = text[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') inString = true;
+      else if (char === '{') depth += 1;
+      else if (char === '}' && --depth === 0) return text.slice(start, i + 1);
+    }
+    return null;
+  };
+
   const direct = tryParse(candidate);
   if (direct !== null) return direct;
+
+  const balanced = firstBalancedObject(candidate);
+  if (balanced) {
+    const parsed = tryParse(balanced);
+    if (parsed !== null) return parsed;
+  }
 
   const firstBrace = candidate.indexOf('{');
   const lastBrace = candidate.lastIndexOf('}');

@@ -88,6 +88,12 @@ export interface EventLedgerItem {
   detail: string;
 }
 
+export const EVENT_LABELS: Partial<Record<DomainEventPayload['type'], string>> = {
+  DIRECTOR_PACING_STEPPED: '导演节奏',
+  DIRECTOR_CUE_RECORDED: '导演火花',
+  STORY_ARC_UPDATED: '篇章指南针',
+};
+
 function formatWorldEntityStatus(status: WorldEntityStatus | undefined): string {
   if (!status || status === 'active') return '';
   return ` [${WORLD_ENTITY_STATUS_LABELS[status]}]`;
@@ -163,6 +169,12 @@ export function formatEventLedgerItem(ev: StoredDomainEvent, meta?: WorldPackMet
         group: '认知',
         detail: `${p.summary.slice(0, 48)}${p.visibility !== 'public' ? ` [${EPISTEMIC_VISIBILITY_META[p.visibility].shortLabel}]` : ''}`,
       };
+    case 'DIRECTOR_PACING_STEPPED':
+      return { tag: '导演', group: '状态', detail: `节奏 ${p.pacing.phase}` };
+    case 'DIRECTOR_CUE_RECORDED':
+      return { tag: '导演', group: '状态', detail: p.spark?.title || p.note || p.pace };
+    case 'STORY_ARC_UPDATED':
+      return { tag: EVENT_LABELS.STORY_ARC_UPDATED || '篇章', group: '状态', detail: p.arcCompass === null ? '已归档清空' : p.arcCompass?.title || `完成里程碑 ${p.completedMilestoneIds?.join('、') || ''}` };
   }
 }
 
@@ -194,5 +206,11 @@ export function formatEventBadge(ev: StoredDomainEvent, meta?: WorldPackMeta): s
       return `未决事项：${item.detail}`;
     case 'FACT_LEARNED':
       return `新认知：${item.detail}`;
+    case 'DIRECTOR_PACING_STEPPED':
+      return `导演节奏：${item.detail}`;
+    case 'DIRECTOR_CUE_RECORDED':
+      return `导演 cue：${item.detail}`;
+    case 'STORY_ARC_UPDATED':
+      return `${EVENT_LABELS.STORY_ARC_UPDATED}：${item.detail}`;
   }
 }

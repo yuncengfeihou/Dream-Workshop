@@ -408,8 +408,6 @@ function upgradePreset(source: string, backupDir: string): boolean {
         modId = `${cleanText(mod.id) || 'mod_migrated'}_${index + 1}_${seenIds.size}`;
       }
       seenIds.add(modId);
-      const rawThinking = cleanText(mod.thinkingCheck);
-      const thinkingCheck = rawThinking ? neutralizeCompanionMacros(rawThinking).slice(0, 240) : '';
       return {
         id: modId,
         name: neutralizeCompanionMacros(cleanText(mod.name)) || `迁移模块 ${index + 1}`,
@@ -419,7 +417,6 @@ function upgradePreset(source: string, backupDir: string): boolean {
         enabled: mod.enabled !== false,
         slot,
         ...(targetAgent === 'director' && (slot === 'system_top' || slot === 'before_history' || slot === 'after_history' || slot === 'post_action') ? { syncToDirector: true } : {}),
-        ...(thinkingCheck ? { thinkingCheck } : {}),
         order: Number.isFinite(order) ? order : (index + 1) * 10,
         content: neutralizeCompanionMacros(typeof mod.content === 'string' ? mod.content : ''),
         ...(cleanText(mod.sourceIdentifier) ? { sourceIdentifier: cleanText(mod.sourceIdentifier) } : {}),

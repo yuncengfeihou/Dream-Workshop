@@ -40,6 +40,7 @@ import {
 } from '../llm/retrieval.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
 import type { CompiledTurnContext } from './pass0-compiler.js';
+import { buildStoryArcCompassText, renderDirectorBeatsSection } from './context/story-director.js';
 
 /**
  * 批处理滑窗计算器（底层严格委托单一真源 computeMemoryPartition）
@@ -293,6 +294,9 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
         `（自然化入镜头节奏与细节，切勿以角色台词直白说出）\n${actionIntent.directorNote.trim()}`,
       )
     : '';
+  const pinnedNoteBlock = actionIntent.pinnedDirectorNote?.trim()
+    ? wrapXmlSection('pinned_director_note', `（常驻导演基调，与本轮纸条分栏，绝不让角色说出）\n${actionIntent.pinnedDirectorNote.trim()}`)
+    : '';
 
   const showSkillDecisionLine = meta.explicitSkills.length > 0 || directorSheet.skillDecision.allowed;
   const forbidLines = meta.explicitSkills.map((s) => s.forbidInstruction).filter(Boolean);
@@ -311,21 +315,16 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     directorSheet.antiComplianceNotes.join('；') || meta.narrativeGuidance.antiComplianceDefault?.trim() || '';
   const directorBlock = wrapXmlSection(
     'director_beats',
-    `- 本轮总纲：${directorSheet.sceneSummary}
-- 在场核心角色：${directorSheet.presentCharacters.join('、') || '按剧情自然衔接'}
-- 递进小幕节拍：
-${directorSheet.beats
-  .map(
-    (b) =>
-      `  第${b.act}幕：${b.goal}\n    冲突/转折：${b.tensionOrTwist}${
-        b.characterAgendas.length > 0 ? `\n    角色动机：${b.characterAgendas.join('；')}` : ''
-      }`,
-  )
-  .join('\n')}${showSkillDecisionLine ? `\n- 显式技能与资源裁决：${skillInstructionLine}` : ''}${
-      antiComplianceLine ? `\n- 反顺从独立意志提醒：${antiComplianceLine}` : ''
-    }
-- 必须严守的红线与禁词钉子：${Array.from(new Set([...directorSheet.safetyNails, ...compiled.overusedMotifs])).join('；') || '严守世界公理与信息差隔离'}
-- 结尾收束交权点：${directorSheet.handoffHook}`,
+    renderDirectorBeatsSection(
+      {
+        ...directorSheet,
+        antiComplianceNotes: antiComplianceLine ? [antiComplianceLine] : [],
+        safetyNails: Array.from(new Set([...directorSheet.safetyNails, ...compiled.overusedMotifs])),
+      },
+      directorSheet.directorPacket,
+      isTurbo ? 'turbo' : 'deep',
+      showSkillDecisionLine ? skillInstructionLine : undefined,
+    ),
     { mode: isTurbo ? 'turbo' : 'deep' },
   );
 
@@ -336,7 +335,7 @@ ${directorSheet.beats
         }）`
       : '';
 
-  // 临笔区（L2 极热尾部）：预设 post_action 临笔锚定模块（含可编辑篇幅宏与 {{thinking_checklist}} 聚合自检）
+  // 临笔区（L2 极热尾部）：预设 post_action 临笔锚定模块（含可编辑篇幅宏与写前自查）
   const postActionParts: string[] = [];
   if (meta.headerFormatHint) postActionParts.push(`首行落定场条 \`${meta.headerFormatHint}\`。`);
   if (writerPreset.postActionText) postActionParts.push(writerPreset.postActionText);
@@ -383,6 +382,11 @@ ${directorSheet.beats
   if (compiled.openLoopsText) {
     hotContextSections.push(wrapXmlSection('open_loops', compiled.openLoopsText));
   }
+  const storyArcText = buildStoryArcCompassText(state.director?.arcCompass);
+  if (storyArcText) hotContextSections.push(wrapXmlSection('story_arc_compass', storyArcText));
+  if (compiled.timeLapseCatchupText) {
+    hotContextSections.push(wrapXmlSection('time_lapse_catchup', compiled.timeLapseCatchupText));
+  }
   if (compiled.relationsText) {
     hotContextSections.push(wrapXmlSection('active_relations', compiled.relationsText));
   }
@@ -412,6 +416,7 @@ ${directorSheet.beats
         : '';
 
   if (oocNoteBlock) hotContextSections.push(oocNoteBlock);
+  if (pinnedNoteBlock) hotContextSections.push(pinnedNoteBlock);
   if (effectiveWorldExtText) {
     hotContextSections.push(wrapXmlSection('world_extension_context', effectiveWorldExtText));
   }

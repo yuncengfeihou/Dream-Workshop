@@ -32,6 +32,7 @@ import type {
   OpenLoopStatus,
   PipelineNotice,
 } from '../../shared/types.js';
+import { OPEN_LOOP_TENSION_LABELS } from '../../shared/open-loops.js';
 import {
   api,
   type SaveAuditEventItem,
@@ -390,6 +391,7 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
         dueHint: editingLoop.dueHint || null,
         resolutionNote: editingLoop.resolutionNote || null,
         triggerAfterDay: editingLoop.triggerAfterDay ?? null,
+        tensionStage: editingLoop.tensionStage ?? null,
       });
       setEditingLoop(null);
       await onSaveMutated();
@@ -566,22 +568,22 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
     URL.revokeObjectURL(url);
   };
 
-  const tabs: Array<{ id: ArchiveTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }> = [
-    { id: 'memories', label: '剧情记忆', icon: Brain, count: totalMemories || activeSave.recentFloorMemories.length },
-    { id: 'loops', label: '伏笔与待办', icon: ListChecks, count: activeLoopsCount },
-    { id: 'cse', label: '角色变化', icon: Users, count: charEntries.length },
-    { id: 'volumes', label: '阶段卷宗', icon: BookMarked, count: activeSave.l2Volumes.length },
-    { id: 'dag', label: '时间线', icon: GitBranch, count: activeSave.totalTurns + 1 },
+  const tabs: Array<{ id: ArchiveTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }>; count?: number }> = [
+    { id: 'memories', label: '剧情记忆', shortLabel: '记忆', icon: Brain, count: totalMemories || activeSave.recentFloorMemories.length },
+    { id: 'loops', label: '伏笔与待办', shortLabel: '伏笔', icon: ListChecks, count: activeLoopsCount },
+    { id: 'cse', label: '角色变化', shortLabel: '角色', icon: Users, count: charEntries.length },
+    { id: 'volumes', label: '阶段卷宗', shortLabel: '卷宗', icon: BookMarked, count: activeSave.l2Volumes.length },
+    { id: 'dag', label: '时间线', shortLabel: '时间线', icon: GitBranch, count: activeSave.totalTurns + 1 },
   ];
 
   return (
     <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* 单行紧凑页头 + 原地存档切换 */}
       <div
-        className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5 sm:py-2.5"
+        className="df-glass flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 sm:h-auto sm:px-5 sm:py-2.5"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2.5">
           <div
             className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl sm:flex"
             style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
@@ -589,14 +591,14 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
             <Brain className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <h1 className="truncate text-sm font-bold">剧情档案</h1>
+            <h1 className="truncate text-[14px] font-bold sm:text-sm">剧情档案</h1>
             <p className="mt-0.5 hidden truncate text-[11px] sm:block" style={{ color: 'var(--text-muted)' }}>
               剧情记忆纠错 · 伏笔与秘密 · 角色变化 · 阶段卷宗 · 时间线回溯
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:flex-initial sm:gap-2">
           {onSwitchSave && archiveSaveOptions.length > 0 && (
             <DfSelect
               value={activeSave.meta.id}
@@ -607,14 +609,40 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
               title={`切换查阅的${terminology.saveUnit}`}
               variant="subtle"
               size="sm"
-              className="w-44 font-medium sm:w-64"
-              minMenuWidth={300}
+              className="min-w-0 flex-1 font-medium sm:w-64 sm:flex-none"
+              minMenuWidth={isMobile ? 280 : 300}
             />
+          )}
+          {isMobile && onJumpToTurnInPlay && (
+            <button
+              type="button"
+              onClick={() => jumpToTurn((activeSave.turns.find((turn) => turn.id === activeSave.meta.headTurnId)?.turnIndex ?? activeSave.totalTurns))}
+              className="df-btn-ghost h-8 shrink-0 gap-1 px-2 text-[11px]"
+              style={{ color: 'var(--accent-primary)' }}
+              title="跳回聊天正文"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>正文</span>
+            </button>
           )}
         </div>
       </div>
 
-      <div className="df-glass flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b px-3 py-2 text-[11px] sm:px-5" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+      {/* 移动端单行轻量态势摘要 */}
+      <div
+        className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] sm:hidden"
+        style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+      >
+        <span className="min-w-0 truncate">
+          {activeSave.state.world.eraDate} · {activeSave.state.world.location}
+        </span>
+        <span className="df-tabular shrink-0 font-mono text-[10.5px]">
+          共 {activeSave.totalTurns + 1} 回 · 伏笔 {activeLoopsCount}
+        </span>
+      </div>
+
+      {/* 桌面端完整态势条 */}
+      <div className="df-glass hidden shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b px-5 py-2 text-[11px] sm:flex" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
         <span>{activeSave.state.world.eraDate}</span>
         <span>地点：{activeSave.state.world.location}</span>
         <span>已推进 {activeSave.state.world.elapsedDays} 日</span>
@@ -629,11 +657,11 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
         )}
       </div>
 
-      {/* 子标签 */}
+      {/* 子标签（移动端 5 列等宽对称，桌面自适应左排） */}
       <div
         role="tablist"
         aria-label="剧情档案视图"
-        className="df-hscroll flex shrink-0 items-center gap-1 border-b px-3 sm:px-5"
+        className="grid shrink-0 grid-cols-5 border-b px-1 sm:df-hscroll sm:flex sm:items-center sm:gap-1 sm:px-5"
         style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
       >
         {tabs.map((t) => {
@@ -646,17 +674,18 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
               role="tab"
               aria-selected={active}
               onClick={() => setTab(t.id)}
-              className="flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors sm:px-3.5"
+              className="flex h-10 min-w-0 items-center justify-center gap-1 border-b-2 px-0.5 text-[12px] font-medium transition-colors sm:h-auto sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3.5 sm:py-2.5 sm:text-xs"
               style={{
                 borderColor: active ? 'var(--accent-primary)' : 'transparent',
                 color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
               }}
             >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{t.label}</span>
+              <Icon className="hidden h-3.5 w-3.5 sm:inline-block" />
+              <span className="truncate sm:hidden">{t.shortLabel}</span>
+              <span className="hidden sm:inline">{t.label}</span>
               {t.count !== undefined && (
                 <span
-                  className="rounded-full px-1.5 py-0.5 font-mono text-[10px]"
+                  className="hidden rounded-full px-1.5 py-0.5 font-mono text-[10px] sm:inline-flex"
                   style={{
                     background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
                     color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
@@ -1134,10 +1163,14 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                               onChange={(e) => setEditingLoop({ ...editingLoop, detail: e.target.value })}
                               className="df-input w-full p-2 text-xs"
                             />
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                               <label className="flex flex-col gap-1">
                                 <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>类型</span>
                                 <DfSelect value={editingLoop.kind} onChange={(value) => setEditingLoop({ ...editingLoop, kind: value as OpenLoopKind })} size="sm" className="w-full" options={Object.entries(OPEN_LOOP_KIND_LABELS).map(([value, label]) => ({ value, label }))} />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>张力阶段</span>
+                                <DfSelect value={editingLoop.tensionStage || ''} onChange={(value) => setEditingLoop({ ...editingLoop, tensionStage: value ? value as OpenLoopItem['tensionStage'] : undefined })} size="sm" className="w-full" options={[{ value: '', label: '未标注' }, ...Object.entries(OPEN_LOOP_TENSION_LABELS).map(([value, label]) => ({ value, label }))]} />
                               </label>
                               <label className="flex flex-col gap-1">
                                 <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>触发日（留空清除）</span>
@@ -1195,6 +1228,11 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                                   >
                                     {OPEN_LOOP_KIND_LABELS[l.kind]}
                                   </span>
+                                  {l.tensionStage && (
+                                    <span className="rounded px-1.5 py-0.5 text-[10px]" style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}>
+                                      [{OPEN_LOOP_TENSION_LABELS[l.tensionStage]}]
+                                    </span>
+                                  )}
                                   {l.triggerAfterDay !== undefined && (
                                     <span
                                       className="rounded px-1.5 py-0.5 font-mono text-[10px]"

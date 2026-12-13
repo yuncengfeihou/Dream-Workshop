@@ -10,6 +10,7 @@ import type {
   CharacterLiveState,
   CustomMeterDef,
   CustomModuleLiveState,
+  EpistemicFact,
   LiveWorldState,
   PipelineNotice,
   StoredDomainEvent,
@@ -70,6 +71,11 @@ function normalizeFactSummaryKey(raw: string): string {
   return (raw || '').trim().replace(/\s+/g, '');
 }
 
+interface MeterTurnUsage {
+  increase: number;
+  decrease: number;
+}
+
 function applyMeterDelta(params: {
   currentMap: Record<string, number>;
   meterKey: string;
@@ -77,8 +83,13 @@ function applyMeterDelta(params: {
   delta?: number;
   setValue?: number;
   source: StoredDomainEvent['source'];
+  turnId: string;
+  scope: 'protagonist' | 'character' | 'faction';
+  targetKey: string;
+  skillId?: string;
+  turnUsage: Map<string, MeterTurnUsage>;
 }): boolean {
-  const { currentMap, meterKey, def, delta, setValue, source } = params;
+  const { currentMap, meterKey, def, delta, setValue, source, turnId, scope, targetKey, skillId, turnUsage } = params;
   const fallbackDefault = resolveMeterDefault(def);
   const rawCur = currentMap[meterKey] ?? fallbackDefault;
   const cur = Number.isFinite(Number(rawCur)) ? Number(rawCur) : fallbackDefault;
@@ -91,6 +102,18 @@ function applyMeterDelta(params: {
     if (!Number.isFinite(deltaVal)) return false;
     next = cur + deltaVal;
   }
+  const limited = source === 'chronicler' && !skillId;
+  const hasTurnLimit = def?.maxIncreasePerTurn !== undefined || def?.maxDecreasePerTurn !== undefined;
+  const usageKey = JSON.stringify([turnId, scope, targetKey, meterKey]);
+  const usage = limited && hasTurnLimit ? turnUsage.get(usageKey) || { increase: 0, decrease: 0 } : undefined;
+  if (limited && usage) {
+    const rawDiff = next - cur;
+    if (rawDiff > 0 && def?.maxIncreasePerTurn !== undefined) {
+      next = cur + Math.min(rawDiff, Math.max(0, def.maxIncreasePerTurn - usage.increase));
+    } else if (rawDiff < 0 && def?.maxDecreasePerTurn !== undefined) {
+      next = cur - Math.min(-rawDiff, Math.max(0, def.maxDecreasePerTurn - usage.decrease));
+    }
+  }
   if (source === 'chronicler' && def?.allowChroniclerDecrease === false && next < cur) {
     next = cur;
   }
@@ -98,6 +121,12 @@ function applyMeterDelta(params: {
   else next = Math.max(0, next);
   if (def?.max !== undefined) next = Math.min(def.max, next);
   currentMap[meterKey] = next;
+  if (usage) {
+    const appliedDiff = next - cur;
+    if (appliedDiff > 0) usage.increase += appliedDiff;
+    else if (appliedDiff < 0) usage.decrease -= appliedDiff;
+    turnUsage.set(usageKey, usage);
+  }
   return true;
 }
 
@@ -149,6 +178,7 @@ export function projectWorldState(
   const protMeterDefs = new Map((meta?.meters || []).map((m) => [m.key, m]));
   const charMeterDefs = new Map((meta?.characterMetrics || []).map((m) => [m.key, m]));
   const factionMeterDefs = new Map((meta?.factionMetrics || []).map((m) => [m.key, m]));
+  const meterTurnUsage = new Map<string, MeterTurnUsage>();
   const customModuleDefs = new Map((meta?.customModules || []).map((m) => [m.id, m]));
 
   const charCanonicalizer = ctx.canonicalizeName
@@ -201,6 +231,51 @@ export function projectWorldState(
     const p = ev.payload;
 
     switch (p.type) {
+      case 'DIRECTOR_PACING_STEPPED': {
+        if (ev.source !== 'system_rule') break;
+        state.director = { ...(state.director || {}), pacing: structuredClone(p.pacing) };
+        if (p.pendingCue === null) delete state.director.pendingCue;
+        else if (p.pendingCue) state.director.pendingCue = structuredClone(p.pendingCue);
+        break;
+      }
+      case 'DIRECTOR_CUE_RECORDED': {
+        if (ev.source !== 'chronicler') break;
+        const current = state.director?.pendingCue;
+        const carriedSpark = p.spark || (current && (current.ageTurns ?? 0) <= 2 ? current.spark : undefined);
+        state.director = {
+          ...(state.director || {}),
+          pendingCue: {
+            sourceTurnId: p.spark ? p.sourceTurnId : (carriedSpark ? (current?.sourceTurnId || p.sourceTurnId) : p.sourceTurnId),
+            pace: p.pace,
+            ...(carriedSpark ? { spark: structuredClone(carriedSpark) } : {}),
+            ...(p.spotlightLoopIds ? { spotlightLoopIds: [...p.spotlightLoopIds] } : {}),
+            ...(p.note ? { note: p.note } : {}),
+            ageTurns: p.spark ? 0 : (carriedSpark ? (current?.ageTurns ?? 0) : 0),
+          },
+        };
+        break;
+      }
+      case 'STORY_ARC_UPDATED': {
+        if (ev.source === 'user_edit') {
+          if (p.arcCompass === null) {
+            if (state.director) delete state.director.arcCompass;
+          } else if (p.arcCompass) {
+            state.director = { ...(state.director || {}), arcCompass: structuredClone(p.arcCompass) };
+          }
+          if (p.completedMilestoneIds?.length && state.director?.arcCompass) {
+            const completed = new Set(p.completedMilestoneIds);
+            state.director.arcCompass.milestones = state.director.arcCompass.milestones.map((milestone) => (
+              completed.has(milestone.id) ? { ...milestone, done: true } : milestone
+            ));
+          }
+        } else if (ev.source === 'chronicler' && state.director?.arcCompass && p.completedMilestoneIds?.length) {
+          const completed = new Set(p.completedMilestoneIds);
+          state.director.arcCompass.milestones = state.director.arcCompass.milestones.map((milestone) => (
+            milestone.done || completed.has(milestone.id) ? { ...milestone, done: true } : milestone
+          ));
+        }
+        break;
+      }
       case 'CLOCK_ADVANCED': {
         state.world.elapsedDays = Math.max(0, state.world.elapsedDays + (p.daysDelta || 0));
         const byDays = Math.floor(state.world.elapsedDays / daysPerYear);
@@ -266,6 +341,11 @@ export function projectWorldState(
             delta: p.delta,
             setValue: p.setValue,
             source: ev.source,
+            turnId: ev.turnId,
+            scope: 'protagonist',
+            targetKey: state.protagonist.name,
+            skillId: p.skillId,
+            turnUsage: meterTurnUsage,
           });
           if (p.health) state.protagonist.health = p.health;
           if (p.rankTitle) state.protagonist.rankTitle = p.rankTitle;
@@ -285,6 +365,11 @@ export function projectWorldState(
               delta: p.delta,
               setValue: p.setValue,
               source: ev.source,
+              turnId: ev.turnId,
+              scope: 'protagonist',
+              targetKey: state.protagonist.name,
+              skillId: p.skillId,
+              turnUsage: meterTurnUsage,
             });
             break;
           }
@@ -316,6 +401,11 @@ export function projectWorldState(
             delta: p.delta,
             setValue: p.setValue,
             source: ev.source,
+            turnId: ev.turnId,
+            scope: 'character',
+            targetKey: targetName,
+            skillId: p.skillId,
+            turnUsage: meterTurnUsage,
           });
           break;
         }
@@ -358,6 +448,11 @@ export function projectWorldState(
           delta: p.delta,
           setValue: p.setValue,
           source: ev.source,
+          turnId: ev.turnId,
+          scope: 'faction',
+          targetKey: canonFaction,
+          skillId: p.skillId,
+          turnUsage: meterTurnUsage,
         });
         targetFaction.updatedTurnId = ev.turnId;
         break;
@@ -899,7 +994,7 @@ export function projectWorldState(
         );
         if (idx >= 0) {
           const [cur] = state.openLoops.splice(idx, 1);
-          const shouldClear = (field: 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay') =>
+          const shouldClear = (field: 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage') =>
             ev.source === 'user_edit' && Boolean(p.clearFields?.includes(field));
           state.openLoops.push({
             ...cur,
@@ -914,6 +1009,7 @@ export function projectWorldState(
               : p.triggerAfterDay !== undefined ? p.triggerAfterDay : cur.triggerAfterDay,
             exactQuote: p.exactQuote || cur.exactQuote,
             status: p.status,
+            tensionStage: shouldClear('tensionStage') ? undefined : p.tensionStage || cur.tensionStage,
             resolutionNote: shouldClear('resolutionNote') ? undefined : p.resolutionNote || cur.resolutionNote,
             updatedTurnId: ev.turnId,
           });
@@ -929,6 +1025,7 @@ export function projectWorldState(
             triggerAfterDay: p.triggerAfterDay,
             exactQuote: p.exactQuote,
             status: p.status,
+            tensionStage: p.tensionStage,
             resolutionNote: p.resolutionNote,
             createdTurnId: ev.turnId,
             updatedTurnId: ev.turnId,
@@ -967,40 +1064,51 @@ export function projectWorldState(
             (f) => normalizeFactSummaryKey(f.summary) === normSummary,
           );
         }
-        if (existingIdx >= 0) {
-          const [cur] = state.epistemicFacts.splice(existingIdx, 1);
-          const isManualDemoteToPrivate = ev.source === 'user_edit' && rawVis === 'private';
-          const shouldReplaceKnowers = ev.source === 'user_edit' && p.replaceKnowers === true;
-          const mergedKnowers = isManualDemoteToPrivate
-            ? [state.protagonist.name]
-            : shouldReplaceKnowers
-              ? (normalizedKnowers.length > 0 ? normalizedKnowers : [state.protagonist.name])
-              : Array.from(new Set([...(cur.knownBy || []).map((k) => canon(k)), ...normalizedKnowers]));
-          const nextRawVis =
-            ev.source === 'user_edit'
+        const cur = existingIdx >= 0 ? state.epistemicFacts[existingIdx] : undefined;
+        const isManualDemoteToPrivate = ev.source === 'user_edit' && rawVis === 'private';
+        const shouldReplaceKnowers = ev.source === 'user_edit' && p.replaceKnowers === true;
+        const mergedKnowers = isManualDemoteToPrivate
+          ? [state.protagonist.name]
+          : shouldReplaceKnowers
+            ? (normalizedKnowers.length > 0 ? normalizedKnowers : [state.protagonist.name])
+            : Array.from(new Set([...(cur?.knownBy || []).map((k) => canon(k)), ...normalizedKnowers]));
+        const nextRawVis =
+          ev.source === 'user_edit' || !cur
+            ? rawVis
+            : visRank[rawVis] >= visRank[cur.visibility]
               ? rawVis
-              : visRank[rawVis] >= visRank[cur.visibility]
-                ? rawVis
-                : cur.visibility;
-          state.epistemicFacts.push({
-            ...cur,
-            summary: p.summary || cur.summary,
-            visibility: isManualDemoteToPrivate ? 'private' : normalizeVisibility(nextRawVis, mergedKnowers),
-            knownBy: mergedKnowers,
-            updatedTurnId: ev.turnId,
-            quote: p.quote || cur.quote,
-          });
-        } else {
-          state.epistemicFacts.push({
-            factId: p.factId,
-            summary: p.summary,
-            visibility: normalizeVisibility(rawVis, normalizedKnowers),
-            knownBy: normalizedKnowers,
-            turnId: ev.turnId,
-            updatedTurnId: ev.turnId,
-            quote: p.quote,
-          });
+              : cur.visibility;
+        const finalVisibility = isManualDemoteToPrivate ? 'private' : normalizeVisibility(nextRawVis, mergedKnowers);
+        const misconceptionMap = new Map<string, NonNullable<EpistemicFact['misconceptions']>[number]>();
+        for (const item of [...(cur?.misconceptions || []), ...(p.misconceptions || [])]) {
+          const holder = canon(item.holder);
+          const belief = item.belief.trim();
+          if (!holder || !belief) continue;
+          misconceptionMap.delete(holder);
+          misconceptionMap.set(holder, { ...item, holder, belief });
         }
+        const keepManualPublicMisconceptions = ev.source === 'user_edit' && finalVisibility === 'public' && p.misconceptions !== undefined;
+        const misconceptions = finalVisibility === 'public' && !keepManualPublicMisconceptions
+          ? []
+          : Array.from(misconceptionMap.values())
+              .filter((item) => !mergedKnowers.includes(item.holder))
+              .slice(-8);
+        const nextFact: EpistemicFact = {
+          ...(cur || {}),
+          factId: cur?.factId || p.factId,
+          summary: p.summary || cur?.summary || '',
+          visibility: finalVisibility,
+          knownBy: mergedKnowers,
+          turnId: cur?.turnId || ev.turnId,
+          updatedTurnId: ev.turnId,
+          quote: p.quote || cur?.quote,
+          visibleClue: p.visibleClue?.trim() || cur?.visibleClue,
+        };
+        if (!nextFact.visibleClue) delete nextFact.visibleClue;
+        if (misconceptions.length > 0) nextFact.misconceptions = misconceptions;
+        else delete nextFact.misconceptions;
+        if (existingIdx >= 0) state.epistemicFacts.splice(existingIdx, 1);
+        state.epistemicFacts.push(nextFact);
 
         const localIndices: number[] = [];
         const publicIndices: number[] = [];

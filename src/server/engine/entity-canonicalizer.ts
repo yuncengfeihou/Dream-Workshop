@@ -186,6 +186,17 @@ export class EntityCanonicalizer {
         return {
           ...ev,
           knownBy: this.canonicalizeList(ev.knownBy),
+          ...(ev.misconceptions !== undefined ? {
+            misconceptions: Array.from(ev.misconceptions.reduce((map, item) => {
+              const holder = this.canonicalizeName(item.holder);
+              const belief = item.belief.trim();
+              if (holder && belief) {
+                map.delete(holder);
+                map.set(holder, { ...item, holder, belief });
+              }
+              return map;
+            }, new Map<string, NonNullable<typeof ev.misconceptions>[number]>()).values()).slice(-8),
+          } : {}),
         };
       default:
         return ev;

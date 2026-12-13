@@ -33,6 +33,7 @@ export interface WorldPackLintIssue {
     | 'DIRECTIVE_CYCLE'
     | 'DUPLICATE_ID'
     | 'INVALID_MODULE_WRITE_POLICY'
+    | 'INVALID_METER_TURN_LIMIT'
     | 'CAPABILITY_CONFIG_MISMATCH'
     | 'TOO_MANY_ALWAYS_ON_MODULES'
     | 'EFFECT_FORBIDDEN_ON_PERSISTENT'
@@ -171,6 +172,27 @@ export function lintWorldPack(input: {
     (meta.factionMetrics || []).map((m) => ({ id: m.key, label: m.label })),
   );
   checkDuplicateKeys('账本桶(buckets)', (meta.buckets || []).map((b) => ({ id: b.key, label: b.label })));
+  const checkMeterTurnLimits = (
+    meters: Array<Pick<WorldPackMeta['meters'][number], 'key' | 'label' | 'maxIncreasePerTurn' | 'maxDecreasePerTurn'>>,
+  ) => {
+    for (const meter of meters) {
+      for (const key of ['maxIncreasePerTurn', 'maxDecreasePerTurn'] as const) {
+        const value = meter[key];
+        if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
+          pushIssue({
+            code: 'INVALID_METER_TURN_LIMIT',
+            severity: 'error',
+            targetId: meter.key,
+            targetLabel: meter.label,
+            message: `指标「${meter.key}」的 ${key} 必须为有限且不小于 0 的数字`,
+          });
+        }
+      }
+    }
+  };
+  checkMeterTurnLimits(meta.meters || []);
+  checkMeterTurnLimits(meta.characterMetrics || []);
+  checkMeterTurnLimits(meta.factionMetrics || []);
   checkDuplicateKeys(
     '自定义模块(customModules)',
     (meta.customModules || []).map((m) => ({ id: m.id, label: m.label })),

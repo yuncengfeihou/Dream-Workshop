@@ -176,6 +176,7 @@ export interface TurnCardProps {
   onForkTurn: (turnId: string, saveTitle: string) => Promise<void>;
   onSaveProseEdit: (turnId: string, proseText: string, alsoResync: boolean) => Promise<void>;
   onRepairTurn: (turnId: string) => Promise<void>;
+  onWriteDirectorNote?: (note: string) => void;
   onToggleEvent: (eventId: string, enabled: boolean) => Promise<void>;
   onQuickInspect: (
     turnId: string,
@@ -213,6 +214,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   onForkTurn,
   onSaveProseEdit,
   onRepairTurn,
+  onWriteDirectorNote,
   onToggleEvent,
   onQuickInspect,
   onFullInspect,
@@ -222,6 +224,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   const [isEditing, setIsEditing] = useState(false);
   const [openingMenuOpen, setOpeningMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [revealedBadgeKeys, setRevealedBadgeKeys] = useState<Set<string>>(() => new Set());
   const [regenerateConfirm, setRegenerateConfirm] = useState(false);
   const [forkDialog, setForkDialog] = useState(false);
   const [forkTitle, setForkTitle] = useState('');
@@ -654,6 +657,8 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           data-turn-extension-badges={turn.id}
         >
           {turn.actionIntent.extensionBadges.slice(0, 6).map((b, idx) => {
+            const badgeKey = `${b.extensionId}_${idx}`;
+            const hiddenBadge = Boolean(b.spoiler && !revealedBadgeKeys.has(badgeKey));
             const toneStyle =
               b.tone === 'success'
                 ? { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
@@ -667,9 +672,19 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                 key={`${b.extensionId}_${idx}`}
                 className="df-pill h-6 max-w-full px-2.5 text-[11px] font-medium"
                 style={toneStyle}
-                title={`来自扩展面板：${b.extensionId}`}
+                title={hiddenBadge ? '点击揭晓盲盒附注' : `来自扩展面板：${b.extensionId}`}
               >
-                <span className="truncate">{b.text}</span>
+                <button
+                  type="button"
+                  disabled={!b.spoiler}
+                  onClick={() => {
+                    if (!b.spoiler) return;
+                    setRevealedBadgeKeys((prev) => new Set(prev).add(badgeKey));
+                  }}
+                  className="truncate text-left disabled:cursor-default"
+                >
+                  {hiddenBadge ? '盲盒附注 · 点击揭晓' : b.text}
+                </button>
               </span>
             );
           })}
@@ -744,16 +759,23 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                 .join('、')}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => void onRepairTurn(turn.id)}
-            disabled={isRepairing || streaming}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-white disabled:opacity-50"
-            style={{ background: 'var(--accent-danger)' }}
-          >
-            <Wrench className="h-3 w-3" />
-            <span>{isRepairing ? '精修中…' : '一键精修'}</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onWriteDirectorNote && (
+              <button type="button" onClick={() => onWriteDirectorNote(`下轮纠偏：${turn.guardrailAlerts.map((a) => a.label).join('、')}不得复发；保持信息差与人物动机一致。`)} className="df-btn h-7 px-2.5 text-[11px]">
+                写入下轮纠偏
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void onRepairTurn(turn.id)}
+              disabled={isRepairing || streaming}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-white disabled:opacity-50"
+              style={{ background: 'var(--accent-danger)' }}
+            >
+              <Wrench className="h-3 w-3" />
+              <span>{isRepairing ? '精修中…' : '一键精修'}</span>
+            </button>
+          </div>
         </div>
       )}
 

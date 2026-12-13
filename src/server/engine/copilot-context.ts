@@ -28,6 +28,7 @@ import {
 import { evaluateEntityAccess, resolveCurrentRegion } from './context/entity-gate.js';
 import { renderConstantLore, renderFullEntityCard } from './context/entity-renderer.js';
 import type { CompiledTurnContext } from './pass0-compiler.js';
+import { buildStoryArcCompassText } from './context/story-director.js';
 
 /**
  * 外置大脑「同源异壳」上下文装配（纯函数，零写库）：
@@ -89,7 +90,8 @@ ${personaLine}${eyeBlock}
    - <open_loops>、<due_events> 与你们此刻的推演属于未发生/待定计划（「约好了赴约」≠「已经赴约」）；
    - 文档与记录未记载的数值、姓名或细节，老实说明未记载，严禁凭空编造；
    - 除非玩家明确要求剧透推演，不要替玩家做决定，也不要把自己的猜测说成既定事实。
-6. 当玩家点击「提炼成导演纸条」或明确要求时，在回复末尾附一行轻量标签：<copilot_director_note>1–3 句精炼幕后节奏指令</copilot_director_note>；平时绝不输出该标签。`;
+6. 当玩家点击「提炼成导演纸条」或明确要求时，在回复末尾附一行轻量标签：<copilot_director_note>1–3 句精炼幕后节奏指令</copilot_director_note>；平时绝不输出该标签。
+7. 当玩家探讨主线走向或要求规划/修订篇章时，可在回复末尾附 <copilot_arc_draft>{"arcId":"...","title":"...","goal":"...","bottleneck":"...","milestones":[{"id":"m1","text":"...","done":false}],"costs":["..."]}</copilot_arc_draft>，供玩家确认后落盘。`;
 }
 
 function pushChatMessage(messages: ChatMessageParam[], role: 'user' | 'assistant', content: string): void {
@@ -285,6 +287,11 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
   }
   if (compiled.openLoopsText) {
     evidenceSections.push(wrapXmlSection('open_loops', sanitize(compiled.openLoopsText)));
+  }
+  const storyArcText = buildStoryArcCompassText(state.director?.arcCompass);
+  if (storyArcText) evidenceSections.push(wrapXmlSection('story_arc_compass', sanitize(storyArcText)));
+  if (compiled.timeLapseCatchupText) {
+    evidenceSections.push(wrapXmlSection('time_lapse_catchup', sanitize(compiled.timeLapseCatchupText)));
   }
   if (compiled.relationsText) {
     evidenceSections.push(wrapXmlSection('active_relations', sanitize(compiled.relationsText)));

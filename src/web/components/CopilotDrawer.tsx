@@ -21,9 +21,11 @@ import {
 import type {
   CopilotMessageRecord,
   CopilotTopicRecord,
+  DomainEventPayload,
   PipelineNotice,
+  StoryArcCompass,
 } from '../../shared/types.js';
-import { COPILOT_HISTORY_WINDOW } from '../../shared/types.js';
+import { COPILOT_HISTORY_WINDOW, StoryArcCompassSchema } from '../../shared/types.js';
 import { formatTokens } from '../../shared/tokens.js';
 import {
   api,
@@ -49,6 +51,7 @@ interface Props {
   onNotice?: (notice: PipelineNotice) => void;
   onRevisionConflict?: () => void;
   onFillDirectorNote: (note: string) => void;
+  onApplyStateEvents?: (events: DomainEventPayload[]) => Promise<void>;
 }
 
 const STATUS_LABEL: Record<'waiting_aftermath' | 'building_context' | 'thinking' | 'streaming', string> = {
@@ -64,16 +67,48 @@ const QUICK_STARTERS = [
   '检查近期伏笔、承诺与时间线漏洞',
 ];
 
-function extractDirectorNote(content: string): { body: string; note: string | null } {
+function parseArcDraft(raw: string): StoryArcCompass | null {
+  try {
+    const value = JSON.parse(raw) as unknown;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const rec = value as Record<string, unknown>;
+    const milestones = Array.isArray(rec.milestones)
+      ? rec.milestones.map((item, index) => {
+          if (!item || typeof item !== 'object') return null;
+          const milestone = item as Record<string, unknown>;
+          return {
+            id: typeof milestone.id === 'string' && milestone.id.trim() ? milestone.id.trim() : `m${index + 1}`,
+            text: milestone.text,
+            done: milestone.done === true,
+          };
+        }).filter((item): item is { id: string; text: unknown; done: boolean } => Boolean(item))
+      : [];
+    const parsed = StoryArcCompassSchema.safeParse({
+      ...rec,
+      arcId: typeof rec.arcId === 'string' && rec.arcId.trim() ? rec.arcId.trim() : `arc_${Date.now().toString(36)}`,
+      milestones,
+    });
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractDirectorNote(content: string): { body: string; note: string | null; arcDraft: StoryArcCompass | null } {
+  const arcRe = /<copilot_arc_draft>([\s\S]*?)<\/copilot_arc_draft>/i;
+  const arcMatch = content.match(arcRe);
+  const withoutArc = content.replace(arcRe, '').trim();
   const closedRe = /<copilot_director_note>([\s\S]*?)<\/copilot_director_note>/i;
-  const m = content.match(closedRe);
-  if (!m) return { body: content.trim(), note: null };
-  return { body: content.replace(closedRe, '').trim(), note: m[1].trim() || null };
+  const m = withoutArc.match(closedRe);
+  if (!m) return { body: withoutArc, note: null, arcDraft: arcMatch ? parseArcDraft(arcMatch[1]) : null };
+  return { body: withoutArc.replace(closedRe, '').trim(), note: m[1].trim() || null, arcDraft: arcMatch ? parseArcDraft(arcMatch[1]) : null };
 }
 
 function stripStreamingNote(text: string): string {
   return text
     .replace(/<copilot_director_note>[\s\S]*?<\/copilot_director_note>/gi, '')
+    .replace(/<copilot_arc_draft>[\s\S]*?<\/copilot_arc_draft>/gi, '')
+    .replace(/<copilot_arc_draft>[\s\S]*$/i, '')
     .replace(/<copilot_director_note>[\s\S]*$/i, '')
     .trimEnd();
 }
@@ -116,6 +151,7 @@ export const CopilotDrawer: React.FC<Props> = ({
   onNotice,
   onRevisionConflict,
   onFillDirectorNote,
+  onApplyStateEvents,
 }) => {
   const [topics, setTopics] = useState<CopilotTopicRecord[]>([]);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
@@ -146,6 +182,8 @@ export const CopilotDrawer: React.FC<Props> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filledId, setFilledId] = useState<string | null>(null);
+  const [writtenArcId, setWrittenArcId] = useState<string | null>(null);
+  const [writingArc, setWritingArc] = useState(false);
   const [expandedMetaId, setExpandedMetaId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -587,6 +625,20 @@ export const CopilotDrawer: React.FC<Props> = ({
     },
     [onFillDirectorNote],
   );
+
+  const writeArcDraft = async (messageId: string, arc: StoryArcCompass) => {
+    if (writingArc) return;
+    setWritingArc(true);
+    try {
+      if (onApplyStateEvents) await onApplyStateEvents([{ type: 'STORY_ARC_UPDATED', arcCompass: arc }]);
+      else await api.postStateEvents(saveId, [{ type: 'STORY_ARC_UPDATED', arcCompass: arc }]);
+      setWrittenArcId(messageId);
+    } catch (err) {
+      pushErrorNotice('写入篇章指南针失败', err);
+    } finally {
+      setWritingArc(false);
+    }
+  };
 
   const anchorHint =
     activeTopic &&
@@ -1074,10 +1126,33 @@ export const CopilotDrawer: React.FC<Props> = ({
                         className="df-btn h-6 px-2 text-[10.5px]"
                         style={{ color: 'var(--accent-secondary)' }}
                       >
-                        {filledId === msg.id ? '已填入' : '填入导演纸条'}
+                        {filledId === msg.id ? '已写入' : '写入下轮纠偏'}
                       </button>
                     </div>
                     <CopilotMarkdown text={parsed.note} />
+                  </div>
+                )}
+
+                {parsed.arcDraft && (
+                  <div
+                    className="mt-2.5 rounded-xl border px-3 py-2 text-[11.5px] leading-relaxed"
+                    style={{ borderColor: 'var(--accent-primary)', background: 'var(--accent-primary-soft)', color: 'var(--text-secondary)' }}
+                  >
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <span className="font-semibold" style={{ color: 'var(--accent-primary)' }}>篇章指南针草案 · {parsed.arcDraft.title}</span>
+                      <button
+                        type="button"
+                        disabled={writingArc}
+                        onClick={() => void writeArcDraft(msg.id, parsed.arcDraft!)}
+                        className="df-btn h-6 px-2 text-[10.5px] disabled:opacity-40"
+                      >
+                        {writtenArcId === msg.id ? '已写入篇章指南针' : writingArc ? '写入中…' : '确认写入篇章指南针'}
+                      </button>
+                    </div>
+                    <div>目标：{parsed.arcDraft.goal}</div>
+                    <div>瓶颈：{parsed.arcDraft.bottleneck}</div>
+                    <div className="mt-1">里程碑：{parsed.arcDraft.milestones.map((milestone) => `[${milestone.done ? '√' : ' '}] ${milestone.text}`).join('；')}</div>
+                    {parsed.arcDraft.costs.length > 0 && <div className="mt-1">因果代价：{parsed.arcDraft.costs.join('；')}</div>}
                   </div>
                 )}
 

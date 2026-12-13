@@ -633,7 +633,7 @@ export function getMaskedModelsSummary() {
       maskedKey: maskSecret(cfg.fastRewrite.apiKey),
     },
     jev: {
-      role: '语义路由与记忆终审（Pass 0）',
+      role: '语义路由、记忆终审与事后质检（Jev）',
       model: cfg.jev.model,
       baseUrl: cfg.jev.baseUrl,
       timeoutMs: cfg.jev.timeoutMs,

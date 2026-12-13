@@ -1,7 +1,8 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
 > **引擎版本**：`DreamForge v0.10.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 3` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 4`，服务端口 `127.0.0.1:3789`）
-> **当前状态**：**`DreamForge v0.10.0` 创作工坊重构、七槽上下文顺序编排与回归字段恢复已完成验证**——WorldPack v3 常驻词条化（并保留 5 项高价值可选字段）、Preset v4 七槽统一上下文顺序流（含 `system_top` / `director` 槽位与完整版默认预设）、内建清理规则与组件模板（含 `<df-ornament>` 防回灌隐藏）、严格 JSON 导入、玩法机制 Master-Detail 与移动端全屏二级编辑均已落地。
+> **当前状态**：**`DreamForge v0.10.0` 剧情推进与演绎演进（Batch P-1–P-5 · T1–T55）已完成验收**——在 v0.10 创作工坊重构、七槽预设与记忆召回升维底座之上，全面落地 Preset v4 3 条戏剧控场模块与一键同步、数值单轮限幅、认知误解与信息差焦点、`OpenLoop` 四态与 `<time_lapse_catchup>`、双形态 `story-director.ts` 呼吸调度核、Pass 3 `DirectorCueProvider`、只读 `/director-sparks` 现构火花、`StoryArcCompass` 篇章指南针、`ActionDock` 三行极简控场抽屉、透视镜分通道诊断与 `spoiler` 盲盒原语。
+> **下阶段**　[造梦工坊创作体验、上下文与架构优化施工方案](./design/[未开工]造梦工坊创作体验、上下文与架构优化施工方案.md) 尚未开工。A–B 先交付稳定游玩与快速创作，C–F 逐步完善多开局、玩法、记忆和界面，G 跟随功能拆分。跨作品扩展另行安排。
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -19,8 +20,9 @@
     │   └── 自定义UI面板SDK开发指南.md             # v0.8 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
-    │   ├── [未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md # 【规划草案】前后端 6 个超大文件低风险渐进拆分蓝图（待下会话拍板）
-    │   └── archive/                           # 【已完成方案历史归档（13 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │   ├── [未开工]造梦工坊创作体验、上下文与架构优化施工方案.md # 【主方案】快速创作、多开局、玩法、记忆、界面与模块拆分
+    │   ├── [未开工]造梦工坊核心大文件渐进式模块化拆分规划方案.md # 【暂缓】旧版拆分候选清单
+    │   └── archive/                           # 【已完成方案历史归档（14 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
     │       ├── [已完成]上下文与记忆架构优化方案与反过度设计审计.md
     │       ├── [已完成]造梦工坊v0.5线性时间线与回合聚合重构方案.md
     │       ├── [已完成]造梦工坊v0.6上下文生命周期原子化工程加固方案.md
@@ -33,7 +35,8 @@
     │       ├── [已完成]造梦工坊全站前端UI美学、交互减负与系统设置剧情档案重构方案.md
     │       ├── [已完成]造梦工坊系统设置减负、外观行为快捷面板与模型设置重构方案.md
     │       ├── [已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md
-    │       └── [已完成]造梦工坊记忆召回算法与精确检索升维方案.md
+    │       ├── [已完成]造梦工坊记忆召回算法与精确检索升维方案.md
+    │       └── [已完成]造梦工坊剧情推进与演绎演进方案.md
     └── reports/
         └── archive/                           # 【阶段主验收与基准报告归档（5 份）】（早期 v0.4.x / v0.5.0 中间报告已入 Git 历史清理）
             ├── Phase5首轮压测报告与二轮记忆架构升维方案.md
@@ -60,9 +63,9 @@
 | `pnpm run test:v2` | [verify-memory-v2.ts](../scripts/suites/verify-memory-v2.ts) | ~5s / 无模型费 | 当前 Schema v8 守卫、`#1–#9`、隐患 `A–E`、Batch 6A/6B/6C + Batch 7 + v0.4.7 审查修复 + 互斥锁 **19/19** |
 | `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
 | `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
-| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~5s / 无主笔费 | **核心契约对抗测试 T1–T44**（覆盖 `auto_channel`/Copilot 竞态与清洗/短回合 `repair`/小池与软删 FTS/内嵌微件自闭合与命名捕获组/流式控制标签边界/Preset v4 五槽与篇幅宏/WorldPack v3 常驻词条同源与 JSON 导入安全/22 项 Linter） |
+| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~6s / 无主笔费 | **核心契约对抗测试 T1–T55**（覆盖生命周期/WorldPack 契约、Preset v4/WorldPack v3、PMI+PPR/逃生舱 T46–T49、剧情推进与双形态呼吸导演/数值限幅/认知误解/时间演化/篇章指南针 T50–T55） |
 | `pnpm run test:batch-d` | [verify-batch-d.ts](../scripts/suites/verify-batch-d.ts) | ~4s / 无模型费 | **v0.7 Batch D 全栈体验闭环验收**：5 套开局模板创建与 0 error/warn 体检、确定性 `state-events` 微调与模块休眠/指令核销、实体/NPC 固化升格与 409 重名防线/显式 `merge`、`POST /api/worldpacks/:id/lint` 无副作用草稿预检 |
-| `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **22 项**静态契约体检门禁（原有 8 项 + Batch C 新增 10 项 + v0.8 新增 3 项 `EFFECT_*` + FIX-1.1 新增 1 项 `UNREACHABLE_AUTO_ENTITY`；含能力配置矛盾、悬空指标/模块/指令、`always` 易变条件 error、`DIRECTIVE_CYCLE` DFS 检环；`error=0` 方可通过） |
+| `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **23 项**静态契约体检门禁（原有 22 项 + `INVALID_METER_TURN_LIMIT`；`error=0` 方可通过） |
 | `pnpm run upgrade:assets` | [upgrade-local-assets-v3.ts](../scripts/suites/upgrade-local-assets-v3.ts) | ~2s / 无 API | 本地 WorldPack v2→v3 离线升级：先 `VACUUM INTO` 备份至 `data/backups/pre-v010-*`，将旧静态长文本与生理锚点无损迁入常驻词条后重铸数据库；不读写真实存档 |
 
 ### 2. 分阶段全量套件（含真实 LLM 主笔/场记调用）
@@ -271,3 +274,38 @@
   3. **1-Shot 工具补查逃生舱（[`recall-escape-hatch.ts`](../src/server/engine/recall-escape-hatch.ts)）**：6 重触发门控、严格禁思考模型与严禁回退 `logic`、`parseProbes` 轻量归一化 + Zod 校验、`grep_prose / list_character_timeline / inspect_turn_range` 探测（补齐正文聚焦/首尾节选）及单批 `Jev` 终审合并，全程锁死父血统并排除窗内及 `user_deleted` 回合。
   4. **配置、接口与 UI 同步**：`enableGraphPpr` 与 `enableAgenticEscapeHatch` 默认开启并同步至三档预设（`极速省流` 保留图谱、`关闭逃生舱`）、`PATCH /api/settings(/retrieval)` 布尔校验（非法返回 400）及透视镜新徽章。
 - **验证证据**：`pnpm run verify:all` 全绿（含 `T1–T49`、`verify-memory-v2` 22 项、`lint:worldpack`、`test:phase3/4`、`vite build`）；`pnpm run bench:r2 -- --ablation-only` 真模型千轮消融实证 48 题全面守住 `pureR16 100.0%` / `arcRAll 100.0%` / `ndcg12 0.999` / `T_latest 10/10` / `B_buried 100.0%` / `negFP 0/10` / `needleHit 38/38`（中位延迟 8117ms→7282ms），专项组实现别名 `A1` `0→1`、隔离副本跨弧 `graph_off 0 → graph_on 1` 及纯本地降级 `D4` `0→1`；桌面 `1440×900` 与移动 `390×844` UI 走查 0 报错。
+
+---
+
+## 十九、剧情推进与演绎演进（Batch P-1–P-5 · 已验收归档）
+
+- **方案**：[[已完成]造梦工坊剧情推进与演绎演进方案.md](./design/archive/[已完成]造梦工坊剧情推进与演绎演进方案.md)（`v2.0.1`；Batch P-1–P-5、§2/§7 与契约同步均已 `[√]` 验收归档）。
+- **核心交付**：
+  1. **Preset 工艺与单轮数值限幅（P-1）**：`buildDefaultNativePreset` 增补 3 条 `before_history`（`syncToDirector: true`）控场模块、`syncBuiltinModules()` 幂等补齐；`CustomMeterDef` 增 `maxIncreasePerTurn / maxDecreasePerTurn` 累计钳制与 `user_edit / skillId` 双豁免（Linter 扩至 23 项）；Pass 3 `options` 带入到期伏笔/指令及 `hint`（≤30 字）。
+  2. **内生因果燃料升维与时间演化（P-2）**：`EpistemicFact.visibleClue / misconceptions`（知情/升 `public` 自动清理）及 Pass 2 / Copilot 同源在场焦点置顶；`OpenLoopItem.tensionStage` 与 Pass 3 在场/提及 0 号规则；[`time-lapse-catchup.ts`](../src/server/engine/context/time-lapse-catchup.ts) 基于 `getTurnL1SnapshotsForCatchup` 落地 L2 热区 `<time_lapse_catchup>`（≤600 字，无命中 0 字节）。
+  3. **人机控场、透视镜分通道与盲盒（P-3）**：独立 `pinnedDirectorNote`、`ActionIntent` 5 字段继承、回滚只还原单轮、`saveDirectorPrefs` 随删档钩子清理；透视镜分通道排除诊断；`extensionBadges[].spoiler` 全链路盲盒。
+  4. **双形态呼吸导演与 Pass 3 cue（P-4）**：[`story-director.ts`](../src/server/engine/context/story-director.ts) 实现 `novel / dialogue` 调度核、强意图让位（忽略 `pinnedDirectorNote`）与 `<director_beats>` 同源渲染；`DIRECTOR_PACING_STEPPED`（`layer=0`）/ `DIRECTOR_CUE_RECORDED`（`layer=1` via `pass3_bundled`）来源守卫与 `anthropic.ts` 括号配平 JSON 修复。
+  5. **现构火花、篇章指南针与回归（P-5）**：纯只读 `POST /api/saves/:id/director-sparks`、`ActionDock` 三行导演抽屉；`StoryArcCompass`（`<copilot_arc_draft>` + `SandboxDrawer` + `chronicler` 单向锁）；`verify-invariants.ts` 新增 **T50–T55**。
+- **验证证据**：`pnpm run verify:all` 全绿（**T1–T55** 全通、`lint:worldpack` 0 error、`vite build` 通过）；隔离 `VACUUM INTO` 热备双形态真模型冒烟（`jiang_daren` novel + `wp_mx4li06x_1a7fc4` dialogue）跑通 Pass 0–3（0 丢弃事件，均返回 `ai` 记忆与 `hint`）及 `/director-sparks` HTTP 200；桌面 `1440×900` 与移动 `390×844` 只读浏览器走查 0 报错、`0` 溢出。
+
+---
+
+## 二十、外部 SillyTavern 剧情推动工具参考 Wiki（只读分析归档）
+
+> 边界：以下文档只分析 `C:\Users\lenovo\Downloads\剧情推动工具` 下的外部项目，**不属于 DreamForge 运行时**，未修改任何被分析源码，未接入引擎上下文。
+
+- **横向对比（先读这篇）**：[剧情推动工具-横向对比.md](./wiki/剧情推动工具-横向对比.md)（7 个项目同一维度对比、共存风险与选型决策树）。
+- **HTML 全景信息图**：[剧情推动工具-全景信息图.html](./wiki/剧情推动工具-全景信息图.html)（1080px 标准信息图，自包含、可打印；已在 1440×900 与 390×844 实机浏览器验收，0 控制台错误、0 横向溢出）。
+- **独立 Wiki**：
+  - [汪呜命运骰台-深度解析.md](./wiki/汪呜命运骰台-深度解析.md)（零额外模型调用的本地骰子/盲骰提示器）
+  - [共梦-深度解析.md](./wiki/共梦-深度解析.md)（事件库 + 暗线账本 + 存档点重放）
+  - [迷雾之外-深度解析.md](./wiki/迷雾之外-深度解析.md)（幕后演化 / 人物世界恋爱 / 分层纪要 / 世界书投影）
+  - [随机事件导演-深度解析.md](./wiki/随机事件导演-深度解析.md)（副 AI 备选事件 + 隐藏演出 + 锚点重放）
+  - [墨提斯之镜-深度解析.md](./wiki/墨提斯之镜-深度解析.md)（写作前自检 + 正文后剥离，单/双 API）
+  - [剧情棋盘-深度解析.md](./wiki/剧情棋盘-深度解析.md)（章节 DAG + 逻辑模型判路 + 楼后结算）
+  - [世界引擎-深度解析.md](./wiki/世界引擎-深度解析.md)（ep_delta 建图 + 知情边界遮罩 + 副 API 推演）
+- **进阶两份**：
+  - [源码级逐函数拆解-四个核心引擎.md](./wiki/源码级逐函数拆解-四个核心引擎.md)（棋盘 replay/回合引擎、世界引擎可见性与遮罩、墨提斯拦截与回写、迷雾演化与 A0–A3；第 6 节附骰台/共梦/随机事件导演的函数级速览）
+  - [可借鉴机制与移植建议.md](./wiki/可借鉴机制与移植建议.md)（对照 DreamForge 现有底座，2 项建议 + 1 项审查清单 + 7 项明确不搬）
+- **证据口径**：以各项目当前源码与本机 SillyTavern 1.19.1 / 酒馆助手 4.12.2 为准；成本与增长均为机制推算，未做真实模型 benchmark。
+- **校验**：8 份文档结构校验通过（第 0 章原理、核心流程图、源码索引齐全，代码围栏配对，无密钥），被分析目录 235 个文件 SHA-256 前后一致。

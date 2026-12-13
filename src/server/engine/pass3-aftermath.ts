@@ -1,8 +1,10 @@
 import { extractContentBigrams } from '../../shared/calendar.js';
 import { computeMemoryPartition } from '../../shared/memory-partition.js';
-import { selectActiveOpenLoops } from '../../shared/open-loops.js';
+import { OPEN_LOOP_TENSION_LABELS, selectActiveOpenLoops } from '../../shared/open-loops.js';
 import {
   DomainEventSchema,
+  StoryArcCompassSchema,
+  StorySparkSchema,
   type ActionIntent,
   type CustomMeterDef,
   type DirectorBeatSheet,
@@ -74,8 +76,43 @@ interface ChroniclerOutput {
     dimension?: string;
     label?: string;
     actionText?: string;
+    hint?: string;
   }>;
+  nextDirectorCue?: unknown;
 }
+
+export interface DirectorCueContext {
+  cadence: 'novel' | 'dialogue';
+  shouldPlanCue: boolean;
+  recentHistory: Array<{ title: string; triggerSource?: string }>;
+}
+
+export interface DirectorCueProvider {
+  id: 'pass3_bundled';
+  promptSuffix: (context: DirectorCueContext) => string;
+  parse: (raw: unknown, sourceTurnId: string) => DomainEventPayload | null;
+}
+
+export const pass3BundledCueProvider: DirectorCueProvider = {
+  id: 'pass3_bundled',
+  promptSuffix: (context) => `\n【导演 cue 规划】${context.cadence === 'dialogue' ? '短句对话态只规划轻量钩子，节奏至少间隔 6 轮。' : '长篇小说态可规划多轮局势，但避免连续硬插事件。'}\n最近已用火花（禁止重复）：${context.recentHistory.map((item) => item.title).join('、') || '无'}`,
+  parse: (raw, sourceTurnId) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const rec = raw as Record<string, unknown>;
+    if (rec.pace !== 'zoom_in' && rec.pace !== 'advance' && rec.pace !== 'breathe' && rec.pace !== 'spark') return null;
+    const spark = rec.spark === undefined ? undefined : StorySparkSchema.safeParse(rec.spark);
+    if (rec.spark !== undefined && !spark?.success) return null;
+    const parsed = DomainEventSchema.safeParse({
+      type: 'DIRECTOR_CUE_RECORDED',
+      sourceTurnId,
+      pace: rec.pace,
+      ...(spark?.success ? { spark: spark.data } : {}),
+      ...(Array.isArray(rec.spotlightLoopIds) ? { spotlightLoopIds: rec.spotlightLoopIds.filter((id): id is string => typeof id === 'string').slice(0, 8) } : {}),
+      ...(typeof rec.note === 'string' && rec.note.trim() ? { note: rec.note.trim().slice(0, 200) } : {}),
+    });
+    return parsed.success ? parsed.data : null;
+  },
+};
 
 export interface DroppedEventInfo {
   type: string;
@@ -117,6 +154,7 @@ export function sanitizeRawDomainEvent(
   const validLifeStatuses = new Set(['未登场', '活跃', '外放退场', '已故']);
   const validLoopKinds = new Set(['promise', 'appointment', 'clue', 'threat', 'secret_code', 'task']);
   const validLoopStatuses = new Set(['open', 'progressed', 'resolved', 'broken', 'abandoned']);
+  const validTensionStages = new Set(['dormant', 'hinted', 'cracking', 'imminent']);
   const validFactVis = new Set(['private', 'local', 'public']);
   const validCseVis = new Set(['private', 'observable', 'expressed']);
 
@@ -209,10 +247,33 @@ export function sanitizeRawDomainEvent(
     if (!out.loopId) out.loopId = `loop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     if (typeof out.kind === 'string' && !validLoopKinds.has(out.kind)) out.kind = 'clue';
     if (typeof out.status === 'string' && !validLoopStatuses.has(out.status)) out.status = 'open';
+    if (typeof out.tensionStage !== 'string' || !validTensionStages.has(out.tensionStage)) delete out.tensionStage;
   } else if (t === 'FACT_LEARNED') {
     if (!out.summary) out.summary = out.fact || out.content || out.detail || out.description;
     if (!out.factId) out.factId = `fact_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     if (typeof out.visibility === 'string' && !validFactVis.has(out.visibility)) out.visibility = 'local';
+    if (typeof out.visibleClue === 'string') {
+      const clue = out.visibleClue.trim().slice(0, 120);
+      if (clue) out.visibleClue = clue;
+      else delete out.visibleClue;
+    } else {
+      delete out.visibleClue;
+    }
+    if (Array.isArray(out.misconceptions)) {
+      const validSources = new Set(['hearsay', 'rumor', 'inferred']);
+      const cleaned = out.misconceptions.flatMap((item) => {
+        if (!item || typeof item !== 'object') return [];
+        const rec = item as Record<string, unknown>;
+        const holder = typeof rec.holder === 'string' ? rec.holder.trim() : '';
+        const belief = typeof rec.belief === 'string' ? rec.belief.trim().slice(0, 160) : '';
+        if (!holder || !belief || (rec.source !== undefined && !validSources.has(String(rec.source)))) return [];
+        return [{ holder, belief, ...(rec.source ? { source: rec.source as 'hearsay' | 'rumor' | 'inferred' } : {}) }];
+      }).slice(0, 8);
+      if (cleaned.length > 0) out.misconceptions = cleaned;
+      else delete out.misconceptions;
+    } else {
+      delete out.misconceptions;
+    }
   } else if (t === 'BUCKET_UPDATED') {
     if (!out.entryKey) out.entryKey = out.key || out.item || out.name || out.entry;
     if (!out.value && out.status) out.value = out.status;
@@ -230,6 +291,22 @@ export function sanitizeRawDomainEvent(
   } else if (t === 'DIRECTIVE_STATE_CHANGED') {
     if (!out.directiveId) out.directiveId = out.id;
     if (out.status !== 'fired' && out.status !== 'resolved') out.status = 'resolved';
+  } else if (t === 'STORY_ARC_UPDATED') {
+    if (Array.isArray(out.completedMilestoneIds)) {
+      const completedIds = Array.from(new Set(out.completedMilestoneIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter(Boolean))).slice(0, 20);
+      if (completedIds.length === 0) delete out.completedMilestoneIds;
+      else out.completedMilestoneIds = completedIds;
+    } else {
+      delete out.completedMilestoneIds;
+    }
+    if (out.arcCompass !== undefined && out.arcCompass !== null) {
+      const parsedArc = StoryArcCompassSchema.safeParse(out.arcCompass);
+      if (parsedArc.success) out.arcCompass = parsedArc.data;
+      else delete out.arcCompass;
+    }
   }
   return out;
 }
@@ -244,7 +321,8 @@ async function runGuardrailCheck(params: {
 }): Promise<{ alerts: GuardrailAlert[]; error?: string }> {
   const { meta, actionIntent, directorSheet, proseText, textRules, signal } = params;
   const cleanProse = sanitizeProseForPrompt(proseText, textRules ?? getGlobalTextRules());
-  if (!meta.guardrailRules.length || cleanProse.length < 40) return { alerts: [] };
+  const guardrailEnabled = meta.guardrailEnabled ?? meta.guardrailRules.length > 0;
+  if (!guardrailEnabled || !meta.guardrailRules.length || cleanProse.length < 40) return { alerts: [] };
 
   const trimmedProse =
     cleanProse.length > 6000
@@ -318,6 +396,8 @@ export function buildChroniclerPromptInputs(params: {
   const formatMeterDef = (m: CustomMeterDef) =>
     `${m.key}(${m.label}${m.min !== undefined || m.max !== undefined ? `,${m.min ?? 0}~${m.max ?? '∞'}` : ''}${
       m.allowChroniclerDecrease === false ? ',禁止负数delta或向下setValue' : ''
+    }${m.maxIncreasePerTurn !== undefined ? `,单轮增≤${m.maxIncreasePerTurn}` : ''}${
+      m.maxDecreasePerTurn !== undefined ? `,单轮减≤${m.maxDecreasePerTurn}` : ''
     })`;
   const meterSchemaDoc = caps.protagonistMetrics ? meta.meters.map(formatMeterDef).join('、') : '';
   const charMeterSchemaDoc = caps.characterMetrics
@@ -335,7 +415,7 @@ export function buildChroniclerPromptInputs(params: {
   )
     .active.map(
       (l) =>
-        `${l.loopId}:${l.title}[${l.status}${l.triggerAfterDay !== undefined ? `·预计第${l.triggerAfterDay}日` : ''}]`,
+        `${l.loopId}:${l.title}[${l.status}${l.tensionStage ? `·${OPEN_LOOP_TENSION_LABELS[l.tensionStage]}` : ''}${l.triggerAfterDay !== undefined ? `·预计第${l.triggerAfterDay}日` : ''}]`,
     )
     .join('；');
 
@@ -463,7 +543,7 @@ export function buildChroniclerPromptInputs(params: {
   const factsSnap = relevantFacts
     .map(
       (f) =>
-        `- ${f.factId} [${f.visibility}] 已知:[${f.knownBy.length > 0 ? f.knownBy.join('、') : f.visibility === 'public' ? '公开' : ''}]：${f.summary}`,
+        `- ${f.factId} [${f.visibility}] 已知:[${f.knownBy.length > 0 ? f.knownBy.join('、') : f.visibility === 'public' ? '公开' : ''}]：${f.summary}${f.visibleClue ? `｜物证:${f.visibleClue}` : ''}${f.misconceptions?.length ? `｜误解:${f.misconceptions.map((m) => `${m.holder}=${m.belief}`).join('；')}` : ''}`,
     )
     .join('\n');
 
@@ -497,7 +577,9 @@ export async function runChroniclerAndOptions(params: {
   currentMeters?: Record<string, number>;
   stateRelevanceTerms?: StateRelevanceTerms;
   layer0SettledText?: string;
-  deps?: { callAnthropicJson?: typeof callAnthropicJson };
+  directorCueContext?: DirectorCueContext;
+  sourceTurnId?: string;
+  deps?: { callAnthropicJson?: typeof callAnthropicJson; directorCueProvider?: DirectorCueProvider };
   signal?: AbortSignal;
 }): Promise<{
   floorMemory: {
@@ -521,6 +603,7 @@ export async function runChroniclerAndOptions(params: {
 }> {
   const cfg = getEngineConfig();
   const callJsonFn = params.deps?.callAnthropicJson ?? callAnthropicJson;
+  const cueProvider = params.deps?.directorCueProvider ?? pass3BundledCueProvider;
   const {
     meta,
     allEntities = [],
@@ -582,8 +665,12 @@ export async function runChroniclerAndOptions(params: {
   });
 
   const optionsIntro = `\n三、**5 个差异化行动选项 nextOptions**（供玩家下一轮点选，参考维度：${dims.join('、')}）。`;
-  const optionsSchemaBlock = `,\n  "nextOptions": [\n    { "dimension": "${dims[0]}", "label": "8-15字标题", "actionText": "25-55字第一人称行动(不擅自触发扣分付费技能)" }\n  ]`;
+  const optionsSchemaBlock = `,\n  "nextOptions": [\n    { "dimension": "${dims[0]}", "label": "8-15字标题", "actionText": "25-55字第一人称行动(不擅自触发扣分付费技能)", "hint": "可选，≤30字走向或风险提示" }\n  ]`;
   const optionsTailHint = '，nextOptions 输出 5 个不同维度的精选行动选项。';
+  const cueSchemaBlock = params.directorCueContext?.shouldPlanCue
+    ? `,\n  "nextDirectorCue": { "pace":"zoom_in|advance|breathe|spark", "spark":{ "id":"spark_xxx", "source":"context_director", "title":"短标题", "triggerSource":"open_loop|npc_agenda|epistemic|world|custom", "setup":"具体局势", "occupyTurns":2, "severity":"ordinary|major", "reincorporates":["旧细节"], "blind":false }, "spotlightLoopIds":["loop_xxx"], "note":"可选" }`
+    : '';
+  const cuePrompt = params.directorCueContext?.shouldPlanCue ? cueProvider.promptSuffix(params.directorCueContext) : '';
 
   const meterRulesSummary = [
     meterSchemaDoc ? `主角指标:[${meterSchemaDoc}]` : '',
@@ -646,8 +733,11 @@ export async function runChroniclerAndOptions(params: {
           }, "owner"?:"归属人物名", "count"?:整数, "tag"?, "summary":"12-60字最新摘要", "detail"?:"细则" }`,
         ]
       : []),
-    '- OPEN_LOOP_UPSERTED: { "type":"OPEN_LOOP_UPSERTED", "loopId":"loop_xxx", "kind":"promise|appointment|clue|threat|secret_code|task", "title":"简短标题", "detail":"详情", "owner"?, "counterparty"?, "dueHint"?, "triggerAfterDay"?:整数, "exactQuote"?, "status":"open|progressed|resolved|broken|abandoned", "resolutionNote"? }',
-    '- FACT_LEARNED: { "type":"FACT_LEARNED", "factId":"fact_xxx", "summary":"事实概要", "visibility":"private|local|public", "knownBy":["规范名"], "quote"? }',
+    '- OPEN_LOOP_UPSERTED: { "type":"OPEN_LOOP_UPSERTED", "loopId":"loop_xxx", "kind":"promise|appointment|clue|threat|secret_code|task", "title":"简短标题", "detail":"详情", "owner"?, "counterparty"?, "dueHint"?, "triggerAfterDay"?:整数, "exactQuote"?, "status":"open|progressed|resolved|broken|abandoned", "tensionStage"?:"dormant|hinted|cracking|imminent", "resolutionNote"? }',
+    '- FACT_LEARNED: { "type":"FACT_LEARNED", "factId":"fact_xxx", "summary":"事实概要", "visibility":"private|local|public", "knownBy":["规范名"], "quote"?, "visibleClue"?:"≤120字客观物理痕迹", "misconceptions"?:[{ "holder":"规范名", "belief":"≤160字误解", "source"?:"hearsay|rumor|inferred" }] }',
+    ...(state.director?.arcCompass
+      ? ['- STORY_ARC_UPDATED: { "type":"STORY_ARC_UPDATED", "completedMilestoneIds":["已完成里程碑id"] }（场记仅可单向标记完成，严禁新建、清空或改写篇章指南针）']
+      : []),
   ];
 
   const optionsGuidance = optionsPreset
@@ -670,6 +760,8 @@ export async function runChroniclerAndOptions(params: {
 6. **严禁凭空生造远方危机**：仅当正文真实触发或玩家主动打听外部风声时，才在已有未决线索中推进合理进展。
 7. **野生 NPC 两级漏斗 & 永久墓碑**：一次性路人 \`NPC_CREATED(tier:"minor")\`；重要同行或收编角色 \`tier:"promoted"\`；死亡必发 \`ENTITY_DIED\`。
 8. **知情隔离（FACT_LEARNED）与精确时空推进**：对照下方已有 \`epistemicFacts\`，若某条秘密被新角色知晓请**复用原 \`factId\`** 追加知情者，绝不重复造 ID；私密认知 \`visibility:"private"\`（仅当只有主角一人知晓时可用，\`knownBy=["${meta.protagonistName}"]\`）；仅真实${caps.calendarAging ? '跨日/' : ''}换地/变天发 \`CLOCK_ADVANCED\`。
+
+9. **物理在场 0 号铁律**：回忆、书信、通话或口头提及的人物一律只进 \`mentionedEntities\`，绝不进 \`presentEntities\`；只有此刻真实同处现场、可直接观察或互动的人物才能记为在场。
 
 【events 各类型精确字段规范（严格按字段名输出，未用可选字段直接省略勿写 null）】
 ${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGuidance.slice(0, 1200)}\n</options_guidance>` : ''}`;
@@ -749,6 +841,36 @@ ${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGu
           .join('\n')}`
       : '';
 
+  const arcCompass = state.director?.arcCompass;
+  const arcUserBlock = arcCompass
+    ? `\n【篇章指南针里程碑对照】${arcCompass.title}｜目标：${arcCompass.goal}\n${arcCompass.milestones.map((milestone) => `- [${milestone.done ? '√' : ' '}] ${milestone.id} ${milestone.text}`).join('\n')}\n仅当正文明确完成对应里程碑时，输出 STORY_ARC_UPDATED.completedMilestoneIds；不得改写目标、瓶颈或代价。`
+    : '';
+
+  const dueLoops = selectActiveOpenLoops(state.openLoops, state.world.elapsedDays, 80).due.slice(-8);
+  const activeDirectives = caps.directives
+    ? (meta.storyDirectives || []).filter((d) => {
+        const status = state.directiveStates?.[d.id]?.status;
+        if (status === 'resolved') return false;
+        if (status === 'fired') return true;
+        return d.lifecycle === 'persistent' && evaluateConditionSpec(d.condition, {
+          state,
+          currentRegion,
+          meta,
+          allEntities,
+          charCanonicalizer,
+          worldEntityCanonicalizer: weCanonicalizer,
+        }).matched;
+      })
+    : [];
+  const optionsStoryContext = [
+    dueLoops.length > 0
+      ? `到期伏笔：${dueLoops.map((loop) => `${loop.loopId} ${loop.title}${loop.tensionStage ? `[${OPEN_LOOP_TENSION_LABELS[loop.tensionStage]}]` : ''}（${loop.dueHint || loop.detail}）`).join('；')}`
+      : '',
+    activeDirectives.length > 0
+      ? `活跃剧情指令：${activeDirectives.slice(0, 6).map((d) => `${d.id} ${d.title}：${d.instruction}`).join('；')}`
+      : '',
+  ].filter(Boolean).join('\n');
+
   const allowedEventTypesUnion = [
     'CLOCK_ADVANCED',
     ...(anyMetricsEnabled ? ['METER_CHANGED'] : []),
@@ -762,6 +884,7 @@ ${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGu
     ...(openDirectivesToResolve.length > 0 ? ['DIRECTIVE_STATE_CHANGED'] : []),
     'OPEN_LOOP_UPSERTED',
     'FACT_LEARNED',
+    ...(arcCompass ? ['STORY_ARC_UPDATED'] : []),
   ].join('|');
 
   const headerTimeSeg = caps.calendarAging
@@ -796,13 +919,15 @@ ${presentCseSnap || '（无特定在场人物快照）'}${
 ${factsSnap || '（暂无）'}
 可用账本桶 bucketKey：${bucketSchemaDoc || '无'}
 当前账本：
-${bucketSnap || '无'}${customModulesUserBlock}${directivesUserBlock}${layer0SettledBlock}
+${bucketSnap || '无'}${customModulesUserBlock}${directivesUserBlock}${arcUserBlock}${layer0SettledBlock}
 
 【玩家本轮输入】
 ${actionIntent.text}
 
 【本轮新生成的小说正文】
 ${cleanProseText.slice(0, 16000)}
+
+${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContext}\n` : ''}${cuePrompt}
 
 请仅输出严格合法的 JSON（无注释、无 Markdown 以外文字），结构如下：
 {
@@ -821,7 +946,7 @@ ${cleanProseText.slice(0, 16000)}
   },
   "events": [
     { "type": "${allowedEventTypesUnion}" }
-  ]${optionsSchemaBlock}
+  ]${optionsSchemaBlock}${cueSchemaBlock}
 }
 注意：events 仅放本轮真实发生的 1-${eventHintUpper} 条有效事件（上限 ${hardEventCap} 条，不要输出占位符模板）${optionsTailHint}`;
 
@@ -855,6 +980,14 @@ ${cleanProseText.slice(0, 16000)}
         rawEv && typeof rawEv === 'object' && !Array.isArray(rawEv) && typeof (rawEv as Record<string, unknown>).type === 'string'
           ? String((rawEv as Record<string, unknown>).type)
           : 'unknown';
+      if (rawType === 'DIRECTOR_PACING_STEPPED') {
+        droppedEvents.push({ type: rawType, reason: 'system_rule_only_event' });
+        continue;
+      }
+      if (rawType === 'DIRECTOR_CUE_RECORDED') {
+        droppedEvents.push({ type: rawType, reason: 'use_nextDirectorCue_field' });
+        continue;
+      }
       const cleaned = sanitizeRawDomainEvent(rawEv, sanitizeHint);
       if (!cleaned) {
         droppedEvents.push({ type: rawType, reason: 'invalid_or_ambiguous_event_object' });
@@ -910,6 +1043,10 @@ ${cleanProseText.slice(0, 16000)}
         }
       }
       validEvents.push(parsed.data);
+    }
+    if (params.directorCueContext?.shouldPlanCue) {
+      const cueEvent = cueProvider.parse(res.data.nextDirectorCue, params.sourceTurnId || 'pending');
+      if (cueEvent) validEvents.push(cueEvent);
     }
 
     const fm = res.data.floorMemory || {};
@@ -977,6 +1114,7 @@ ${cleanProseText.slice(0, 16000)}
               dimension: String(o.dimension || dims[idx % dims.length] || '行动'),
               label: String(o.label || `选项 ${idx + 1}`),
               actionText: String(o.actionText || o.label || ''),
+              ...(typeof o.hint === 'string' && o.hint.trim() ? { hint: o.hint.trim().slice(0, 30) } : {}),
             }))
         : [];
 
@@ -1242,6 +1380,8 @@ export async function runPass3Aftermath(params: {
   turn: TurnRecord;
   actionIntent: ActionIntent;
   directorSheet: DirectorBeatSheet;
+  directorCueContext?: DirectorCueContext;
+  sourceTurnId?: string;
   expectedProseVersion?: number;
   replaceExisting?: boolean;
   forceOverwriteUserMemory?: boolean;
@@ -1251,7 +1391,7 @@ export async function runPass3Aftermath(params: {
   /** 报错或降级通知回调 */
   onNotice?: (notice: PipelineNotice) => void;
   /** 可选依赖注入（供离线测试模拟向量失败、畸形事件、L2异常或竞态中止） */
-  deps?: { embedSingle?: typeof embedSingle; callAnthropicJson?: typeof callAnthropicJson };
+  deps?: { embedSingle?: typeof embedSingle; callAnthropicJson?: typeof callAnthropicJson; directorCueProvider?: DirectorCueProvider };
 }): Promise<{
   aborted?: boolean;
   events: StoredDomainEvent[];
@@ -1389,7 +1529,11 @@ export async function runPass3Aftermath(params: {
       currentMeters: stateAfterLayer0.protagonist.meters,
       stateRelevanceTerms: compiled?.stateRelevanceTerms,
       layer0SettledText,
-      deps: callJsonFn ? { callAnthropicJson: callJsonFn } : undefined,
+      directorCueContext: params.directorCueContext,
+      sourceTurnId: params.sourceTurnId || turn.id,
+      deps: callJsonFn || params.deps?.directorCueProvider
+        ? { callAnthropicJson: callJsonFn, directorCueProvider: params.deps?.directorCueProvider }
+        : undefined,
       signal,
     }),
   ]);
@@ -2017,6 +2161,10 @@ ${schemaLines.join('\n')}${
       raw && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as Record<string, unknown>).type === 'string'
         ? String((raw as Record<string, unknown>).type)
         : 'unknown';
+    if (rawType === 'DIRECTOR_PACING_STEPPED' || rawType === 'DIRECTOR_CUE_RECORDED') {
+      droppedEvents.push({ type: rawType, reason: 'director_event_source_forbidden' });
+      continue;
+    }
     const cleaned = sanitizeRawDomainEvent(raw, sanitizeHint);
     if (!cleaned) {
       droppedEvents.push({ type: rawType, reason: 'invalid_or_ambiguous_event_object' });
