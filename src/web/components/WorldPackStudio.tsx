@@ -2,13 +2,7 @@ import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useSt
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowLeft,
-  ArrowUp,
-  BookMarked,
   BookOpen,
-  Building2,
-  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -17,31 +11,20 @@ import {
   Eye,
   GitFork,
   Layers,
-  LockKeyhole,
-  MapPin,
   MoreHorizontal,
-  Package,
   Palette,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
-  Scale,
-  Search,
   ShieldCheck,
   Sliders,
-  Sparkles,
   Trash2,
-  UserRound,
   X,
-  Zap,
 } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type {
   ActivationPolicy,
-  CanonArcHint,
-  DirectoryVisibility,
-  EntityCategory,
   LiveWorldState,
   PipelineNotice,
   TextTransformRule,
@@ -53,32 +36,60 @@ import type {
   WorldPackRelation,
   WorldPackUiExtension,
 } from '../../shared/types.js';
-import {
-  DEFAULT_GLOBAL_TEXT_RULES,
-  mergeTextRules,
-} from '../../shared/text-rules.js';
+import { DEFAULT_GLOBAL_TEXT_RULES } from '../../shared/text-rules.js';
 import {
   hasVolatileCondition,
   matchesTombstone,
   resolveWorldCapabilities,
 } from '../../shared/world-capabilities.js';
-import type { InitialStatePatch } from '../../shared/worldpack-initial-state.js';
-import type { WorldPackLintIssue, WorldPackLintReport } from '../../shared/worldpack-linter.js';
+import {
+  WORLDPACK_LINT_RULE_COUNT,
+  type WorldPackLintIssue,
+  type WorldPackLintReport,
+} from '../../shared/worldpack-linter.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
-import { estimateTokens, formatTokens } from '../../shared/tokens.js';
+import { scanProtagonistRenameReferences } from '../../shared/protagonist-rename.js';
+import { estimateTokens } from '../../shared/tokens.js';
 import { api, type SaveListItem, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
-import { ConditionSpecEditor } from './ConditionSpecEditor.js';
-import { CsvTextInput } from './CsvTextInput.js';
 import { DfSelect } from './DfSelect.js';
 import { useConfirmDialog, useEscapeKey } from './DialogModal.js';
-import { ProseRenderer } from './ProseRenderer.js';
-import { RelationNameCombobox } from './RelationNameCombobox.js';
-import { formatEventBadge } from '../domainLabels.js';
+import { formatEventBadge, UI_DOMAIN_TERMS } from '../domainLabels.js';
 import { SandboxWidgetFrame } from './SandboxWidgetFrame.js';
 import { WorldPackConfigPanel } from './WorldPackConfigPanel.js';
 import { WorldPackMechanicsPanel, type MechanicsPanelKey } from './WorldPackMechanicsPanel.js';
-import { WorldPackRelationGraph } from './WorldPackRelationGraph.js';
 import { WorldPackSimulatorPanel } from './WorldPackSimulatorPanel.js';
+import { WorldPackEntitiesTab } from './WorldPackEntitiesTab.js';
+import { WorldPackEntityConditions } from './WorldPackEntityConditions.js';
+import { WorldPackEntityDetails } from './WorldPackEntityDetails.js';
+import { WorldPackOpeningsTab } from './WorldPackOpeningsTab.js';
+import { WorldPackRelationsTab } from './WorldPackRelationsTab.js';
+import { WorldPackRelationDrawer } from './WorldPackRelationDrawer.js';
+import { POLICY_LABELS, VISIBILITY_LABELS } from './worldpack-studio-constants.js';
+import {
+  buildInitialStatePatchPayload,
+  extractConfigMetaSlice,
+  extractMechanicsMetaSlice,
+  extractMetaFormSlice,
+  replaceConfigMetaSlice,
+  replaceMechanicsMetaSlice,
+  resolveQuickEntityCard,
+  resolveVerifiedWorldPackId,
+  syncInitialStateProtagonist,
+  validateQuickEntityDraft,
+  type EntityFieldErrorKey,
+  type EntityFieldErrors,
+} from './worldpack-studio-slices.js';
+
+export {
+  extractConfigMetaSlice,
+  extractMechanicsMetaSlice,
+  replaceMechanicsMetaSlice,
+  replaceConfigMetaSlice,
+  extractMetaFormSlice,
+  validateQuickEntityDraft,
+  resolveQuickEntityCard,
+  resolveVerifiedWorldPackId,
+} from './worldpack-studio-slices.js';
 
 export type WorldPackStudioTab = 'entities' | 'relations' | 'openings' | 'config' | 'mechanics';
 
@@ -104,223 +115,6 @@ interface Props {
   onNotice?: (notice: PipelineNotice) => void;
   onToast?: (msg: string) => void;
   onOpenTextRules?: () => void;
-}
-
-const CATEGORY_LABELS: Record<EntityCategory, string> = {
-  character: '人物',
-  institution: '机构',
-  scene_geo: '地理',
-  item: '物件',
-  event: '事件',
-  secret: '秘密',
-  rule: '规则',
-  culture: '文化',
-};
-
-const POLICY_LABELS: Record<
-  ActivationPolicy,
-  { label: string; color: string; bg: string; description: string }
-> = {
-  always: {
-    label: '常驻',
-    color: 'var(--accent-primary)',
-    bg: 'rgba(59, 130, 246, 0.14)',
-    description: '每回固定发给 AI，建议只保留 3–5 条核心底卡',
-  },
-  auto: {
-    label: '自动',
-    color: 'var(--accent-primary)',
-    bg: 'rgba(139, 92, 246, 0.14)',
-    description: '到达指定地点或满足条件时自动触发',
-  },
-  semantic: {
-    label: '按需',
-    color: 'var(--accent-secondary)',
-    bg: 'rgba(16, 185, 129, 0.14)',
-    description: '剧情提到或内容相关时按需召回',
-  },
-};
-
-const CATEGORY_ICONS: Record<EntityCategory, React.ComponentType<{ className?: string }>> = {
-  character: UserRound,
-  institution: Building2,
-  scene_geo: MapPin,
-  item: Package,
-  event: CalendarDays,
-  secret: LockKeyhole,
-  rule: Scale,
-  culture: BookMarked,
-};
-
-const VISIBILITY_LABELS: Record<DirectoryVisibility, string> = {
-  auto: '按大区显隐',
-  always: '始终显示',
-  hidden: '隐藏秘密',
-};
-
-const TIER_LABELS: Record<string, string> = {
-  core: '核心',
-  vip: '重要',
-  promoted: '帮手',
-  minor: '龙套',
-};
-
-function normalizeStyleFingerprintSlice(meta: WorldPackMeta) {
-  const sf = meta.styleFingerprint;
-  return {
-    ...sf,
-    targetMinChars: sf.targetMinChars ?? null,
-    targetMaxChars: sf.targetMaxChars ?? null,
-  };
-}
-
-function normalizeCalendarConfigSlice(meta: WorldPackMeta) {
-  const cal = meta.calendarConfig;
-  const child = cal.childTracker;
-  const normalizedChild =
-    child && child.characterName?.trim()
-      ? { characterName: child.characterName, label: child.label || '子嗣' }
-      : null;
-  return {
-    ...cal,
-    protagonistAppearance:
-      cal.protagonistAppearance &&
-      (cal.protagonistAppearance.note?.trim() || Number(cal.protagonistAppearance.minAge) > 0)
-        ? {
-            minAge: Math.max(0, Number(cal.protagonistAppearance.minAge) || 0),
-            note: cal.protagonistAppearance.note?.trim() || '',
-          }
-        : null,
-    fallbackRuleText: cal.fallbackRuleText?.trim() ? cal.fallbackRuleText : null,
-    childTracker: normalizedChild,
-  };
-}
-
-/**
- * Tab 4「作品配置」专属切片（含外观称谓与主题，不含 showAgeClock 与机制扩展）
- */
-function normalizeTerminologySlice(term?: Record<string, string | undefined>) {
-  const keys = ['turnUnit', 'submitAction', 'saveUnit', 'newSaveAction', 'exportAction', 'sandboxTitle', 'appName', 'prologueLabel', 'playLabel', 'libraryLabel', 'worldLabel', 'presetLabel', 'memoryLabel', 'inspectorLabel', 'actionPromptPrefix', 'streamingLabel', 'overviewTab', 'charactersTab', 'memoryTab', 'canonTab'] as const;
-  const out: Record<string, string | null> = {};
-  for (const k of keys) {
-    const val = term?.[k]?.trim();
-    out[k] = val ? val : null;
-  }
-  return out;
-}
-
-function extractConfigMetaSlice(meta: WorldPackMeta) {
-  return {
-    title: meta.title,
-    subtitle: meta.subtitle,
-    author: meta.author,
-    genre: meta.genre,
-    tags: meta.tags,
-    protagonistName: meta.protagonistName,
-    headerFormatHint: meta.headerFormatHint,
-    narrativeGuidance: {
-      ...meta.narrativeGuidance,
-      narrativeCadence: meta.narrativeGuidance.narrativeCadence === 'novel' || meta.narrativeGuidance.narrativeCadence === 'dialogue'
-        ? meta.narrativeGuidance.narrativeCadence
-        : null,
-      antiComplianceDefault: meta.narrativeGuidance.antiComplianceDefault?.trim()
-        ? meta.narrativeGuidance.antiComplianceDefault.trim()
-        : null,
-    },
-    styleFingerprint: normalizeStyleFingerprintSlice(meta),
-    guardrailEnabled: meta.guardrailEnabled ?? meta.guardrailRules.length > 0,
-    guardrailRules: meta.guardrailRules,
-    uiConfig: {
-      themePreset: meta.uiConfig?.themePreset,
-      defaultColorMode: meta.uiConfig?.defaultColorMode,
-      fontPreset: meta.uiConfig?.fontPreset,
-      terminology: normalizeTerminologySlice(meta.uiConfig?.terminology as Record<string, string | undefined> | undefined),
-    },
-  };
-}
-
-/**
- * Tab 5「机制与扩展」专属切片（7 项能力、指标、账本、技能、大区、分幕、自定义模块、触发器、历法算岁与年龄标尺）
- */
-function extractMechanicsMetaSlice(meta: WorldPackMeta) {
-  return {
-    capabilities: meta.capabilities,
-    calendarConfig: normalizeCalendarConfigSlice(meta),
-    meters: meta.meters,
-    characterMetrics: meta.characterMetrics,
-    factionMetrics: meta.factionMetrics,
-    buckets: meta.buckets,
-    explicitSkills: meta.explicitSkills,
-    regions: meta.regions,
-    phaseNames: meta.phaseNames,
-    customModules: meta.customModules,
-    storyDirectives: meta.storyDirectives,
-    showAgeClock: meta.uiConfig?.sidebarLayout?.showAgeClock ?? true,
-  };
-}
-
-function replaceMechanicsMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
-  const { showAgeClock, ...saved } = extractMechanicsMetaSlice(savedMeta);
-  return {
-    ...meta,
-    ...saved,
-    calendarConfig: saved.calendarConfig as unknown as WorldPackMeta['calendarConfig'],
-    uiConfig: {
-      ...(meta.uiConfig || {}),
-      sidebarLayout: {
-        ...(meta.uiConfig?.sidebarLayout || {}),
-        showAgeClock,
-      },
-    },
-  };
-}
-
-/**
- * 仅提取「作品配置」与「机制与扩展」表单所拥有的字段切片，
- * 严格隔离 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets，
- * 杜绝整包覆写或局部保存反冲（根治 BUG-3 / BUG-4）。
- */
-function extractMetaFormSlice(meta: WorldPackMeta): Partial<WorldPackMeta> {
-  const cfg = extractConfigMetaSlice(meta);
-  const mech = extractMechanicsMetaSlice(meta);
-  return {
-    ...cfg,
-    capabilities: mech.capabilities,
-    calendarConfig: mech.calendarConfig as unknown as WorldPackMeta['calendarConfig'],
-    meters: mech.meters,
-    characterMetrics: mech.characterMetrics,
-    factionMetrics: mech.factionMetrics,
-    buckets: mech.buckets,
-    explicitSkills: mech.explicitSkills,
-    regions: mech.regions,
-    phaseNames: mech.phaseNames,
-    customModules: mech.customModules,
-    storyDirectives: mech.storyDirectives,
-        styleFingerprint: cfg.styleFingerprint as unknown as WorldPackMeta['styleFingerprint'],
-        narrativeGuidance: cfg.narrativeGuidance as unknown as WorldPackMeta['narrativeGuidance'],
-    uiConfig: {
-      ...cfg.uiConfig,
-      sidebarLayout: {
-        ...(meta.uiConfig?.sidebarLayout || {}),
-        showAgeClock: meta.uiConfig?.sidebarLayout?.showAgeClock,
-      },
-    } as unknown as WorldPackMeta['uiConfig'],
-  };
-}
-
-function buildInitialStatePatchPayload(state: LiveWorldState): InitialStatePatch {
-  return {
-    world: {
-      ...state.world,
-      region: state.world.region?.trim() ? state.world.region.trim() : null,
-    },
-    protagonist: {
-      ...state.protagonist,
-      rankTitle: state.protagonist.rankTitle?.trim() ? state.protagonist.rankTitle.trim() : null,
-      health: state.protagonist.health?.trim() ? state.protagonist.health.trim() : null,
-    },
-    characters: state.characters,
-  };
 }
 
 function replaceLiteralAll(text: string | undefined, from: string, to: string): string {
@@ -493,6 +287,9 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const [detail, setDetail] = useState<WorldPackDetailPayload | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const detailRef = useRef<WorldPackDetailPayload | null>(detail);
+  detailRef.current = detail;
 
   // Entities tab state
   const [entSearch, setEntSearch] = useState('');
@@ -502,6 +299,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [entPolicy, setEntPolicy] = useState<string>('all');
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [entityDraft, setEntityDraft] = useState<WorldPackEntity | null>(null);
+  const [entityFieldErrors, setEntityFieldErrors] = useState<EntityFieldErrors>({});
   const [isNewEntity, setIsNewEntity] = useState(false);
   const [mvuManuallyEdited, setMvuManuallyEdited] = useState(false);
   const [savingEntity, setSavingEntity] = useState(false);
@@ -643,7 +441,29 @@ export const WorldPackStudio: React.FC<Props> = ({
     async (wpId: string, preserveSelection = true) => {
       if (!wpId) return;
       const seq = ++wpLoadSeqRef.current;
+      setLoadError(null);
       setLoading(true);
+      if (!preserveSelection) {
+        setDetail(null);
+        setMetaDraft(null);
+        setInitialStateDraft(null);
+        setSelectedEntityId(null);
+        setEntityDraft(null);
+        setIsNewEntity(false);
+        setEntityFieldErrors({});
+        setSelectedOpeningId(null);
+        setOpeningDraft(null);
+        setOpeningIsNew(false);
+        setRelEditing(null);
+        setRelIsNew(false);
+        setRelFocusName(null);
+        setSelectedWidgetId(null);
+        setWidgetDraft(null);
+        setWidgetIsNew(false);
+        setWidgetDrawerOpen(false);
+        setLintReport(null);
+        setLintPanelOpen(false);
+      }
       try {
         const res = await api.getWorldPack(wpId);
         if (seq !== wpLoadSeqRef.current) return;
@@ -696,6 +516,28 @@ export const WorldPackStudio: React.FC<Props> = ({
         }
       } catch (err) {
         if (seq !== wpLoadSeqRef.current) return;
+        setLoadError(err instanceof Error ? err.message : String(err));
+        if (!preserveSelection || detailRef.current?.meta.id !== wpId) {
+          setDetail(null);
+          setMetaDraft(null);
+          setInitialStateDraft(null);
+          setSelectedEntityId(null);
+          setEntityDraft(null);
+          setIsNewEntity(false);
+          setEntityFieldErrors({});
+          setSelectedOpeningId(null);
+          setOpeningDraft(null);
+          setOpeningIsNew(false);
+          setRelEditing(null);
+          setRelIsNew(false);
+          setRelFocusName(null);
+          setSelectedWidgetId(null);
+          setWidgetDraft(null);
+          setWidgetIsNew(false);
+          setWidgetDrawerOpen(false);
+          setLintReport(null);
+          setLintPanelOpen(false);
+        }
         pushError('创作工坊', '读取世界包失败', err);
       } finally {
         if (seq === wpLoadSeqRef.current) setLoading(false);
@@ -703,6 +545,23 @@ export const WorldPackStudio: React.FC<Props> = ({
     },
     [pushError],
   );
+
+  const resolveActiveTargetWpId = () =>
+    resolveVerifiedWorldPackId({
+      detailMetaId: detail?.meta.id,
+      selectedWpId,
+      loading,
+      loadError,
+    });
+
+  const rejectUnverifiedTarget = () => {
+    pushError(
+      '创作工坊',
+      '写入已拒绝',
+      '当前作品尚未加载完成或目标不一致，已拒绝写入',
+    );
+    if (selectedWpId && !loading) void loadWorldPack(selectedWpId, false);
+  };
 
   useEffect(() => {
     if (selectedWpId) {
@@ -822,6 +681,25 @@ export const WorldPackStudio: React.FC<Props> = ({
     return saved ? JSON.stringify(entityDraft) !== JSON.stringify(saved) : false;
   }, [entityDraft, isNewEntity, detail?.entities, selectedEntityId]);
 
+  useEffect(() => {
+    if (!entityDraft) {
+      setEntityFieldErrors((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+      return;
+    }
+    const currentErrors = validateQuickEntityDraft(entityDraft, detail?.entities || [], isNewEntity);
+    setEntityFieldErrors((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const key of Object.keys(next) as EntityFieldErrorKey[]) {
+        if (!currentErrors[key]) {
+          delete next[key];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [entityDraft, detail?.entities, isNewEntity]);
+
   const openingDirty = useMemo(() => {
     if (!openingDraft) return false;
     if (openingIsNew) return true;
@@ -861,6 +739,11 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (!initialStateDraft || !detail) return false;
     return JSON.stringify(initialStateDraft) !== JSON.stringify(detail.initialState);
   }, [initialStateDraft, detail]);
+
+  const currentMetaTabDirty =
+    tab === 'mechanics'
+      ? mechanicsMetaDirty
+      : (configMetaDirty || initialStateDirty);
 
   const hasAnyDirtyDraft = entityDirty || openingDirty || relDirty || widgetDirty || metaDirty || initialStateDirty;
   const dirtyLabel = entityDirty
@@ -971,14 +854,32 @@ export const WorldPackStudio: React.FC<Props> = ({
   // ==================== 切片隔离写盘（根治 BUG-4） ====================
 
   const handleSaveEntity = async () => {
-    if (!entityDraft || !selectedWpId) return;
+    if (!entityDraft) return;
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
+    const fieldErrors = validateQuickEntityDraft(entityDraft, detail?.entities || [], isNewEntity);
+    if (Object.keys(fieldErrors).length > 0) {
+      setEntityFieldErrors(fieldErrors);
+      if (fieldErrors.minPhase || fieldErrors.maxPhase || fieldErrors.mvuNames) {
+        setTriggerRuleExpanded(true);
+      }
+      return;
+    }
+    setEntityFieldErrors({});
     const seq = wpLoadSeqRef.current;
-    const targetWpId = selectedWpId;
     setSavingEntity(true);
     try {
+      const isAlways =
+        (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always';
+      const card = resolveQuickEntityCard(entityDraft);
+      if (card !== entityDraft.card) setEntityDraft({ ...entityDraft, card });
       const payload = {
         ...entityDraft,
-        constant: entityDraft.activationPolicy === 'always',
+        card,
+        constant: isAlways,
         region: entityDraft.region?.trim() ? entityDraft.region.trim() : null,
         triggers: entityDraft.triggers ?? null,
         physiologyAnchor: entityDraft.physiologyAnchor?.trim() ? entityDraft.physiologyAnchor.trim() : null,
@@ -988,13 +889,9 @@ export const WorldPackStudio: React.FC<Props> = ({
         entity: payload,
       });
       if (seq !== wpLoadSeqRef.current) return;
+      if (!preLint) return;
       if (preLint && !preLint.ok) {
         setLintPanelOpen(true);
-        pushError(
-          '保存前体检拦截',
-          `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
-          preLint.errors.map((e) => e.message).join('；'),
-        );
         return;
       }
       const res = isNewEntity
@@ -1055,21 +952,82 @@ export const WorldPackStudio: React.FC<Props> = ({
     setMobileEntityView('list');
   };
 
+  const handleCreateEntity = async () => {
+    if (entityDirty) {
+      const confirmed = await confirm({
+        title: '放弃词条修改？',
+        description: '当前词条有未保存修改，确认放弃并新建词条？',
+        confirmText: '放弃并新建',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
+    const fresh: WorldPackEntity = {
+      id: `ent_${Date.now().toString(36)}`,
+      comment: '新设定词条',
+      category: 'character',
+      entityScope: 'single',
+      minPhase: 1,
+      maxPhase: null,
+      mvuNames: [],
+      aliases: [],
+      keywords: [],
+      card: '',
+      content: '',
+      canonArcHints: [],
+      constant: false,
+      activationPolicy: 'semantic',
+      directoryVisibility: 'auto',
+      shortHook: '',
+      region: '',
+      attachedLocations: [],
+      priority: 100,
+    };
+    setIsNewEntity(true);
+    setMvuManuallyEdited(false);
+    setSelectedEntityId(fresh.id);
+    setEntityDraft(fresh);
+    if (isMobile) setMobileEntityView('detail');
+  };
+
+  const handleSelectEntity = async (entity: WorldPackEntity) => {
+    if ((selectedEntityId !== entity.id || isNewEntity) && entityDirty) {
+      const confirmed = await confirm({
+        title: '放弃词条修改？',
+        description: '当前词条有未保存修改，确认放弃并切换？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
+    setIsNewEntity(false);
+    setSelectedEntityId(entity.id);
+    setEntityDraft(structuredClone(entity));
+    if (isMobile) setMobileEntityView('detail');
+  };
+
   const handleDeleteEntity = async () => {
-    if (!entityDraft || !selectedWpId || isNewEntity) return;
+    if (!entityDraft || isNewEntity) return;
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
+    const seq = wpLoadSeqRef.current;
+    const targetId = entityDraft.id;
     const confirmed = await confirm({
       title: '删除设定词条？',
       description: `确认删除词条「${entityDraft.comment}」？此操作会从作品中移除该设定。`,
       confirmText: '确认删除',
       tone: 'danger',
     });
-    if (!confirmed) return;
-    const targetId = entityDraft.id;
+    if (!confirmed || seq !== wpLoadSeqRef.current) return;
     try {
-      await api.deleteWorldPackEntity(selectedWpId, targetId);
+      await api.deleteWorldPackEntity(targetWpId, targetId);
+      if (seq !== wpLoadSeqRef.current) return;
       setMobileEntityView('list');
       setDetail((prev) => {
-        if (!prev || prev.meta.id !== selectedWpId) return prev;
+        if (!prev || prev.meta.id !== targetWpId) return prev;
         const remaining = prev.entities.filter((e) => e.id !== targetId);
         const nextFirst = remaining[0] || null;
         setSelectedEntityId(nextFirst?.id || null);
@@ -1080,6 +1038,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       await onWorldPackChanged();
       showToast('已删除词条');
     } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
       pushError('世界设定', '删除词条失败', err);
     }
   };
@@ -1145,9 +1104,13 @@ export const WorldPackStudio: React.FC<Props> = ({
   };
 
   const handleSaveRelation = async () => {
-    if (!relEditing || !selectedWpId || savingRelation) return;
+    if (!relEditing || savingRelation) return;
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
     const seq = wpLoadSeqRef.current;
-    const targetWpId = selectedWpId;
     setSavingRelation(true);
     try {
       const preLint = await runLintCheck(targetWpId, {
@@ -1155,6 +1118,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         relation: relEditing,
       });
       if (seq !== wpLoadSeqRef.current) return;
+      if (!preLint) return;
       if (preLint && !preLint.ok) {
         setLintPanelOpen(true);
         pushError(
@@ -1194,18 +1158,24 @@ export const WorldPackStudio: React.FC<Props> = ({
   };
 
   const handleDeleteRelation = async (relId: string) => {
-    if (!selectedWpId) return;
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
+    const seq = wpLoadSeqRef.current;
     const confirmed = await confirm({
       title: '删除人物关系？',
       description: '确认删除此条人物关系？此操作不可撤销。',
       confirmText: '确认删除',
       tone: 'danger',
     });
-    if (!confirmed) return;
+    if (!confirmed || seq !== wpLoadSeqRef.current) return;
     try {
-      await api.deleteWorldPackRelation(selectedWpId, relId);
+      await api.deleteWorldPackRelation(targetWpId, relId);
+      if (seq !== wpLoadSeqRef.current) return;
       setDetail((prev) =>
-        prev && prev.meta.id === selectedWpId
+        prev && prev.meta.id === targetWpId
           ? { ...prev, relations: prev.relations.filter((r) => r.id !== relId) }
           : prev,
       );
@@ -1216,14 +1186,19 @@ export const WorldPackStudio: React.FC<Props> = ({
       await onWorldPackChanged();
       showToast('已删除人物关系');
     } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
       pushError('创作工坊', '删除人物关系失败', err);
     }
   };
 
   const handleSaveOpening = async () => {
-    if (!openingDraft || !selectedWpId) return;
+    if (!openingDraft) return;
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
     const seq = wpLoadSeqRef.current;
-    const targetWpId = selectedWpId;
     setSavingOpening(true);
     try {
       const openingPayload = {
@@ -1240,6 +1215,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         },
       });
       if (seq !== wpLoadSeqRef.current) return;
+      if (!preLint) return;
       if (preLint && !preLint.ok) {
         setLintPanelOpen(true);
         pushError(
@@ -1328,20 +1304,42 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (isMobile) setMobileOpeningView('detail');
   };
 
+  const handleSelectOpening = async (opening: WorldPackOpening) => {
+    if ((selectedOpeningId !== opening.id || openingIsNew) && openingDirty) {
+      const confirmed = await confirm({
+        title: '放弃开场白修改？',
+        description: '当前开场白有未保存修改，确认放弃并切换？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
+    setOpeningIsNew(false);
+    setSelectedOpeningId(opening.id);
+    setOpeningDraft(structuredClone(opening));
+    if (isMobile) setMobileOpeningView('detail');
+  };
+
   const handleDeleteOpening = async (opId: string) => {
-    if (!selectedWpId) return;
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
+    const seq = wpLoadSeqRef.current;
     const confirmed = await confirm({
       title: '删除开场白？',
       description: '确认删除此条开场白？此操作不可撤销。',
       confirmText: '确认删除',
       tone: 'danger',
     });
-    if (!confirmed) return;
+    if (!confirmed || seq !== wpLoadSeqRef.current) return;
     try {
-      await api.deleteWorldPackOpening(selectedWpId, opId);
+      await api.deleteWorldPackOpening(targetWpId, opId);
+      if (seq !== wpLoadSeqRef.current) return;
       setMobileOpeningView('list');
       setDetail((prev) => {
-        if (!prev || prev.meta.id !== selectedWpId) return prev;
+        if (!prev || prev.meta.id !== targetWpId) return prev;
         const remaining = prev.openings.filter((o) => o.id !== opId);
         const nextFirst = remaining[0] || null;
         setSelectedOpeningId(nextFirst?.id || null);
@@ -1352,12 +1350,19 @@ export const WorldPackStudio: React.FC<Props> = ({
       await onWorldPackChanged();
       showToast('已删除开场白');
     } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
       pushError('世界设定', '删除开场白失败', err);
     }
   };
 
   const handleReorderOpening = async (openingId: string, direction: -1 | 1) => {
-    if (!detail || !selectedWpId || reorderingOpening) return;
+    if (!detail || reorderingOpening) return;
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
+    const seq = wpLoadSeqRef.current;
     const orderedIds = detail.openings.map((opening) => opening.id);
     const currentIndex = orderedIds.indexOf(openingId);
     const nextIndex = currentIndex + direction;
@@ -1365,55 +1370,115 @@ export const WorldPackStudio: React.FC<Props> = ({
     [orderedIds[currentIndex], orderedIds[nextIndex]] = [orderedIds[nextIndex], orderedIds[currentIndex]];
     setReorderingOpening(true);
     try {
-      const { openings } = await api.reorderWorldPackOpenings(selectedWpId, orderedIds);
-      setDetail((prev) => (prev && prev.meta.id === selectedWpId ? { ...prev, openings } : prev));
+      const { openings } = await api.reorderWorldPackOpenings(targetWpId, orderedIds);
+      if (seq !== wpLoadSeqRef.current) return;
+      setDetail((prev) => (prev && prev.meta.id === targetWpId ? { ...prev, openings } : prev));
       await onWorldPackChanged();
+      if (seq !== wpLoadSeqRef.current) return;
       showToast('已调整开场白顺序');
     } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
       pushError('创作工坊', '调整开场白顺序失败', err);
     } finally {
-      setReorderingOpening(false);
+      if (seq === wpLoadSeqRef.current) setReorderingOpening(false);
     }
   };
 
   const handleSaveMeta = async (options?: {
     saveInitialState?: boolean;
     silent?: boolean;
+    scope?: 'all' | 'config' | 'mechanics';
   }): Promise<boolean> => {
-    if (!metaDraft || !selectedWpId || !detail) return false;
-    if (!metaDirty && !initialStateDirty && !options?.saveInitialState) return false;
-    const nextProtName = metaDraft.protagonistName.trim();
-    if (!nextProtName) {
+    if (!metaDraft || !detail) return false;
+    const scope = options?.scope ?? 'all';
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return false;
+    }
+    if (scope === 'mechanics') {
+      if (!mechanicsMetaDirty) return false;
+    } else if (scope === 'config') {
+      if (!configMetaDirty && !initialStateDirty && !options?.saveInitialState) return false;
+    } else if (!metaDirty && !initialStateDirty && !options?.saveInitialState) {
+      return false;
+    }
+    const oldProtName = scope === 'mechanics' ? '' : detail.meta.protagonistName.trim();
+    const metaProtName = scope === 'mechanics' ? '' : metaDraft.protagonistName.trim();
+    const initialStateProtName = scope === 'mechanics' ? '' : initialStateDraft?.protagonist.name.trim() || '';
+    const metaRename = scope !== 'mechanics' && Boolean(oldProtName && metaProtName && metaProtName !== oldProtName);
+    const initialStateRename = Boolean(
+      scope !== 'mechanics' && !metaRename && oldProtName && initialStateProtName && initialStateProtName !== oldProtName,
+    );
+    const nextProtName = scope === 'mechanics' ? '' : metaRename ? metaProtName : initialStateRename ? initialStateProtName : metaProtName;
+    if (scope !== 'mechanics' && !nextProtName) {
       pushError('作品配置', '主角名不能为空', '请填写主角名后再保存');
       return false;
     }
     const seq = wpLoadSeqRef.current;
-    const targetWpId = selectedWpId;
     setSavingMeta(true);
     try {
-      const slicePatch = extractMetaFormSlice(metaDraft);
-      slicePatch.protagonistName = nextProtName;
+      const slicePatch: Partial<WorldPackMeta> = scope === 'mechanics'
+        ? extractMechanicsMetaSlice(metaDraft) as Partial<WorldPackMeta>
+        : scope === 'config'
+          ? {
+              ...(extractConfigMetaSlice(metaDraft) as unknown as Partial<WorldPackMeta>),
+              protagonistName: nextProtName,
+            }
+          : { ...extractMetaFormSlice(metaDraft), protagonistName: nextProtName };
 
-      const oldProtName = detail.meta.protagonistName.trim();
       const protagonistRename =
-        oldProtName && oldProtName !== nextProtName ? { from: oldProtName, to: nextProtName } : null;
-
-      const nextInitialState = initialStateDraft
+        scope !== 'mechanics' && oldProtName && oldProtName !== nextProtName
+          ? { from: oldProtName, to: nextProtName }
+          : null;
+      const previewInitialState = initialStateDraft
         ? structuredClone(initialStateDraft)
         : structuredClone(detail.initialState);
-      const shouldSaveInitialState = initialStateDirty || Boolean(options?.saveInitialState && initialStateDirty);
+
+      if (protagonistRename) {
+        const impact = scanProtagonistRenameReferences({
+          meta: metaDraft,
+          initialState: previewInitialState,
+          entities: detail.entities,
+          relations: detail.relations,
+          openings: detail.openings,
+          from: protagonistRename.from,
+          to: protagonistRename.to,
+        });
+        const confirmed = await confirm({
+          title: `主角名将改为「${protagonistRename.to}」`,
+          description: [
+            '将自动同步：',
+            ...impact.structural.map((item) => `• ${item}`),
+            '',
+            '以下位置仍含旧名，请逐项核对（不会自动改写）：',
+            ...(impact.literal.length > 0 ? impact.literal.map((item) => `• ${item}`) : ['• 未发现结构化字面引用']),
+            '',
+            '作者正文、字面条件、触发效果、人物档案和已建存档均保持原样。新增触发效果的默认物主将使用新主角名。',
+          ].join('\n'),
+          confirmText: '确认改名并保存',
+          cancelText: '取消',
+        });
+        if (!confirmed || seq !== wpLoadSeqRef.current) return false;
+      }
+
+      let nextInitialState = initialStateDraft
+        ? structuredClone(initialStateDraft)
+        : structuredClone(detail.initialState);
+      const shouldSaveInitialState = scope !== 'mechanics' && (initialStateDirty || Boolean(options?.saveInitialState && initialStateDirty));
 
       // 防止取消联动同步时，随后保存的旧 initialState.protagonist.name 把刚改好的 meta.protagonistName 反向覆盖回旧名
       if (protagonistRename && shouldSaveInitialState && nextInitialState.protagonist.name === protagonistRename.from) {
-        nextInitialState.protagonist.name = nextProtName;
+        nextInitialState = syncInitialStateProtagonist(nextInitialState, protagonistRename.from, nextProtName);
       }
 
-      const shouldSaveMeta = metaDirty || Boolean(protagonistRename);
+      const shouldSaveMeta = scope === 'mechanics' ? true : configMetaDirty || mechanicsMetaDirty || Boolean(protagonistRename);
       let warningCount = 0;
       let latestMeta = metaDraft;
       if (shouldSaveMeta) {
         const preLint = await runLintCheck(targetWpId, { meta: slicePatch });
         if (seq !== wpLoadSeqRef.current) return false;
+        if (!preLint) return false;
         if (preLint && !preLint.ok) {
           setLintPanelOpen(true);
           pushError(
@@ -1431,21 +1496,24 @@ export const WorldPackStudio: React.FC<Props> = ({
           if (!prev || prev.meta.id !== targetWpId) return prev;
           const syncedInitial =
             protagonistRename && prev.initialState.protagonist.name === protagonistRename.from
-              ? {
-                  ...prev.initialState,
-                  protagonist: { ...prev.initialState.protagonist, name: savedMeta.protagonistName },
-                }
+              ? syncInitialStateProtagonist(prev.initialState, protagonistRename.from, savedMeta.protagonistName)
               : prev.initialState;
           return { ...prev, meta: savedMeta, initialState: syncedInitial };
         });
         if (!shouldSaveInitialState && protagonistRename) {
           setInitialStateDraft((prev) =>
-            prev && prev.protagonist.name === protagonistRename.from
-              ? { ...prev, protagonist: { ...prev.protagonist, name: savedMeta.protagonistName } }
-              : prev,
+            prev ? syncInitialStateProtagonist(prev, protagonistRename.from, savedMeta.protagonistName) : prev,
           );
         }
-        setMetaDraft(structuredClone(savedMeta));
+        setMetaDraft((prev) => {
+          if (scope === 'mechanics') {
+            return prev ? replaceMechanicsMetaSlice(prev, savedMeta) : structuredClone(savedMeta);
+          }
+          if (scope === 'config') {
+            return prev ? replaceConfigMetaSlice(prev, savedMeta) : structuredClone(savedMeta);
+          }
+          return structuredClone(savedMeta);
+        });
       }
 
       if (shouldSaveInitialState) {
@@ -1462,7 +1530,11 @@ export const WorldPackStudio: React.FC<Props> = ({
             ? { ...prev, initialState: savedInitialState, meta: syncedMeta }
             : prev,
         );
-        setMetaDraft(structuredClone(syncedMeta));
+        setMetaDraft((prev) =>
+          scope === 'config' && prev
+            ? replaceConfigMetaSlice(prev, syncedMeta)
+            : structuredClone(syncedMeta),
+        );
       }
       void latestMeta;
 
@@ -1470,7 +1542,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       if (seq !== wpLoadSeqRef.current) return false;
       if (!options?.silent) {
         const warnSuffix = warningCount > 0 ? `（另有 ${warningCount} 条体检建议）` : '';
-        const label = shouldSaveMeta && shouldSaveInitialState ? '作品配置与开局初始状态' : shouldSaveMeta ? '作品配置' : '开局初始状态';
+        const label = scope === 'mechanics' ? '玩法机制' : shouldSaveMeta && shouldSaveInitialState ? '作品配置与开局初始状态' : shouldSaveMeta ? '作品配置' : '开局初始状态';
         showToast(`已保存${label}${warnSuffix}`);
       }
       return true;
@@ -1488,7 +1560,7 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const handleDiscardMeta = () => {
     if (!detail) return;
-    setMetaDraft(structuredClone(detail.meta));
+    setMetaDraft((prev) => (prev ? replaceConfigMetaSlice(prev, detail.meta) : prev));
     if (initialStateDirty) setInitialStateDraft(structuredClone(detail.initialState));
     showToast('已放弃未保存的工坊配置改动');
   };
@@ -1518,9 +1590,12 @@ export const WorldPackStudio: React.FC<Props> = ({
     toastMsg: string,
     nextFocusId?: string | null,
   ) => {
-    if (!selectedWpId) return;
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
     const seq = wpLoadSeqRef.current;
-    const targetWpId = selectedWpId;
     setSavingWidget(true);
     try {
       const { meta: savedMeta } = await api.updateWorldPackMeta(targetWpId, { uiExtensions: nextList });
@@ -1721,10 +1796,6 @@ export const WorldPackStudio: React.FC<Props> = ({
       entityDraft.category !== 'character' &&
       (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always',
   );
-  const showOpeningLocation = Boolean(
-    (metaDraft ? resolveWorldCapabilities(metaDraft).regions : false) || (detail?.openings.length ?? 0) >= 2,
-  );
-
   const openingRegionMatch = useMemo(() => {
     const effectiveMeta = metaDraft || detail?.meta;
     if (!openingDraft || !effectiveMeta || !resolveWorldCapabilities(effectiveMeta).regions) return null;
@@ -1750,8 +1821,8 @@ export const WorldPackStudio: React.FC<Props> = ({
     count?: number;
     dirty?: boolean;
   }> = [
-    { id: 'config', label: '作品档案', shortLabel: '档案', icon: Palette, dirty: configMetaDirty || initialStateDirty },
-    { id: 'entities', label: '设定词条', shortLabel: '词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
+    { id: 'config', label: UI_DOMAIN_TERMS.work + '档案', shortLabel: '档案', icon: Palette, dirty: configMetaDirty || initialStateDirty },
+    { id: 'entities', label: UI_DOMAIN_TERMS.entity, shortLabel: '词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
     { id: 'relations', label: '人物关系', shortLabel: '关系', icon: GitFork, count: detail?.relations.length, dirty: relDirty },
     { id: 'openings', label: '开场白', shortLabel: '开场白', icon: BookOpen, count: detail?.openings.length, dirty: openingDirty },
     { id: 'mechanics', label: '玩法机制', shortLabel: '机制', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
@@ -1788,11 +1859,19 @@ export const WorldPackStudio: React.FC<Props> = ({
   };
 
   const handleManualLintClick = async () => {
-    if (!selectedWpId) return;
-    await runLintCheck(selectedWpId, {
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
+    await runLintCheck(targetWpId, {
       ...(metaDirty && metaDraft ? { meta: extractMetaFormSlice(metaDraft) } : {}),
       ...(entityDirty && entityDraft
-        ? { entity: { ...entityDraft, constant: entityDraft.activationPolicy === 'always' } }
+        ? { entity: {
+            ...entityDraft,
+            constant: (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always',
+            card: resolveQuickEntityCard(entityDraft),
+          } }
         : {}),
     });
     setLintPanelOpen(true);
@@ -1970,6 +2049,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
     if (
       issue.code === 'CAPABILITY_CONFIG_MISMATCH' ||
+      issue.code === 'INVALID_METER_TURN_LIMIT' ||
       issue.code === 'DANGLING_METRIC_KEY' ||
       issue.code === 'DANGLING_SCENE_ENTRY' ||
       issue.code === 'UNKNOWN_REGION' ||
@@ -2068,10 +2148,17 @@ export const WorldPackStudio: React.FC<Props> = ({
     </div>
   );
 
+  const verifiedTargetWpId = resolveVerifiedWorldPackId({
+    detailMetaId: detail?.meta.id,
+    selectedWpId,
+    loading,
+    loadError,
+  });
+
   const lintButtonNode = (
     <button
       type="button"
-      disabled={!selectedWpId || lintLoading}
+      disabled={!verifiedTargetWpId || lintLoading}
       onClick={() => void handleManualLintClick()}
       data-testid="worldpack-lint-btn"
       className={`df-btn h-8 text-xs ${isMobile ? 'w-8 shrink-0 p-0' : 'px-2.5'}`}
@@ -2084,7 +2171,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               : { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
           : undefined
       }
-      title="调用 /api/worldpacks/:id/lint 实时检查 22 项契约完整性"
+      title={`调用 /api/worldpacks/:id/lint 实时检查 ${WORLDPACK_LINT_RULE_COUNT} 项契约完整性`}
       aria-label="设定完整度检查"
     >
       {lintReport && !lintReport.ok ? (
@@ -2162,12 +2249,12 @@ export const WorldPackStudio: React.FC<Props> = ({
             <button
               type="button"
               role="menuitem"
-              disabled={!selectedWpId}
+              disabled={!verifiedTargetWpId}
               onClick={() => {
                 setMoreMenuOpen(false);
-                if (!selectedWpId) return;
+                if (!verifiedTargetWpId) return;
                 const anchor = document.createElement('a');
-                anchor.href = api.exportWorldPackJsonUrl(selectedWpId);
+                anchor.href = api.exportWorldPackJsonUrl(verifiedTargetWpId);
                 anchor.download = '';
                 anchor.click();
               }}
@@ -2268,1679 +2355,239 @@ export const WorldPackStudio: React.FC<Props> = ({
         })}
       </div>
 
+      {!detail && loading && (
+        <div className="flex flex-1 items-center justify-center px-6 py-16 text-sm text-[var(--text-muted)]">
+          正在读取作品设定…
+        </div>
+      )}
+
+      {!detail && !loading && loadError && (
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-16 text-center">
+          <div className="text-sm text-[var(--accent-danger)]">读取作品失败：{loadError}</div>
+          <button
+            type="button"
+            className="df-btn px-3 py-2 text-xs"
+            onClick={() => {
+              if (selectedWpId) void loadWorldPack(selectedWpId, false);
+            }}
+          >
+            重新加载
+          </button>
+        </div>
+      )}
+
       {/* ==================== TAB 1: 词条 ==================== */}
       {tab === 'entities' && detail && (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* 左侧紧凑筛选与列表 */}
-          <div
-            className={`${
-              isMobile
-                ? mobileEntityView === 'list'
-                  ? 'flex w-full flex-1 flex-col overflow-hidden'
-                  : 'hidden'
-                : 'flex w-[320px] shrink-0 flex-col border-r'
-            }`}
-            style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="space-y-2 border-b p-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-              <div className="flex gap-1.5">
-                <div className="relative flex-1">
-                  <Search
-                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
-                    style={{ color: 'var(--text-muted)' }}
-                  />
-                  <input
-                    type="text"
-                    value={entSearch}
-                    onChange={(e) => setEntSearch(e.target.value)}
-                    placeholder="搜索词条名、别名、大区、简介…"
-                    className="df-input h-8 w-full pl-8 pr-2.5 text-xs"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (entityDirty) {
-                      const confirmed = await confirm({
-                        title: '放弃词条修改？',
-                        description: '当前词条有未保存修改，确认放弃并新建词条？',
-                        confirmText: '放弃并新建',
-                        tone: 'danger',
-                      });
-                      if (!confirmed) return;
-                    }
-                    const fresh: WorldPackEntity = {
-                      id: `ent_${Date.now().toString(36)}`,
-                      comment: '新设定词条',
-                      category: 'character',
-                      entityScope: 'single',
-                      minPhase: 1,
-                      maxPhase: null,
-                      mvuNames: [],
-                      aliases: [],
-                      keywords: [],
-                      card: '',
-                      content: '',
-                      canonArcHints: [],
-                      constant: false,
-                      activationPolicy: 'semantic',
-                      directoryVisibility: 'auto',
-                      shortHook: '',
-                      region: '',
-                      attachedLocations: [],
-                      priority: 100,
-                    };
-                    setIsNewEntity(true);
-                    setMvuManuallyEdited(false);
-                    setSelectedEntityId(fresh.id);
-                    setEntityDraft(fresh);
-                    if (isMobile) setMobileEntityView('detail');
-                  }}
-                  className="df-btn-primary h-8 shrink-0 px-2.5 text-xs"
-                  title="新增设定词条"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>新建</span>
-                </button>
-              </div>
-
-              <div className="flex flex-wrap gap-1 text-[11px]">
-                {[
-                  { value: 'all', label: '全部', count: detail.entities.length, color: 'var(--text-secondary)', bg: 'var(--bg-elevated)' },
-                  { value: 'always', count: policyCounts.always, ...POLICY_LABELS.always },
-                  { value: 'auto', count: policyCounts.auto, ...POLICY_LABELS.auto },
-                  { value: 'semantic', count: policyCounts.semantic, ...POLICY_LABELS.semantic },
-                ].map((item) => {
-                  const active = entPolicy === item.value;
-                  return (
-                    <button
-                      key={item.value}
-                      type="button"
-                      onClick={() => setEntPolicy(item.value)}
-                      className="flex h-7 items-center gap-1.5 rounded-full border px-2.5 font-medium transition-colors"
-                      style={{
-                        background: active ? item.bg : 'transparent',
-                        borderColor: active ? item.color : 'var(--border-subtle)',
-                        color: active ? item.color : 'var(--text-muted)',
-                      }}
-                      title={item.value === 'all' ? '显示全部触发方式' : POLICY_LABELS[item.value as ActivationPolicy].description}
-                    >
-                      {item.value === 'auto' ? (
-                        <Zap className="h-3 w-3" style={{ color: item.color }} />
-                      ) : item.value !== 'all' ? (
-                        <span className="h-2 w-2 rounded-full" style={{ background: item.color }} />
-                      ) : null}
-                      <span>{item.label}</span>
-                      <span className="font-mono text-[10px] opacity-80">{item.count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className={`grid gap-1.5 text-[11px] ${resolvedCaps?.regions ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                <DfSelect
-                  value={entCategory}
-                  onChange={setEntCategory}
-                  size="xs"
-                  className="w-full"
-                  options={[
-                    { value: 'all', label: '全部分类' },
-                    ...Object.entries(CATEGORY_LABELS).map(([k, label]) => ({ value: k, label })),
-                  ]}
-                />
-                {resolvedCaps?.regions && (
-                  <DfSelect
-                    value={entRegion}
-                    onChange={setEntRegion}
-                    size="xs"
-                    className="w-full"
-                    options={[
-                      { value: 'all', label: '全部大区' },
-                      { value: '通用', label: '通用 / 全区' },
-                      ...allRegions.filter((r) => r !== '通用').map((r) => ({ value: r, label: r })),
-                    ]}
-                  />
-                )}
-              </div>
-
-              <div className="flex items-center justify-between text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                <span>
-                  显示 {filteredEntities.length} / {detail.entities.length} 条词条
-                </span>
-                {(entCategory !== 'all' || entRegion !== 'all' || entPolicy !== 'all' || entSearch) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEntCategory('all');
-                      setEntRegion('all');
-                      setEntPolicy('all');
-                      setEntSearch('');
-                    }}
-                    className="hover:underline"
-                    style={{ color: 'var(--accent-primary)' }}
-                  >
-                    重置筛选
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="flex-1 space-y-1 overflow-y-auto p-2">
-              {filteredEntities.map((e) => {
-                const pol = e.activationPolicy || (e.constant ? 'always' : 'semantic');
-                const polMeta = POLICY_LABELS[pol];
-                const CategoryIcon = CATEGORY_ICONS[e.category];
-                const selected = selectedEntityId === e.id && !isNewEntity;
-                const hasLive =
-                  selectedWpId === activeWorldPackId &&
-                  liveState &&
-                  e.mvuNames.some((n) => Boolean(liveState.characters[n]));
-                return (
-                  <button
-                    key={e.id}
-                    type="button"
-                    onClick={async () => {
-                      if ((selectedEntityId !== e.id || isNewEntity) && entityDirty) {
-                        const confirmed = await confirm({
-                          title: '放弃词条修改？',
-                          description: '当前词条有未保存修改，确认放弃并切换？',
-                          confirmText: '放弃并切换',
-                          tone: 'danger',
-                        });
-                        if (!confirmed) return;
-                      }
-                      setIsNewEntity(false);
-                      setSelectedEntityId(e.id);
-                      setEntityDraft(structuredClone(e));
-                      if (isMobile) setMobileEntityView('detail');
-                    }}
-                    className="w-full rounded-xl p-2.5 text-left transition-colors"
-                    style={{
-                      background: selected ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-semibold">
-                        {hasLive && (
-                          <span
-                            className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
-                            style={{ background: 'var(--accent-secondary)' }}
-                            title="当前存档存在该角色的实时状态"
-                          />
-                        )}
-                        <span className="truncate">{e.comment}</span>
-                      </span>
-                      <span
-                        className="df-badge h-4.5 shrink-0 px-1.5 text-[11px] font-medium"
-                        style={{ background: polMeta.bg, color: polMeta.color }}
-                      >
-                        {polMeta.label}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      <span className="inline-flex items-center gap-1">
-                        <CategoryIcon className="h-3 w-3" />
-                        {CATEGORY_LABELS[e.category]}
-                      </span>
-                      {resolvedCaps?.regions && e.region && <span>· {e.region}</span>}
-                      {resolvedCaps?.storyPhases && (
-                        <span>· 第{e.minPhase}{e.maxPhase ? `–${e.maxPhase}` : '+'}阶段</span>
-                      )}
-                      {e.directoryVisibility === 'hidden' && (
-                        <span style={{ color: 'var(--accent-danger)' }}>· 隐藏</span>
-                      )}
-                    </div>
-                    {e.shortHook && (
-                      <div className="mt-1 truncate text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
-                        {e.shortHook}
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 右侧词条详卡编辑区（拆为：叙事正文区 + 默认折叠的触发检索区） */}
-          <div
-            className={`${
-              isMobile
-                ? mobileEntityView === 'detail'
-                  ? 'fixed inset-0 z-[80] flex min-w-0 flex-1 flex-col overflow-hidden'
-                  : 'hidden'
-                : 'flex-1 overflow-y-auto p-6'
-            }`}
-            style={isMobile && mobileEntityView === 'detail' ? { background: 'var(--bg-panel)' } : undefined}
-          >
-            {isMobile && mobileEntityView === 'detail' && (
-              <div
-                className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
-                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                data-testid="mobile-entity-editor-bar"
-              >
-                <button
-                  type="button"
-                  onClick={() => void handleMobileEntityBack()}
-                  className="df-btn-ghost h-8 min-w-[64px] gap-1 px-2 text-xs"
-                  style={{ color: entityDirty ? 'var(--accent-danger)' : 'var(--accent-primary)' }}
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>{entityDirty ? '放弃' : '返回'}</span>
-                </button>
-                <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
-                  {entityDraft ? (isNewEntity ? '新设定词条' : entityDraft.comment) : '词条详情'}
-                </span>
-                {entityDraft && (
-                  <button
-                    type="button"
-                    disabled={savingEntity}
-                    onClick={() => void handleSaveEntity()}
-                    className="df-btn-primary h-7 px-3 text-[11px]"
-                  >
-                    {savingEntity ? '保存中…' : '保存'}
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className={isMobile ? 'flex-1 overflow-y-auto p-3' : ''}>
-              {!entityDraft ? (
-                <div className="flex h-full items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  请从左侧选择一个设定词条，或点击「新建」创建。
-                </div>
-              ) : (
-                <div className="mx-auto max-w-4xl space-y-4 sm:space-y-5">
-                  {/* 头部操作条 */}
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className={`flex-wrap items-center gap-2 ${isMobile ? 'hidden' : 'flex'}`}>
-                        <h2 className="text-base font-bold">
-                          {isNewEntity ? '新设定词条' : entityDraft.comment}
-                        </h2>
-
-                        {entityDirty && (
-                          <span
-                            className="df-pill h-5 px-2 text-[10px] font-medium"
-                            style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
-                          >
-                            未保存
-                          </span>
-                        )}
-                      </div>
-                      <div className={`${isMobile ? '' : 'mt-2'} flex flex-wrap items-center gap-2`}>
-                        <div className="df-segmented text-[11px]">
-                          {(['always', 'auto', 'semantic'] as ActivationPolicy[]).map((policy) => {
-                            const meta = POLICY_LABELS[policy];
-                            const active =
-                              (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
-                              policy;
-                            return (
-                              <button
-                                key={policy}
-                                type="button"
-                                onClick={() => {
-                                  setEntityDraft({
-                                    ...entityDraft,
-                                    activationPolicy: policy,
-                                    constant: policy === 'always',
-                                  });
-                                  if (policy === 'auto') setTriggerRuleExpanded(true);
-                                }}
-                                className="df-segmented-item flex h-7 items-center gap-1 px-2.5 font-medium"
-                                style={{
-                                  color: active ? meta.color : 'var(--text-muted)',
-                                  background: active ? meta.bg : 'transparent',
-                                }}
-                                title={meta.description}
-                              >
-                                {policy === 'auto' ? (
-                                  <Zap className="h-3 w-3" style={{ color: meta.color }} />
-                                ) : (
-                                  <span className="h-2 w-2 rounded-full" style={{ background: meta.color }} />
-                                )}
-                                {meta.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {(entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
-                          'always' && (
-                          <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                            全包常驻 {policyCounts.always} 条 · 约 {formatTokens(alwaysTokenEstimate)} Token
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        仅填写出身、性格底色与恒定设定，易变的身份与后期进展将由剧情自动演进
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {!isNewEntity && (
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteEntity()}
-                          className="df-btn px-3 py-1.5 text-xs"
-                          style={{ color: 'var(--accent-danger)' }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>删除</span>
-                        </button>
-                      )}
-                      {!isMobile && (
-                        <button
-                          type="button"
-                          disabled={savingEntity}
-                          onClick={() => void handleSaveEntity()}
-                          className="df-btn-primary px-4 py-1.5 text-xs"
-                        >
-                          <Save className="h-3.5 w-3.5" />
-                          <span>{savingEntity ? '保存中…' : '保存并更新索引'}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* 可折叠的当前存档实时状态对照卡 */}
-                  {matchedLiveChar && (
-                    <div
-                      className="df-card overflow-hidden"
-                      style={{
-                        borderColor: matchedLiveChar.tombstone
-                          ? 'var(--accent-danger)'
-                          : 'var(--accent-secondary)',
-                        background: matchedLiveChar.tombstone
-                          ? 'var(--accent-danger-soft)'
-                          : 'var(--accent-secondary-soft)',
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setLiveCharExpanded((v) => !v)}
-                        aria-expanded={liveCharExpanded}
-                        className="flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold sm:px-4"
-                      >
-                        <span
-                          className="flex items-center gap-1.5"
-                          style={{
-                            color: matchedLiveChar.tombstone
-                              ? 'var(--accent-danger)'
-                              : 'var(--accent-secondary)',
-                          }}
-                        >
-                          {liveCharExpanded ? (
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                          <span>当前存档实时状态 · {matchedLiveChar.name}</span>
-                        </span>
-                        {matchedLiveChar.data && (
-                          <span className="rounded-full px-2 py-0.5 text-[10px]" style={{ background: 'var(--bg-page)' }}>
-                            {matchedLiveChar.data.status} · {TIER_LABELS[matchedLiveChar.data.tier] || matchedLiveChar.data.tier}
-                          </span>
-                        )}
-                      </button>
-                      {liveCharExpanded && (
-                        <div className="px-3.5 pb-3.5 sm:px-4 sm:pb-4">
-                          {matchedLiveChar.tombstone ? (
-                            <div className="text-xs" style={{ color: 'var(--accent-danger)' }}>
-                              已故：{matchedLiveChar.tombstone}（已移出角色与百科目录）
-                            </div>
-                          ) : (
-                            matchedLiveChar.data && (
-                              <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
-                                <div className="rounded-xl p-2.5" style={{ background: 'var(--bg-page)' }}>
-                                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                                    当前身份与近况
-                                  </div>
-                                  <div className="mt-0.5 font-medium">{matchedLiveChar.data.role}</div>
-                                  <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                    {matchedLiveChar.data.delta}
-                                  </div>
-                                </div>
-                                <div className="rounded-xl p-2.5 text-[11px]" style={{ background: 'var(--bg-page)' }}>
-                                  <div>
-                                    <strong style={{ color: 'var(--text-muted)' }}>性格底色：</strong>
-                                    {matchedLiveChar.data.cse?.core}
-                                  </div>
-                                  <div className="mt-0.5">
-                                    <strong style={{ color: 'var(--accent-secondary)' }}>长期倾向：</strong>
-                                    {matchedLiveChar.data.cse?.adaptive}
-                                  </div>
-                                  <div className="mt-0.5">
-                                    <strong style={{ color: 'var(--accent-primary)' }}>当下心态：</strong>
-                                    {matchedLiveChar.data.cse?.situational}
-                                  </div>
-                                </div>
-                              </div>
-                            )
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* 块 1：叙事信息与设定正文（默认展开） */}
-                  <section className="df-card space-y-4 p-3.5 text-xs sm:p-5">
-                    <div className="text-xs font-bold" style={{ color: 'var(--accent-primary)' }}>
-                      叙事信息与设定正文
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      <label className="flex flex-col gap-1.5 sm:col-span-2">
-                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                          词条名称
-                        </span>
-                        <input
-                          value={entityDraft.comment}
-                          onChange={(event) => {
-                            const comment = event.target.value;
-                            setEntityDraft({
-                              ...entityDraft,
-                              comment,
-                              ...(isNewEntity && entityDraft.category === 'character' && !mvuManuallyEdited
-                                ? { mvuNames: comment.trim() ? [comment.trim()] : [] }
-                                : {}),
-                            });
-                          }}
-                          className="df-input h-8 w-full px-3 text-xs"
-                        />
-                      </label>
-                      <div className="flex flex-col gap-1.5">
-                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                          分类
-                        </span>
-                        <DfSelect
-                          value={entityDraft.category}
-                          onChange={(val) => {
-                            const category = val as EntityCategory;
-                            setEntityDraft({
-                              ...entityDraft,
-                              category,
-                              mvuNames:
-                                category === 'character'
-                                  ? entityDraft.mvuNames.length > 0
-                                    ? entityDraft.mvuNames
-                                    : entityDraft.comment.trim()
-                                      ? [entityDraft.comment.trim()]
-                                      : []
-                                  : [],
-                            });
-                          }}
-                          size="sm"
-                          className="w-full"
-                          options={Object.entries(CATEGORY_LABELS).map(([k, label]) => ({
-                            value: k,
-                            label,
-                          }))}
-                        />
-                      </div>
-                    </div>
-
-                    {!isSimpleAlwaysEntity && (
-                      <>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <label className="flex flex-col gap-1.5">
-                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                              一句话简介（供目录快速展示）
-                            </span>
-                            <input
-                              value={entityDraft.shortHook || ''}
-                              onChange={(e) => setEntityDraft({ ...entityDraft, shortHook: e.target.value })}
-                              placeholder="15–25 字简述人物或地点特征"
-                              className="df-input w-full px-3 py-1.5 text-xs"
-                            />
-                          </label>
-                          {entityDraft.category === 'character' && (
-                            <label className="flex flex-col gap-1.5">
-                              <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                                生理体征/外观锚点（可选，防年龄漂移）
-                              </span>
-                              <input
-                                value={entityDraft.physiologyAnchor || ''}
-                                onChange={(e) => setEntityDraft({ ...entityDraft, physiologyAnchor: e.target.value })}
-                                placeholder="例如：童颜幼齿，身高一米四"
-                                className="df-input w-full px-3 py-1.5 text-xs"
-                              />
-                            </label>
-                          )}
-                        </div>
-
-                        <label className="block space-y-1">
-                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                            摘要说明（中相关时注入）
-                          </span>
-                          <textarea
-                            rows={3}
-                            value={entityDraft.card}
-                            onChange={(e) => setEntityDraft({ ...entityDraft, card: e.target.value })}
-                            className="df-input w-full p-3 text-xs leading-relaxed"
-                          />
-                        </label>
-                      </>
-                    )}
-
-                    <label className="block space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                          详细设定正文（高相关或常驻时注入）
-                        </span>
-                        <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          ~{formatTokens(estimateTokens(entityDraft.content))} tok
-                        </span>
-                      </div>
-                      <textarea
-                        rows={12}
-                        value={entityDraft.content}
-                        onChange={(e) => setEntityDraft({ ...entityDraft, content: e.target.value })}
-                        className="df-input w-full p-3 text-xs leading-relaxed"
-                      />
-                    </label>
-                  </section>
-
-                  {/* 块 2：触发方式、检索与解锁条件（默认折叠，命中 always 易变红警自动展开） */}
-                  <section
-                    className="df-card overflow-hidden text-xs"
-                    style={hasAlwaysVolatileWarning ? { borderColor: 'var(--accent-danger)' } : undefined}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setTriggerRuleExpanded((v) => !v)}
-                      aria-expanded={triggerRuleExpanded}
-                      className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-[var(--bg-elevated)]"
-                    >
-                      <div className="flex items-center gap-2">
-                        {triggerRuleExpanded ? (
-                          <ChevronDown className="h-4 w-4 shrink-0" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 shrink-0" />
-                        )}
-                        <span className="font-bold">触发方式、检索与解锁条件</span>
-                        {hasAlwaysVolatileWarning && (
-                          <span
-                            className="df-pill h-5 px-2 text-[10px] font-medium"
-                            style={{ background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }}
-                          >
-                            常驻条件冲突警告
-                          </span>
-                        )}
-                      </div>
-                      <span className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {triggerRuleSummary}
-                      </span>
-                    </button>
-
-                    {triggerRuleExpanded && (
-                      <div
-                        className="space-y-4 border-t p-3.5 sm:p-5"
-                        style={{ borderColor: 'var(--border-subtle)' }}
-                      >
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                          <div className="flex flex-col gap-1.5">
-                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                              目录可见性
-                            </span>
-                            <DfSelect
-                              value={entityDraft.directoryVisibility || 'auto'}
-                              onChange={(val) =>
-                                setEntityDraft({
-                                  ...entityDraft,
-                                  directoryVisibility: val as DirectoryVisibility,
-                                })
-                              }
-                              size="sm"
-                              className="w-full"
-                              options={[
-                                { value: 'auto', label: '按所在大区显隐' },
-                                { value: 'always', label: '始终显示' },
-                                { value: 'hidden', label: '隐藏秘密' },
-                              ]}
-                            />
-                          </div>
-
-                          {resolvedCaps?.regions && (
-                            <label className="flex flex-col gap-1.5">
-                              <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                                所属大区
-                              </span>
-                              <input
-                                value={entityDraft.region || ''}
-                                onChange={(e) =>
-                                  setEntityDraft({ ...entityDraft, region: e.target.value || undefined })
-                                }
-                                placeholder="留空或填 通用"
-                                className="df-input h-8 w-full px-2.5 text-xs"
-                              />
-                              {declaredRegions.length > 0 && (
-                                <div className="flex flex-wrap gap-1 pt-0.5">
-                                  {['通用', ...declaredRegions.filter((region) => region !== '通用')].map((region) => {
-                                    const picked = (entityDraft.region || '通用') === region;
-                                    return (
-                                      <button
-                                        key={region}
-                                        type="button"
-                                        onClick={() =>
-                                          setEntityDraft({
-                                            ...entityDraft,
-                                            region: region === '通用' ? undefined : region,
-                                          })
-                                        }
-                                        className="rounded px-1.5 py-0.5 text-[11px]"
-                                        style={{
-                                          background: picked ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
-                                          color: picked ? 'var(--accent-primary)' : 'var(--text-muted)',
-                                        }}
-                                      >
-                                        {region}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </label>
-                          )}
-
-                          <div className="flex flex-col gap-1.5">
-                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                              {resolvedCaps?.storyPhases ? '粒度与阶段范围' : '词条粒度'}
-                            </span>
-                            <div className="flex gap-1">
-                              <DfSelect
-                                value={entityDraft.entityScope}
-                                onChange={(val) =>
-                                  setEntityDraft({
-                                    ...entityDraft,
-                                    entityScope: val === 'group' ? 'group' : 'single',
-                                  })
-                                }
-                                size="sm"
-                                className={resolvedCaps?.storyPhases ? 'w-20 shrink-0' : 'w-full'}
-                                minMenuWidth={112}
-                                options={[
-                                  { value: 'single', label: '单体' },
-                                  { value: 'group', label: '群组' },
-                                ]}
-                              />
-                              {resolvedCaps?.storyPhases && (
-                                <>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    value={entityDraft.minPhase}
-                                    onChange={(e) =>
-                                      setEntityDraft({ ...entityDraft, minPhase: Number(e.target.value) || 1 })
-                                    }
-                                    className="df-input h-8 w-14 px-2 text-xs"
-                                    title="最低阶段"
-                                  />
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    value={entityDraft.maxPhase ?? ''}
-                                    onChange={(e) =>
-                                      setEntityDraft({
-                                        ...entityDraft,
-                                        maxPhase: e.target.value ? Number(e.target.value) : null,
-                                      })
-                                    }
-                                    placeholder="∞"
-                                    className="df-input h-8 w-14 px-2 text-xs"
-                                    title="最高阶段（留空不限）"
-                                  />
-                                </>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {!isSimpleAlwaysEntity && (
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-4">
-                          <label className="flex flex-col gap-1.5">
-                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                              关联角色名（逗号分隔）
-                            </span>
-                            <CsvTextInput
-                              values={entityDraft.mvuNames}
-                              onCommit={(next) => {
-                                setMvuManuallyEdited(true);
-                                setEntityDraft({ ...entityDraft, mvuNames: next || [] });
-                              }}
-                              className="df-input w-full px-3 py-1.5 text-xs"
-                            />
-                          </label>
-                          <label className="flex flex-col gap-1.5">
-                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                              别名与称谓
-                            </span>
-                            <CsvTextInput
-                              values={entityDraft.aliases}
-                              onCommit={(next) =>
-                                setEntityDraft({ ...entityDraft, aliases: next || [] })
-                              }
-                              className="df-input w-full px-3 py-1.5 text-xs"
-                            />
-                          </label>
-                          <label className="flex flex-col gap-1.5">
-                            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                              补充检索关键词
-                            </span>
-                            <CsvTextInput
-                              values={entityDraft.keywords}
-                              onCommit={(next) =>
-                                setEntityDraft({ ...entityDraft, keywords: next || [] })
-                              }
-                              placeholder="剧情可能提到但非本名的词"
-                              className="df-input w-full px-3 py-1.5 text-xs"
-                            />
-                          </label>
-                          <label className="flex flex-col gap-1.5">
-                            <span
-                              className="text-[11px] font-medium"
-                              style={{
-                                color:
-                                  (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
-                                  'auto'
-                                    ? 'var(--accent-primary)'
-                                    : 'var(--text-muted)',
-                              }}
-                            >
-                              关联地点（到达自动触发）
-                            </span>
-                            <CsvTextInput
-                              values={entityDraft.attachedLocations}
-                              onCommit={(next) =>
-                                setEntityDraft({ ...entityDraft, attachedLocations: next || [] })
-                              }
-                              className="df-input w-full px-3 py-1.5 text-xs"
-                              style={
-                                (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
-                                'auto'
-                                  ? { borderColor: 'var(--accent-primary)' }
-                                  : undefined
-                              }
-                            />
-                          </label>
-                        </div>
-                        )}
-
-                        <div
-                          className="space-y-2 rounded-xl transition-colors"
-                          style={
-                            (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
-                            'auto'
-                              ? { boxShadow: '0 0 0 1px var(--accent-primary)' }
-                              : undefined
-                          }
-                        >
-                          <ConditionSpecEditor
-                            key={entityDraft.id}
-                            label="解锁条件（可选）"
-                            description="可设置天数、阶段、大区、数值、人物状态、物品场所或前置剧情；留空表示无门槛。"
-                            value={entityDraft.triggers}
-                            onChange={(nextTriggers) =>
-                              setEntityDraft({ ...entityDraft, triggers: nextTriggers })
-                            }
-                            meta={metaDraft || detail.meta}
-                          />
-                          {hasAlwaysVolatileWarning && (
-                            <div
-                              className="flex items-center gap-2 rounded-xl border px-3 py-2 text-[11px]"
-                              style={{
-                                borderColor: 'var(--accent-danger)',
-                                background: 'var(--accent-danger-soft)',
-                                color: 'var(--accent-danger)',
-                              }}
-                            >
-                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                              <span>
-                                常驻词条不能挂载每回合都会变化的条件，否则会破坏缓存并被保存前体检拦截；请改为「自动」触发或清空易变条件。
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </section>
-
-                  {resolvedCaps?.referenceTimeline && (
-                    <section className="df-card space-y-3 p-3.5 text-xs sm:p-5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="font-bold" style={{ color: 'var(--accent-primary)' }}>
-                            原著参考轨提示
-                          </div>
-                          <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                            仅在开启小说参考轨时，于对应阶段附在人物详卡尾部供主笔参考。
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEntityDraft({
-                              ...entityDraft,
-                              canonArcHints: [
-                                ...(entityDraft.canonArcHints || []),
-                                { minPhase: entityDraft.minPhase || 1, note: '' },
-                              ],
-                            })
-                          }
-                          className="df-btn h-7 px-2.5 text-[11px]"
-                        >
-                          <Plus className="h-3 w-3" />
-                          添加阶段备忘
-                        </button>
-                      </div>
-                      {(entityDraft.canonArcHints || []).length === 0 ? (
-                        <div className="df-surface px-3 py-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          尚未添加参考轨提示；留空表示不注入额外原著备忘。
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          {(entityDraft.canonArcHints || []).map((hint: CanonArcHint, index: number) => (
-                            <div key={index} className="flex items-start gap-2">
-                              <input
-                                type="number"
-                                min={1}
-                                value={hint.minPhase}
-                                onChange={(e) => {
-                                  const next = [...(entityDraft.canonArcHints || [])];
-                                  next[index] = { ...hint, minPhase: Number(e.target.value) || 1 };
-                                  setEntityDraft({ ...entityDraft, canonArcHints: next });
-                                }}
-                                className="df-input h-8 w-16 px-2 text-xs"
-                                title="从第几阶段开始参考"
-                              />
-                              <textarea
-                                rows={2}
-                                value={hint.note}
-                                onChange={(e) => {
-                                  const next = [...(entityDraft.canonArcHints || [])];
-                                  next[index] = { ...hint, note: e.target.value };
-                                  setEntityDraft({ ...entityDraft, canonArcHints: next });
-                                }}
-                                placeholder="该阶段可参考的原著剧情、人物状态或不可提前泄露的边界…"
-                                className="df-input flex-1 p-2 text-xs"
-                              />
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setEntityDraft({
-                                    ...entityDraft,
-                                    canonArcHints: (entityDraft.canonArcHints || []).filter((_, i) => i !== index),
-                                  })
-                                }
-                                className="df-btn-ghost h-8 w-8 shrink-0 p-0"
-                                style={{ color: 'var(--accent-danger)' }}
-                                aria-label="删除参考轨提示"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </section>
-                  )}
-
-                  {entityDraft.category === 'character' && (
-                    <section className="df-card overflow-hidden text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setEntityRelationsExpanded((value) => !value)}
-                        aria-expanded={entityRelationsExpanded}
-                        className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-[var(--bg-elevated)]"
-                      >
-                        <span className="flex items-center gap-2 font-bold">
-                          {entityRelationsExpanded ? (
-                            <ChevronDown className="h-4 w-4" />
-                          ) : (
-                            <ChevronRight className="h-4 w-4" />
-                          )}
-                          <GitFork className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
-                          关联关系（{selectedEntityRelations.length} 条）
-                        </span>
-                        <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                          与关系页双向同步
-                        </span>
-                      </button>
-                      {entityRelationsExpanded && (
-                        <div className="space-y-2 border-t p-3.5 sm:p-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                          {selectedEntityRelations.length === 0 ? (
-                            <div className="df-surface px-3 py-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                              这个人物还没有关系。可在下方添加第一条关系。
-                            </div>
-                          ) : (
-                            selectedEntityRelations.map((relation) => (
-                              <button
-                                key={relation.id}
-                                type="button"
-                                onClick={() => {
-                                  setRelFocusName(entityDraft.mvuNames[0] || entityDraft.comment);
-                                  if (isMobile) {
-                                    skipMobileResetRef.current = true;
-                                    setMobileEntityView('list');
-                                    setMobileOpeningView('list');
-                                    setMobileMechanicsView('list');
-                                    setMobileRelationView('detail');
-                                  }
-                                  setTab('relations');
-                                }}
-                                className="df-surface flex w-full items-center justify-between gap-2 px-3 py-2 text-left"
-                              >
-                                <span className="flex min-w-0 flex-wrap items-center gap-1.5 font-medium">
-                                  <span className="truncate">{relation.fromName}</span>
-                                  <span
-                                    className="rounded-full px-2 py-0.5 text-[10px]"
-                                    style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                                  >
-                                    {relation.relationType}
-                                  </span>
-                                  <span className="truncate">{relation.toName}</span>
-                                </span>
-                                <span className="shrink-0 text-[10.5px]" style={{ color: 'var(--accent-primary)' }}>
-                                  查看关系网 →
-                                </span>
-                              </button>
-                            ))
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const name = entityDraft.mvuNames[0] || entityDraft.comment;
-                              setRelFocusName(name);
-                              setRelIsNew(true);
-                              setRelEditing({
-                                id: `rel_${Date.now().toString(36)}`,
-                                fromName: name,
-                                toName: '',
-                                relationType: '搭档',
-                                description: '',
-                                minPhase: 1,
-                                autoPull: true,
-                              });
-                              if (isMobile) {
-                                skipMobileResetRef.current = true;
-                                setMobileEntityView('list');
-                                setMobileOpeningView('list');
-                                setMobileMechanicsView('list');
-                                setMobileRelationView('detail');
-                              }
-                              setTab('relations');
-                            }}
-                            className="df-btn-primary h-8 px-3 text-[11px]"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            为 {entityDraft.mvuNames[0] || entityDraft.comment} 添一条关系
-                          </button>
-                        </div>
-                      )}
-                    </section>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <WorldPackEntitiesTab
+          isMobile={isMobile}
+          mobileEntityView={mobileEntityView}
+          entities={detail.entities}
+          filteredEntities={filteredEntities}
+          selectedEntityId={selectedEntityId}
+          isNewEntity={isNewEntity}
+          entityDirty={entityDirty}
+          savingEntity={savingEntity}
+          hasEntityDraft={Boolean(entityDraft)}
+          detailTitle={entityDraft ? (isNewEntity ? '新设定词条' : entityDraft.comment) : '词条详情'}
+          isActiveWorldPack={selectedWpId === activeWorldPackId}
+          liveState={liveState}
+          showRegions={Boolean(resolvedCaps?.regions)}
+          showStoryPhases={Boolean(resolvedCaps?.storyPhases)}
+          allRegions={allRegions}
+          policyCounts={policyCounts}
+          entSearch={entSearch}
+          entCategory={entCategory}
+          entRegion={entRegion}
+          entPolicy={entPolicy}
+          onSearchChange={setEntSearch}
+          onCategoryChange={setEntCategory}
+          onRegionChange={setEntRegion}
+          onPolicyChange={setEntPolicy}
+          onResetFilters={() => {
+            setEntCategory('all');
+            setEntRegion('all');
+            setEntPolicy('all');
+            setEntSearch('');
+          }}
+          onCreateEntity={() => void handleCreateEntity()}
+          onSelectEntity={(entity) => void handleSelectEntity(entity)}
+          onMobileBack={() => void handleMobileEntityBack()}
+          onSaveEntity={() => void handleSaveEntity()}
+          detailContent={
+            <WorldPackEntityDetails
+              entityDraft={entityDraft}
+              entityFieldErrors={entityFieldErrors}
+              meta={metaDraft || detail.meta}
+              isMobile={isMobile}
+              isNewEntity={isNewEntity}
+              entityDirty={entityDirty}
+              savingEntity={savingEntity}
+              mvuManuallyEdited={mvuManuallyEdited}
+              policyCounts={policyCounts}
+              alwaysTokenEstimate={alwaysTokenEstimate}
+              matchedLiveChar={matchedLiveChar}
+              liveCharExpanded={liveCharExpanded}
+              isSimpleAlwaysEntity={isSimpleAlwaysEntity}
+              selectedEntityRelations={selectedEntityRelations}
+              entityRelationsExpanded={entityRelationsExpanded}
+              triggerRuleExpanded={triggerRuleExpanded}
+              triggerRuleSummary={triggerRuleSummary}
+              hasAlwaysVolatileWarning={hasAlwaysVolatileWarning}
+              showRegions={Boolean(resolvedCaps?.regions)}
+              showStoryPhases={Boolean(resolvedCaps?.storyPhases)}
+              showReferenceTimeline={Boolean(resolvedCaps?.referenceTimeline)}
+              declaredRegions={declaredRegions}
+              onPatch={(patch) => setEntityDraft((prev) => prev ? { ...prev, ...patch } : prev)}
+              onCommentChange={(comment) => setEntityDraft((prev) => prev ? {
+                ...prev,
+                comment,
+                ...(isNewEntity && prev.category === 'character' && !mvuManuallyEdited
+                  ? { mvuNames: comment.trim() ? [comment.trim()] : [] }
+                  : {}),
+              } : prev)}
+              onCategoryChange={(category) => setEntityDraft((prev) => prev ? {
+                ...prev,
+                category,
+                mvuNames:
+                  category === 'character'
+                    ? prev.mvuNames.length > 0
+                      ? prev.mvuNames
+                      : prev.comment.trim()
+                        ? [prev.comment.trim()]
+                        : []
+                    : [],
+              } : prev)}
+              onPolicyChange={(policy) => {
+                setEntityDraft((prev) => prev ? {
+                  ...prev,
+                  activationPolicy: policy,
+                  constant: policy === 'always',
+                } : prev);
+                if (policy === 'auto') setTriggerRuleExpanded(true);
+              }}
+              onPriorityChange={(rawValue) => {
+                const priority = Number(rawValue);
+                setEntityDraft((prev) => prev ? {
+                  ...prev,
+                  priority: rawValue !== '' && Number.isFinite(priority) ? priority : 100,
+                } : prev);
+              }}
+              onMvuNamesCommit={(next) => {
+                setMvuManuallyEdited(true);
+                setEntityDraft((prev) => prev ? { ...prev, mvuNames: next } : prev);
+              }}
+              onDeleteEntity={() => void handleDeleteEntity()}
+              onSaveEntity={() => void handleSaveEntity()}
+              onToggleLiveChar={() => setLiveCharExpanded((value) => !value)}
+              onToggleRelations={() => setEntityRelationsExpanded((value) => !value)}
+              onOpenRelation={() => {
+                if (!entityDraft) return;
+                setRelFocusName(entityDraft.mvuNames[0] || entityDraft.comment);
+                if (isMobile) {
+                  skipMobileResetRef.current = true;
+                  setMobileEntityView('list');
+                  setMobileOpeningView('list');
+                  setMobileMechanicsView('list');
+                  setMobileRelationView('detail');
+                }
+                setTab('relations');
+              }}
+              onAddRelation={() => {
+                if (!entityDraft) return;
+                const name = entityDraft.mvuNames[0] || entityDraft.comment;
+                setRelFocusName(name);
+                setRelIsNew(true);
+                setRelEditing({
+                  id: `rel_${Date.now().toString(36)}`,
+                  fromName: name,
+                  toName: '',
+                  relationType: '搭档',
+                  description: '',
+                  minPhase: 1,
+                  autoPull: true,
+                });
+                if (isMobile) {
+                  skipMobileResetRef.current = true;
+                  setMobileEntityView('list');
+                  setMobileOpeningView('list');
+                  setMobileMechanicsView('list');
+                  setMobileRelationView('detail');
+                }
+                setTab('relations');
+              }}
+              onToggleTriggerRules={() => setTriggerRuleExpanded((value) => !value)}
+            />
+          }
+        />
       )}
 
       {/* ==================== TAB: 开场白 ==================== */}
       {tab === 'openings' && detail && (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div
-            className={`${
-              isMobile
-                ? mobileOpeningView === 'list'
-                  ? 'flex w-full flex-1 flex-col overflow-hidden p-3'
-                  : 'hidden'
-                : 'flex w-72 shrink-0 flex-col border-r p-3'
-            }`}
-            style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-          >
-            <button
-              type="button"
-              onClick={() => void startNewOpening()}
-              className="df-btn-primary mb-3 w-full py-2 text-xs"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新增开场白</span>
-            </button>
-            <div className="flex-1 space-y-2 overflow-y-auto">
-              {detail.openings.map((op, index) => {
-                const active = selectedOpeningId === op.id && !openingIsNew;
-                return (
-                  <div
-                    key={op.id}
-                    className="flex items-start gap-1 rounded-xl transition-colors"
-                    style={{ background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)' }}
-                  >
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if ((selectedOpeningId !== op.id || openingIsNew) && openingDirty) {
-                          const confirmed = await confirm({
-                            title: '放弃开场白修改？',
-                            description: '当前开场白有未保存修改，确认放弃并切换？',
-                            confirmText: '放弃并切换',
-                            tone: 'danger',
-                          });
-                          if (!confirmed) return;
-                        }
-                        setOpeningIsNew(false);
-                        setSelectedOpeningId(op.id);
-                        setOpeningDraft(structuredClone(op));
-                        if (isMobile) setMobileOpeningView('detail');
-                      }}
-                      className="min-w-0 flex-1 p-3 text-left"
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className="truncate text-xs font-semibold"
-                          style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}
-                        >
-                          {op.title}
-                        </span>
-                        {index === 0 && (
-                          <span
-                            className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
-                            style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-                          >
-                            默认开局
-                          </span>
-                        )}
-                        {active && openingDirty && (
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ background: 'var(--log-warn)' }}
-                            title="有未保存修改"
-                          />
-                        )}
-                      </div>
-                      <div className="mt-1 line-clamp-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {op.description || '无简介'}
-                      </div>
-                    </button>
-                    <div className="flex shrink-0 flex-col gap-0.5 py-2 pr-1.5">
-                      <button
-                        type="button"
-                        disabled={index === 0 || reorderingOpening}
-                        onClick={() => void handleReorderOpening(op.id, -1)}
-                        className="df-btn-ghost h-6 w-6 p-0 disabled:opacity-30"
-                        title="上移开场白"
-                        aria-label={`上移开场白 ${op.title}`}
-                      >
-                        <ArrowUp className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={index === detail.openings.length - 1 || reorderingOpening}
-                        onClick={() => void handleReorderOpening(op.id, 1)}
-                        className="df-btn-ghost h-6 w-6 p-0 disabled:opacity-30"
-                        title="下移开场白"
-                        aria-label={`下移开场白 ${op.title}`}
-                      >
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div
-            className={`${
-              isMobile
-                ? mobileOpeningView === 'detail'
-                  ? 'fixed inset-0 z-[80] flex min-w-0 flex-1 flex-col overflow-hidden'
-                  : 'hidden'
-                : 'flex-1 overflow-y-auto p-6'
-            }`}
-            style={isMobile && mobileOpeningView === 'detail' ? { background: 'var(--bg-panel)' } : undefined}
-          >
-            {isMobile && mobileOpeningView === 'detail' && (
-              <div
-                className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
-                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                data-testid="mobile-opening-editor-bar"
-              >
-                <button
-                  type="button"
-                  onClick={() => void handleMobileOpeningBack()}
-                  className="df-btn-ghost h-8 min-w-[64px] gap-1 px-2 text-xs"
-                  style={{ color: openingDirty ? 'var(--accent-danger)' : 'var(--accent-primary)' }}
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>{openingDirty ? '放弃' : '返回'}</span>
-                </button>
-                <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
-                  {openingDraft ? (openingIsNew ? '新建开场白' : openingDraft.title) : '编辑开场白'}
-                </span>
-                {openingDraft && (
-                  <button
-                    type="button"
-                    disabled={savingOpening}
-                    onClick={() => void handleSaveOpening()}
-                    className="df-btn-primary h-7 px-3 text-[11px]"
-                  >
-                    {savingOpening ? '保存中…' : '保存'}
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className={isMobile ? 'flex-1 overflow-y-auto p-3' : ''}>
-              {!openingDraft ? (
-                <div className="flex h-full min-h-64 flex-col items-center justify-center gap-3 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  <p>从左侧选择一条开场白，或创建新的开篇。</p>
-                  <button type="button" onClick={() => void startNewOpening()} className="df-btn-primary px-4 py-2 text-xs">
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>新增开场白</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="mx-auto max-w-6xl space-y-3">
-                  {/* 窄屏 / 移动端紧凑编辑与实时预览切换 */}
-                  <div className="flex items-center justify-between lg:hidden">
-                    <div className="df-segmented text-xs">
-                      <button
-                        type="button"
-                        data-active={openingNarrowPane === 'edit' ? 'true' : 'false'}
-                        onClick={() => setOpeningNarrowPane('edit')}
-                        className="df-segmented-item h-7 px-3 font-medium"
-                        style={{
-                          color:
-                            openingNarrowPane === 'edit' ? 'var(--accent-primary)' : 'var(--text-muted)',
-                        }}
-                      >
-                        编辑
-                      </button>
-                      <button
-                        type="button"
-                        data-active={openingNarrowPane === 'preview' ? 'true' : 'false'}
-                        onClick={() => setOpeningNarrowPane('preview')}
-                        className="df-segmented-item h-7 px-3 font-medium"
-                        style={{
-                          color:
-                            openingNarrowPane === 'preview' ? 'var(--accent-primary)' : 'var(--text-muted)',
-                        }}
-                      >
-                        实时预览
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {openingDirty && (
-                        <span
-                          className="df-pill h-5 px-2 text-[10px] font-medium"
-                          style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
-                        >
-                          未保存
-                        </span>
-                      )}
-                      {!openingIsNew && detail.openings.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteOpening(openingDraft.id)}
-                          className="df-btn h-7 px-2.5 text-xs"
-                          style={{ color: 'var(--accent-danger)' }}
-                          aria-label="删除开场白"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-2">
-                    <div
-                      className={`df-card space-y-3 p-4 text-xs sm:p-5 ${
-                        openingNarrowPane === 'preview' ? 'hidden lg:block' : ''
-                      }`}
-                    >
-                      <div className={`items-center justify-between gap-2 ${isMobile ? 'hidden' : 'flex'}`}>
-                        <div className="flex items-center gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-sm font-bold">
-                              {openingIsNew ? '新建开场白' : '编辑开场白'}
-                            </h3>
-                            <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                              {openingDraft.content.length} 字
-                            </span>
-                          </div>
-                          {openingDirty && (
-                            <span
-                              className="df-pill hidden h-5 px-2 text-[10px] font-medium lg:inline-flex"
-                              style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
-                            >
-                              未保存
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex gap-2">
-                          {!openingIsNew && detail.openings.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteOpening(openingDraft.id)}
-                              className="df-btn px-2.5 py-1 text-xs"
-                              style={{ color: 'var(--accent-danger)' }}
-                              aria-label="删除开场白"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          {!isMobile && (
-                            <button
-                              type="button"
-                              disabled={savingOpening}
-                              onClick={() => void handleSaveOpening()}
-                              className="df-btn-primary px-3.5 py-1.5 text-xs"
-                            >
-                              <Save className="h-3.5 w-3.5" />
-                              <span>{savingOpening ? '保存中…' : '保存'}</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <input
-                        value={openingDraft.title}
-                        onChange={(e) => setOpeningDraft({ ...openingDraft, title: e.target.value })}
-                        placeholder="开场白标题"
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                      <input
-                        value={openingDraft.description}
-                        onChange={(e) => setOpeningDraft({ ...openingDraft, description: e.target.value })}
-                        placeholder="一句话引导简介"
-                        className="df-input w-full px-3 py-1.5 text-xs"
-                      />
-                      {showOpeningLocation && (
-                        <div className="space-y-2">
-                          <button
-                            type="button"
-                            onClick={() => setOpeningLocationExpanded((value) => !value)}
-                            aria-expanded={openingLocationExpanded}
-                            className="df-btn-ghost h-7 gap-1 px-2 text-[11px]"
-                            style={{ color: 'var(--accent-primary)' }}
-                          >
-                            {openingLocationExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                            覆盖开局地点（可选）
-                          </button>
-                          {openingLocationExpanded && (
-                            <>
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                <input
-                                  value={openingDraft.initialLocation || ''}
-                                  onChange={(e) =>
-                                    setOpeningDraft({ ...openingDraft, initialLocation: e.target.value || undefined })
-                                  }
-                                  placeholder="初始地点（可选）"
-                                  className="df-input px-3 py-1.5 text-xs"
-                                />
-                                <input
-                                  value={openingDraft.initialWeather || ''}
-                                  onChange={(e) =>
-                                    setOpeningDraft({ ...openingDraft, initialWeather: e.target.value || undefined })
-                                  }
-                                  placeholder="初始天气（可选，如：细雨微寒）"
-                                  className="df-input px-3 py-1.5 text-xs"
-                                />
-                              </div>
-                              {openingRegionMatch && (
-                                <div
-                                  className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px]"
-                                  style={{
-                                    background: openingRegionMatch.matched
-                                      ? 'var(--accent-secondary-soft)'
-                                      : 'rgba(245, 158, 11, 0.12)',
-                                    color: openingRegionMatch.matched ? 'var(--accent-secondary)' : 'var(--log-warn)',
-                                  }}
-                                >
-                                  {openingRegionMatch.matched ? (
-                                    <CheckCircle2 className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <AlertTriangle className="h-3.5 w-3.5" />
-                                  )}
-                                  {openingRegionMatch.matched
-                                    ? `归属大区：${openingRegionMatch.region}`
-                                    : '未匹配已登记大区，保存前体检可能拦截'}
-                                </div>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      )}
-                      <textarea
-                        rows={16}
-                        value={openingDraft.content}
-                        onChange={(e) => setOpeningDraft({ ...openingDraft, content: e.target.value })}
-                        className="df-input w-full p-3 text-xs leading-relaxed"
-                        style={{ fontFamily: 'var(--font-serif)' }}
-                      />
-                    </div>
-
-                    <div
-                      className={`df-chapter-card p-4 sm:p-6 ${
-                        openingNarrowPane === 'edit' ? 'hidden lg:block' : ''
-                      }`}
-                    >
-                      <div
-                        className="mb-4 text-xs font-semibold tracking-wider"
-                        style={{ color: 'var(--accent-primary)' }}
-                      >
-                        实时排版预览
-                      </div>
-                      <ProseRenderer
-                        prose={openingDraft.content}
-                        explicitSkills={detail.meta.explicitSkills}
-                        textRules={mergeTextRules(globalTextRules, undefined, detail.meta.textRules)}
-                        uiExtensions={detail.meta.uiExtensions}
-                        widgetSnapshotBase={previewWidgetSnapshot || undefined}
-                        colorMode={colorMode}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <WorldPackOpeningsTab
+          isMobile={isMobile}
+          mobileOpeningView={mobileOpeningView}
+          openings={detail.openings}
+          openingDraft={openingDraft}
+          selectedOpeningId={selectedOpeningId}
+          openingIsNew={openingIsNew}
+          openingDirty={openingDirty}
+          savingOpening={savingOpening}
+          reorderingOpening={reorderingOpening}
+          openingNarrowPane={openingNarrowPane}
+          openingLocationExpanded={openingLocationExpanded}
+          openingRegionMatch={openingRegionMatch}
+          initialStateDraft={initialStateDraft}
+          meta={detail.meta}
+          globalTextRules={globalTextRules}
+          previewWidgetSnapshot={previewWidgetSnapshot}
+          colorMode={colorMode}
+          onSelectOpening={(opening) => void handleSelectOpening(opening)}
+          onNewOpening={() => void startNewOpening()}
+          onDeleteOpening={(openingId) => void handleDeleteOpening(openingId)}
+          onReorderOpening={(openingId, direction) => void handleReorderOpening(openingId, direction)}
+          onMobileBack={() => void handleMobileOpeningBack()}
+          onSaveOpening={() => void handleSaveOpening()}
+          onPatch={(patch) => setOpeningDraft((prev) => prev ? { ...prev, ...patch } : prev)}
+          onNarrowPaneChange={setOpeningNarrowPane}
+          onToggleLocationExpanded={() => setOpeningLocationExpanded((value) => !value)}
+        />
       )}
 
       {/* ==================== TAB: 关系 ==================== */}
       {tab === 'relations' && detail && (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <aside
-            className={`${
-              isMobile
-                ? mobileRelationView === 'index'
-                  ? 'flex w-full flex-1 flex-col overflow-hidden'
-                  : 'hidden'
-                : 'flex w-[260px] shrink-0 flex-col border-r'
-            }`}
-            style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="space-y-2 border-b p-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
-                  style={{ color: 'var(--text-muted)' }}
-                />
-                <input
-                  value={relSearch}
-                  onChange={(event) => setRelSearch(event.target.value)}
-                  placeholder="搜索人物或关系…"
-                  className="df-input h-8 w-full pl-8 pr-2.5 text-xs"
-                />
-              </div>
-              <label className="df-surface flex h-8 cursor-pointer items-center gap-1.5 px-3 text-xs">
-                <input
-                  type="checkbox"
-                  checked={relAutoOnly}
-                  onChange={(event) => setRelAutoOnly(event.target.checked)}
-                />
-                <span>仅看自动拉起</span>
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  setRelFocusName(null);
-                  if (isMobile) setMobileRelationView('detail');
-                }}
-                className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium"
-                style={{
-                  background: !relFocusName ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
-                  color: !relFocusName ? 'var(--accent-primary)' : 'var(--text-main)',
-                }}
-              >
-                <span>全部关系</span>
-                <span className="font-mono text-[10px]">{filteredRelations.length}</span>
-              </button>
-            </div>
-            <div className="flex-1 space-y-1 overflow-y-auto p-2">
-              {relationCharacterIndex
-                .filter((entry) => !relAutoOnly || entry.autoCount > 0)
-                .filter((entry) => !relSearch.trim() || entry.name.toLowerCase().includes(relSearch.trim().toLowerCase()))
-                .map((entry) => {
-                  const active = relFocusName === entry.name;
-                  return (
-                    <button
-                      key={entry.name}
-                      type="button"
-                      onClick={() => {
-                        setRelFocusName(entry.name);
-                        if (isMobile) setMobileRelationView('detail');
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs transition-colors"
-                      style={{
-                        background: active ? 'var(--accent-primary-soft)' : 'transparent',
-                        color: active ? 'var(--accent-primary)' : 'var(--text-main)',
-                      }}
-                    >
-                      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <span className="truncate font-medium">{entry.name}</span>
-                        {!entry.inLibrary && (
-                          <span
-                            className="rounded px-1.5 py-0.5 text-[10.5px]"
-                            style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
-                          >
-                            未入库
-                          </span>
-                        )}
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                        {entry.autoCount > 0 && <Zap className="h-3 w-3" style={{ color: 'var(--accent-primary)' }} />}
-                        {entry.count}
-                      </span>
-                    </button>
-                  );
-                })}
-            </div>
-          </aside>
-
-          <section
-            className={`${
-              isMobile
-                ? mobileRelationView === 'detail'
-                  ? 'fixed inset-0 z-[80] flex min-w-0 flex-1 flex-col overflow-hidden'
-                  : 'hidden'
-                : 'flex-1 overflow-y-auto p-3 sm:p-6'
-            }`}
-            style={isMobile && mobileRelationView === 'detail' ? { background: 'var(--bg-panel)' } : undefined}
-          >
-            {isMobile && mobileRelationView === 'detail' && (
-              <div
-                className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
-                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                data-testid="mobile-relation-detail-bar"
-              >
-                <button
-                  type="button"
-                  onClick={() => setMobileRelationView('index')}
-                  className="df-btn-ghost h-8 min-w-[64px] gap-1 px-2 text-xs"
-                  style={{ color: 'var(--accent-primary)' }}
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  返回
-                </button>
-                <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
-                  {relFocusName ? `${relFocusName} 的关系` : '全部人物关系'}
-                </span>
-                <span className="min-w-[64px]" />
-              </div>
-            )}
-            <div className={isMobile ? 'flex-1 overflow-y-auto p-3' : ''}>
-              <div className="mx-auto max-w-6xl space-y-4 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div>
-                    <h2 className="text-sm font-bold" style={{ color: 'var(--text-main)' }}>
-                      {relFocusName ? `${relFocusName} 的关系` : '全部人物关系'}
-                    </h2>
-                    <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      关系说明会在检索时两端互认；开启自动拉起后，一方出场会带上另一方档案。
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <div className="df-segmented text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setRelViewMode('cards')}
-                        className="df-segmented-item h-7 px-2.5 font-medium"
-                        style={{ color: relViewMode === 'cards' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
-                      >
-                        关系卡片
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRelViewMode('graph');
-                          if (!relFocusName && relationCharacterIndex[0]) setRelFocusName(relationCharacterIndex[0].name);
-                          if (isMobile) setMobileRelationView('detail');
-                        }}
-                        className="df-segmented-item h-7 px-2.5 font-medium"
-                        style={{ color: relViewMode === 'graph' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
-                      >
-                        关联关系图
-                      </button>
-                    </div>
-                    {!relFocusName && (focusedRelations.length > 0 || (relViewMode === 'graph' && Boolean(relationCharacterIndex[0]))) && (
-                      <button type="button" onClick={() => startNewRelation()} className="df-btn-primary h-7 px-2.5 text-[11px]">
-                        <Plus className="h-3 w-3" />
-                        新增关系
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {relFocusName && (
-                  <div className="df-card flex flex-wrap items-center justify-between gap-3 p-3.5">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2 font-semibold">
-                        <UserRound className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
-                        <span>{relFocusName}</span>
-                        <span className="text-[10.5px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                          关联 {new Set(focusedRelations.flatMap((relation) => [relation.fromName, relation.toName]).filter((name) => name !== relFocusName)).size} 人
-                          {' · '}
-                          其中 {focusedRelations.filter((relation) => relation.autoPull).length} 条自动拉起
-                        </span>
-                      </div>
-                      <div className="mt-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                        {detail.entities.find((entity) => entity.category === 'character' && entity.mvuNames.includes(relFocusName))?.shortHook ||
-                          '该人物尚未建立词条，关系仍可正常保存和参与检索。'}
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleJumpToEntity(relFocusName)}
-                        className="df-btn h-7 px-2.5 text-[11px]"
-                      >
-                        查看人物词条
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => startNewRelation(relFocusName)}
-                        className="df-btn-primary h-7 px-2.5 text-[11px]"
-                      >
-                        <Plus className="h-3 w-3" />
-                        为 {relFocusName} 新增关系
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {relViewMode === 'graph' && (relFocusName || relationCharacterIndex[0]) ? (
-                  <WorldPackRelationGraph
-                    focusName={relFocusName || relationCharacterIndex[0].name}
-                    relations={filteredRelations}
-                    onFocusNameChange={(name) => {
-                      setRelFocusName(name);
-                      if (isMobile) setMobileRelationView('detail');
-                    }}
-                    onEditRelation={(relation) => {
-                      setRelIsNew(false);
-                      setRelEditing(structuredClone(relation));
-                    }}
-                    getShortHook={(name) =>
-                      detail.entities.find((entity) => entity.category === 'character' && entity.mvuNames.includes(name))
-                        ?.shortHook || ''
-                    }
-                  />
-                ) : focusedRelations.length === 0 ? (
-                  <div className="df-card flex flex-col items-center gap-3 px-4 py-10 text-center text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                    <p>当前筛选下没有关系，可建立第一条人物连接。</p>
-                    {!relFocusName && (
-                      <button type="button" onClick={() => startNewRelation()} className="df-btn-primary h-7 px-2.5 text-[11px]">
-                        <Plus className="h-3 w-3" />
-                        新增关系
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2.5 xl:grid-cols-2">
-                    {focusedRelations.map((relation) => (
-                      <div key={relation.id} className="df-card flex flex-col justify-between gap-2.5 p-3.5 text-xs">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                            <button type="button" onClick={() => handleJumpToEntity(relation.fromName)} className="hover:underline">
-                              {relation.fromName}
-                            </button>
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[10px]"
-                              style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                            >
-                              {relation.relationType}
-                            </span>
-                            <span style={{ color: 'var(--text-muted)' }}>→</span>
-                            <button type="button" onClick={() => handleJumpToEntity(relation.toName)} className="hover:underline">
-                              {relation.toName}
-                            </button>
-                          </div>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px]">
-                            {relation.autoPull && (
-                              <span
-                                className="rounded px-1.5 py-0.5 font-medium"
-                                style={{ background: 'rgba(139, 92, 246, 0.14)', color: 'var(--accent-primary)' }}
-                              >
-                                出场时自动拉起对方档案
-                              </span>
-                            )}
-                            {resolvedCaps?.storyPhases && (
-                              <span style={{ color: 'var(--text-muted)' }}>第 {relation.minPhase} 阶段起生效</span>
-                            )}
-                          </div>
-                          <p className="mt-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                            {relation.description || '暂无关系说明'}
-                          </p>
-                        </div>
-                        <div className="flex justify-end gap-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRelIsNew(false);
-                              setRelEditing(structuredClone(relation));
-                            }}
-                            className="text-[11px] hover:underline"
-                            style={{ color: 'var(--accent-primary)' }}
-                          >
-                            编辑
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteRelation(relation.id)}
-                            className="text-[11px] hover:underline"
-                            style={{ color: 'var(--accent-danger)' }}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
-        </div>
+        <WorldPackRelationsTab
+          isMobile={isMobile}
+          mobileRelationView={mobileRelationView}
+          relSearch={relSearch}
+          relAutoOnly={relAutoOnly}
+          relViewMode={relViewMode}
+          relFocusName={relFocusName}
+          filteredRelations={filteredRelations}
+          focusedRelations={focusedRelations}
+          relationCharacterIndex={relationCharacterIndex}
+          entities={detail.entities}
+          showStoryPhases={Boolean(resolvedCaps?.storyPhases)}
+          onSearchChange={setRelSearch}
+          onAutoOnlyChange={setRelAutoOnly}
+          onFocusNameChange={(name) => {
+            setRelFocusName(name);
+            if (isMobile) setMobileRelationView('detail');
+          }}
+          onViewModeChange={setRelViewMode}
+          onShowGraph={() => {
+            setRelViewMode('graph');
+            if (!relFocusName && relationCharacterIndex[0]) setRelFocusName(relationCharacterIndex[0].name);
+            if (isMobile) setMobileRelationView('detail');
+          }}
+          onMobileBack={() => setMobileRelationView('index')}
+          onJumpToEntity={(name) => void handleJumpToEntity(name)}
+          onNewRelation={(fromName) => startNewRelation(fromName)}
+          onEditRelation={(relation) => {
+            setRelIsNew(false);
+            setRelEditing(structuredClone(relation));
+          }}
+          onDeleteRelation={(relationId) => void handleDeleteRelation(relationId)}
+        />
       )}
 
       {/* ==================== TAB 4: 作品配置 ==================== */}
@@ -4001,7 +2648,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           onMobileViewChange={setMobileMechanicsView}
           dirty={mechanicsMetaDirty}
           saving={savingMeta || savingInitialState}
-          onSave={() => void handleSaveMeta({ saveInitialState: initialStateDirty })}
+          onSave={() => void handleSaveMeta({ scope: 'mechanics' })}
           onDiscard={() => void handleMobileMechanicsBack()}
           onOpenWidgetEditor={async (extension) => {
             if (await openWidgetEditor(extension)) {
@@ -4047,7 +2694,7 @@ export const WorldPackStudio: React.FC<Props> = ({
             <span className="font-medium" style={{ color: 'var(--text-main)' }}>
               已修改：
               {[
-                configMetaDirty ? '作品配置' : '',
+                configMetaDirty ? '作品档案与界面显示' : '',
                 initialStateDirty ? '开局初始状态' : '',
                 mechanicsMetaDirty ? '玩法与机制' : '',
               ]
@@ -4058,8 +2705,9 @@ export const WorldPackStudio: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={savingMeta || savingInitialState}
-              onClick={handleDiscardMeta}
+              disabled={savingMeta || savingInitialState || !currentMetaTabDirty}
+              onClick={tab === 'mechanics' ? handleDiscardMechanics : handleDiscardMeta}
+              title={!currentMetaTabDirty ? '当前页签无未保存改动' : undefined}
               className="df-btn h-8 px-3 text-xs"
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -4081,203 +2729,20 @@ export const WorldPackStudio: React.FC<Props> = ({
       {/* 右侧轻量抽屉：人物关系编辑 */}
       {relEditing &&
         detail &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[90] flex justify-end bg-black/55 backdrop-blur-[1px]"
-            onClick={closeRelationEditor}
-          >
-            <div
-              className="df-popover df-fade-in flex h-full w-full flex-col overflow-hidden border-l sm:w-[min(520px,94vw)]"
-              style={{ borderColor: 'var(--border-subtle)' }}
-              onClick={(event) => event.stopPropagation()}
-            >
-              {isMobile && (
-                <div
-                  className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
-                  style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                  data-testid="mobile-relation-editor-bar"
-                >
-                  <button
-                    type="button"
-                    onClick={() => void closeRelationEditor()}
-                    className="df-btn-ghost h-8 min-w-[64px] gap-1 px-2 text-xs"
-                    style={{ color: relDirty ? 'var(--accent-danger)' : 'var(--accent-primary)' }}
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    <span>{relDirty ? '放弃' : '返回'}</span>
-                  </button>
-                  <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
-                    {relIsNew ? '新建人物关系' : '编辑人物关系'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={savingRelation}
-                    onClick={() => void handleSaveRelation()}
-                    className="df-btn-primary h-8 min-w-[64px] px-3 text-xs disabled:opacity-45"
-                  >
-                    {savingRelation ? '保存中' : '保存'}
-                  </button>
-                </div>
-              )}
-              <div
-                className="items-center justify-between gap-2 border-b px-4 py-3"
-                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', display: isMobile ? 'none' : 'flex' }}
-              >
-                <div className="flex items-center gap-2">
-                  <GitFork className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
-                  <h3 className="text-sm font-bold">{relIsNew ? '新建人物关系' : '编辑人物关系'}</h3>
-                  {relDirty && (
-                    <span
-                      className="df-pill h-5 px-2 text-[10px] font-medium"
-                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
-                    >
-                      未保存
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={closeRelationEditor}
-                  className="df-btn-ghost h-8 w-8 p-0"
-                  aria-label="关闭关系编辑器"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs sm:p-5">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      角色 A
-                    </span>
-                    <RelationNameCombobox
-                      value={relEditing.fromName}
-                      onChange={(value) => setRelEditing({ ...relEditing, fromName: value })}
-                      suggestions={relationEntitySuggestions}
-                      placeholder="输入或选择人物"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      角色 B
-                    </span>
-                    <RelationNameCombobox
-                      value={relEditing.toName}
-                      onChange={(value) => setRelEditing({ ...relEditing, toName: value })}
-                      suggestions={relationEntitySuggestions}
-                      placeholder="输入或选择人物"
-                    />
-                  </label>
-                </div>
-
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    关系类型
-                  </span>
-                  <input
-                    value={relEditing.relationType}
-                    onChange={(event) => setRelEditing({ ...relEditing, relationType: event.target.value })}
-                    placeholder="如：师徒、宿敌、搭档、旧友"
-                    className="df-input w-full px-3 py-2 text-xs"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    关系说明
-                  </span>
-                  <textarea
-                    rows={5}
-                    value={relEditing.description}
-                    onChange={(event) => setRelEditing({ ...relEditing, description: event.target.value })}
-                    placeholder="描述两人如何相识、当前相处基调与禁区；提及一方时会把这条关系提供给 AI。"
-                    className="df-input w-full p-3 text-xs leading-relaxed"
-                  />
-                </label>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {resolvedCaps?.storyPhases && (
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                        从第几阶段开始生效
-                      </span>
-                      <input
-                        type="number"
-                        min={1}
-                        value={relEditing.minPhase}
-                        onChange={(event) =>
-                          setRelEditing({ ...relEditing, minPhase: Number(event.target.value) || 1 })
-                        }
-                        className="df-input w-full px-3 py-2 text-xs"
-                      />
-                    </label>
-                  )}
-                  <label className="flex items-start gap-2 rounded-xl border p-3" style={{ borderColor: 'var(--border-subtle)' }}>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(relEditing.autoPull)}
-                      onChange={(event) => setRelEditing({ ...relEditing, autoPull: event.target.checked })}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      <span className="font-medium">出场时自动拉起对方档案</span>
-                      <span className="mt-0.5 block text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                        开启后，一端人物在场或高相关激活时，另一端人物档案会自动进入上下文。
-                      </span>
-                    </span>
-                  </label>
-                </div>
-
-                <div
-                  className="rounded-xl px-3 py-2.5 text-[10.5px] leading-relaxed"
-                  style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
-                >
-                  未入库人物也会保存为关系节点，并显示浅橙色提醒；之后可在词条页补齐人物设定。
-                </div>
-              </div>
-
-              {(!isMobile || !relIsNew) && (
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
-                  <div>
-                    {!relIsNew && (
-                      <button
-                        type="button"
-                        disabled={savingRelation}
-                        onClick={() => void handleDeleteRelation(relEditing.id)}
-                        className="df-btn h-8 px-3 text-xs"
-                        style={{ color: 'var(--accent-danger)' }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        删除关系
-                      </button>
-                    )}
-                  </div>
-                  {!isMobile && (
-                    <div className="flex items-center gap-2">
-                      <button type="button" onClick={closeRelationEditor} className="df-btn h-8 px-3 text-xs">
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingRelation}
-                        onClick={() => void handleSaveRelation()}
-                        className="df-btn-primary h-8 px-4 text-xs"
-                      >
-                        <Save className="h-3.5 w-3.5" />
-                        {savingRelation ? '保存中…' : '保存关系'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>,
-          document.body,
-        )}
+        <WorldPackRelationDrawer
+          relation={relEditing}
+          isMobile={isMobile}
+          isNew={relIsNew}
+          dirty={relDirty}
+          saving={savingRelation}
+          showStoryPhases={Boolean(resolvedCaps?.storyPhases)}
+          suggestions={relationEntitySuggestions}
+          onClose={() => void closeRelationEditor()}
+          onSave={() => void handleSaveRelation()}
+          onDelete={(relationId) => void handleDeleteRelation(relationId)}
+          onPatch={(patch) => setRelEditing((prev) => prev ? { ...prev, ...patch } : prev)}
+        />
+      }
 
       {/* 右侧宽幅抽屉：确定性规则试演台 */}
       {simulatorOpen &&
@@ -4696,7 +3161,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           document.body,
         )}
 
-      {/* 实时 Lint 体检报告弹窗（22 项契约检查） */}
+      {/* 实时 Lint 体检报告弹窗（23 项契约检查） */}
       {lintPanelOpen &&
         lintReport &&
         createPortal(
@@ -4747,7 +3212,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                       className="rounded-xl p-4 text-center text-xs font-medium"
                       style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
                     >
-                      全部 22 项静态设定完整度检查均已通过，0 错误、0 警告！
+                      全部 {WORLDPACK_LINT_RULE_COUNT} 项静态设定完整度检查均已通过，0 错误、0 警告！
                     </div>
                   )}
 

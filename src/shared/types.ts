@@ -123,6 +123,7 @@ export interface WorldEntityConditionCheck {
   kind?: WorldEntityKind;
   status?: WorldEntityStatus;
   owner?: string;
+  ownerRole?: 'protagonist';
   minCount?: number;
   absent?: boolean;
 }
@@ -556,6 +557,7 @@ export interface WorldPackUiConfig {
     showMetersInHeader?: boolean;
     defaultDrawerOpen?: boolean;
     hiddenSections?: string[];
+    [key: string]: unknown;
   };
   /** 作品封面资产 id（scope/file） */
   coverAsset?: string;
@@ -1330,6 +1332,9 @@ export interface TurnInspectMemoryDetail {
   location: string;
   summary: string;
   selected: boolean;
+  source?: FloorMemoryRecord['source'];
+  snippets?: string[];
+  injected?: boolean;
   deliveryMode?: 'full_prose' | 'snippet_card' | 'rich_card';
   rrfRank?: number;
   rrfScore?: number;
@@ -1486,6 +1491,29 @@ export interface TokenUsageSummary {
 }
 
 export type TurnAftermathStatus = 'pending' | 'complete' | 'failed';
+
+export type AftermathOperation = 'initial' | 'resync';
+export type AftermathJobState = 'queued' | 'running' | 'done' | 'degraded' | 'aborted' | 'failed';
+
+/** 后台场记队列状态；与持久化 TurnAftermathStatus 分离，degraded 绝不写回合列。 */
+export interface AftermathJobStatus {
+  operation: AftermathOperation;
+  saveId: string;
+  turnId: string;
+  turnIndex: number;
+  proseVersion: number;
+  state: AftermathJobState;
+  stage?: string;
+  startedAt: number;
+  finishedAt?: number;
+  error?: string;
+  notices?: PipelineNotice[];
+}
+
+export interface AftermathTaskResult {
+  state: 'done' | 'degraded' | 'aborted' | 'failed';
+  error?: unknown;
+}
 
 export interface TurnRecord {
   id: string;

@@ -44,6 +44,7 @@ import {
 } from './context/condition-evaluator.js';
 import { normalizeRegionName, resolveStickyCurrentRegion } from './context/entity-gate.js';
 import { formatLayer0SettledReceipt } from './context/user-state-validation.js';
+import { getSaveRuntimeWorldPackMeta } from './opening-state.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import {
   matchesStrongRelevance,
@@ -600,6 +601,7 @@ export async function runChroniclerAndOptions(params: {
   options: TurnOptionsItem[];
   degraded?: boolean;
   degradedReason?: string;
+  usedFallback: boolean;
 }> {
   const cfg = getEngineConfig();
   const callJsonFn = params.deps?.callAnthropicJson ?? callAnthropicJson;
@@ -623,11 +625,12 @@ export async function runChroniclerAndOptions(params: {
     layer0SettledText,
     signal,
   } = params;
+  const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
   const caps = resolveWorldCapabilities(meta);
   const charCanonicalizer = new EntityCanonicalizer({ entities: allEntities, state });
   const weCanonicalizer = new WorldEntityCanonicalizer({ entities: allEntities, state });
   const cleanProseText = sanitizeProseForPrompt(proseText, textRules ?? getGlobalTextRules());
-  const presetVars = { protagonist: meta.protagonistName };
+  const presetVars = { protagonist: protagonistName };
   const optionsPreset = presetEngine.compileForAgent(preset, 'options', presetVars);
   const dims =
     meta.narrativeGuidance.optionDimensions.length > 0
@@ -759,7 +762,7 @@ export async function runChroniclerAndOptions(params: {
 5. **独立承诺与未决事项（OPEN_LOOP_UPSERTED）与事件弧（arcTag）**：新承诺/约定/暗号/伏笔/威胁发 \`open\`${caps.calendarAging ? '（若有明确未来触发天数可填 `triggerAfterDay = 当前已历天数 + 延迟天数`）' : ''}；已有事项进展或完结务必沿用原 \`loopId\` 发 \`progressed/resolved/broken\`。若本回属于某条连续多轮事件线，请为 \`floorMemory.arcTag\` 复用或起一个 4–10 字简短事件弧标签，纯日常过渡留空串。
 6. **严禁凭空生造远方危机**：仅当正文真实触发或玩家主动打听外部风声时，才在已有未决线索中推进合理进展。
 7. **野生 NPC 两级漏斗 & 永久墓碑**：一次性路人 \`NPC_CREATED(tier:"minor")\`；重要同行或收编角色 \`tier:"promoted"\`；死亡必发 \`ENTITY_DIED\`。
-8. **知情隔离（FACT_LEARNED）与精确时空推进**：对照下方已有 \`epistemicFacts\`，若某条秘密被新角色知晓请**复用原 \`factId\`** 追加知情者，绝不重复造 ID；私密认知 \`visibility:"private"\`（仅当只有主角一人知晓时可用，\`knownBy=["${meta.protagonistName}"]\`）；仅真实${caps.calendarAging ? '跨日/' : ''}换地/变天发 \`CLOCK_ADVANCED\`。
+8. **知情隔离（FACT_LEARNED）与精确时空推进**：对照下方已有 \`epistemicFacts\`，若某条秘密被新角色知晓请**复用原 \`factId\`** 追加知情者，绝不重复造 ID；私密认知 \`visibility:"private"\`（仅当只有主角一人知晓时可用，\`knownBy=["${protagonistName}"]\`）；仅真实${caps.calendarAging ? '跨日/' : ''}换地/变天发 \`CLOCK_ADVANCED\`。
 
 9. **物理在场 0 号铁律**：回忆、书信、通话或口头提及的人物一律只进 \`mentionedEntities\`，绝不进 \`presentEntities\`；只有此刻真实同处现场、可直接观察或互动的人物才能记为在场。
 
@@ -960,9 +963,29 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
       signal,
     });
 
+    const rawData: unknown = res.data;
+    if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
+      throw new Error('场记顶层结果必须为非数组对象');
+    }
+    const data = rawData as ChroniclerOutput;
+    const rawFloorMemory: unknown = data.floorMemory;
+    if (!rawFloorMemory || typeof rawFloorMemory !== 'object' || Array.isArray(rawFloorMemory)) {
+      throw new Error('场记 floorMemory 必须为非数组对象');
+    }
+    const rawSummary = (rawFloorMemory as Record<string, unknown>).summary;
+    const validatedSummary = typeof rawSummary === 'string'
+      ? sanitizeProseForPrompt(rawSummary, textRules).trim()
+      : '';
+    if (!validatedSummary) {
+      throw new Error('场记 floorMemory.summary 经净化后必须为非空字符串');
+    }
+    if (!Array.isArray(data.events)) {
+      throw new Error('场记 events 必须显式为数组');
+    }
+
     const validEvents: DomainEventPayload[] = [];
     const droppedEvents: DroppedEventInfo[] = [];
-    const allRawEvents = Array.isArray(res.data.events) ? res.data.events : [];
+    const allRawEvents = data.events;
     const rawEvents = allRawEvents.slice(0, hardEventCap);
     if (allRawEvents.length > hardEventCap) {
       droppedEvents.push({
@@ -971,7 +994,7 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
       });
     }
     const sanitizeHint: SanitizeEventHint = {
-      protagonistName: meta.protagonistName,
+      protagonistName,
       charCanonicalizer,
       weCanonicalizer,
     };
@@ -1045,24 +1068,18 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
       validEvents.push(parsed.data);
     }
     if (params.directorCueContext?.shouldPlanCue) {
-      const cueEvent = cueProvider.parse(res.data.nextDirectorCue, params.sourceTurnId || 'pending');
+      const cueEvent = cueProvider.parse(data.nextDirectorCue, params.sourceTurnId || 'pending');
       if (cueEvent) validEvents.push(cueEvent);
     }
 
-    const fm = res.data.floorMemory || {};
-    const summary = (
-      fm.summary ||
-      res.data.l1Summary ||
-      `${state.world.eraDate}于${state.world.location}：${directorSheet.sceneSummary}`
-    )
-      .trim()
-      .slice(0, 4000);
+    const fm = data.floorMemory || {};
+    const summary = validatedSummary.slice(0, 4000);
     const arcTag = typeof fm.arcTag === 'string' && fm.arcTag.trim() ? fm.arcTag.trim().slice(0, 24) : undefined;
     const presentEntities = (
       Array.isArray(fm.presentEntities)
         ? fm.presentEntities.filter(Boolean)
-        : Array.isArray(res.data.entitiesInvolved)
-          ? res.data.entitiesInvolved.filter(Boolean)
+        : Array.isArray(data.entitiesInvolved)
+          ? data.entitiesInvolved.filter(Boolean)
           : directorSheet.presentCharacters
     ).slice(0, 24);
     const mentionedEntities = Array.isArray(fm.mentionedEntities) ? fm.mentionedEntities.filter(Boolean) : [];
@@ -1090,8 +1107,8 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
             quote: String(q.quote),
             context: String(q.context || ''),
           }))
-      : res.data.keyQuote
-        ? [{ speaker: '', quote: String(res.data.keyQuote), context: '关键原话' }]
+      : data.keyQuote
+        ? [{ speaker: '', quote: String(data.keyQuote), context: '关键原话' }]
         : [];
     const commitments = Array.isArray(fm.commitments) ? fm.commitments.filter(Boolean).slice(0, 8) : [];
     const infoTransfers = Array.isArray(fm.infoTransfers)
@@ -1105,8 +1122,8 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
       : [];
 
     const options: TurnOptionsItem[] =
-      Array.isArray(res.data.nextOptions)
-        ? res.data.nextOptions
+      Array.isArray(data.nextOptions)
+        ? data.nextOptions
             .filter((o) => o && (o.actionText || o.label))
             .slice(0, 6)
             .map((o, idx) => ({
@@ -1135,6 +1152,11 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
       events: validEvents,
       droppedEvents,
       options,
+      usedFallback: false,
+      degraded: droppedEvents.length > 0,
+      degradedReason: droppedEvents.length > 0
+        ? droppedEvents.map((item) => `${item.type}(${item.reason})`).join('；')
+        : undefined,
     };
   } catch (err) {
     const degradedReason = err instanceof Error ? err.message : String(err);
@@ -1158,6 +1180,7 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
       events: [],
       droppedEvents: [],
       options: [],
+      usedFallback: true,
     };
   }
 }
@@ -1170,14 +1193,13 @@ export function buildL2SliceDigest(
   const effectiveRules = textRules ?? getGlobalTextRules();
   return sliceTurns
     .map((t) => {
-      const cleanProse = sanitizeProseForPrompt(t.proseText, effectiveRules);
-      if (t.turnIndex === 0) {
-        return `[第0回 · 序幕开场背景锚点]\n${cleanProse.slice(0, 900)}`;
-      }
       const fm = floorMemMap.get(t.id);
       if (fm?.source === 'user_deleted') {
-        // 玩家显式以 suppress 模式抹除该回记忆：重建 L2 卷宗时绝不回退读取原正文复活已删剧情
         return '';
+      }
+      const cleanProse = sanitizeProseForPrompt(t.proseText, effectiveRules);
+      if (t.turnIndex === 0) {
+        return `[第0回 · 序幕开场背景锚点]\n${cleanProse.trim() || '（开场正文为空）'}`;
       }
       // 跳过 fallback_degraded 降级空壳，回退使用真实正文确保不可变 L2 卷宗不被污染
       if (fm && fm.source !== 'fallback_degraded') {
@@ -1394,6 +1416,7 @@ export async function runPass3Aftermath(params: {
   deps?: { embedSingle?: typeof embedSingle; callAnthropicJson?: typeof callAnthropicJson; directorCueProvider?: DirectorCueProvider };
 }): Promise<{
   aborted?: boolean;
+  notApplied?: boolean;
   events: StoredDomainEvent[];
   droppedEvents: DroppedEventInfo[];
   options: TurnOptionsItem[];
@@ -1546,27 +1569,6 @@ export async function runPass3Aftermath(params: {
       detail: guardrailRes.error,
     });
   }
-  if (chronicler.degraded) {
-    emitNotice({
-      level: 'warn',
-      stage: 'Pass 3 · 场记抽取',
-      title: `第 ${turn.turnIndex} 回场记模型调用失败，已写入原文摘录兜底（可在记忆卡片一键重抽）`,
-      detail: chronicler.degradedReason,
-    });
-  }
-  if (chronicler.droppedEvents.length > 0) {
-    const sample = chronicler.droppedEvents
-      .slice(0, 5)
-      .map((d) => `${d.type}(${d.reason})`)
-      .join('；');
-    emitNotice({
-      level: 'warn',
-      stage: 'Pass 3 · 事件校验',
-      title: `第 ${turn.turnIndex} 回有 ${chronicler.droppedEvents.length} 条畸形领域事件未通过 Schema 校验并已丢弃`,
-      detail: sample,
-    });
-  }
-
   // 写盘前乐观锁终检：若正文已被润色或任务已被中止，立即放弃落盘绝不写脏库
   if (isStale()) {
     return {
@@ -1580,6 +1582,51 @@ export async function runPass3Aftermath(params: {
       l2VolumeCreated: false,
       notices,
     };
+  }
+
+  if (replaceExisting && (chronicler.degraded || chronicler.droppedEvents.length > 0)) {
+    const droppedSample = chronicler.droppedEvents
+      .slice(0, 5)
+      .map((item) => `${item.type}(${item.reason})`)
+      .join('；');
+    emitNotice({
+      level: 'warn',
+      stage: 'Pass 3 · 场记重抽',
+      title: `第 ${turn.turnIndex} 回场记重抽未应用：输出不完整或有事件被丢弃，原回合结算已完整保留`,
+      detail: [chronicler.degradedReason, droppedSample].filter(Boolean).join('；') || undefined,
+    });
+    return {
+      degraded: true,
+      notApplied: true,
+      events: [],
+      droppedEvents: chronicler.droppedEvents,
+      options: [],
+      guardrailAlerts,
+      newState: stateBeforeTurn,
+      floorMemorySummary: '',
+      l2VolumeCreated: false,
+      notices,
+    };
+  }
+
+  if (!replaceExisting && chronicler.usedFallback) {
+    emitNotice({
+      level: 'warn',
+      stage: 'Pass 3 · 场记抽取',
+      title: `第 ${turn.turnIndex} 回场记结果不完整，已写入净正文摘录兜底（可在记忆卡片一键重抽）`,
+      detail: chronicler.degradedReason,
+    });
+  } else if (!replaceExisting && chronicler.droppedEvents.length > 0) {
+    const sample = chronicler.droppedEvents
+      .slice(0, 5)
+      .map((item) => `${item.type}(${item.reason})`)
+      .join('；');
+    emitNotice({
+      level: 'warn',
+      stage: 'Pass 3 · 事件校验',
+      title: `第 ${turn.turnIndex} 回已保留有效摘要与有效事件，但有 ${chronicler.droppedEvents.length} 条领域事件因校验失败或超限被丢弃`,
+      detail: sample,
+    });
   }
 
   const options = chronicler.options;
@@ -1757,7 +1804,9 @@ export async function runPass3Aftermath(params: {
     );
     const fm = {
       ...rawFm,
-      summary: sanitizeProseForPrompt(rawFm.summary, textRules),
+      summary: chronicler.usedFallback
+        ? sanitizeProseForPrompt(rawFm.summary, textRules)
+        : rawFm.summary.trim(),
       privateNotes: rawFm.privateNotes
         ? sanitizeProseForPrompt(rawFm.privateNotes, textRules)
         : rawFm.privateNotes,
@@ -1823,7 +1872,7 @@ export async function runPass3Aftermath(params: {
       ...(resolvedPreviewRegion ? { region: resolvedPreviewRegion } : {}),
       summary: fm.summary,
       arcTag: fm.arcTag,
-      source: chronicler.degraded ? 'fallback_degraded' : 'ai',
+      source: chronicler.usedFallback ? 'fallback_degraded' : 'ai',
       presentEntities: fm.presentEntities,
       mentionedEntities: fm.mentionedEntities,
       locations: fm.locations,
@@ -1948,25 +1997,26 @@ export async function resyncTurnAftermath(params: {
   if (!turn || !turn.parentId) {
     throw new Error('无法对序幕或不存在的回合重同步场记');
   }
+  const runtimeMeta = getSaveRuntimeWorldPackMeta(saveStore, meta, worldPackEntities, turn.parentId);
 
   const stateBeforeTurn = saveStore.projectStateAt(turn.parentId, {
-    meta,
+    meta: runtimeMeta,
     allEntities: worldPackEntities,
   });
   const fallbackSheet: DirectorBeatSheet = turn.directorSheet || {
     generatedBy: 'turbo_deterministic',
     sceneSummary: `第 ${turn.turnIndex} 回润色后重同步`,
-    presentCharacters: [meta.protagonistName],
+    presentCharacters: [stateBeforeTurn.protagonist.name.trim() || runtimeMeta.protagonistName],
     beats: [],
     skillDecision: { allowed: false, skillId: null, cost: 0 },
     antiComplianceNotes: [],
     safetyNails: [],
     handoffHook: '',
-    targetMinChars: meta.styleFingerprint.targetMinChars || 2000,
+    targetMinChars: runtimeMeta.styleFingerprint.targetMinChars || 2000,
   };
 
   const res = await runPass3Aftermath({
-    meta,
+    meta: runtimeMeta,
     worldPackEntities,
     preset,
     presetEngine,
@@ -1984,7 +2034,7 @@ export async function resyncTurnAftermath(params: {
 
   return {
     ...res,
-    turn: saveStore.getTurn(turnId)!,
+    turn: saveStore.getTurn(turnId) ?? turn,
   };
 }
 
@@ -2050,6 +2100,7 @@ export async function parseManualStateInstruction(params: {
   deps?: { callAnthropicJson?: typeof callAnthropicJson };
 }): Promise<DomainEventPayload[]> {
   const { instruction, state, meta, allEntities = [], onNotice, deps } = params;
+  const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
   const callJsonFn = deps?.callAnthropicJson ?? callAnthropicJson;
   const cfg = getEngineConfig();
   const caps = resolveWorldCapabilities(meta);
@@ -2152,7 +2203,7 @@ ${schemaLines.join('\n')}${
   const out: DomainEventPayload[] = [];
   const droppedEvents: DroppedEventInfo[] = [];
   const sanitizeHint: SanitizeEventHint = {
-    protagonistName: meta.protagonistName,
+    protagonistName,
     charCanonicalizer,
     weCanonicalizer,
   };

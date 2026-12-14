@@ -34,6 +34,7 @@ import type {
   FloorMemoryRecord,
   LiveWorldState,
   OpenLoopItem,
+  SaveMeta,
   StoredDomainEvent,
   StoryArcCompass,
   StoryDirective,
@@ -48,6 +49,9 @@ import type {
 } from '../../src/shared/types.js';
 import { compileStateEffectsToEvents, summarizeStateEffects } from '../../src/shared/state-effects.js';
 import { lintWorldPack } from '../../src/shared/worldpack-linter.js';
+import { ConditionSpecSchema } from '../../src/shared/worldpack-schemas.js';
+import { mergeInitialStatePatch } from '../../src/shared/worldpack-initial-state.js';
+import { scanProtagonistRenameReferences } from '../../src/shared/protagonist-rename.js';
 import { resolveTargetCharBounds, resolveWorldCapabilities } from '../../src/shared/world-capabilities.js';
 import { buildWorldPackBundleFromTemplate } from '../../src/shared/worldpack-templates.js';
 import { buildWidgetSnapshot } from '../../src/shared/widget-sdk.js';
@@ -66,6 +70,11 @@ import { createAppContext } from '../../src/server/index.js';
 import { RevisionConflictError, SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
+import {
+  alignInitialStateRename,
+  alignInitialStateWithMeta,
+  resolveOpeningState,
+} from '../../src/server/engine/opening-state.js';
 import { runCopilotTurn } from '../../src/server/engine/copilot-chat.js';
 import { assembleCopilotPrompt } from '../../src/server/engine/copilot-context.js';
 import {
@@ -131,7 +140,7 @@ import { projectWorldState } from '../../src/server/engine/state-projector.js';
 import { SaveLifecycleService } from '../../src/server/engine/save-lifecycle.js';
 import { mergeWorldPackMetaPatch } from '../../src/server/db/worldpack.js';
 import { WorldPackMetaPatchSchema } from '../../src/shared/worldpack-schemas.js';
-import { createDefaultUiState, mergeUiStatePatch } from '../../src/shared/ui-state.js';
+import { createDefaultSaveUiState, createDefaultUiState, mergeUiStatePatch } from '../../src/shared/ui-state.js';
 import { TurnTrace } from '../../src/server/engine/turn-trace.js';
 import { buildAliasGroups, stripEntitySpans, toFtsPhrase } from '../../src/server/engine/recall-primitives.js';
 import { applySafeTailDiversity, buildStatisticalPmiGraph, runTwoStepHeteroPpr } from '../../src/server/engine/recall-graph.js';
@@ -141,6 +150,7 @@ import {
   shouldTriggerEscapeHatch,
 } from '../../src/server/engine/recall-escape-hatch.js';
 import { cosineSimilarity } from '../../src/server/llm/embedding.js';
+import { extractJsonFromText } from '../../src/server/llm/anthropic.js';
 import { rewriteMemoryQueryWithFastLlm, shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
 import {
   formatFloorMemoryForRerank,
@@ -159,6 +169,8 @@ import {
 } from '../../src/server/preset/preset-engine.js';
 import { resolveUiTheme } from '../../src/shared/themes.js';
 import { estimateTokens } from '../../src/shared/tokens.js';
+import { reduceActiveSave, type ActiveSaveMergeAction } from '../../src/web/saveStateReducer.js';
+import type { SaveDetailPayload } from '../../src/web/api.js';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'df-inv-test-'));
@@ -441,6 +453,21 @@ function makeTestDirectorSheet(overrides: Partial<DirectorBeatSheet> = {}): Dire
     targetMinChars: 1200,
     ...overrides,
   };
+}
+
+function extractMessageText(messages: unknown): string {
+  if (!Array.isArray(messages)) return '';
+  return messages.map((message) => {
+    if (!message || typeof message !== 'object') return '';
+    const content = (message as { content?: unknown }).content;
+    if (typeof content === 'string') return content;
+    if (!Array.isArray(content)) return '';
+    return content.map((block) => {
+      if (!block || typeof block !== 'object') return '';
+      const typed = block as { type?: unknown; text?: unknown };
+      return typed.type === 'text' && typeof typed.text === 'string' ? typed.text : '';
+    }).join('');
+  }).join('\n');
 }
 
 function kvEntriesOf(state: LiveWorldState, moduleId: string): Record<string, string> {
@@ -1376,7 +1403,7 @@ async function runTests() {
       const gate = new Promise<void>((resolve) => { release = resolve; });
       let taskFinished = false;
       const job = queue.enqueue({
-        saveId: 't14', turnId: 't14_non_head', proseVersion: 1,
+        saveId: 't14', turnId: 't14_non_head', proseVersion: 1, operation: 'initial',
         task: async () => { await gate; taskFinished = true; },
       });
       let idleResolved = false;
@@ -1394,7 +1421,7 @@ async function runTests() {
       let releaseAbort: (() => void) | null = null;
       const gateAbort = new Promise<void>((resolve) => { releaseAbort = resolve; });
       const abortJob = queue.enqueue({
-        saveId: 't14_abort', turnId: 't14_turn2', proseVersion: 1,
+        saveId: 't14_abort', turnId: 't14_turn2', proseVersion: 1, operation: 'initial',
         task: async () => { await gateAbort; },
       });
       const ctrl = new AbortController();
@@ -4366,7 +4393,7 @@ async function runTests() {
         let releaseAftermath!: () => void;
         const holdPromise = new Promise<void>((resolve) => { releaseAftermath = resolve; });
         const busyJob = t32Queue.enqueue({
-          saveId: svId32, turnId: created32.meta.headTurnId, turnIndex: 0, proseVersion: 1,
+          saveId: svId32, turnId: created32.meta.headTurnId, turnIndex: 0, proseVersion: 1, operation: 'initial',
           task: async () => { await holdPromise; },
         });
         const t0Busy = Date.now();
@@ -5293,6 +5320,7 @@ async function runTests() {
         turnId: 't_3',
         turnIndex: 3,
         proseVersion: 1,
+        operation: 'initial',
         task: async () => {
           await turn3Gate;
         },
@@ -6056,7 +6084,9 @@ async function runTests() {
       ]);
 
       const origFetch41 = globalThis.fetch;
-      const oldSmallPool = getEngineConfig().retrieval.smallPoolDirectJevLimit;
+      const cfg41 = getEngineConfig();
+      const oldRetrieval41 = { ...cfg41.retrieval };
+      const oldJev41 = { ...cfg41.jev };
       try {
         let criticText = '';
         globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -6136,7 +6166,10 @@ async function runTests() {
         const updatedRetCfg = updateRetrievalConfig({ smallPoolDirectJevLimit: 45 }, false);
         assert.equal(updatedRetCfg.smallPoolDirectJevLimit, 45);
         assert.equal(updateRetrievalConfig({ smallPoolDirectJevLimit: 99 }, false).smallPoolDirectJevLimit, 60);
-        updateRetrievalConfig({ smallPoolDirectJevLimit: 45 }, false);
+        cfg41.jev.apiKey = 'test-jev-key-t41';
+        cfg41.jev.baseUrl = 'https://jev.invalid/v1/systemone';
+        cfg41.jev.model = 'jev-test';
+        updateRetrievalConfig({ smallPoolDirectJevLimit: 45, memoryRerankMode: 'direct_jev_small_pool' }, false);
 
         const cands45: FloorMemoryRecord[] = Array.from({ length: 45 }, (_, i) => ({
           id: `mem45_${i + 1}`,
@@ -6179,7 +6212,8 @@ async function runTests() {
         assert.ok(jevSeenTurnIndices.has(45), 'T41: 第 45 条最新记忆必须送入 Jev');
       } finally {
         globalThis.fetch = origFetch41;
-        updateRetrievalConfig({ smallPoolDirectJevLimit: oldSmallPool }, false);
+        Object.assign(getEngineConfig().jev, oldJev41);
+        updateRetrievalConfig(oldRetrieval41, false);
       }
 
       // 4. user_deleted 回合不占 turns_prose_fts 槽位
@@ -8002,7 +8036,1051 @@ async function runTests() {
       console.log('✅ T55 Pass3 cue 容错 / 顺延保护 / 篇章指南针单向契约 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.4.9–v0.10.1 全站缺陷修复与上下文契约对抗套件（T1–T55）全部通过！');
+    // ==================== T56: 场记严格结构门禁与可选 cue 容错 ====================
+    {
+      const meta56 = makeGenericMeta(false);
+      const state56 = makeGenericState('雪原驿');
+      const preset56 = buildDefaultNativePreset();
+      const stub56 = (data: unknown) => (async () => ({
+        data, rawText: '{}', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 }, latencyMs: 1,
+      })) as never;
+      const run56 = (data: unknown) => runChroniclerAndOptions({
+        meta: meta56, preset: preset56, presetEngine, state: state56, actionIntent: { text: '继续' },
+        directorSheet: makeTestDirectorSheet(), proseText: '正文摘录内容。', presentHints: ['沈砚'], recentArcTags: [],
+        directorCueContext: { cadence: 'novel', shouldPlanCue: true, recentHistory: [] },
+        deps: { callAnthropicJson: stub56(data) },
+      });
+      const invalidOutputs: unknown[] = [
+        null,
+        [],
+        {},
+        { l1Summary: '不得拿旧摘要补救', events: [] },
+        { floorMemory: [], events: [] },
+        { floorMemory: { summary: '   ' }, events: [] },
+        { floorMemory: { summary: '<think>净化后为空</think>' }, events: [] },
+        { floorMemory: { summary: 42 }, events: [] },
+        { floorMemory: { summary: '有效摘要' } },
+        { floorMemory: { summary: '有效摘要' }, events: {} },
+        { floorMemory: { summary: '有效摘要' }, events: null },
+      ];
+      for (const output of invalidOutputs) {
+        const result = await run56(output);
+        assert.equal(result.degraded, true, `T56: 残缺输出必须降级 ${JSON.stringify(output)}`);
+        assert.equal(result.usedFallback, true, 'T56: 残缺输出必须走净正文摘录');
+        assert.ok(result.floorMemory.summary.includes('正文摘录'), 'T56: 不得用 l1Summary 或导演场景合成成功摘要');
+        assert.equal(result.events.length, 0, 'T56: 残缺输出不得保留事件');
+      }
+      const malformedCue = await run56({
+        floorMemory: { summary: '真实有效摘要' }, events: [], nextDirectorCue: { pace: 'spark', spark: { id: 'bad' } },
+      });
+      assert.equal(malformedCue.degraded, false, 'T56: 仅可选 cue 无效不得降级');
+      assert.equal(malformedCue.droppedEvents.length, 0, 'T56: 可选 cue 无效不得计入丢弃事件');
+      const restricted = await run56({
+        floorMemory: { summary: '真实有效摘要' },
+        events: [{ type: 'DIRECTOR_PACING_STEPPED', pacing: { phase: 'idle', remainingTurns: 0, turnsSinceLastSpark: 0, recentHistory: [], recentFocusKeys: [] } }],
+      });
+      assert.equal(restricted.degraded, true, 'T56: events[] 中受限系统事件必须降级');
+      assert.equal(restricted.droppedEvents.length, 1, 'T56: 受限系统事件必须计入 droppedEvents');
+      console.log('✅ T56 场记严格结构门禁 / 摘要净化 / 可选 cue 与受限事件区分 PASSED');
+    }
+
+    // ==================== T57: 队列自身终态、真实错误与 latest 隔离 ====================
+    {
+      const queue57 = new AftermathQueueManager();
+      const emptyStatus = queue57.getSaveStatus('t57_empty');
+      assert.deepEqual(emptyStatus, { busy: false, pendingTurnIds: [], latest: null }, 'T57: 空队列必须返回全空状态');
+      const degradedResult = await queue57.enqueue({
+        saveId: 't57', turnId: 'turn57', turnIndex: 1, proseVersion: 2, operation: 'resync',
+        task: async () => ({ degraded: true }),
+      });
+      assert.deepEqual(degradedResult, { state: 'degraded' }, 'T57: 等待方必须直接取得本次降级终态');
+      const degradedLatest = queue57.getSaveStatus('t57').latest!;
+      assert.equal(degradedLatest.operation, 'resync', 'T57: latest 必须记录 operation');
+      assert.equal(degradedLatest.state, 'degraded', 'T57: latest 必须记录 degraded');
+      assert.ok(degradedLatest.finishedAt !== undefined, 'T57: 终态必须填写 finishedAt');
+
+      const realError = new Error('Turn not found: 真实异常不得被当作取消');
+      const failedResult = await queue57.enqueue({
+        saveId: 't57', turnId: 'turn57_failed', turnIndex: 2, proseVersion: 3, operation: 'resync',
+        task: async () => { throw realError; },
+      });
+      assert.equal(failedResult.state, 'failed', 'T57: 队列捕获的真实异常必须是 failed');
+      assert.equal(failedResult.error, realError, 'T57: 必须保留原始错误对象');
+      assert.equal(queue57.getSaveStatus('t57').latest?.state, 'failed', 'T57: latest 必须记录真实失败');
+
+      let releaseAbort!: () => void;
+      const gate57 = new Promise<void>((resolve) => { releaseAbort = resolve; });
+      const abortPromise = queue57.enqueue({
+        saveId: 't57_abort', turnId: 'turn57_abort', turnIndex: 1, proseVersion: 1, operation: 'initial',
+        task: async () => { await gate57; throw new DOMException('Aborted', 'AbortError'); },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      queue57.cancelForTurn('t57_abort', 'turn57_abort');
+      releaseAbort();
+      assert.equal((await abortPromise).state, 'aborted', 'T57: 取消必须返回 aborted');
+
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+      const firstPromise = queue57.enqueue({
+        saveId: 't57_serial', turnId: 'first', turnIndex: 1, proseVersion: 1, operation: 'initial',
+        task: async () => { await firstGate; return { degraded: true }; },
+      });
+      const secondPromise = queue57.enqueue({
+        saveId: 't57_serial', turnId: 'second', turnIndex: 2, proseVersion: 1, operation: 'initial',
+        task: async () => ({}),
+      });
+      releaseFirst();
+      assert.equal((await firstPromise).state, 'degraded', 'T57: 后一个 latest 不得覆盖前一个等待方结果');
+      assert.equal((await secondPromise).state, 'done', 'T57: 串行后任务必须正常完成');
+      console.log('✅ T57 队列 operation / degraded / aborted / failed / 自身终态传递 PASSED');
+    }
+
+    // ==================== T58: 重抽全矩阵、逐表不变性与 HTTP 状态码 ====================
+    {
+      const root58 = path.join(tmpDir, 't58_app');
+      const dirs58 = ['worldpacks', 'saves', 'presets', 'assets', 'tmp'].map((name) => path.join(root58, name));
+      for (const dir of dirs58) fs.mkdirSync(dir, { recursive: true });
+      const meta58 = makeGenericMeta(false);
+      meta58.id = 'wp_t58';
+      meta58.guardrailEnabled = true;
+      meta58.guardrailRules = [{ key: 'g58', label: '测试护栏', instructions: '检查越权', severity: 'warn' }];
+      meta58.textRules = [
+        ...(meta58.textRules ?? []),
+        {
+          id: 't58_non_idempotent',
+          name: 'T58 非幂等规则',
+          enabled: true,
+          scope: 'for_prompt',
+          pattern: '^甲',
+          flags: '',
+          replacement: '',
+          order: 999,
+          source: 'worldpack',
+        },
+      ];
+      const state58 = makeGenericState('雪原驿');
+      const wp58 = seedWorldPack(
+        path.join(dirs58[0], `${meta58.id}.worldpack.sqlite`), meta58, state58, [], [],
+        [{ id: 'op58', title: '序幕', description: 'd', content: '序幕正文。', initialLocation: '雪原驿' }],
+      );
+      wp58.close();
+      const queue58 = new AftermathQueueManager();
+      const coordinator58 = new SaveMutationCoordinator();
+      const ctx58 = createAppContext({
+        savesDir: dirs58[1], worldPacksDir: dirs58[0], presetsDir: dirs58[2], assetsDir: dirs58[3], tmpDir: dirs58[4],
+        aftermathQueue: queue58, coordinator: coordinator58, skipProcessHooks: true,
+      });
+      const create58 = await ctx58.app.request('/api/saves', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ worldPackId: meta58.id, openingId: 'op58', title: 'T58' }),
+      });
+      assert.equal(create58.status, 200, 'T58: 测试存档必须创建成功');
+      const created58 = (await create58.json()) as { meta: { id: string }; turns: TurnRecord[] };
+      const savePath58 = path.join(dirs58[1], `${created58.meta.id}.sqlite`);
+      const store58 = new SaveStore(savePath58);
+      openStores.push(store58);
+      const prose58 = '沈砚在雪原驿核对旧信，门外脚步声由远及近，最终停在门栓旁。他没有立刻开门。';
+      const sheet58 = makeTestDirectorSheet({
+        skillDecision: { allowed: true, skillId: 'skill58', cost: 7, costMeterKey: 'focus', skillLabel: '探查', proseMatchKeyword: '旧信' },
+      });
+      const turn58 = store58.appendTurn({
+        parentId: created58.turns[0].id, userInput: '核对旧信', actionIntent: null, proseText: prose58,
+        directorSheet: sheet58, activatedLoreIds: [], metrics: {},
+        initialSystemEvents: [
+          { source: 'system_rule', layer: 0, payload: { type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'focus', delta: -5, reason: '旧消耗' } },
+          { source: 'system_rule', layer: 0, payload: { type: 'CLOCK_ADVANCED', daysDelta: 1, newYearCrossed: false } },
+        ],
+      });
+      const layer0Old = store58.getTurnEvents(turn58.id).filter((event) => event.layer === 0);
+      store58.toggleEventEnabled(layer0Old[1].id, false);
+      store58.appendDomainEvents(turn58.id, [
+        { source: 'chronicler', layer: 1, payload: { type: 'CLOCK_ADVANCED', daysDelta: 2, newYearCrossed: false } },
+        { source: 'chronicler', layer: 1, payload: { type: 'FACT_LEARNED', factId: 'fact58', summary: '旧场记事实', visibility: 'private', knownBy: ['沈砚'] } },
+        { source: 'user_edit', layer: 2, payload: { type: 'FACT_LEARNED', factId: 'fact58_user', summary: '人工事实', visibility: 'private', knownBy: ['沈砚'] } },
+      ]);
+      store58.upsertFloorMemory({
+        turnId: turn58.id, turnIndex: turn58.turnIndex, eraDate: '新历元年一月初一', elapsedDays: 0, location: '雪原驿',
+        summary: '人工校订记忆，重抽不得覆盖。', presentEntities: ['沈砚'], mentionedEntities: [], locations: ['雪原驿'],
+        keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [], source: 'user', embedding: new Float32Array([1, 0, 0]),
+      });
+      store58.updateTurnAftermath(turn58.id, {
+        options: [{ id: 'old58', dimension: '调查', label: '旧选项', actionText: '保持旧选项' }],
+        guardrailAlerts: [{ key: 'old58', label: '旧护栏', score: 0.9, severity: 'warn' }],
+        aftermathStatus: 'pending',
+      });
+      store58.appendL2Volume({
+        toTurnId: turn58.id, volumeIndex: 1, fromTurnIndex: 0, toTurnIndex: 1,
+        title: '旧卷宗', summaryText: '这是一份必须完整保留的旧阶段卷宗摘要内容。',
+      });
+      const snapshot58 = (): Record<string, unknown[]> => {
+        const db = new DatabaseSync(savePath58, { readOnly: true });
+        try {
+          const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>)
+            .map((row) => row.name);
+          return Object.fromEntries(tables.map((table) => {
+            const columns = (db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>)
+              .map((column) => `"${column.name.replace(/"/g, '""')}"`);
+            const orderBy = columns.length > 0 ? columns.join(', ') : '1';
+            return [table, db.prepare(`SELECT * FROM "${table}" ORDER BY ${orderBy}`).all()];
+          }));
+        } finally {
+          db.close();
+        }
+      };
+      const validEvent58 = { type: 'CLOCK_ADVANCED', daysDelta: 3, newYearCrossed: false };
+      const pacing58 = { type: 'DIRECTOR_PACING_STEPPED', pacing: { phase: 'idle', remainingTurns: 0, turnsSinceLastSpark: 0, recentHistory: [], recentFocusKeys: [] } };
+      let payload58: unknown = { floorMemory: { summary: '新摘要' }, events: [] };
+      let rawText58: string | undefined;
+      let fetchHook58: (() => void) | undefined;
+      const originalFetch58 = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = String(init?.body || '');
+        if (body.includes('护栏质检任务')) {
+          return new Response(JSON.stringify({ error: 'guardrail offline' }), { status: 503 });
+        }
+        if (url.includes('/embeddings')) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        fetchHook58?.();
+        if (rawText58 === 'timeout') throw new Error('logic timeout');
+        return new Response(JSON.stringify({
+          content: [{ type: 'text', text: rawText58 ?? JSON.stringify(payload58) }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as typeof fetch;
+      const resync58 = (body = '{}') => ctx58.app.request(
+        `/api/saves/${created58.meta.id}/turns/${turn58.id}/resync-aftermath`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body },
+      );
+      try {
+        const missingStatus = await ctx58.app.request('/api/saves/missing_t58/aftermath-status');
+        assert.equal(missingStatus.status, 404, 'T58: 缺档状态查询必须 404');
+        const emptyStatus = await ctx58.app.request(`/api/saves/${created58.meta.id}/aftermath-status`);
+        assert.deepEqual((await emptyStatus.json() as { aftermathStatus: unknown }).aftermathStatus,
+          { busy: false, pendingTurnIds: [], latest: null }, 'T58: 从无任务必须返回空队列');
+
+        for (const body of ['{', 'null', '""', '"false"', '{"forceOverwriteUserMemory":null}', '{"forceOverwriteUserMemory":"false"}', '{"extra":true}']) {
+          assert.equal((await resync58(body)).status, 400, `T58: 非法请求体必须 400 ${body}`);
+        }
+        assert.equal((await ctx58.app.request(`/api/saves/${created58.meta.id}/turns/missing/resync-aftermath`, { method: 'POST' })).status, 404, 'T58: 缺回合必须 404');
+        assert.equal((await ctx58.app.request(`/api/saves/${created58.meta.id}/turns/${created58.turns[0].id}/resync-aftermath`, { method: 'POST' })).status, 404, 'T58: 序幕必须 404');
+
+        assert.throws(
+          () => extractJsonFromText('[{"floorMemory":{"summary":"新摘要"},"events":[]}'),
+          'T58: 截断数组不得被对象括号兜底误接收',
+        );
+
+        const degradedCases: Array<{ name: string; data?: unknown; raw?: string }> = [
+          { name: '空对象', data: {} },
+          { name: '顶层数组', data: [] },
+          { name: '残缺JSON', raw: '{"floorMemory":' },
+          { name: '残缺数组完整对象', raw: '[{"floorMemory":{"summary":"新摘要"},"events":[]}' },
+          { name: '超时', raw: 'timeout' },
+          { name: '摘要空白', data: { floorMemory: { summary: '   ' }, events: [] } },
+          { name: '摘要错型', data: { floorMemory: { summary: 1 }, events: [] } },
+          { name: '缺事件', data: { floorMemory: { summary: '新摘要' } } },
+          { name: '事件错型', data: { floorMemory: { summary: '新摘要' }, events: {} } },
+          { name: '全部非法', data: { floorMemory: { summary: '新摘要' }, events: [null, { type: 'NOPE' }] } },
+          { name: '八合法二非法', data: { floorMemory: { summary: '新摘要' }, events: [...Array.from({ length: 8 }, () => validEvent58), null, { type: 'NOPE' }] } },
+          { name: '越权来源', data: { floorMemory: { summary: '新摘要' }, events: [pacing58] } },
+          { name: '歧义人物指标', data: { floorMemory: { summary: '新摘要' }, events: [{ type: 'METER_CHANGED', target: '未知人', meterKey: 'focus', delta: 1 }] } },
+          { name: '超限截断', data: { floorMemory: { summary: '新摘要' }, events: Array.from({ length: 100 }, () => validEvent58) } },
+        ];
+        for (const testCase of degradedCases) {
+          payload58 = testCase.data;
+          rawText58 = testCase.raw;
+          const before = snapshot58();
+          const response = await resync58('{"forceOverwriteUserMemory":true}');
+          assert.equal(response.status, 502, `T58: ${testCase.name} 必须拒绝重抽`);
+          const json = await response.json() as { code?: string; error?: string };
+          assert.equal(json.code, 'RESYNC_DEGRADED', `T58: ${testCase.name} 必须返回 RESYNC_DEGRADED`);
+          assert.deepEqual(snapshot58(), before, `T58: ${testCase.name} 必须逐表完整保留旧结算`);
+          const latest = queue58.getSaveStatus(created58.meta.id).latest!;
+          assert.equal(latest.operation, 'resync', 'T58: latest.operation 必须为 resync');
+          assert.equal(latest.state, 'degraded', 'T58: 拒绝重抽的队列终态必须为 degraded');
+          assert.ok(latest.finishedAt !== undefined, 'T58: degraded 终态必须填写 finishedAt');
+        }
+
+        rawText58 = undefined;
+        payload58 = { floorMemory: { summary: '合法空数组新摘要' }, events: [], nextDirectorCue: { pace: 'bad' } };
+        const emptySuccess = await resync58('{"forceOverwriteUserMemory":true}');
+        assert.equal(emptySuccess.status, 200, 'T58: 合法空数组与畸形可选 cue 必须允许重抽');
+        const emptyJson = await emptySuccess.json() as { degraded: boolean; events: StoredDomainEvent[] };
+        assert.equal(emptyJson.degraded, false, 'T58: 合法空数组重抽不得降级');
+        assert.equal(emptyJson.events.some((event) => event.layer === 1), false, 'T58: 合法空数组必须替换旧自动事件');
+        assert.equal(emptyJson.events.some((event) => event.layer === 0 && !event.enabled), true, 'T58: layer0 禁用位必须保留');
+        assert.equal(emptyJson.events.some((event) => event.layer === 2), true, 'T58: layer2 人工事件必须保留');
+        assert.equal(store58.getFloorMemoryByTurnId(turn58.id)?.summary, '合法空数组新摘要', 'T58: force 开关仅在完整成功后覆盖人工记忆');
+
+        payload58 = {};
+        const beforeSecondReject = snapshot58();
+        assert.equal((await resync58()).status, 502, 'T58: 再次残缺输出必须拒绝');
+        assert.deepEqual(snapshot58(), beforeSecondReject, 'T58: 再次拒绝必须保留第一次成功的新结算');
+        payload58 = { floorMemory: { summary: '再次成功摘要' }, events: [validEvent58] };
+        assert.equal((await resync58()).status, 200, 'T58: 拒绝后必须可再次成功');
+
+        rawText58 = undefined;
+        payload58 = { floorMemory: { summary: '甲甲' }, events: [] };
+        const nonIdempotentResponse = await resync58('{"forceOverwriteUserMemory":true}');
+        assert.equal(nonIdempotentResponse.status, 200, 'T58: 非幂等文本规则不得把正常 AI 摘要清空');
+        assert.equal(store58.getFloorMemoryByTurnId(turn58.id)?.summary, '甲', 'T58: 正常 AI 摘要必须保留非幂等规则处理后的内容');
+
+        let staleSnapshot: Record<string, unknown[]> | undefined;
+        fetchHook58 = () => {
+          store58.updateTurnProse(turn58.id, `${prose58}（版本已变）`);
+          staleSnapshot = snapshot58();
+        };
+        payload58 = {};
+        const staleResponse = await resync58();
+        fetchHook58 = undefined;
+        assert.equal(staleResponse.status, 409, 'T58: 版本过期即使同时残缺也必须优先 409');
+        assert.deepEqual(snapshot58(), staleSnapshot, 'T58: 版本过期不得改写旧结算');
+        assert.equal(queue58.getSaveStatus(created58.meta.id).latest?.state, 'aborted', 'T58: 版本过期队列必须为 aborted');
+
+        const rawDb58 = new DatabaseSync(savePath58);
+        rawDb58.exec(`CREATE TRIGGER t58_fail_commit BEFORE INSERT ON domain_events BEGIN SELECT RAISE(ABORT, 'forced commit failure'); END;`);
+        rawDb58.close();
+        payload58 = { floorMemory: { summary: '事务失败摘要' }, events: [validEvent58] };
+        const beforeFailure = snapshot58();
+        const failedResponse = await resync58();
+        assert.equal(failedResponse.status, 500, 'T58: 真实事务异常必须 5xx');
+        assert.deepEqual(snapshot58(), beforeFailure, 'T58: 真实事务异常必须回滚且不得标坏原回合');
+        assert.equal(store58.getTurn(turn58.id)?.aftermathStatus, 'complete', 'T58: 重抽失败不得调用 markTurnAftermathFailed');
+        assert.equal(queue58.getSaveStatus(created58.meta.id).latest?.state, 'failed', 'T58: 真实异常队列必须 failed');
+        const dropTrigger58 = new DatabaseSync(savePath58);
+        dropTrigger58.exec('DROP TRIGGER t58_fail_commit');
+        dropTrigger58.close();
+
+        let releaseBusy!: () => void;
+        const busyGate = new Promise<void>((resolve) => { releaseBusy = resolve; });
+        const busyPromise = coordinator58.runExclusive(created58.meta.id, 'T58 busy', undefined, async () => { await busyGate; });
+        assert.equal((await resync58()).status, 409, 'T58: 存档忙必须 409');
+        releaseBusy();
+        await busyPromise;
+
+        const metaPatch58 = (patch: Record<string, string>): void => {
+          const db = new DatabaseSync(savePath58);
+          const entries = Object.entries(patch);
+          db.prepare(`UPDATE save_meta SET ${entries.map(([key]) => `${key} = ?`).join(', ')}`).run(...entries.map(([, value]) => value));
+          db.close();
+        };
+        const originalMeta58 = store58.getMeta();
+        const presetFiles58 = fs.readdirSync(dirs58[2]).filter((name) => name.endsWith('.preset.json'));
+        const presetBackups58 = presetFiles58.map((name) => ({
+          name,
+          content: fs.readFileSync(path.join(dirs58[2], name)),
+        }));
+        try {
+          for (const name of presetFiles58) fs.rmSync(path.join(dirs58[2], name), { force: true });
+          assert.equal((await resync58()).status, 404, 'T58: 无可用预设必须 404');
+        } finally {
+          for (const backup of presetBackups58) {
+            fs.writeFileSync(path.join(dirs58[2], backup.name), backup.content);
+          }
+        }
+        metaPatch58({ world_pack_id: 'missing_t58' });
+        assert.equal((await resync58()).status, 404, 'T58: 缺作品必须 404');
+        metaPatch58({ preset_id: originalMeta58.presetId, world_pack_id: originalMeta58.worldPackId });
+        console.log('✅ T58 重抽拒绝矩阵 / 逐表不变 / 合法空数组 / 400-404-409-500-502 PASSED');
+      } finally {
+        globalThis.fetch = originalFetch58;
+        ctx58.closeAll();
+      }
+    }
+
+    // ==================== T59: 首抽真实摘要与摘录兜底来源分离 ====================
+    {
+      const store59 = new SaveStore(path.join(tmpDir, 't59_pass3.sqlite'));
+      openStores.push(store59);
+      const meta59 = makeGenericMeta(false);
+      const state59 = makeGenericState('雪原驿');
+      const preset59 = buildDefaultNativePreset();
+      const { rootTurn: root59 } = store59.initNewSave({
+        id: 't59', title: 't59', worldPackId: meta59.id, presetId: preset59.id, openingId: 'op59', openingProse: '序幕', initialState: state59,
+      });
+      const makeTurn59 = (name: string) => store59.appendTurn({
+        parentId: name === 'fallback' ? root59.id : store59.getMeta().headTurnId,
+        userInput: name, actionIntent: null, proseText: '正文里有可追溯的净内容。', directorSheet: null, activatedLoreIds: [], metrics: {},
+      });
+      const fallbackTurn59 = makeTurn59('fallback');
+      const fallback = await runPass3Aftermath({
+        meta: meta59, preset: preset59, presetEngine, saveStore: store59, stateBeforeTurn: state59, turn: fallbackTurn59,
+        actionIntent: { text: 'fallback' }, directorSheet: makeTestDirectorSheet(),
+        deps: { callAnthropicJson: (async () => ({ data: {}, rawText: '{}', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 }, latencyMs: 1 })) as never, embedSingle: async () => null },
+      });
+      assert.equal(fallback.degraded, true, 'T59: 首抽残缺结果必须降级');
+      assert.equal(store59.getFloorMemoryByTurnId(fallbackTurn59.id)?.source, 'fallback_degraded', 'T59: 摘录兜底来源必须为 fallback_degraded');
+      assert.ok(fallback.notices?.some((notice) => notice.title.includes('摘录兜底')), 'T59: 摘录兜底必须明确告警');
+
+      const partialTurn59 = makeTurn59('partial');
+      const partial = await runPass3Aftermath({
+        meta: meta59, preset: preset59, presetEngine, saveStore: store59, stateBeforeTurn: state59, turn: partialTurn59,
+        actionIntent: { text: 'partial' }, directorSheet: makeTestDirectorSheet(),
+        deps: {
+          callAnthropicJson: (async () => ({ data: { floorMemory: { summary: '模型真实摘要' }, events: [null, { type: 'CLOCK_ADVANCED', daysDelta: 1, newYearCrossed: false }] }, rawText: '{}', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 }, latencyMs: 1 })) as never,
+          embedSingle: async () => null,
+        },
+      });
+      assert.equal(partial.degraded, true, 'T59: 首抽部分事件丢弃必须降级');
+      assert.equal(partial.droppedEvents.length, 1, 'T59: 首抽必须保留丢弃计数');
+      assert.equal(store59.getFloorMemoryByTurnId(partialTurn59.id)?.source, 'ai', 'T59: 真实摘要即使事件丢弃也必须保持 source=ai');
+      assert.equal(store59.getFloorMemoryByTurnId(partialTurn59.id)?.summary, '模型真实摘要', 'T59: 不得把真实摘要替换成摘录');
+      assert.equal(partial.events.length, 1, 'T59: 首抽允许保存有效事件');
+      assert.equal(partial.notices?.some((notice) => notice.title.includes('摘录兜底')), false, 'T59: 部分保存不得声称写了摘录');
+      assert.ok(partial.notices?.some((notice) => notice.title.includes('1 条领域事件')), 'T59: 部分保存必须注明丢弃数量');
+      console.log('✅ T59 首抽 fallback_degraded 与真实摘要 source=ai 分离 PASSED');
+    }
+
+    // ==================== T60: 前端重抽单调合入与正文版本基准 ====================
+    {
+      const detail60: SaveDetailPayload = {
+        meta: { id: 'save60', title: 't60', worldPackId: 'wp60', presetId: 'p60', headTurnId: 'turn60', timelineRevision: 1, contentRevision: 5, openingId: 'op60', createdAt: 1, updatedAt: 1 },
+        worldPackMeta: makeGenericMeta(false), hasReferenceCanon: false,
+        turns: [{ id: 'turn60', parentId: 'root60', turnIndex: 1, proseVersion: 3, userInput: '继续', actionIntent: null, proseText: '正文', directorSheet: null, options: [], guardrailAlerts: [], activatedLoreIds: [], metrics: {}, aftermathStatus: 'complete', createdAt: 1 }],
+        eventsByTurn: { turn60: [] }, totalTurns: 1, hasMoreBefore: false, hasMoreAfter: false,
+        oldestLoadedTurnIndex: 1, newestLoadedTurnIndex: 1,
+        currentRegion: '北境', uiState: createDefaultSaveUiState('turn60', 1), recentFloorMemories: [], state: makeGenericState(), l2Volumes: [],
+      };
+      const staleResync: ActiveSaveMergeAction = {
+        type: 'APPLY_TURN_RESYNC', saveId: 'save60', turn: { ...detail60.turns[0], proseVersion: 4 },
+        events: [], state: detail60.state, expectedProseVersion: 2, contentRevision: 6,
+      };
+      assert.equal(reduceActiveSave(detail60, staleResync), detail60, 'T60: 过期正文版本不得派发改写');
+      const lowerRevision: ActiveSaveMergeAction = {
+        type: 'APPLY_TURN_RESYNC', saveId: 'save60', turn: detail60.turns[0],
+        events: [], state: detail60.state, expectedProseVersion: 3, contentRevision: 4,
+      };
+      assert.equal(reduceActiveSave(detail60, lowerRevision), detail60, 'T60: 较低 contentRevision 不得覆盖新状态');
+      const validResync: ActiveSaveMergeAction = {
+        type: 'APPLY_TURN_RESYNC', saveId: 'save60', turn: { ...detail60.turns[0], aftermathStatus: 'complete' },
+        events: [], state: detail60.state, expectedProseVersion: 3, contentRevision: 6,
+      };
+      assert.equal(reduceActiveSave(detail60, validResync)?.meta.contentRevision, 6, 'T60: 同档同目标同版本成功结果必须合入');
+      console.log('✅ T60 前端同档同目标同版本与单调 Revision 合入 PASSED');
+    }
+
+    // ==================== T61: 开场继承、动态持有条件与主角改名对齐 ====================
+    {
+      const blank61 = buildWorldPackBundleFromTemplate({ templateId: 'blank', id: 'wp_blank61', title: '空白模板' });
+      assert.equal(blank61.openings[0].initialLocation, undefined, 'T61: 空白模板开场不得写死地点');
+      assert.equal(blank61.openings[0].initialWeather, undefined, 'T61: 空白模板开场不得写死天气');
+
+      const meta61 = { ...makeGenericMeta(true), id: 'wp_t61', protagonistName: '旧主角' };
+      const state61 = makeGenericState('北境·雪原驿');
+      state61.protagonist.name = '旧主角';
+      state61.world.region = '北境';
+      state61.worldEntities = {
+        'item:星灯': { key: 'item:星灯', name: '星灯', kind: 'item', status: 'active', owner: '旧主角', summary: '星灯', createdTurnId: 'root', updatedTurnId: 'root' },
+        'item:旧钥': { key: 'item:旧钥', name: '旧钥', kind: 'item', status: 'active', owner: '旧主角', summary: '旧钥', createdTurnId: 'root', updatedTurnId: 'root' },
+      };
+      const opening61: WorldPackOpening = { id: 'op61', title: '序幕', description: 'd', content: '开场', initialLocation: '   ', initialWeather: ' 雪 ' };
+      const inherited61 = resolveOpeningState({ initialState: state61, meta: meta61, opening: { ...opening61, initialWeather: undefined }, allEntities: [] });
+      assert.equal(inherited61.world.location, state61.world.location, 'T61: 空地点必须继承作品初始地点');
+      assert.equal(inherited61.world.weather, state61.world.weather, 'T61: 空天气必须继承作品初始天气');
+      assert.equal(inherited61.world.region, '北境', 'T61: 继承地点时保持作品初始大区');
+      const weatherOnly61 = resolveOpeningState({ initialState: state61, meta: meta61, opening: opening61, allEntities: [] });
+      assert.equal(weatherOnly61.world.location, state61.world.location, 'T61: 仅指定天气不得改动地点');
+      assert.equal(weatherOnly61.world.weather, '雪', 'T61: 天气覆盖必须去首尾空白');
+      const locationOnly61 = resolveOpeningState({ initialState: state61, meta: meta61, opening: { ...opening61, initialWeather: undefined, initialLocation: '北境·新驿站' }, allEntities: [] });
+      assert.equal(locationOnly61.world.location, '北境·新驿站', 'T61: 仅指定地点必须覆盖地点');
+      assert.equal(locationOnly61.world.weather, state61.world.weather, 'T61: 仅指定地点不得改动天气');
+      assert.equal(locationOnly61.world.region, '北境', 'T61: 启用多区且匹配时更新大区');
+      const noRegions61 = resolveOpeningState({
+        initialState: state61,
+        meta: { ...meta61, capabilities: { ...meta61.capabilities, regions: false } },
+        opening: { ...opening61, initialLocation: '南境·新驿站' },
+        allEntities: [],
+      });
+      assert.equal(noRegions61.world.region, '北境', 'T61: 关闭多区后不得按开场地点改写大区');
+      assert.equal(state61.protagonist.name, '旧主角', 'T61: 开场解析不得原地修改输入状态');
+
+      const renamedMeta61 = { ...meta61, protagonistName: '新主角' };
+      const aligned61 = alignInitialStateWithMeta(state61, renamedMeta61);
+      assert.equal(aligned61.protagonist.name, '新主角', 'T61: 开局解析必须对齐主角名');
+      assert.equal(aligned61.worldEntities?.['item:星灯'].owner, '新主角', 'T61: 精确旧名物主必须随主角同步');
+      assert.equal(state61.worldEntities?.['item:星灯'].owner, '旧主角', 'T61: 主角对齐必须克隆输入');
+
+      const validChecks61 = [
+        { name: '星灯', kind: 'item' },
+        { name: '星灯', kind: 'item', ownerRole: 'protagonist' },
+        { name: '星灯', kind: 'item', owner: '指定人物' },
+      ];
+      for (const check of validChecks61) assert.equal(ConditionSpecSchema.safeParse({ worldEntityChecks: [check] }).success, true, 'T61: 合法持有条件必须通过');
+      const invalidChecks61 = [
+        { name: '星灯', owner: '旧主角', ownerRole: 'protagonist' },
+        { name: '星灯', owner: '' },
+        { name: '星灯', owner: '   ' },
+        { name: '星灯', owner: null },
+        { name: '星灯', ownerRole: 'any' },
+      ];
+      for (const check of invalidChecks61) {
+        assert.equal(ConditionSpecSchema.safeParse({ worldEntityChecks: [check] }).success, false, `T61: 非法持有条件必须拒绝 ${JSON.stringify(check)}`);
+        assert.equal(ConditionSpecSchema.safeParse({ anyOf: [{ worldEntityChecks: [check] }] }).success, false, 'T61: anyOf 内同样必须拒绝非法持有条件');
+      }
+      const dynamicState61 = structuredClone(aligned61);
+      assert.equal(evaluateConditionSpec({ worldEntityChecks: [{ name: '星灯', kind: 'item', ownerRole: 'protagonist' }] }, { state: dynamicState61, currentRegion: '北境', meta: renamedMeta61, allEntities: [] }).matched, true, 'T61: 当前主角持有条件必须命中');
+      assert.equal(evaluateConditionSpec({ worldEntityChecks: [{ name: '星灯', kind: 'item', owner: '旧主角' }] }, { state: dynamicState61, currentRegion: '北境', meta: renamedMeta61, allEntities: [] }).matched, false, 'T61: 字面旧主角名不得被动态改写');
+      assert.equal(evaluateConditionSpec({ worldEntityChecks: [{ name: '星灯', kind: 'item', ownerRole: 'protagonist', absent: true }] }, { state: dynamicState61, currentRegion: '北境', meta: renamedMeta61, allEntities: [] }).matched, false, 'T61: absent 语义必须保留');
+      dynamicState61.worldEntities!['item:星灯'].status = 'consumed';
+      assert.equal(evaluateConditionSpec({ worldEntityChecks: [{ name: '星灯', kind: 'item', ownerRole: 'protagonist' }] }, { state: dynamicState61, currentRegion: '北境', meta: renamedMeta61, allEntities: [] }).matched, false, 'T61: 默认终态排除必须保留');
+
+      const explicitOwnerState61 = mergeInitialStatePatch(state61, {
+        protagonist: { name: '新主角' },
+        worldEntities: {
+          ...state61.worldEntities,
+          'item:星灯': { ...state61.worldEntities!['item:星灯'], owner: '明确另改' },
+        },
+      });
+      const alignedExplicit61 = alignInitialStateRename({ previousInitialState: state61, previousMeta: meta61, initialState: explicitOwnerState61, meta: renamedMeta61 });
+      assert.equal(alignedExplicit61.worldEntities?.['item:星灯'].owner, '明确另改', 'T61: 改名不得覆盖补丁显式另改物主');
+      assert.equal(alignedExplicit61.worldEntities?.['item:旧钥'].owner, '新主角', 'T61: 改名仍须同步未显式改动的旧名物主');
+
+      const impactEntity61: WorldPackEntity = {
+        id: 'char61', comment: '旧主角', category: 'character', entityScope: 'single', minPhase: 1, maxPhase: null,
+        mvuNames: ['旧主角'], aliases: ['旧主角别名'], keywords: [], card: '', content: '', constant: false, priority: 50,
+      };
+      const impactMeta61: WorldPackMeta = {
+        ...renamedMeta61,
+        customModules: [{
+          id: 'mod61', label: '条件模块', schema: 'kv_map', chroniclerRule: '',
+          activeWhen: { anyOf: [{ worldEntityChecks: [{ name: '模块灯', owner: '旧主角' }] }] },
+        }],
+        storyDirectives: [{
+          id: 'dir61', title: '持有规则', kind: 'condition_rule', lifecycle: 'until_resolved',
+          condition: { anyOf: [{ worldEntityChecks: [{ name: '星灯', owner: '旧主角' }] }] },
+          resolvedCondition: { worldEntityChecks: [{ name: '旧钥', owner: '旧主角' }] },
+          instruction: '规则', onFireEffects: [{ kind: 'world_entity', entityKind: 'item', name: '星灯', owner: '旧主角' }],
+        }],
+      };
+      const nonCharacterEntity61: WorldPackEntity = {
+        ...impactEntity61, id: 'geo61', comment: '地点词条', category: 'scene_geo', mvuNames: [], aliases: [],
+        triggers: { worldEntityChecks: [{ name: '地理灯', owner: '旧主角' }] },
+      };
+      const impact61 = scanProtagonistRenameReferences({ meta: impactMeta61, initialState: state61, entities: [impactEntity61, nonCharacterEntity61], from: '旧主角', to: '新主角' });
+      assert.ok(impact61.literal.some((item) => item.includes('anyOf')), 'T61: 影响扫描必须命中 anyOf 条件');
+      assert.ok(impact61.literal.some((item) => item.includes('条件模块')), 'T61: 影响扫描必须命中自定义模块 activeWhen');
+      assert.ok(impact61.literal.some((item) => item.includes('地点词条')), 'T61: 影响扫描必须命中非人物词条 triggers');
+      assert.ok(impact61.literal.some((item) => item.includes('onFireEffects')), 'T61: 影响扫描必须命中字面效果物主');
+      assert.ok(impact61.literal.some((item) => item.includes('人物档案')), 'T61: 影响扫描必须命中人物档案名称或别名');
+      const mismatchedInitial61 = { ...state61, protagonist: { ...state61.protagonist, name: '其他主角' } };
+      assert.deepEqual(
+        scanProtagonistRenameReferences({ meta: impactMeta61, initialState: mismatchedInitial61, from: '旧主角', to: '新主角' }).structural,
+        [],
+        'T61: 初始主角与旧元数据名不一致时不得宣称会同步结构化姓名或物主',
+      );
+
+      const dirs61 = [
+        path.join(tmpDir, 't61_saves'), path.join(tmpDir, 't61_worldpacks'),
+        path.join(tmpDir, 't61_presets'), path.join(tmpDir, 't61_assets'), path.join(tmpDir, 't61_tmp'),
+      ];
+      for (const dir of dirs61) fs.mkdirSync(dir, { recursive: true });
+      const ctx61 = createAppContext({
+        savesDir: dirs61[0], worldPacksDir: dirs61[1], presetsDir: dirs61[2], assetsDir: dirs61[3], tmpDir: dirs61[4],
+        aftermathQueue: new AftermathQueueManager(), coordinator: new SaveMutationCoordinator(), skipProcessHooks: true,
+      });
+      const request61 = async (url: string, method: string, body?: unknown) => ctx61.app.request(url, {
+        method,
+        ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      });
+      try {
+        const wpPath61 = path.join(dirs61[1], `${meta61.id}.worldpack.sqlite`);
+        const wp61 = seedWorldPack(wpPath61, meta61, state61, [], [], [{ id: 'op61', title: '序幕', description: 'd', content: '开场' }]);
+        wp61.close();
+        const createdSave61 = await request61('/api/saves', 'POST', { worldPackId: meta61.id, openingId: 'op61' });
+        assert.equal(createdSave61.status, 200, 'T61: 单开场建档必须成功');
+        const createdSaveBody61 = await createdSave61.json() as { state: LiveWorldState };
+        assert.equal(createdSaveBody61.state.world.location, state61.world.location, 'T61: 单开场建档必须继承作品地点');
+        assert.equal(createdSaveBody61.state.world.weather, state61.world.weather, 'T61: 单开场建档必须继承作品天气');
+
+        const weatherRes61 = await request61(`/api/worldpacks/${meta61.id}/openings/op61`, 'PUT', { title: '序幕', description: 'd', content: '开场', initialWeather: ' 大雪 ' });
+        assert.equal(weatherRes61.status, 200);
+        const clearLocationRes61 = await request61(`/api/worldpacks/${meta61.id}/openings/op61`, 'PUT', { title: '序幕', description: 'd', content: '开场', initialLocation: null, initialWeather: '大雪' });
+        assert.equal(clearLocationRes61.status, 200);
+        const openingAfterClear61 = (await clearLocationRes61.json()) as { opening: WorldPackOpening };
+        assert.equal(openingAfterClear61.opening.initialLocation, undefined, 'T61: 地点逐项恢复继承必须落为 undefined');
+        assert.equal(openingAfterClear61.opening.initialWeather, '大雪', 'T61: 恢复地点继承不得清掉天气');
+        const openingDb61 = new DatabaseSync(wpPath61);
+        const openingRow61 = openingDb61.prepare('SELECT initial_location, initial_weather FROM openings WHERE id = ?').get('op61') as { initial_location: string | null; initial_weather: string | null };
+        assert.equal(openingRow61.initial_location, null, 'T61: 空地点必须存 SQL NULL');
+        assert.equal(openingRow61.initial_weather, '大雪', 'T61: 天气覆盖必须去空白存盘');
+        openingDb61.close();
+
+        const renameMetaRes61 = await request61(`/api/worldpacks/${meta61.id}/meta`, 'PUT', { protagonistName: '新主角' });
+        assert.equal(renameMetaRes61.status, 200, 'T61: PUT /meta 改名必须成功');
+        const renamedWp61 = new WorldPackStore(wpPath61);
+        const renamedByMeta61 = renamedWp61.getInitialState();
+        assert.equal(renamedByMeta61.protagonist.name, '新主角', 'T61: 作品改名必须同步初始主角');
+        assert.equal(renamedByMeta61.worldEntities?.['item:星灯'].owner, '新主角', 'T61: 作品改名必须同步精确旧名物主');
+        renamedWp61.close();
+
+        const statePathMeta61 = { ...meta61, id: 'wp_t61_state' };
+        const statePath61 = path.join(dirs61[1], `${statePathMeta61.id}.worldpack.sqlite`);
+        const stateWp61 = seedWorldPack(statePath61, statePathMeta61, state61, [], [], [{ id: 'op61', title: '序幕', description: 'd', content: '开场', initialLocation: '北境·雪原驿' }]);
+        stateWp61.close();
+        const statePatch61 = {
+          protagonist: { name: '新主角' },
+          worldEntities: {
+            ...state61.worldEntities,
+            'item:星灯': { ...state61.worldEntities!['item:星灯'], owner: '明确另改' },
+          },
+        };
+        const stateRenameRes61 = await request61(`/api/worldpacks/${statePathMeta61.id}/initial-state`, 'PATCH', statePatch61);
+        assert.equal(stateRenameRes61.status, 200, 'T61: PATCH initial-state 改名必须成功');
+        const stateRenameBody61 = await stateRenameRes61.json() as { initialState: LiveWorldState; meta: WorldPackMeta };
+        assert.equal(stateRenameBody61.initialState.protagonist.name, '新主角');
+        assert.equal(stateRenameBody61.initialState.worldEntities?.['item:星灯'].owner, '明确另改', 'T61: HTTP 改名路径不得覆盖显式物主');
+        assert.equal(stateRenameBody61.initialState.worldEntities?.['item:旧钥'].owner, '新主角', 'T61: HTTP 改名路径须同步其余精确旧名物主');
+        assert.equal(stateRenameBody61.meta.protagonistName, '新主角');
+
+        const failMeta61 = { ...meta61, id: 'wp_t61_fail' };
+        const failPath61 = path.join(dirs61[1], `${failMeta61.id}.worldpack.sqlite`);
+        const failWp61 = seedWorldPack(failPath61, failMeta61, state61, [impactEntity61], [], [{ id: 'op61', title: '序幕', description: 'd', content: '开场' }]);
+        failWp61.close();
+        const failRes61 = await request61(`/api/worldpacks/${failMeta61.id}/initial-state`, 'PATCH', { protagonist: { name: '新主角' }, world: { location: '未知地点' } });
+        assert.equal(failRes61.status, 400, 'T61: 对齐候选未通过体检必须 400');
+        const failWpAfter61 = new WorldPackStore(failPath61);
+        assert.equal(failWpAfter61.getMeta().protagonistName, '旧主角', 'T61: 体检失败不得写 meta');
+        assert.equal(failWpAfter61.getInitialState().protagonist.name, '旧主角', 'T61: 体检失败不得写 initial state');
+        failWpAfter61.close();
+
+        assert.equal((await request61(`/api/worldpacks/${failMeta61.id}/lint`, 'POST', [])).status, 400, 'T61: POST /lint 非对象请求体必须 400');
+        const lintRenameRes61 = await request61(`/api/worldpacks/${failMeta61.id}/lint`, 'POST', { meta: { protagonistName: '新主角' } });
+        assert.equal(lintRenameRes61.status, 200, 'T61: POST /lint 改名候选必须只读体检');
+        const failWpAfterLint61 = new WorldPackStore(failPath61);
+        assert.equal(failWpAfterLint61.getMeta().protagonistName, '旧主角', 'T61: POST /lint 不得写 meta');
+        assert.equal(failWpAfterLint61.getInitialState().protagonist.name, '旧主角', 'T61: POST /lint 不得写 initial state');
+        failWpAfterLint61.close();
+        console.log('✅ T61 开场继承 / 动态持有条件 / 改名精确对齐与只读预检 PASSED');
+      } finally {
+        ctx61.closeAll();
+      }
+    }
+
+    // ==================== T62: 新旧存档身份隔离与跨入口一致性 ====================
+    {
+      const dirs62 = [
+        path.join(tmpDir, 't62_saves'), path.join(tmpDir, 't62_worldpacks'),
+        path.join(tmpDir, 't62_presets'), path.join(tmpDir, 't62_assets'), path.join(tmpDir, 't62_tmp'),
+      ];
+      for (const dir of dirs62) fs.mkdirSync(dir, { recursive: true });
+      const ctx62 = createAppContext({
+        savesDir: dirs62[0], worldPacksDir: dirs62[1], presetsDir: dirs62[2], assetsDir: dirs62[3], tmpDir: dirs62[4],
+        aftermathQueue: new AftermathQueueManager(), coordinator: new SaveMutationCoordinator(), skipProcessHooks: true,
+      });
+      const request62 = async (url: string, method: string, body?: unknown) => ctx62.app.request(url, {
+        method,
+        ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      });
+      try {
+        const presetDoc62 = buildDefaultNativePreset();
+        presetDoc62.id = 'preset_t62';
+        presetDoc62.name = 'T62 身份预设';
+        presetDoc62.modules = presetDoc62.modules.map((module) => module.slot === 'critic'
+          ? { ...module, content: `${module.content}\n主角：{{protagonist}}` }
+          : module);
+        new PresetEngine(dirs62[2]).save(presetDoc62);
+        const meta62: WorldPackMeta = { ...makeGenericMeta(false), id: 'wp_t62', protagonistName: '沈砚' };
+        const state62 = makeGenericState('北境·雪原驿');
+        state62.protagonist.name = '沈砚';
+        state62.worldEntities = {
+          'item:身份灯': { key: 'item:身份灯', name: '身份灯', kind: 'item', status: 'active', owner: '沈砚', summary: '灯', createdTurnId: 'root', updatedTurnId: 'root' },
+        };
+        const wpPath62 = path.join(dirs62[1], `${meta62.id}.worldpack.sqlite`);
+        const seeded62 = seedWorldPack(wpPath62, meta62, state62, [], [], [
+          { id: 'op_default', title: '默认序幕', description: 'd', content: '默认开场' },
+          { id: 'op_alt', title: '另一序幕', description: 'd', content: '另一开场', initialLocation: '王都·金钟巷', initialWeather: '雨' },
+        ]);
+        seeded62.close();
+
+        const oldSaveRes62 = await request62('/api/saves', 'POST', {
+          worldPackId: meta62.id, openingId: 'op_default', presetId: presetDoc62.id,
+        });
+        assert.equal(oldSaveRes62.status, 200);
+        const oldSave62 = (await oldSaveRes62.json()) as { meta: SaveMeta };
+        const renameRes62 = await request62(`/api/worldpacks/${meta62.id}/meta`, 'PUT', { protagonistName: '新主角' });
+        assert.equal(renameRes62.status, 200);
+        const newSaveRes62 = await request62('/api/saves', 'POST', {
+          worldPackId: meta62.id, openingId: 'op_default', presetId: presetDoc62.id,
+        });
+        assert.equal(newSaveRes62.status, 200);
+        const newSave62 = (await newSaveRes62.json()) as { meta: SaveMeta };
+        const stateRenameRes62 = await request62(`/api/worldpacks/${meta62.id}/initial-state`, 'PATCH', {
+          protagonist: { name: '第三主角' },
+        });
+        assert.equal(stateRenameRes62.status, 200, 'T62: 第二条初始状态改名路径必须成功');
+        const thirdSaveRes62 = await request62('/api/saves', 'POST', {
+          worldPackId: meta62.id, openingId: 'op_default', presetId: presetDoc62.id,
+        });
+        assert.equal(thirdSaveRes62.status, 200);
+        const thirdSave62 = (await thirdSaveRes62.json()) as { meta: SaveMeta };
+
+        const oldDetailRes62 = await request62(`/api/saves/${oldSave62.meta.id}`, 'GET');
+        const newDetailRes62 = await request62(`/api/saves/${newSave62.meta.id}`, 'GET');
+        const thirdDetailRes62 = await request62(`/api/saves/${thirdSave62.meta.id}`, 'GET');
+        const oldDetail62 = (await oldDetailRes62.json()) as { worldPackMeta: WorldPackMeta; state: LiveWorldState };
+        const newDetail62 = (await newDetailRes62.json()) as { worldPackMeta: WorldPackMeta; state: LiveWorldState };
+        const thirdDetail62 = (await thirdDetailRes62.json()) as { worldPackMeta: WorldPackMeta; state: LiveWorldState };
+        assert.equal(oldDetail62.worldPackMeta.protagonistName, '沈砚', 'T62: 旧档详情必须保留建档身份');
+        assert.equal(oldDetail62.state.protagonist.name, '沈砚');
+        assert.equal(newDetail62.worldPackMeta.protagonistName, '新主角', 'T62: 新档详情必须采用作品当前身份');
+        assert.equal(newDetail62.state.protagonist.name, '新主角');
+        assert.equal(thirdDetail62.worldPackMeta.protagonistName, '第三主角', 'T62: 初始状态改名后的新档必须采用第三身份');
+        assert.equal(thirdDetail62.state.protagonist.name, '第三主角');
+
+        const wpCache62 = new WorldPackStore(wpPath62);
+        assert.equal(wpCache62.getMeta().protagonistName, '第三主角', 'T62: 读取旧档不得污染共享作品缓存');
+        const oldStore62 = new SaveStore(path.join(dirs62[0], `${oldSave62.meta.id}.sqlite`));
+        const newStore62 = new SaveStore(path.join(dirs62[0], `${newSave62.meta.id}.sqlite`));
+        const thirdStore62 = new SaveStore(path.join(dirs62[0], `${thirdSave62.meta.id}.sqlite`));
+        const oldFrame62 = buildSharedContextFrame({ saveStore: oldStore62, worldPack: wpCache62, targetTurnId: oldSave62.meta.headTurnId });
+        const newFrame62 = buildSharedContextFrame({ saveStore: newStore62, worldPack: wpCache62, targetTurnId: newSave62.meta.headTurnId });
+        const thirdFrame62 = buildSharedContextFrame({ saveStore: thirdStore62, worldPack: wpCache62, targetTurnId: thirdSave62.meta.headTurnId });
+        assert.equal(oldFrame62.wpMeta.protagonistName, '沈砚', 'T62: 旧档同源帧必须使用旧身份');
+        assert.equal(newFrame62.wpMeta.protagonistName, '新主角', 'T62: 新档同源帧必须使用新身份');
+        assert.equal(thirdFrame62.wpMeta.protagonistName, '第三主角', 'T62: 第三档同源帧必须使用第三身份');
+        assert.equal(
+          evaluateConditionSpec({ worldEntityChecks: [{ name: '身份灯', kind: 'item', ownerRole: 'protagonist' }] }, { state: oldFrame62.state, currentRegion: '', meta: oldFrame62.wpMeta }).matched,
+          true,
+          'T62: 旧档动态持有条件必须匹配旧主角',
+        );
+        assert.equal(
+          evaluateConditionSpec({ worldEntityChecks: [{ name: '身份灯', kind: 'item', ownerRole: 'protagonist' }] }, { state: newFrame62.state, currentRegion: '', meta: newFrame62.wpMeta }).matched,
+          true,
+          'T62: 新档动态持有条件必须匹配新主角',
+        );
+        assert.equal(
+          evaluateConditionSpec({ worldEntityChecks: [{ name: '身份灯', kind: 'item', ownerRole: 'protagonist' }] }, { state: thirdFrame62.state, currentRegion: '', meta: thirdFrame62.wpMeta }).matched,
+          true,
+          'T62: 第三档动态持有条件必须匹配第三主角',
+        );
+
+        const preset62 = buildDefaultNativePreset();
+        for (const [name, frame, saveStore, saveMeta] of [
+          ['沈砚', oldFrame62, oldStore62, oldSave62.meta],
+          ['新主角', newFrame62, newStore62, newSave62.meta],
+          ['第三主角', thirdFrame62, thirdStore62, thirdSave62.meta],
+        ] as const) {
+          const compiled62 = {
+            ...makeMinimalCompiled(),
+            presentCharacterHints: [name],
+            liveRosterText: buildLiveScopedDirectory({
+              state: frame.state,
+              meta: frame.wpMeta,
+              ageReport: computeAgeReport(frame.state, frame.wpMeta.calendarConfig),
+              allEntities: frame.allWpEntities,
+              currentRegion: '',
+            }),
+          };
+          const pass0Identity62 = await runPass0Compiler({
+            worldPack: wpCache62,
+            meta: frame.wpMeta,
+            saveStore,
+            state: frame.state,
+            lineageTurns: frame.lineageTurns,
+            actionIntent: { text: '继续' },
+            l1WindowTurnIds: frame.windowTurnIds,
+            queryRewriteModeOverride: 'off',
+            routerProviderOverride: 'local_graph_fts',
+          });
+          assert.equal(pass0Identity62.presentCharacterHints[0], name, `T62: Pass 0 在场提示必须使用 ${name}`);
+          const p2Prompt62 = assemblePass2WriterPrompt({
+            meta: frame.wpMeta, constantEntities: frame.constantEntities, preset: preset62, presetEngine,
+            state: frame.state, l2Volumes: [], windowTurns: [], compiled: compiled62,
+            directorSheet: makeTestDirectorSheet({ presentCharacters: [name] }), actionIntent: { text: '继续' },
+          });
+          assert.ok(extractMessageText(p2Prompt62.messages).includes(`actor="${name}"`), `T62: 主笔 player_action.actor 必须使用 ${name}`);
+          const director62 = await runPass1Director({
+            meta: frame.wpMeta, preset: preset62, presetEngine, state: frame.state, compiled: compiled62,
+            recentTurns: [], actionIntent: { text: '继续', directorMode: 'turbo' },
+          });
+          assert.equal(director62.sheet.presentCharacters[0], name, `T62: 导演在场名单必须使用 ${name}`);
+          let chroniclerRequest62 = '';
+          await runChroniclerAndOptions({
+            meta: frame.wpMeta, preset: preset62, presetEngine, state: frame.state,
+            actionIntent: { text: '继续' }, directorSheet: makeTestDirectorSheet({ presentCharacters: [name] }),
+            proseText: '主角继续前行。', presentHints: [name], recentArcTags: [], allEntities: frame.allWpEntities,
+            deps: { callAnthropicJson: (async (request: unknown) => {
+              chroniclerRequest62 = JSON.stringify(request);
+              return {
+                data: { floorMemory: { summary: '主角继续前行。' }, events: [], nextOptions: [] },
+                rawText: '{}', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 }, latencyMs: 1,
+              };
+            }) as never },
+          });
+          assert.ok(chroniclerRequest62.includes(name), `T62: Pass 3 预设与知情隔离必须使用 ${name}`);
+          const copilot62 = assembleCopilotPrompt({
+            meta: frame.wpMeta, constantEntities: frame.constantEntities, allEntities: frame.allWpEntities,
+            preset: preset62, state: frame.state, l2Volumes: [], windowTurns: [], compiled: compiled62,
+            history: [], question: '当前主角是谁？',
+          });
+          assert.ok(extractMessageText(copilot62.messages).includes(name), `T62: Copilot 实时证据必须使用 ${name}`);
+          const manualEvents62 = await parseManualStateInstruction({
+            instruction: '主角精力增加', state: frame.state, meta: frame.wpMeta, allEntities: frame.allWpEntities,
+            deps: { callAnthropicJson: (async () => ({
+              data: { events: [{ type: 'METER_CHANGED', target: name, meterKey: 'focus', delta: 1 }] },
+              rawText: '{}', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 }, latencyMs: 1,
+            })) as never },
+          });
+          assert.equal(manualEvents62[0]?.type, 'METER_CHANGED');
+          assert.equal((manualEvents62[0] as { scope?: string }).scope, 'protagonist', `T62: 上帝指令必须把 ${name} 识别为主角`);
+          const widget62 = buildWidgetSnapshot({
+            saveId: saveMeta.id,
+            saveTitle: name, headTurnId: saveMeta.headTurnId,
+            streaming: false, worldPackMeta: frame.wpMeta, state: frame.state,
+            latestTurn: frame.lineageTurns[frame.lineageTurns.length - 1] || null, latestEvents: [],
+            formatEventBadge: () => 'badge', theme: resolveUiTheme(),
+          });
+          assert.equal(widget62.worldPack.protagonistName, name, `T62: 微件快照必须使用 ${name}`);
+        }
+
+        const oldSimRes62 = await request62(`/api/worldpacks/${meta62.id}/simulate`, 'POST', { baseSaveId: oldSave62.meta.id });
+        const newSimRes62 = await request62(`/api/worldpacks/${meta62.id}/simulate`, 'POST', { baseSaveId: newSave62.meta.id });
+        const thirdSimRes62 = await request62(`/api/worldpacks/${meta62.id}/simulate`, 'POST', { baseSaveId: thirdSave62.meta.id });
+        assert.equal(oldSimRes62.status, 200);
+        assert.equal(newSimRes62.status, 200);
+        assert.equal(thirdSimRes62.status, 200);
+        const oldSim62 = (await oldSimRes62.json()) as { effectiveState: LiveWorldState };
+        const newSim62 = (await newSimRes62.json()) as { effectiveState: LiveWorldState };
+        const thirdSim62 = (await thirdSimRes62.json()) as { effectiveState: LiveWorldState };
+        assert.equal(oldSim62.effectiveState.protagonist.name, '沈砚', 'T62: 旧档试演必须保留旧身份');
+        assert.equal(newSim62.effectiveState.protagonist.name, '新主角', 'T62: 新档试演必须使用新身份');
+        assert.equal(thirdSim62.effectiveState.protagonist.name, '第三主角', 'T62: 第三档试演必须使用第三身份');
+
+        const openingRes62 = await request62(`/api/saves/${oldSave62.meta.id}/opening`, 'PATCH', {
+          openingId: 'op_alt', updateTitle: false, expectedRevision: oldStore62.getMeta().timelineRevision,
+        });
+        assert.equal(openingRes62.status, 200, 'T62: 旧档第 0 回切开场必须成功');
+        const opened62 = (await openingRes62.json()) as { state: LiveWorldState; worldPackMeta: WorldPackMeta };
+        assert.equal(opened62.state.protagonist.name, '沈砚', 'T62: 旧档切开场不得被作品新名反冲');
+        assert.equal(opened62.state.worldEntities?.['item:身份灯'].owner, '沈砚', 'T62: 旧档切开场必须保留旧物主');
+        assert.equal(opened62.state.world.location, '王都·金钟巷');
+        assert.equal(opened62.state.world.weather, '雨');
+        assert.equal(opened62.worldPackMeta.protagonistName, '沈砚');
+        assert.equal(wpCache62.getMeta().protagonistName, '第三主角', 'T62: 旧档切开场后作品缓存仍为当前作品名');
+
+        const appended62 = oldStore62.appendTurn({
+          parentId: oldStore62.getMeta().headTurnId,
+          userInput: '继续调查', actionIntent: null, proseText: '旧主角继续调查。', directorSheet: null,
+          activatedLoreIds: [], metrics: {},
+        });
+        const originalFetch62 = globalThis.fetch;
+        let capturedRequest62 = '';
+        try {
+          globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            if (String(input).includes('/embeddings')) {
+              return new Response(JSON.stringify({ data: [] }), { status: 200 });
+            }
+            const body = String(init?.body || '');
+            capturedRequest62 = body;
+            if (body.includes('外科手术级终审精修编辑')) {
+              return new Response(JSON.stringify({
+                content: [{ type: 'text', text: '主角继续调查，保持警惕。' }],
+                usage: { input_tokens: 10, output_tokens: 5 },
+              }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            return new Response(JSON.stringify({
+              content: [{ type: 'text', text: JSON.stringify({
+                floorMemory: { summary: '主角继续调查并保持警惕。' }, events: [], nextOptions: [],
+              }) }],
+              usage: { input_tokens: 10, output_tokens: 5 },
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+          }) as typeof fetch;
+          const repairRes62 = await request62(`/api/saves/${oldSave62.meta.id}/turns/${appended62.id}/repair`, 'POST');
+          assert.equal(repairRes62.status, 200, 'T62: 旧档精修必须成功');
+          assert.ok(
+            capturedRequest62.includes('沈砚') && !capturedRequest62.includes('新主角') && !capturedRequest62.includes('第三主角'),
+            'T62: 旧档精修预设必须使用旧身份',
+          );
+          capturedRequest62 = '';
+          const resyncRes62 = await request62(`/api/saves/${oldSave62.meta.id}/turns/${appended62.id}/resync-aftermath`, 'POST', {});
+          assert.equal(resyncRes62.status, 200, 'T62: 旧档重抽必须成功');
+          assert.ok(
+            capturedRequest62.includes('沈砚') && !capturedRequest62.includes('新主角') && !capturedRequest62.includes('第三主角'),
+            'T62: 旧档重抽必须使用旧身份',
+          );
+          const appendedNew62 = newStore62.appendTurn({
+            parentId: newStore62.getMeta().headTurnId,
+            userInput: '继续调查', actionIntent: null, proseText: '新主角继续调查。', directorSheet: null,
+            activatedLoreIds: [], metrics: {},
+          });
+          capturedRequest62 = '';
+          const repairNewRes62 = await request62(`/api/saves/${newSave62.meta.id}/turns/${appendedNew62.id}/repair`, 'POST');
+          assert.equal(repairNewRes62.status, 200, 'T62: 新档精修必须成功');
+          assert.ok(
+            capturedRequest62.includes('新主角') && !capturedRequest62.includes('沈砚') && !capturedRequest62.includes('第三主角'),
+            'T62: 新档精修预设必须使用新身份',
+          );
+          capturedRequest62 = '';
+          const resyncNewRes62 = await request62(`/api/saves/${newSave62.meta.id}/turns/${appendedNew62.id}/resync-aftermath`, 'POST', {});
+          assert.equal(resyncNewRes62.status, 200, 'T62: 新档重抽必须成功');
+          assert.ok(
+            capturedRequest62.includes('新主角') && !capturedRequest62.includes('沈砚') && !capturedRequest62.includes('第三主角'),
+            'T62: 新档重抽必须使用新身份',
+          );
+          const forkRes62 = await request62(`/api/saves/${oldSave62.meta.id}/fork`, 'POST', {
+            turnId: appended62.id, title: '旧档分叉',
+          });
+          assert.equal(forkRes62.status, 200, 'T62: 旧档分叉必须成功');
+          const forkBody62 = (await forkRes62.json()) as {
+            newSaveId: string;
+            detail: { state: LiveWorldState; worldPackMeta: WorldPackMeta };
+          };
+          assert.equal(forkBody62.detail.state.protagonist.name, '沈砚', 'T62: 旧档分叉必须保持建档身份');
+          assert.equal(forkBody62.detail.worldPackMeta.protagonistName, '沈砚');
+          assert.equal(wpCache62.getMeta().protagonistName, '第三主角', 'T62: 旧档分叉不得污染作品缓存');
+          const rollbackRes62 = await request62(`/api/saves/${oldSave62.meta.id}/turns/${appended62.id}`, 'DELETE', {
+            expectedRevision: oldStore62.getMeta().timelineRevision,
+          });
+          assert.equal(rollbackRes62.status, 200, 'T62: 旧档回滚必须成功');
+          const rollbackBody62 = (await rollbackRes62.json()) as {
+            detail: { state: LiveWorldState; worldPackMeta: WorldPackMeta };
+          };
+          assert.equal(rollbackBody62.detail.state.protagonist.name, '沈砚', 'T62: 旧档回滚必须保持建档身份');
+          assert.equal(rollbackBody62.detail.worldPackMeta.protagonistName, '沈砚');
+          assert.equal(wpCache62.getMeta().protagonistName, '第三主角', 'T62: 旧档回滚不得污染作品缓存');
+        } finally {
+          globalThis.fetch = originalFetch62;
+        }
+        oldStore62.close();
+        newStore62.close();
+        thirdStore62.close();
+        console.log('✅ T62 两条改名路径 / 新旧第三档身份隔离 / 分叉回滚 / Pass0-3 与 Copilot 微件试演 PASSED');
+      } finally {
+        ctx62.closeAll();
+      }
+    }
+
+    // ==================== T63: 45 回合长档默认窗口外重抽 ====================
+    {
+      const root63 = path.join(tmpDir, 't63_app');
+      const dirs63 = ['worldpacks', 'saves', 'presets', 'assets', 'tmp'].map((name) => path.join(root63, name));
+      for (const dir of dirs63) fs.mkdirSync(dir, { recursive: true });
+      const meta63 = makeGenericMeta(false);
+      meta63.id = 'wp_t63';
+      const state63 = makeGenericState('雪原驿');
+      const wp63 = seedWorldPack(
+        path.join(dirs63[0], `${meta63.id}.worldpack.sqlite`),
+        meta63,
+        state63,
+        [],
+        [],
+        [{ id: 'op63', title: '序幕', description: 'd', content: '序幕正文。', initialLocation: '雪原驿' }],
+      );
+      wp63.close();
+      const ctx63 = createAppContext({
+        savesDir: dirs63[1],
+        worldPacksDir: dirs63[0],
+        presetsDir: dirs63[2],
+        assetsDir: dirs63[3],
+        tmpDir: dirs63[4],
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      const originalFetch63 = globalThis.fetch;
+      let store63: SaveStore | undefined;
+      try {
+        const create63 = await ctx63.app.request('/api/saves', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ worldPackId: meta63.id, openingId: 'op63', title: 'T63' }),
+        });
+        assert.equal(create63.status, 200, 'T63: 长档测试存档必须创建成功');
+        const created63 = (await create63.json()) as { meta: { id: string }; turns: TurnRecord[] };
+        store63 = new SaveStore(path.join(dirs63[1], `${created63.meta.id}.sqlite`));
+        let parentId63 = created63.turns[0].id;
+        let turn3Id63 = '';
+        for (let turnIndex63 = 1; turnIndex63 <= 45; turnIndex63 += 1) {
+          const appended63 = store63.appendTurn({
+            parentId: parentId63,
+            userInput: `推进第 ${turnIndex63} 回合`,
+            actionIntent: null,
+            proseText: `第 ${turnIndex63} 回合正文：远处传来脚步声，门外的风雪仍未停。`,
+            directorSheet: null,
+            activatedLoreIds: [],
+            metrics: {},
+          });
+          parentId63 = appended63.id;
+          if (turnIndex63 === 3) turn3Id63 = appended63.id;
+        }
+        assert.ok(turn3Id63, 'T63: 必须捕获窗口外第 3 回合');
+
+        const detailResponse63 = await ctx63.app.request(`/api/saves/${created63.meta.id}`);
+        assert.equal(detailResponse63.status, 200, 'T63: 默认存档窗口必须可读取');
+        const detail63 = (await detailResponse63.json()) as SaveDetailPayload;
+        assert.equal(detail63.totalTurns, 45, 'T63: 长档必须报告全部 45 个正篇回合');
+        assert.deepEqual(
+          detail63.turns.map((turn) => turn.turnIndex),
+          Array.from({ length: 30 }, (_, index) => index + 16),
+          'T63: 默认窗口必须只加载第 16–45 回合',
+        );
+        assert.equal(detail63.oldestLoadedTurnIndex, 16, 'T63: 默认窗口起点必须为第 16 回合');
+        assert.equal(detail63.hasMoreBefore, true, 'T63: 默认窗口必须声明前面还有回合');
+        assert.equal(detail63.turns.some((turn) => turn.id === turn3Id63), false, 'T63: 第 3 回合不得出现在默认窗口');
+
+        const offWindowTurn63 = store63.getTurn(turn3Id63);
+        assert.ok(offWindowTurn63 && offWindowTurn63.turnIndex === 3, 'T63: 服务端仍必须能读取窗口外第 3 回合');
+        store63.upsertFloorMemory({
+          turnId: turn3Id63,
+          turnIndex: 3,
+          eraDate: '新历元年一月初一',
+          location: '雪原驿',
+          summary: '窗口外旧记忆',
+          presentEntities: ['沈砚'],
+          mentionedEntities: [],
+          locations: ['雪原驿'],
+          keyActions: [],
+          exactQuotes: [],
+          commitments: [],
+          infoTransfers: [],
+          source: 'ai',
+        });
+        assert.equal(store63.getFloorMemoryByTurnId(turn3Id63)?.summary, '窗口外旧记忆', 'T63: 重抽前必须存在窗口外 L1 记忆');
+        const revisionBefore63 = store63.getMeta().contentRevision;
+
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('/embeddings')) {
+            return new Response(JSON.stringify({ data: [] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({
+            content: [{
+              type: 'text',
+              text: JSON.stringify({ floorMemory: { summary: '窗口外重抽新记忆' }, events: [] }),
+            }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }) as typeof fetch;
+
+        const resyncResponse63 = await ctx63.app.request(
+          `/api/saves/${created63.meta.id}/turns/${turn3Id63}/resync-aftermath`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({}),
+          },
+        );
+        assert.equal(resyncResponse63.status, 200, 'T63: 窗口外第 3 回合必须允许重抽');
+        const resyncBody63 = (await resyncResponse63.json()) as {
+          ok: boolean;
+          degraded: boolean;
+          contentRevision: number;
+          floorMemorySummary: string;
+        };
+        assert.equal(resyncBody63.ok, true, 'T63: 窗口外重抽必须返回成功');
+        assert.equal(resyncBody63.degraded, false, 'T63: 窗口外重抽不得降级');
+        assert.equal(store63.getFloorMemoryByTurnId(turn3Id63)?.summary, '窗口外重抽新记忆', 'T63: 窗口外重抽必须更新 L1 记忆');
+        assert.ok(store63.getMeta().contentRevision > revisionBefore63, 'T63: 窗口外重抽必须递增 contentRevision');
+        assert.equal(resyncBody63.contentRevision, store63.getMeta().contentRevision, 'T63: 响应必须返回最新 contentRevision');
+        assert.equal(resyncBody63.floorMemorySummary, '窗口外重抽新记忆', 'T63: 响应必须回传窗口外重抽摘要');
+      } finally {
+        globalThis.fetch = originalFetch63;
+        store63?.close();
+        ctx63.closeAll();
+      }
+      console.log('✅ T63 45 回合默认窗口 / 窗口外重抽 / L1 与 contentRevision 更新 PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.4.9–v0.10.1 全站缺陷修复与上下文契约对抗套件（T1–T63）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

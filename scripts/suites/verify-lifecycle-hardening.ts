@@ -23,12 +23,14 @@ import type {
   LiveWorldState,
   PipelineNotice,
   PresetDocument,
+  StoredDomainEvent,
   TurnRecord,
   WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
 } from '../../src/shared/types.js';
 import { createAppContext } from '../../src/server/index.js';
+import { invalidateEngineConfigCache } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
@@ -50,11 +52,34 @@ import {
 } from '../../src/server/engine/pass3-aftermath.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
 import { buildDefaultNativePreset, PresetEngine } from '../../src/server/preset/preset-engine.js';
-import { createDefaultUiState } from '../../src/shared/ui-state.js';
+import { createDefaultSaveUiState, createDefaultUiState } from '../../src/shared/ui-state.js';
+import { resolveUiTheme } from '../../src/shared/themes.js';
+import { buildWidgetSnapshot } from '../../src/shared/widget-sdk.js';
 import { reduceActiveSave } from '../../src/web/saveStateReducer.js';
+import {
+  createAftermathWatcher,
+  isAftermathBlocking,
+  type AftermathStatusPayload,
+  type AftermathWatchState,
+} from '../../src/web/aftermath-watcher.js';
+import { api } from '../../src/web/api.js';
+import {
+  applyPersistentDirectorPrefs,
+  buildWidgetDirectIntent,
+  buildWidgetSkillIntent,
+  resolveUiStateAfterSubmission,
+  shouldConsumeSubmittedDraft,
+  type TurnSubmissionIdentity,
+} from '../../src/web/draft-submit.js';
+import {
+  resolveHeadContext,
+  selectHeadTurn,
+  selectStreamBaselineTurnId,
+} from '../../src/web/turn-selection.js';
 import {
   __configureUiStateTimingsForTest,
   __resetUiStateForTest,
+  flushSaveUiState,
   getSaveUiStateCache,
   getUiStateCache,
   queueSaveUiStatePatch,
@@ -383,6 +408,307 @@ function makeOpenings(): WorldPackOpening[] {
       initialLocation: '王都·西市',
     },
   ];
+}
+
+class FakeAftermathClock {
+  private nextId = 1;
+  private timers = new Map<number, { callback: () => void; dueAt: number }>();
+  nowMs = 0;
+
+  now = () => this.nowMs;
+  setTimeout = (callback: () => void, delayMs: number) => {
+    const id = this.nextId++;
+    this.timers.set(id, { callback, dueAt: this.nowMs + delayMs });
+    return id;
+  };
+  clearTimeout = (handle: unknown) => {
+    if (typeof handle === 'number') this.timers.delete(handle);
+  };
+  async advance(ms: number) {
+    const target = this.nowMs + ms;
+    while (true) {
+      const next = [...this.timers.entries()]
+        .filter(([, timer]) => timer.dueAt <= target)
+        .sort((a, b) => a[1].dueAt - b[1].dueAt)[0];
+      if (!next) break;
+      this.timers.delete(next[0]);
+      this.nowMs = next[1].dueAt;
+      next[1].callback();
+      await flushAftermathMicrotasks();
+    }
+    this.nowMs = target;
+    await flushAftermathMicrotasks();
+  }
+}
+
+async function flushAftermathMicrotasks(): Promise<void> {
+  for (let index = 0; index < 6; index += 1) await Promise.resolve();
+}
+
+function deferredAftermath<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function aftermathStatus(busy: boolean, state: 'done' | 'running' = 'done'): { aftermathStatus: AftermathStatusPayload } {
+  return {
+    aftermathStatus: {
+      busy,
+      pendingTurnIds: busy ? ['turn_pending'] : [],
+      latest: {
+        saveId: 'save_r3c', turnId: 'turn_pending', turnIndex: 1,
+        operation: 'initial', state, proseVersion: 1, startedAt: 1,
+        ...(busy ? {} : { finishedAt: 2 }),
+      },
+    },
+  };
+}
+
+async function verifyR3cAftermathWatcher(): Promise<void> {
+  assert.equal(isAftermathBlocking('idle'), false);
+  assert.equal(isAftermathBlocking('busy'), true);
+  assert.equal(isAftermathBlocking('uncertain'), true);
+
+  const clock = new FakeAftermathClock();
+  const updates: AftermathWatchState[] = [];
+  let settled = 0;
+  let uncertain = 0;
+  const responses = [deferredAftermath<ReturnType<typeof aftermathStatus>>(), deferredAftermath<ReturnType<typeof aftermathStatus>>()];
+  let requestCount = 0;
+  const watcher = createAftermathWatcher({
+    now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+    fetchStatus: () => responses[requestCount++].promise,
+    onUpdate: (state) => updates.push(state),
+    onSettled: () => { settled += 1; },
+    onUncertain: () => { uncertain += 1; },
+  });
+  watcher.start('save_a', '排队');
+  assert.equal(requestCount, 1, 'R3c: 启动必须立即单飞核查');
+  responses[0].resolve(aftermathStatus(true, 'done'));
+  await flushAftermathMicrotasks();
+  assert.equal(watcher.getState().phase, 'busy', 'R3c: latest 终态但 busy=true 必须继续等待');
+  await clock.advance(1500);
+  assert.equal(requestCount, 2);
+  responses[1].resolve(aftermathStatus(false));
+  await flushAftermathMicrotasks();
+  assert.equal(watcher.getState().phase, 'idle');
+  assert.equal(settled, 1, 'R3c: 确认空闲必须触发刷新回调');
+  assert.equal(uncertain, 0);
+  assert.ok(updates.some((state) => state.stage === '排队'));
+
+  const timeoutClock = new FakeAftermathClock();
+  let timeoutRequests = 0;
+  const timeoutWatcher = createAftermathWatcher({
+    now: timeoutClock.now, setTimeout: timeoutClock.setTimeout, clearTimeout: timeoutClock.clearTimeout,
+    fetchStatus: (_saveId, { signal, timeoutMs }) => new Promise((_resolve, reject) => {
+      timeoutRequests += 1;
+      const timeout = timeoutClock.setTimeout(() => reject(new Error('timeout')), timeoutMs);
+      signal.addEventListener('abort', () => {
+        timeoutClock.clearTimeout(timeout);
+        reject(signal.reason instanceof Error ? signal.reason : new Error('timeout'));
+      }, { once: true });
+    }),
+  });
+  timeoutWatcher.start('save_timeout');
+  await timeoutClock.advance(15_000);
+  assert.equal(timeoutWatcher.getState().consecutiveErrors, 1, 'R3c: 单次超时必须累计连错');
+  assert.equal(timeoutRequests, 1);
+  await timeoutClock.advance(1500);
+  assert.equal(timeoutRequests, 2, 'R3c: 未到阈值必须继续轮询');
+  timeoutWatcher.stop();
+
+  const resetClock = new FakeAftermathClock();
+  let resetAttempt = 0;
+  const resetWatcher = createAftermathWatcher({
+    now: resetClock.now, setTimeout: resetClock.setTimeout, clearTimeout: resetClock.clearTimeout,
+    fetchStatus: async () => {
+      resetAttempt += 1;
+      if (resetAttempt === 10) return aftermathStatus(true, 'running');
+      throw new Error('offline');
+    },
+  });
+  resetWatcher.start('save_reset');
+  await flushAftermathMicrotasks();
+  for (let index = 0; index < 8; index += 1) await resetClock.advance(1500);
+  assert.equal(resetWatcher.getState().consecutiveErrors, 9);
+  await resetClock.advance(1500);
+  assert.equal(resetWatcher.getState().consecutiveErrors, 0, 'R3c: 有效响应必须清零连错');
+  for (let index = 0; index < 10; index += 1) await resetClock.advance(1500);
+  assert.equal(resetWatcher.getState().phase, 'uncertain', 'R3c: 清零后再次连错 10 次必须待确认');
+
+  for (const finalBusy of [false, true]) {
+    const boundaryClock = new FakeAftermathClock();
+    let boundaryAttempt = 0;
+    let boundarySettled = 0;
+    let boundaryUncertain = 0;
+    const boundaryWatcher = createAftermathWatcher({
+      now: boundaryClock.now, setTimeout: boundaryClock.setTimeout, clearTimeout: boundaryClock.clearTimeout,
+      pollDelayMs: 1, slowPollDelayMs: 1,
+      fetchStatus: async () => {
+        boundaryAttempt += 1;
+        return aftermathStatus(boundaryAttempt < 300 ? true : finalBusy, boundaryAttempt < 300 ? 'running' : 'done');
+      },
+      onSettled: () => { boundarySettled += 1; },
+      onUncertain: () => { boundaryUncertain += 1; },
+    });
+    boundaryWatcher.start('save_boundary');
+    await flushAftermathMicrotasks();
+    for (let index = 1; index < 300; index += 1) await boundaryClock.advance(1);
+    assert.equal(boundaryAttempt, 300);
+    assert.equal(boundaryWatcher.getState().phase, finalBusy ? 'uncertain' : 'idle');
+    assert.equal(boundarySettled, finalBusy ? 0 : 1);
+    assert.equal(boundaryUncertain, finalBusy ? 1 : 0);
+  }
+
+  const finalErrorClock = new FakeAftermathClock();
+  let finalErrorAttempt = 0;
+  let finalErrorUncertain = 0;
+  const finalErrorWatcher = createAftermathWatcher({
+    now: finalErrorClock.now, setTimeout: finalErrorClock.setTimeout, clearTimeout: finalErrorClock.clearTimeout,
+    pollDelayMs: 1, slowPollDelayMs: 1,
+    fetchStatus: async () => {
+      finalErrorAttempt += 1;
+      if (finalErrorAttempt === 300) throw new Error('final request failed');
+      return aftermathStatus(true, 'running');
+    },
+    onUncertain: () => { finalErrorUncertain += 1; },
+  });
+  finalErrorWatcher.start('save_final_error');
+  await flushAftermathMicrotasks();
+  for (let index = 1; index < 300; index += 1) await finalErrorClock.advance(1);
+  assert.equal(finalErrorAttempt, 300);
+  assert.equal(finalErrorWatcher.getState().phase, 'uncertain', 'R3c: 第 300 次请求失败必须直接待确认');
+  assert.equal(finalErrorUncertain, 1);
+  await finalErrorClock.advance(10);
+  assert.equal(finalErrorAttempt, 300, 'R3c: 第 300 次失败后不得调度第 301 次');
+
+  const cancelClock = new FakeAftermathClock();
+  const pending = [deferredAftermath<ReturnType<typeof aftermathStatus>>(), deferredAftermath<ReturnType<typeof aftermathStatus>>()];
+  let cancelIndex = 0;
+  const cancelSignals: AbortSignal[] = [];
+  let cancelSettled = 0;
+  const cancelWatcher = createAftermathWatcher({
+    now: cancelClock.now, setTimeout: cancelClock.setTimeout, clearTimeout: cancelClock.clearTimeout,
+    fetchStatus: (_saveId, { signal }) => {
+      cancelSignals.push(signal);
+      return pending[cancelIndex++].promise;
+    },
+    onSettled: () => { cancelSettled += 1; },
+  });
+  cancelWatcher.start('save_old');
+  cancelWatcher.recheck('save_old');
+  assert.equal(cancelSignals[0].aborted, true, 'R3c: 重查必须中止旧请求');
+  pending[0].resolve(aftermathStatus(false));
+  await flushAftermathMicrotasks();
+  assert.equal(cancelSettled, 0, 'R3c: 主动取消前的迟到响应必须丢弃');
+  assert.equal(cancelWatcher.getState().consecutiveErrors, 0);
+  pending[1].resolve(aftermathStatus(false));
+  await flushAftermathMicrotasks();
+  assert.equal(cancelSettled, 1, 'R3c: 重查的新响应必须正常结算');
+  cancelWatcher.stop();
+
+  const switchClock = new FakeAftermathClock();
+  const switchPending = [deferredAftermath<ReturnType<typeof aftermathStatus>>(), deferredAftermath<ReturnType<typeof aftermathStatus>>()];
+  const switchSignals: AbortSignal[] = [];
+  let switchSettled = 0;
+  const switchWatcher = createAftermathWatcher({
+    now: switchClock.now, setTimeout: switchClock.setTimeout, clearTimeout: switchClock.clearTimeout,
+    fetchStatus: (_saveId, { signal }) => {
+      switchSignals.push(signal);
+      return switchPending[switchSignals.length - 1].promise;
+    },
+    onSettled: () => { switchSettled += 1; },
+  });
+  switchWatcher.start('save_before_switch');
+  switchWatcher.start('save_after_switch');
+  assert.equal(switchSignals[0].aborted, true, 'R3c: 切档必须中止旧档请求');
+  switchPending[0].resolve(aftermathStatus(false));
+  await flushAftermathMicrotasks();
+  assert.equal(switchSettled, 0, 'R3c: 切档前迟到响应不得刷新新档');
+  switchPending[1].resolve(aftermathStatus(false));
+  await flushAftermathMicrotasks();
+  assert.equal(switchSettled, 1);
+  switchWatcher.stop();
+
+  const recoverClock = new FakeAftermathClock();
+  let recoverAttempt = 0;
+  let recoverSettled = 0;
+  const recoverWatcher = createAftermathWatcher({
+    now: recoverClock.now, setTimeout: recoverClock.setTimeout, clearTimeout: recoverClock.clearTimeout,
+    fetchStatus: async () => {
+      recoverAttempt += 1;
+      if (recoverAttempt <= 10) throw new Error('offline');
+      if (recoverAttempt === 11) return aftermathStatus(true, 'running');
+      if (recoverAttempt === 12) return aftermathStatus(false);
+      throw new Error('recheck offline');
+    },
+    onSettled: () => { recoverSettled += 1; },
+  });
+  recoverWatcher.start('save_recover');
+  await flushAftermathMicrotasks();
+  for (let index = 0; index < 9; index += 1) await recoverClock.advance(1500);
+  assert.equal(recoverWatcher.getState().phase, 'uncertain');
+  recoverWatcher.recheck('save_recover');
+  await flushAftermathMicrotasks();
+  assert.equal(recoverWatcher.getState().phase, 'busy', 'R3c: 重查仍忙必须续轮询');
+  await recoverClock.advance(1500);
+  assert.equal(recoverWatcher.getState().phase, 'idle');
+  assert.equal(recoverSettled, 1, 'R3c: 重查确认空闲必须刷新');
+  recoverWatcher.recheck('save_recover');
+  await flushAftermathMicrotasks();
+  assert.equal(recoverWatcher.getState().phase, 'uncertain', 'R3c: 单次重查失败必须保持待确认');
+
+  const originalFetch = globalThis.fetch;
+  try {
+    let fetchCalls = 0;
+    globalThis.fetch = (() => {
+      fetchCalls += 1;
+      return new Promise<Response>(() => undefined);
+    }) as typeof fetch;
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(
+      api.getAftermathStatus('save_pre_aborted', { signal: preAborted.signal }),
+      (error: unknown) => error instanceof Error && error.name === 'AbortError',
+    );
+    assert.equal(fetchCalls, 0, 'R3c: 预先取消的请求不得发起 fetch');
+    await assert.rejects(api.getAftermathStatus('save_timeout', { timeoutMs: 5 }), (error: unknown) =>
+      error instanceof Error && error.name === 'TimeoutError',
+    );
+    const controller = new AbortController();
+    const cancelledRequest = api.getAftermathStatus('save_cancel', { signal: controller.signal, timeoutMs: 1000 });
+    controller.abort();
+    await assert.rejects(cancelledRequest, (error: unknown) => error instanceof Error && error.name === 'AbortError');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const appSource = fs.readFileSync(path.join(process.cwd(), 'src/web/App.tsx'), 'utf8');
+  const actionDockSource = fs.readFileSync(path.join(process.cwd(), 'src/web/components/ActionDock.tsx'), 'utf8');
+  const playSource = fs.readFileSync(path.join(process.cwd(), 'src/web/components/PlayWorkspace.tsx'), 'utf8');
+  const turnCardSource = fs.readFileSync(path.join(process.cwd(), 'src/web/components/TurnCard.tsx'), 'utf8');
+  const memorySource = fs.readFileSync(path.join(process.cwd(), 'src/web/components/MemoryDagWorkspace.tsx'), 'utf8');
+  assert.ok(appSource.includes('createAftermathWatcher') && appSource.includes('handleRecheckAftermath'));
+  assert.ok(appSource.includes('alsoResync && isAftermathBlocking(aftermathPhaseRef.current)') && appSource.includes('resyncingTurnIdRef.current ||'));
+  assert.ok(appSource.includes('aftermathPhaseRef.current !== \'idle\''), 'R3c: 发送与重抽必须统一拦截');
+  const draftHandler = appSource.slice(appSource.indexOf('const handleDraftChange'), appSource.indexOf('const handleDraftClear'));
+  assert.ok(draftHandler.includes('queueSaveUiStatePatch') && !draftHandler.includes('aftermathPhaseRef'), 'R3c: 草稿保存不得被后台状态拦截');
+  assert.ok(appSource.includes('watchBackgroundAftermathRef.current(saveId') && appSource.includes('resetAftermathWatch();'), 'R3c: 冷启动与切档必须校准并清理 watcher');
+  assert.ok(actionDockSource.includes('暂时无法确认进度') && actionDockSource.includes('onRecheckAftermath'));
+  assert.ok(actionDockSource.includes('disabled={streaming || resyncing || aftermathPending || !text.trim()}'));
+  const inputStart = actionDockSource.indexOf('ref={textareaRef}');
+  const inputBlock = actionDockSource.slice(inputStart, actionDockSource.indexOf('disabled={streaming || resyncing}', inputStart));
+  assert.ok(!inputBlock.includes('aftermathPending'), 'R3c: 忙碌与待确认时输入框必须可起草');
+  assert.ok(playSource.includes('onSubmitAction: async') && playSource.includes('options?.submit'));
+  assert.ok(playSource.includes('aftermathPhase === \'uncertain\''), 'R3c: 两种微件直发必须区分待确认');
+  assert.ok(turnCardSource.includes('resyncDisabled={aftermathLocked}') && turnCardSource.includes('saving || disabled || resyncDisabled'));
+  assert.ok(memorySource.includes('disabled={aftermathLocked || resyncingTurnId === fm.turnId}'), 'R3c: 记忆重抽入口必须禁用');
+  console.log('✅ R3c 假时钟 / 单飞 / 超时 / 300 次边界 / 重查 / 全入口策略 PASSED');
 }
 
 function dummyMetrics() {
@@ -1664,7 +1990,360 @@ async function main() {
       console.log('✅ H-12 (P3-4 & P3-5 & NEW-5b) /turns revision + reduceActiveSave + uiState 无损单飞 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.6.0 上下文生命周期原子化工程加固对抗测试 (H-1–H-12) 12/12 全部通过！');
+    // ==================== R1b-A2: 真实进度、头回选择与历史阅读窗口隔离 ====================
+    {
+      const makeTurn = (turnIndex: number): TurnRecord => ({
+        id: `turn_${turnIndex}`,
+        parentId: turnIndex > 0 ? `turn_${turnIndex - 1}` : null,
+        turnIndex,
+        proseVersion: 1,
+        userInput: `第${turnIndex}回输入`,
+        actionIntent: null,
+        proseText: `第${turnIndex}回正文`,
+        directorSheet: null,
+        options: turnIndex === 35 || turnIndex === 100
+          ? [{ id: `opt_${turnIndex}`, dimension: '探查', label: `第${turnIndex}回选项`, actionText: `执行第${turnIndex}回行动` }]
+          : [],
+        guardrailAlerts: [],
+        activatedLoreIds: [],
+        metrics: {},
+        aftermathStatus: 'complete',
+        createdAt: turnIndex,
+      });
+      const windowTurns = Array.from({ length: 16 }, (_, index) => makeTurn(index + 20));
+      const headTurn = makeTurn(100);
+      const windowTailEvent: StoredDomainEvent = {
+        id: 'event_35', turnId: 'turn_35', layer: 1, seq: 1, source: 'chronicler', enabled: true, createdAt: 35,
+        payload: { type: 'CLOCK_ADVANCED', daysDelta: 1, newYearCrossed: false },
+      };
+      const headEvent: StoredDomainEvent = {
+        id: 'event_100', turnId: 'turn_100', layer: 1, seq: 1, source: 'chronicler', enabled: true, createdAt: 100,
+        payload: { type: 'CLOCK_ADVANCED', daysDelta: 2, newYearCrossed: false },
+      };
+      const historyDetail: SaveDetailPayload = {
+        meta: {
+          id: 'save_r1b_a2', title: 'R1b A2', worldPackId: wpMeta.id, presetId: preset.id,
+          headTurnId: 'turn_100', timelineRevision: 1, contentRevision: 100, openingId: openings[0].id,
+          createdAt: 1, updatedAt: 100,
+        },
+        worldPackMeta: wpMeta,
+        hasReferenceCanon: false,
+        turns: windowTurns,
+        eventsByTurn: { turn_35: [windowTailEvent] },
+        totalTurns: 100,
+        hasMoreBefore: true,
+        hasMoreAfter: true,
+        oldestLoadedTurnIndex: 20,
+        newestLoadedTurnIndex: 35,
+        currentRegion: '王都',
+        state: initState,
+        uiState: createDefaultSaveUiState('turn_20', 1),
+        l2Volumes: [],
+        recentFloorMemories: [],
+      };
+      assert.equal(selectHeadTurn(windowTurns, 'turn_100'), null, 'R1b-A2: 头回不在窗口时必须返回 null');
+      assert.equal(selectHeadTurn(windowTurns, undefined), null, 'R1b-A2: 缺头回 ID 不得回退窗口尾');
+      assert.equal(selectHeadTurn(windowTurns, 'missing'), null, 'R1b-A2: 未加载头回不得回退窗口尾');
+      const historyHead = resolveHeadContext(historyDetail);
+      assert.equal(historyHead.headTurn, null, 'R1b-A2: 历史窗口不得伪造头回');
+      assert.deepEqual(historyHead.latestOptions, [], 'R1b-A2: 第35回选项不得冒充最新选项');
+      assert.deepEqual(historyHead.latestEvents, [], 'R1b-A2: 第35回事件不得冒充最新事件');
+      assert.equal(selectStreamBaselineTurnId(historyDetail), 'turn_100', 'R1b-A2: 流式基准必须取 meta.headTurnId 而非窗口尾');
+
+      const historySnapshot = buildWidgetSnapshot({
+        saveId: historyDetail.meta.id,
+        saveTitle: historyDetail.meta.title,
+        headTurnId: historyDetail.meta.headTurnId,
+        streaming: false,
+        worldPackMeta: wpMeta,
+        state: initState,
+        latestTurn: historyHead.headTurn,
+        latestEvents: historyHead.latestEvents,
+        totalTurns: historyDetail.totalTurns,
+        formatEventBadge: () => 'badge',
+        theme: resolveUiTheme(),
+      });
+      assert.equal(historySnapshot.turnIndex, 100, 'R1b-A2: 头回未加载时微件仍须报告真实进度100');
+      assert.equal(historySnapshot.latestTurn, null, 'R1b-A2: 微件 latestTurn 必须为 null');
+      assert.deepEqual(historySnapshot.latestEvents, [], 'R1b-A2: 微件 latestEvents 必须为空');
+
+      const latestDetail: SaveDetailPayload = {
+        ...historyDetail,
+        turns: [...windowTurns, headTurn],
+        eventsByTurn: { ...historyDetail.eventsByTurn, turn_100: [headEvent] },
+        hasMoreAfter: false,
+        newestLoadedTurnIndex: 100,
+      };
+      assert.equal(selectHeadTurn(latestDetail.turns, 'turn_100')?.id, 'turn_100', 'R1b-A2: 回到最新窗口后须恢复真实头回');
+      const latestHead = resolveHeadContext(latestDetail);
+      assert.equal(latestHead.headTurn?.id, 'turn_100', 'R1b-A2: 最新上下文须恢复头回');
+      assert.equal(latestHead.latestOptions[0]?.id, 'opt_100', 'R1b-A2: 最新选项须恢复为第100回');
+      assert.equal(latestHead.latestEvents[0]?.id, 'event_100', 'R1b-A2: 最新事件须恢复为第100回');
+      const latestSnapshot = buildWidgetSnapshot({
+        saveId: latestDetail.meta.id,
+        saveTitle: latestDetail.meta.title,
+        headTurnId: latestDetail.meta.headTurnId,
+        streaming: false,
+        worldPackMeta: wpMeta,
+        state: initState,
+        latestTurn: latestHead.headTurn,
+        latestEvents: latestHead.latestEvents,
+        totalTurns: latestDetail.totalTurns,
+        formatEventBadge: () => 'badge',
+        theme: resolveUiTheme(),
+      });
+      assert.equal(latestSnapshot.turnIndex, 100, 'R1b-A2: 最新微件进度须为100');
+      assert.equal(latestSnapshot.latestTurn?.id, 'turn_100', 'R1b-A2: 最新微件须恢复第100回');
+      assert.equal(latestSnapshot.latestEvents[0]?.id, 'event_100', 'R1b-A2: 最新微件事件须恢复第100回');
+      console.log('✅ R1b-A2 真实进度100 / 历史窗口20-35隔离 / 头回与微件恢复 PASSED');
+    }
+
+    // ==================== R1b-A5: 草稿单飞收敛、精准消费与微件直发隔离 ====================
+    {
+      const saveId = 'sv_r1b_a5';
+      const baseUi = createDefaultSaveUiState('turn_20', 1);
+      const doc = createDefaultUiState();
+      doc.saveDirectorPrefs = {
+        [saveId]: { intensity: 'dramatic', pinnedNote: '缓存常驻纸条' },
+      };
+      const explicit = applyPersistentDirectorPrefs({
+        text: '显式关闭与空备注',
+        directorIntensity: 'off',
+        pinnedDirectorNote: '',
+      }, saveId, doc);
+      assert.equal(explicit.directorIntensity, 'off', 'R1b-A5: 显式 off 不得被缓存覆盖');
+      assert.equal(explicit.pinnedDirectorNote, '', 'R1b-A5: 显式空备注不得被缓存覆盖');
+      const filled = applyPersistentDirectorPrefs({ text: '缺省偏好' }, saveId, doc);
+      assert.equal(filled.directorIntensity, 'dramatic', 'R1b-A5: 缺省强度须补本档缓存');
+      assert.equal(filled.pinnedDirectorNote, '缓存常驻纸条', 'R1b-A5: 缺省常驻纸条须补本档缓存');
+
+      const widgetIntent = buildWidgetDirectIntent({
+        text: '微件自身行动',
+        directorNote: '微件自身纸条',
+        suppressSpark: true,
+        endActiveSpark: true,
+        manualSpark: { id: 'spark_bad', source: 'context_director', title: '不应带入', setup: '不应带入', occupyTurns: 1 },
+        extensionContexts: [{ extensionId: 'widget_a', title: '自身上下文', content: '仅此载荷' }],
+      }, saveId, doc);
+      assert.equal(widgetIntent.suppressSpark, undefined, 'R1b-A5: 微件直发不得带入宿主火花开关');
+      assert.equal(widgetIntent.manualSpark, undefined, 'R1b-A5: 微件直发不得带入宿主火花');
+      assert.equal(widgetIntent.extensionContexts?.[0]?.extensionId, 'widget_a', 'R1b-A5: 微件自身合法载荷须保留');
+      assert.equal(widgetIntent.directorIntensity, 'dramatic', 'R1b-A5: 微件直发须带常驻导演偏好');
+      const widgetSkill = buildWidgetSkillIntent({
+        text: '发动技能',
+        explicitSkill: { skillId: 'skill_a', targetName: '目标甲' },
+      }, saveId, doc);
+      assert.deepEqual(widgetSkill.explicitSkill, { skillId: 'skill_a', targetName: '目标甲' }, 'R1b-A5: 微件技能仅携带自身技能载荷');
+      assert.equal(widgetSkill.pinnedDirectorNote, '缓存常驻纸条', 'R1b-A5: 微件技能仅补常驻偏好');
+
+      const submission: TurnSubmissionIdentity = {
+        source: 'ui', saveId, submitId: 'submit_a5', draftVersion: 3, clearDraft: true,
+      };
+      assert.equal(shouldConsumeSubmittedDraft(submission, saveId, 3), true, 'R1b-A5: 同档同版本普通提交须消费草稿');
+      assert.equal(shouldConsumeSubmittedDraft(submission, saveId, 4), false, 'R1b-A5: 提交后新写草稿不得消费');
+      assert.equal(shouldConsumeSubmittedDraft({ ...submission, source: 'widget_action', clearDraft: false }, saveId, 3), false, 'R1b-A5: 微件直发不得消费草稿');
+      assert.equal(shouldConsumeSubmittedDraft({ ...submission, source: 'regenerate', draftVersion: 1 }, saveId, 9), true, 'R1b-A5: 重续成功保持清稿语义');
+      const preserved = resolveUiStateAfterSubmission({
+        base: baseUi,
+        current: { ...baseUi, draftText: '提交后新稿', draftDirectorNote: '新纸条' },
+        submission,
+        currentSaveId: saveId,
+        currentDraftVersion: 4,
+        turnId: 'turn_101',
+        timelineRevision: 2,
+        updatedAt: 101,
+      });
+      assert.equal(preserved.clearLocal, false, 'R1b-A5: 新版本草稿不得本地清空');
+      assert.equal(preserved.uiState.draftText, '提交后新稿', 'R1b-A5: 新版本草稿须完整保留');
+      assert.equal(preserved.uiState.draftDirectorNote, '新纸条', 'R1b-A5: 新版本纸条须完整保留');
+
+      // 450ms 内发送：严格刷盘须取消防抖并立即落盘。
+      __resetUiStateForTest();
+      __configureUiStateTimingsForTest({ debounceMs: 450, maxRetries: 0 });
+      setSaveUiStateCache(saveId, baseUi);
+      const fastBodies: Array<Record<string, unknown>> = [];
+      globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+        fastBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+        return new Response(JSON.stringify({ uiState: { ...baseUi, draftText: '立即保存' } }), { status: 200 });
+      }) as typeof fetch;
+      queueSaveUiStatePatch(saveId, { draftText: '立即保存', baseTimelineRevision: 1 });
+      assert.equal((await flushSaveUiState(saveId)).ok, true, 'R1b-A5: 450ms 内严格刷盘必须成功');
+      assert.equal(fastBodies.length, 1, 'R1b-A5: 发送前不得丢失待发补丁');
+
+      // 在途 PATCH：严格刷盘须等待旧请求并继续排空期间新补丁。
+      __resetUiStateForTest();
+      __configureUiStateTimingsForTest({ debounceMs: 10, maxRetries: 0 });
+      setSaveUiStateCache(saveId, baseUi);
+      const inflightBodies: Array<Record<string, unknown>> = [];
+      const releaseFirst = createDeferred<void>();
+      globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        inflightBodies.push(body);
+        if (inflightBodies.length === 1) await releaseFirst.promise;
+        return new Response(JSON.stringify({ uiState: { ...baseUi, draftText: String(body.draftText || '') } }), { status: 200 });
+      }) as typeof fetch;
+      queueSaveUiStatePatch(saveId, { draftText: '第一段', baseTimelineRevision: 1 });
+      while (inflightBodies.length < 1) await sleep(1);
+      queueSaveUiStatePatch(saveId, { draftText: '第二段', baseTimelineRevision: 1 });
+      const strictFlight = flushSaveUiState(saveId);
+      releaseFirst.resolve();
+      assert.equal((await strictFlight).ok, true, 'R1b-A5: 在途请求与后续补丁必须收敛');
+      assert.equal(inflightBodies.length, 2, 'R1b-A5: 严格刷盘须继续发送飞行期间新增补丁');
+      assert.equal(inflightBodies[1].draftText, '第二段', 'R1b-A5: 后续补丁不得被在途请求吞掉');
+
+      // 失败保留可重试补丁。
+      __resetUiStateForTest();
+      __configureUiStateTimingsForTest({ debounceMs: 10, maxRetries: 0 });
+      setSaveUiStateCache(saveId, baseUi);
+      let failOnce = true;
+      const retryBodies: Array<Record<string, unknown>> = [];
+      globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        retryBodies.push(body);
+        if (failOnce) {
+          failOnce = false;
+          return new Response('failed', { status: 500 });
+        }
+        return new Response(JSON.stringify({ uiState: { ...baseUi, draftText: String(body.draftText || '') } }), { status: 200 });
+      }) as typeof fetch;
+      queueSaveUiStatePatch(saveId, { draftText: '失败后仍保留', baseTimelineRevision: 1 });
+      assert.equal((await flushSaveUiState(saveId)).ok, false, 'R1b-A5: 刷盘失败必须显式返回');
+      assert.equal((await flushSaveUiState(saveId)).ok, true, 'R1b-A5: 失败补丁须可重试');
+      assert.equal(retryBodies[1].draftText, '失败后仍保留', 'R1b-A5: 重试须带回原补丁');
+
+      // 409：拉取权威状态，丢弃旧草稿与旧阅读位置，后续不得重放。
+      __resetUiStateForTest();
+      __configureUiStateTimingsForTest({ debounceMs: 10, maxRetries: 0 });
+      setSaveUiStateCache(saveId, baseUi);
+      const freshUi = { ...baseUi, readingTurnId: 'turn_fresh', readingOffset: 7, draftText: '权威草稿', timelineRevision: 9 };
+      let patchCalls = 0;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        if (init?.method === 'PATCH') {
+          patchCalls += 1;
+          return new Response('conflict', { status: 409 });
+        }
+        return new Response(JSON.stringify({ uiState: freshUi }), { status: 200 });
+      }) as typeof fetch;
+      queueSaveUiStatePatch(saveId, {
+        draftText: '作废旧草稿', readingTurnId: 'turn_old', readingOffset: 99, baseTimelineRevision: 1,
+      });
+      const conflict = await flushSaveUiState(saveId);
+      assert.equal(conflict.ok, false, 'R1b-A5: 409 必须显式失败');
+      assert.equal(conflict.conflict, true, 'R1b-A5: 409 必须标记时间线冲突');
+      assert.deepEqual(getSaveUiStateCache(saveId), freshUi, 'R1b-A5: 409 后须采用服务端权威草稿与阅读位置');
+      assert.equal((await flushSaveUiState(saveId)).ok, true, 'R1b-A5: 冲突处理后空队列须收敛');
+      assert.equal(patchCalls, 1, 'R1b-A5: 作废旧补丁严禁重放');
+
+      // 后端 HTTP：clearDraft 缺省/true 清稿，false 保留双字段，错型 400，控制字段不落入 ActionIntent。
+      __resetUiStateForTest();
+      const envKeys = [
+        'WRITER_API_KEY', 'WRITER_BASE_URL', 'WRITER_MODEL',
+        'LOGIC_API_KEY', 'LOGIC_BASE_URL', 'LOGIC_MODEL',
+        'ROUTER_PROVIDER', 'QUERY_REWRITE_MODE',
+      ] as const;
+      const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+      Object.assign(process.env, {
+        WRITER_API_KEY: 'test-writer-key',
+        WRITER_BASE_URL: 'https://writer.invalid/v1/messages',
+        WRITER_MODEL: 'test-writer',
+        LOGIC_API_KEY: 'test-logic-key',
+        LOGIC_BASE_URL: 'https://logic.invalid/v1/messages',
+        LOGIC_MODEL: 'test-logic',
+        ROUTER_PROVIDER: 'local_graph_fts',
+        QUERY_REWRITE_MODE: 'off',
+      });
+      invalidateEngineConfigCache();
+      const makeWriterSse = (): Response => {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: '沈砚继续核对线索。' } })}\n\n`));
+            controller.enqueue(encoder.encode(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      };
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('writer.invalid')) return makeWriterSse();
+        if (url.includes('logic.invalid')) {
+          return new Response(JSON.stringify({
+            content: [{ type: 'text', text: JSON.stringify({ floorMemory: { summary: '沈砚继续核对线索并记录结果。' }, events: [] }) }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+      try {
+        const invalidSave = `sv_r1b_a5_invalid_${Date.now().toString(36)}`;
+        await seedSaveWithTurns({
+          savesDir: dirs.savesDir, saveId: invalidSave, meta: wpMeta, presetId: preset.id,
+          opening: openings[0], initState, turnsCount: 0,
+        });
+        for (const clearDraft of ['false', null, 0]) {
+          const response = await ctx.app.request(`/api/saves/${invalidSave}/turns/stream`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: '测试行动', clearDraft }),
+          });
+          assert.equal(response.status, 400, `R1b-A5: clearDraft=${JSON.stringify(clearDraft)} 必须 400`);
+        }
+
+        const cases: Array<{ clearDraft?: boolean; expectedDraft: string }> = [
+          { expectedDraft: '' },
+          { clearDraft: true, expectedDraft: '' },
+          { clearDraft: false, expectedDraft: '保留草稿' },
+        ];
+        for (let index = 0; index < cases.length; index += 1) {
+          const testCase = cases[index];
+          const streamSaveId = `sv_r1b_a5_stream_${index}`;
+          const seeded = await seedSaveWithTurns({
+            savesDir: dirs.savesDir, saveId: streamSaveId, meta: wpMeta, presetId: preset.id,
+            opening: openings[0], initState, turnsCount: 0,
+          });
+          const setup = new SaveStore(seeded.storePath);
+          setup.patchSaveUiState({ draftText: '保留草稿', draftDirectorNote: '保留纸条' });
+          const expectedRevision = setup.getMeta().timelineRevision;
+          setup.close();
+          const response = await ctx.app.request(`/api/saves/${streamSaveId}/turns/stream`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              text: '测试行动', directorMode: 'turbo', expectedRevision,
+              ...(testCase.clearDraft !== undefined ? { clearDraft: testCase.clearDraft } : {}),
+            }),
+          });
+          assert.equal(response.status, 200, 'R1b-A5: 合法 stream 请求必须 200');
+          const sseText = await response.text();
+          assert.ok(sseText.includes('event: prose_done'), 'R1b-A5: stream 必须完成 prose_done');
+          await queue.waitForSaveIdle(streamSaveId);
+          const check = new SaveStore(seeded.storePath);
+          try {
+            const ui = check.getSaveUiState();
+            assert.equal(ui.draftText, testCase.expectedDraft, `R1b-A5: clearDraft=${String(testCase.clearDraft)} 正文草稿语义错误`);
+            assert.equal(ui.draftDirectorNote, testCase.expectedDraft ? '保留纸条' : '', 'R1b-A5: 单轮纸条须与正文草稿同步处理');
+            const head = check.getTurn(check.getMeta().headTurnId);
+            assert.ok(head?.actionIntent, 'R1b-A5: 新回合必须落库 ActionIntent');
+            assert.equal('clearDraft' in head.actionIntent, false, 'R1b-A5: clearDraft 不得写入 ActionIntent');
+            assert.equal('expectedRevision' in head.actionIntent, false, 'R1b-A5: expectedRevision 不得写入 ActionIntent');
+          } finally {
+            check.close();
+          }
+        }
+      } finally {
+        globalThis.fetch = originalFetch;
+        for (const key of envKeys) {
+          const value = previousEnv.get(key);
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        invalidateEngineConfigCache();
+      }
+      console.log('✅ R1b-A5 clearDraft / 单飞收敛 / 409不重放 / 导演偏好 / 微件隔离 / 精准消费 PASSED');
+    }
+
+    await verifyR3cAftermathWatcher();
+
+    console.log('\n🎉 DreamForge v0.6.0 上下文生命周期原子化工程加固对抗测试 (H-1–H-12 + R1b-A2/A5 + R3c) 全部通过！');
   } finally {
     globalThis.fetch = originalFetch;
     __resetUiStateForTest();

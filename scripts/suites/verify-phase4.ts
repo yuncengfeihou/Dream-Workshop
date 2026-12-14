@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,9 +13,12 @@ import {
   TEXT_RULE_COMPONENT_TEMPLATES,
 } from '../../src/shared/text-rules.js';
 import { buildThemeCssVars, resolveUiTheme } from '../../src/shared/themes.js';
+import { WORLDPACK_LINT_RULE_COUNT } from '../../src/shared/worldpack-linter.js';
 import type {
+  ConditionSpec,
   LiveWorldState,
   WorldPackMeta,
+  WorldPackEntity,
   WorldPackOpening,
   WorldPackUiExtension,
   TextTransformRule,
@@ -27,7 +31,40 @@ import {
 import { getExternalPaths, PROJECT_ROOT, SAVES_DIR, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
+import { createAppContext } from '../../src/server/index.js';
+import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
+import { SaveMutationCoordinator } from '../../src/server/engine/orchestrator.js';
+import { evaluateConditionSpec } from '../../src/server/engine/context/condition-evaluator.js';
 import { ProseRenderer } from '../../src/web/components/ProseRenderer.js';
+import {
+  cleanConditionSpec,
+  summarizeConditionSpec,
+  extractRootAtomic,
+  shouldSyncConditionDraft,
+} from '../../src/web/components/ConditionSpecEditor.js';
+import { deriveEntityCard } from '../../src/shared/quick-entity.js';
+import {
+  extractConfigMetaSlice,
+  extractMechanicsMetaSlice,
+  extractMetaFormSlice,
+  replaceConfigMetaSlice,
+  replaceMechanicsMetaSlice,
+  resolveQuickEntityCard,
+  validateQuickEntityDraft,
+} from '../../src/web/components/WorldPackStudio.js';
+import * as worldPackStudioModule from '../../src/web/components/WorldPackStudio.js';
+import {
+  buildInitialStatePatchPayload,
+  normalizeCalendarConfigSlice,
+  normalizeSidebarLayoutSlice,
+  normalizeStyleFingerprintSlice,
+  normalizeTerminologySlice,
+  resolveVerifiedWorldPackId,
+  syncInitialStateProtagonist,
+} from '../../src/web/components/worldpack-studio-slices.js';
+import { resolveVisibleSandboxTabs } from '../../src/web/components/SandboxDrawer.js';
+import { resolveInitialDrawerOpen } from '../../src/web/App.js';
+import { formatEventBadge, formatEventLedgerItem, UI_DOMAIN_TERMS, UI_TECHNICAL_TERM_LABELS } from '../../src/web/domainLabels.js';
 
 function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
   const out: string[] = [];
@@ -84,8 +121,819 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   return JSON.parse(text) as T;
 }
 
+type M20AppContext = ReturnType<typeof createAppContext>;
+
+async function m20Request<T>(
+  ctx: M20AppContext,
+  route: string,
+  init?: RequestInit,
+): Promise<T> {
+  const response = await ctx.app.request(route, {
+    headers: { 'content-type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  });
+  const text = await response.text();
+  assert.equal(response.status, 200, `M2-0: ${init?.method || 'GET'} ${route} -> ${response.status}: ${text}`);
+  return JSON.parse(text) as T;
+}
+
+function assertM20Keys(value: object, expected: string[], label: string): void {
+  assert.deepEqual(Object.keys(value).sort(), [...expected].sort(), `M2-0: ${label} 字段集合必须稳定`);
+}
+
+function assertM20PreservedMeta(meta: WorldPackMeta, baseline: WorldPackMeta): void {
+  assert.deepEqual(meta.uiExtensions, baseline.uiExtensions, 'M2-0: 局部保存不得覆盖微件');
+  assert.deepEqual(meta.textRules, baseline.textRules, 'M2-0: 局部保存不得覆盖文本规则');
+  assert.equal(meta.uiConfig?.coverAsset, baseline.uiConfig?.coverAsset, 'M2-0: 局部保存不得覆盖封面');
+  assert.equal(meta.uiConfig?.ambientAsset, baseline.uiConfig?.ambientAsset, 'M2-0: 局部保存不得覆盖环境资产');
+  assert.deepEqual(meta.uiConfig?.regionAssets, baseline.uiConfig?.regionAssets, 'M2-0: 局部保存不得覆盖区域资产');
+  assert.deepEqual(meta.uiConfig?.paletteOverrides, baseline.uiConfig?.paletteOverrides, 'M2-0: 局部保存不得覆盖调色板');
+  assert.deepEqual(meta.uiConfig?.sidebarLayout?.futurePanel, { density: 'compact' }, 'M2-0: 未知 sidebarLayout 键必须保留');
+}
+
+function verifyM20PureSliceBaseline(
+  baseline: WorldPackMeta,
+  quickEntity: WorldPackEntity,
+): void {
+  const boundary = structuredClone(baseline);
+  Object.assign(boundary, {
+    tags: [],
+    guardrailEnabled: false,
+    guardrailRules: [],
+    styleFingerprint: {
+      targetMinChars: null,
+      targetMaxChars: null,
+      actionRepeatBlacklist: [],
+    },
+    narrativeGuidance: {
+      ...boundary.narrativeGuidance,
+      antiComplianceDefault: '   ',
+      narrativeCadence: null,
+    },
+    calendarConfig: {
+      ...boundary.calendarConfig,
+      fallbackRuleText: '   ',
+      childTracker: { characterName: '   ', label: '' },
+      protagonistAppearance: { minAge: 0, note: '   ' },
+    },
+    meters: [],
+    regions: [],
+    uiConfig: {
+      ...boundary.uiConfig,
+      terminology: { turnUnit: '', appName: '   ' },
+      sidebarLayout: {
+        ...boundary.uiConfig?.sidebarLayout,
+        showAgeClock: false,
+        showMetersInHeader: false,
+        defaultDrawerOpen: false,
+        hiddenSections: [],
+        futurePanel: { density: 'compact', futureFlag: false },
+      },
+    },
+  });
+  const boundarySnapshot = structuredClone(boundary);
+  const baselineSnapshot = structuredClone(baseline);
+  const config = extractConfigMetaSlice(boundary);
+  const mechanics = extractMechanicsMetaSlice(boundary);
+  const form = extractMetaFormSlice(boundary);
+
+  assertM20Keys(config, [
+    'title', 'subtitle', 'author', 'genre', 'tags', 'protagonistName', 'headerFormatHint',
+    'narrativeGuidance', 'styleFingerprint', 'guardrailEnabled', 'guardrailRules', 'uiConfig',
+  ], '配置切片');
+  assertM20Keys(config.uiConfig, [
+    'themePreset', 'defaultColorMode', 'fontPreset', 'terminology', 'sidebarLayout',
+  ], '配置切片 uiConfig');
+  assertM20Keys(mechanics, [
+    'capabilities', 'calendarConfig', 'meters', 'characterMetrics', 'factionMetrics', 'buckets',
+    'explicitSkills', 'regions', 'phaseNames', 'customModules', 'storyDirectives',
+  ], '机制切片');
+  assertM20Keys(form, [
+    ...Object.keys(config), ...Object.keys(mechanics),
+  ], '表单切片');
+
+  assert.deepEqual(config.tags, []);
+  assert.deepEqual(config.guardrailRules, []);
+  assert.equal(config.guardrailEnabled, false);
+  assert.ok(Object.hasOwn(config.narrativeGuidance, 'narrativeCadence'));
+  assert.equal(config.narrativeGuidance.narrativeCadence, null);
+  assert.ok(Object.hasOwn(config.narrativeGuidance, 'antiComplianceDefault'));
+  assert.equal(config.narrativeGuidance.antiComplianceDefault, null);
+  assert.ok(Object.hasOwn(config.styleFingerprint, 'targetMinChars'));
+  assert.equal(config.styleFingerprint.targetMinChars, null);
+  assert.ok(Object.hasOwn(config.styleFingerprint, 'targetMaxChars'));
+  assert.equal(config.styleFingerprint.targetMaxChars, null);
+  for (const key of Object.keys(config.uiConfig.terminology)) {
+    assert.ok(Object.hasOwn(config.uiConfig.terminology, key));
+    assert.equal(config.uiConfig.terminology[key], null, `M2-0: 空白术语 ${key} 必须归一为 null`);
+  }
+  assert.deepEqual(config.uiConfig.sidebarLayout.hiddenSections, []);
+  assert.deepEqual(config.uiConfig.sidebarLayout.futurePanel, { density: 'compact', futureFlag: false });
+  assert.equal(config.uiConfig.sidebarLayout.showAgeClock, false);
+  assert.equal(config.uiConfig.sidebarLayout.showMetersInHeader, false);
+  assert.equal(config.uiConfig.sidebarLayout.defaultDrawerOpen, false);
+  assert.equal(Object.hasOwn(config.uiConfig, 'coverAsset'), false);
+  assert.equal(Object.hasOwn(config.uiConfig, 'ambientAsset'), false);
+  assert.equal(Object.hasOwn(config.uiConfig, 'regionAssets'), false);
+  assert.equal(Object.hasOwn(config.uiConfig, 'paletteOverrides'), false);
+
+  assert.ok(Object.hasOwn(mechanics.calendarConfig, 'fallbackRuleText'));
+  assert.equal(mechanics.calendarConfig.fallbackRuleText, null);
+  assert.ok(Object.hasOwn(mechanics.calendarConfig, 'childTracker'));
+  assert.equal(mechanics.calendarConfig.childTracker, null);
+  assert.ok(Object.hasOwn(mechanics.calendarConfig, 'protagonistAppearance'));
+  assert.equal(mechanics.calendarConfig.protagonistAppearance, null);
+  assert.deepEqual(mechanics.meters, []);
+  assert.deepEqual(mechanics.regions, []);
+  assert.equal(Object.hasOwn(form, 'uiExtensions'), false);
+  assert.equal(Object.hasOwn(form, 'textRules'), false);
+  assert.equal(Object.hasOwn(form.uiConfig || {}, 'coverAsset'), false);
+  assert.equal(Object.hasOwn(form.uiConfig || {}, 'ambientAsset'), false);
+  assert.equal(Object.hasOwn(form.uiConfig || {}, 'regionAssets'), false);
+  assert.equal(Object.hasOwn(form.uiConfig || {}, 'paletteOverrides'), false);
+
+  const invalidEntity: WorldPackEntity = {
+    ...quickEntity,
+    id: '',
+    comment: '   ',
+    content: '',
+    minPhase: 0,
+    maxPhase: null,
+    mvuNames: ['   '],
+  };
+  const invalidSnapshot = structuredClone(invalidEntity);
+  const entitiesSnapshot = structuredClone([quickEntity]);
+  const errors = validateQuickEntityDraft(invalidEntity, [quickEntity], true);
+  assertM20Keys(errors, ['comment', 'id', 'content', 'minPhase', 'mvuNames'], '词条错误输出');
+  assert.equal(Object.hasOwn(errors, 'maxPhase'), false, 'M2-0: 无错误字段不得以 undefined 占位');
+  assertM20Keys(validateQuickEntityDraft(quickEntity, [quickEntity], false), [], '合法词条错误输出');
+  assert.equal(resolveQuickEntityCard(quickEntity), '首句正文。');
+  assert.equal(resolveQuickEntityCard({ ...quickEntity, card: '手写摘要', activationPolicy: 'always' }), '手写摘要');
+  assert.equal(resolveQuickEntityCard({ ...quickEntity, card: '', content: '   ', activationPolicy: 'always' }), '');
+
+  const configReplaced = replaceConfigMetaSlice(boundary, baseline);
+  const mechanicsReplaced = replaceMechanicsMetaSlice(boundary, baseline);
+  assert.deepEqual(configReplaced.uiConfig?.sidebarLayout?.futurePanel, baseline.uiConfig?.sidebarLayout?.futurePanel);
+  assert.deepEqual(configReplaced.meters, [], 'M2-0: 放弃配置必须保留机制草稿');
+  assert.deepEqual(mechanicsReplaced.uiConfig?.sidebarLayout?.futurePanel, boundary.uiConfig?.sidebarLayout?.futurePanel);
+  assert.deepEqual(mechanicsReplaced.meters, baseline.meters, 'M2-0: 放弃机制必须恢复机制基线');
+  assertM20Keys(
+    configReplaced,
+    Array.from(new Set([...Object.keys(boundary), ...Object.keys(extractConfigMetaSlice(baseline))])),
+    '配置替换输出',
+  );
+  assertM20Keys(
+    mechanicsReplaced,
+    Array.from(new Set([...Object.keys(boundary), ...Object.keys(extractMechanicsMetaSlice(baseline))])),
+    '机制替换输出',
+  );
+  for (const key of ['characterMetrics', 'customModules', 'factionMetrics', 'storyDirectives'] as const) {
+    assert.ok(Object.hasOwn(mechanicsReplaced, key), `M2-0: 机制替换必须保留显式可选键 ${key}`);
+    assert.equal(mechanicsReplaced[key], undefined, `M2-0: 缺省可选键 ${key} 必须保持 undefined`);
+  }
+  assert.deepEqual(boundary, boundarySnapshot, 'M2-0: 切片与替换函数不得修改 meta 原对象');
+  assert.deepEqual(baseline, baselineSnapshot, 'M2-0: 切片与替换函数不得修改 savedMeta 原对象');
+  assert.deepEqual(invalidEntity, invalidSnapshot, 'M2-0: 词条校验不得修改实体原对象');
+  assert.deepEqual([quickEntity], entitiesSnapshot, 'M2-0: 词条校验不得修改实体列表');
+  console.log('✅ M2-0 纯函数边界值、字段存在性、null/undefined 与不可变性基线通过！\n');
+}
+
+function verifyM21DirectSliceBaseline(
+  baseline: WorldPackMeta,
+  initialState: LiveWorldState,
+): void {
+  const styleMeta = structuredClone(baseline);
+  Object.assign(styleMeta, { styleFingerprint: { targetMinChars: null, targetMaxChars: null, actionRepeatBlacklist: [] } });
+  const styleSnapshot = structuredClone(styleMeta);
+  assert.deepEqual(normalizeStyleFingerprintSlice(styleMeta), {
+    targetMinChars: null,
+    targetMaxChars: null,
+    actionRepeatBlacklist: [],
+  });
+  Object.assign(styleMeta, { styleFingerprint: { actionRepeatBlacklist: [] } });
+  assert.deepEqual(normalizeStyleFingerprintSlice(styleMeta), {
+    targetMinChars: null,
+    targetMaxChars: null,
+    actionRepeatBlacklist: [],
+  }, 'M2-1: 缺失篇幅必须显式归一为 null');
+  Object.assign(styleMeta, { styleFingerprint: { targetMinChars: 0, targetMaxChars: 1200, actionRepeatBlacklist: [] } });
+  assert.deepEqual(normalizeStyleFingerprintSlice(styleMeta), {
+    targetMinChars: 0,
+    targetMaxChars: 1200,
+    actionRepeatBlacklist: [],
+  }, 'M2-1: 0 与明确数值必须原样保留');
+  assert.deepEqual(styleMeta, { ...styleSnapshot, styleFingerprint: { targetMinChars: 0, targetMaxChars: 1200, actionRepeatBlacklist: [] } });
+
+  const calendarMeta = structuredClone(baseline);
+  Object.assign(calendarMeta, {
+    calendarConfig: {
+      ...calendarMeta.calendarConfig,
+      fallbackRuleText: '   ',
+      childTracker: { characterName: '   ', label: '' },
+      protagonistAppearance: { minAge: 0, note: '   ' },
+    },
+  });
+  const blankCalendarSnapshot = structuredClone(calendarMeta);
+  assert.deepEqual(normalizeCalendarConfigSlice(calendarMeta), {
+    ...calendarMeta.calendarConfig,
+    fallbackRuleText: null,
+    childTracker: null,
+    protagonistAppearance: null,
+  }, 'M2-1: 空白历法可选字段必须显式归一为 null');
+  assert.deepEqual(calendarMeta, blankCalendarSnapshot, 'M2-1: 历法归一化不得修改原对象');
+  Object.assign(calendarMeta, {
+    calendarConfig: {
+      ...calendarMeta.calendarConfig,
+      fallbackRuleText: ' 规则文本 ',
+      childTracker: { characterName: ' 子嗣名 ', label: '' },
+      protagonistAppearance: { minAge: -3, note: ' 外貌描述 ' },
+    },
+  });
+  const populatedCalendarSnapshot = structuredClone(calendarMeta);
+  assert.deepEqual(normalizeCalendarConfigSlice(calendarMeta), {
+    ...calendarMeta.calendarConfig,
+    fallbackRuleText: ' 规则文本 ',
+    childTracker: { characterName: ' 子嗣名 ', label: '子嗣' },
+    protagonistAppearance: { minAge: 0, note: '外貌描述' },
+  }, 'M2-1: 历法默认标签、年龄夹取与文本语义必须稳定');
+  assert.deepEqual(calendarMeta, populatedCalendarSnapshot, 'M2-1: 历法归一化不得修改填充输入');
+
+  const terminologyKeys = [
+    'turnUnit', 'submitAction', 'saveUnit', 'newSaveAction', 'exportAction', 'sandboxTitle', 'appName',
+    'prologueLabel', 'playLabel', 'libraryLabel', 'worldLabel', 'presetLabel', 'memoryLabel', 'inspectorLabel',
+    'actionPromptPrefix', 'streamingLabel', 'overviewTab', 'charactersTab', 'memoryTab', 'canonTab',
+  ] as const;
+  const emptyTerminology = Object.fromEntries(terminologyKeys.map((key) => [key, null]));
+  assert.deepEqual(normalizeTerminologySlice(), emptyTerminology, 'M2-1: 缺失术语必须保留全部显式 null 键');
+  const terminologyInput = { turnUnit: ' 章 ', appName: '   ', futureTerm: '未知' };
+  const terminologySnapshot = structuredClone(terminologyInput);
+  assert.deepEqual(normalizeTerminologySlice(terminologyInput), {
+    ...emptyTerminology,
+    turnUnit: '章',
+  }, 'M2-1: 术语必须去空白、丢弃未知键并保留 null 语义');
+  assert.deepEqual(terminologyInput, terminologySnapshot, 'M2-1: 术语归一化不得修改原对象');
+
+  const missingSidebarMeta = structuredClone(baseline);
+  delete missingSidebarMeta.uiConfig;
+  const missingSidebarSnapshot = structuredClone(missingSidebarMeta);
+  assert.deepEqual(normalizeSidebarLayoutSlice(missingSidebarMeta), {
+    showAgeClock: true,
+    showMetersInHeader: true,
+    defaultDrawerOpen: true,
+    hiddenSections: [],
+  }, 'M2-1: 缺失侧栏配置必须使用完整默认值');
+  assert.deepEqual(missingSidebarMeta, missingSidebarSnapshot, 'M2-1: 侧栏归一化不得修改原对象');
+  const sidebarMeta = structuredClone(baseline);
+  sidebarMeta.uiConfig = {
+    ...sidebarMeta.uiConfig,
+    sidebarLayout: {
+      showAgeClock: false,
+      showMetersInHeader: false,
+      defaultDrawerOpen: false,
+      hiddenSections: ['author:custom'],
+      futurePanel: { density: 'compact' },
+    },
+  };
+  const sidebarSnapshot = structuredClone(sidebarMeta);
+  const sidebar = normalizeSidebarLayoutSlice(sidebarMeta);
+  assert.deepEqual(sidebar, sidebarMeta.uiConfig.sidebarLayout, 'M2-1: false、未知键与隐藏项必须精确保留');
+  assert.notStrictEqual(sidebar.hiddenSections, sidebarMeta.uiConfig.sidebarLayout?.hiddenSections, 'M2-1: 隐藏项数组必须复制');
+  assert.deepEqual(sidebarMeta, sidebarSnapshot, 'M2-1: 侧栏归一化不得修改原对象');
+
+  const blankState = structuredClone(initialState);
+  blankState.world.region = '   ';
+  blankState.protagonist.rankTitle = '';
+  blankState.protagonist.health = '   ';
+  const blankStateSnapshot = structuredClone(blankState);
+  assert.deepEqual(buildInitialStatePatchPayload(blankState), {
+    world: { ...blankState.world, region: null },
+    protagonist: { ...blankState.protagonist, rankTitle: null, health: null },
+    characters: blankState.characters,
+    worldEntities: blankState.worldEntities,
+  }, 'M2-1: 初始状态空白字段必须构造显式 null');
+  assert.deepEqual(blankState, blankStateSnapshot, 'M2-1: 初始状态载荷构造不得修改原对象');
+  const trimmedState = structuredClone(initialState);
+  trimmedState.world.region = ' core ';
+  trimmedState.protagonist.rankTitle = ' 行者 ';
+  trimmedState.protagonist.health = ' 良好 ';
+  const trimmedStateSnapshot = structuredClone(trimmedState);
+  assert.deepEqual(buildInitialStatePatchPayload(trimmedState), {
+    world: { ...trimmedState.world, region: 'core' },
+    protagonist: { ...trimmedState.protagonist, rankTitle: '行者', health: '良好' },
+    characters: trimmedState.characters,
+    worldEntities: trimmedState.worldEntities,
+  }, 'M2-1: 初始状态非空文本必须去首尾空白');
+  assert.deepEqual(trimmedState, trimmedStateSnapshot, 'M2-1: 初始状态载荷构造不得修改非空输入');
+
+  const renameState = structuredClone(initialState);
+  const from = renameState.protagonist.name;
+  renameState.worldEntities = {
+    'item:owned': {
+      key: 'item:owned', name: '持有物', kind: 'item', status: 'active', owner: from,
+      summary: '主角持有物', createdTurnId: 'turn_seed', updatedTurnId: 'turn_seed',
+    },
+    'item:other': {
+      key: 'item:other', name: '他人物品', kind: 'item', status: 'active', owner: '其他人物',
+      summary: '他人持有物', createdTurnId: 'turn_seed', updatedTurnId: 'turn_seed',
+    },
+  };
+  const renameSnapshot = structuredClone(renameState);
+  const renamed = syncInitialStateProtagonist(renameState, from, '新主角');
+  assert.notStrictEqual(renamed, renameState, 'M2-1: 主角改名必须返回新对象');
+  assert.equal(renamed.protagonist.name, '新主角');
+  assert.equal(renamed.worldEntities?.['item:owned']?.owner, '新主角');
+  assert.equal(renamed.worldEntities?.['item:other']?.owner, '其他人物');
+  assert.deepEqual(renameState, renameSnapshot, 'M2-1: 主角改名不得修改原状态');
+  assert.strictEqual(syncInitialStateProtagonist(renameState, '不匹配姓名', '新主角'), renameState, 'M2-1: 姓名不匹配必须原样返回');
+
+  assert.strictEqual(worldPackStudioModule.extractConfigMetaSlice, extractConfigMetaSlice);
+  assert.strictEqual(worldPackStudioModule.extractMechanicsMetaSlice, extractMechanicsMetaSlice);
+  assert.strictEqual(worldPackStudioModule.replaceMechanicsMetaSlice, replaceMechanicsMetaSlice);
+  assert.strictEqual(worldPackStudioModule.replaceConfigMetaSlice, replaceConfigMetaSlice);
+  assert.strictEqual(worldPackStudioModule.extractMetaFormSlice, extractMetaFormSlice);
+  assert.strictEqual(worldPackStudioModule.validateQuickEntityDraft, validateQuickEntityDraft);
+  assert.strictEqual(worldPackStudioModule.resolveQuickEntityCard, resolveQuickEntityCard);
+  assert.strictEqual(worldPackStudioModule.resolveVerifiedWorldPackId, resolveVerifiedWorldPackId);
+
+  assert.equal(resolveVerifiedWorldPackId({ detailMetaId: 'wp_a', selectedWpId: 'wp_b' }), null, 'R-01: 详情与选中作品不一致必须拒绝');
+  assert.equal(resolveVerifiedWorldPackId({ detailMetaId: 'wp_a', selectedWpId: 'wp_a', loading: true }), null, 'R-01: 加载中必须拒绝写入');
+  assert.equal(resolveVerifiedWorldPackId({ detailMetaId: 'wp_a', selectedWpId: 'wp_a', loadError: '读取失败' }), null, 'R-01: 加载失败必须拒绝写入');
+  assert.equal(resolveVerifiedWorldPackId({ detailMetaId: null, selectedWpId: 'wp_a' }), null, 'R-01: 缺详情必须拒绝写入');
+  assert.equal(resolveVerifiedWorldPackId({ detailMetaId: 'wp_a', selectedWpId: null }), null, 'R-01: 缺选中作品必须拒绝写入');
+  assert.equal(resolveVerifiedWorldPackId({ detailMetaId: 'wp_a', selectedWpId: 'wp_a', loading: false, loadError: null }), 'wp_a', 'R-01: 完全一致的已加载作品必须放行');
+
+  const studioSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'web', 'components', 'WorldPackStudio.tsx'), 'utf8');
+  assert.equal(WORLDPACK_LINT_RULE_COUNT, 23, 'R-10: WorldPack Lint 规则计数必须与 23 条规则真源一致');
+  assert.equal((studioSource.match(/22 项/g) || []).length, 0, 'R-10: WorldPackStudio 不得残留硬编码的 22 项规则计数');
+  assert.ok(studioSource.includes('WORLDPACK_LINT_RULE_COUNT'), 'R-10: WorldPackStudio 必须使用统一 Lint 规则计数');
+  const lintJumpStart = studioSource.indexOf('const handleLintIssueJump');
+  const lintJumpEnd = studioSource.indexOf('\n  const ', lintJumpStart + 1);
+  assert.ok(lintJumpStart >= 0 && lintJumpEnd > lintJumpStart, 'R-10: 必须能定位体检问题跳转处理器');
+  const lintJumpSource = studioSource.slice(lintJumpStart, lintJumpEnd);
+  const capsJumpIndex = lintJumpSource.indexOf("setMechanicsActivePanel('caps');");
+  const capsJumpStart = lintJumpSource.lastIndexOf('\n    if (', capsJumpIndex);
+  const capsJumpEnd = lintJumpSource.indexOf('\n    }', capsJumpIndex);
+  assert.ok(capsJumpIndex >= 0 && capsJumpStart >= 0 && capsJumpEnd > capsJumpIndex, 'R-10: 必须能定位能力与指标跳转分支');
+  const capsJumpSource = lintJumpSource.slice(capsJumpStart, capsJumpEnd);
+  assert.ok(capsJumpSource.includes("issue.code === 'INVALID_METER_TURN_LIMIT'"), 'R-10: 指标回合上限错误必须跳转能力面板');
+  assert.ok(capsJumpSource.includes("setTab('mechanics');"), 'R-10: 指标回合上限错误必须进入玩法机制页签');
+  for (const handler of ['handleSaveEntity', 'handleSaveRelation', 'handleSaveOpening', 'handleSaveMeta']) {
+    const marker = `const ${handler}`;
+    const start = studioSource.indexOf(marker);
+    const end = studioSource.indexOf('\n  const ', start + marker.length);
+    assert.ok(start >= 0 && end > start, `R-10: 必须能定位保存处理器 ${handler}`);
+    const handlerSource = studioSource.slice(start, end);
+    assert.match(
+      handlerSource,
+      /if \(seq !== wpLoadSeqRef\.current\) return(?: false)?;\r?\n\s*if \(!preLint\) return(?: false)?;/,
+      `R-10: ${handler} 必须在体检网络失败时阻止保存`,
+    );
+  }
+  const verifiedWriteEntrypoints = [
+    'handleSaveEntity',
+    'handleDeleteEntity',
+    'handleSaveRelation',
+    'handleDeleteRelation',
+    'handleSaveOpening',
+    'handleDeleteOpening',
+    'handleReorderOpening',
+    'handleSaveMeta',
+    'persistUiExtensions',
+    'handleManualLintClick',
+  ];
+  for (const entrypoint of verifiedWriteEntrypoints) {
+    const marker = `const ${entrypoint}`;
+    const start = studioSource.indexOf(marker);
+    assert.ok(start >= 0, `R-01: 必须存在写入/体检入口 ${entrypoint}`);
+    const end = studioSource.indexOf('\n  const ', start + marker.length);
+    const entrypointSource = studioSource.slice(start, end >= 0 ? end : studioSource.length);
+    assert.ok(entrypointSource.includes('resolveActiveTargetWpId()'), `R-01: ${entrypoint} 必须解析已验证目标作品`);
+  }
+  const switchStart = studioSource.indexOf('if (!preserveSelection)');
+  const switchEnd = studioSource.indexOf('await api.getWorldPack(wpId)', switchStart);
+  assert.ok(switchStart >= 0 && switchEnd > switchStart, 'R-01: 切换作品必须先清空旧表单再请求详情');
+  const switchSource = studioSource.slice(switchStart, switchEnd);
+  assert.ok(switchSource.includes('setDetail(null);'), 'R-01: 切换作品必须立即清空旧详情');
+  assert.ok(switchSource.includes('setMetaDraft(null);'), 'R-01: 切换作品必须立即清空旧设定草稿');
+  assert.ok(studioSource.includes('disabled={!verifiedTargetWpId || lintLoading}'), 'R-01: 主体检按钮必须在目标未验证时禁用');
+  assert.ok(studioSource.includes('disabled={!verifiedTargetWpId}'), 'R-01: JSON 导出必须在目标未验证时禁用');
+  assert.ok(studioSource.includes('正在读取作品设定…'), 'R-01: 必须提供明确的作品加载态');
+  assert.ok(studioSource.includes('读取作品失败：{loadError}'), 'R-01: 必须提供明确的作品读取失败态');
+  const scopedMetaSaveMarkers = [
+    'const currentMetaTabDirty',
+    'disabled={savingMeta || savingInitialState || !currentMetaTabDirty}',
+    "onClick={tab === 'mechanics' ? handleDiscardMechanics : handleDiscardMeta}",
+    "title={!currentMetaTabDirty ? '当前页签无未保存改动' : undefined}",
+    "onSave={() => void handleSaveMeta({ scope: 'mechanics' })}",
+    "scope?: 'all' | 'config' | 'mechanics'",
+    "const oldProtName = scope === 'mechanics' ? ''",
+    "const metaRename = scope !== 'mechanics'",
+    "if (scope !== 'mechanics' && !nextProtName)",
+    "const shouldSaveInitialState = scope !== 'mechanics'",
+    "const shouldSaveMeta = scope === 'mechanics' ? true",
+    'extractMechanicsMetaSlice(metaDraft) as Partial<WorldPackMeta>',
+    'extractConfigMetaSlice(metaDraft) as unknown as Partial<WorldPackMeta>',
+    'replaceMechanicsMetaSlice(prev, savedMeta)',
+    'replaceConfigMetaSlice(prev, savedMeta)',
+    'replaceConfigMetaSlice(prev, syncedMeta)',
+    "scope === 'mechanics' ? '玩法机制'",
+  ];
+  for (const marker of scopedMetaSaveMarkers) {
+    assert.ok(studioSource.includes(marker), `R-08/R-09: 分页签保存与放弃必须包含 ${marker}`);
+  }
+
+  const playWorkspaceSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'web', 'components', 'PlayWorkspace.tsx'), 'utf8');
+  assert.ok(playWorkspaceSource.includes('key={`${activeSave.meta.id}:${turn.id}`}'), 'R-02/R-06: 回合卡必须按存档与回合复合键隔离');
+  assert.ok(playWorkspaceSource.includes('saveId={activeSave.meta.id}'), 'R-02/R-06: 回合卡必须接收当前存档 ID');
+  const turnCardSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'web', 'components', 'TurnCard.tsx'), 'utf8');
+  assert.ok(turnCardSource.includes('key={`${saveId}:${turn.id}:${turn.proseVersion}`}'), 'R-02/R-06: 正文编辑器必须按存档、回合与版本复合键隔离');
+  assert.ok(turnCardSource.includes('onSave={(draftText, alsoResync) => onSaveProseEdit(saveId, turn.id, draftText, alsoResync)}'), 'R-02/R-06: 正文保存必须显式绑定来源存档');
+  const appSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'web', 'App.tsx'), 'utf8');
+  const resyncStart = appSource.indexOf('const handleResyncAftermath');
+  const resyncEnd = appSource.indexOf('const handleSaveProseEdit', resyncStart);
+  assert.ok(resyncStart >= 0 && resyncEnd > resyncStart, 'R-02/R-06: 必须能定位场记重抽处理器');
+  const resyncSource = appSource.slice(resyncStart, resyncEnd);
+  assert.ok(resyncSource.includes('targetSaveId?: string'), 'R-02/R-06: 场记重抽必须支持显式目标存档');
+  assert.ok(resyncSource.includes('const saveId = targetSaveId ?? activeSaveIdRef.current;'), 'R-02/R-06: 场记重抽必须优先使用显式目标存档');
+  assert.ok(resyncSource.includes('if (!saveId || activeSaveIdRef.current !== saveId)'), 'R-02/R-06: 场记重抽必须拒绝跨存档调用');
+  assert.equal(resyncSource.includes('!requestedTurn'), false, 'R-03: 窗口外回合不得因未加载而被前端拒绝');
+  assert.equal(
+    resyncSource.includes('if (!currentTurn || currentTurn.proseVersion !== requestedVersion)'),
+    false,
+    'R-03: 窗口外重抽不得被误判为正文版本冲突',
+  );
+  assert.match(
+    resyncSource,
+    /currentTurn\s*&&\s*requestedVersion !== undefined\s*&&\s*currentTurn\.proseVersion !== requestedVersion/,
+    'R-03: 仅已加载且版本基准明确的回合需要执行前端版本漂移守卫',
+  );
+  const inWindowGuardIndex = resyncSource.indexOf('if (currentTurn)');
+  const applyResyncIndex = resyncSource.indexOf("type: 'APPLY_TURN_RESYNC'");
+  assert.ok(
+    inWindowGuardIndex >= 0 && applyResyncIndex > inWindowGuardIndex,
+    'R-03: 只有已加载回合才能派发窗口内结算合入',
+  );
+  const preservedRefresh = 'await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });';
+  assert.ok(
+    resyncSource.split(preservedRefresh).length - 1 >= 2,
+    'R-03: 版本漂移与正常成功路径都必须保留当前窗口并刷新存档',
+  );
+  assert.ok(
+    resyncSource.includes('(requestedVersion === undefined || latest.proseVersion === requestedVersion)'),
+    'R-03: 断线恢复不得因窗口外回合缺少版本基准而放弃状态核对',
+  );
+  assert.ok(
+    appSource.includes('onResyncTurn={(turnId) => handleResyncAftermath(turnId)}'),
+    'R-03: 记忆 DAG 必须接收并消费重抽结果而不是丢弃 Promise',
+  );
+  const memoryDagSource = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src', 'web', 'components', 'MemoryDagWorkspace.tsx'),
+    'utf8',
+  );
+  const memoryDagCompact = memoryDagSource.replace(/\s+/g, ' ');
+  assert.ok(
+    memoryDagCompact.includes('onResyncTurn?: ( turnId: string, ) => Promise<{ ok: boolean; degraded?: boolean; error?: string } | void>;'),
+    'R-03: 记忆 DAG 回调类型必须显式返回成功、降级与错误信息',
+  );
+  const memoryResyncIndex = memoryDagSource.indexOf('const result = await onResyncTurn(fm.turnId);');
+  const memoryResyncEndIndex = memoryDagSource.indexOf('disabled={aftermathLocked', memoryResyncIndex);
+  assert.ok(
+    memoryResyncIndex >= 0 && memoryResyncEndIndex > memoryResyncIndex,
+    'R-03: 必须能定位记忆 DAG 的重新提取结果处理分支',
+  );
+  const memoryResyncSource = memoryDagSource.slice(memoryResyncIndex, memoryResyncEndIndex);
+  const memoryElseIndex = memoryResyncSource.indexOf('} else {');
+  assert.ok(memoryElseIndex > 0, 'R-03: 记忆 DAG 必须区分重抽失败与成功');
+  const memoryFailureSource = memoryResyncSource.slice(0, memoryElseIndex);
+  const memorySuccessSource = memoryResyncSource.slice(memoryElseIndex);
+  assert.ok(memoryFailureSource.includes('result && !result.ok'), 'R-03: 重抽失败必须显示错误而不是误报成功');
+  assert.ok(memoryFailureSource.includes('result.error') && memoryFailureSource.includes('result.degraded'), 'R-03: 重抽失败必须消费错误与降级信息');
+  assert.equal(memoryFailureSource.includes('loadMemories'), false, 'R-03: 重抽失败不得重新加载并覆盖原结算展示');
+  assert.ok(memorySuccessSource.includes('await loadMemories()'), 'R-03: 重抽成功必须刷新记忆列表');
+  assert.ok(memorySuccessSource.includes('已重新提取该回记忆'), 'R-03: 重抽成功必须给出明确反馈');
+  const proseEditStart = appSource.indexOf('const handleSaveProseEdit');
+  const proseEditEnd = appSource.indexOf('const handleToggleEvent', proseEditStart);
+  assert.ok(proseEditStart >= 0 && proseEditEnd > proseEditStart, 'R-02/R-06: 必须能定位正文润色处理器');
+  const proseEditSource = appSource.slice(proseEditStart, proseEditEnd);
+  assert.ok(proseEditSource.includes('async (targetSaveId: string, turnId: string, proseText: string, alsoResync: boolean)'), 'R-02/R-06: 正文保存必须接收显式目标存档');
+  assert.ok(proseEditSource.includes('const saveId = targetSaveId;'), 'R-02/R-06: 正文保存不得从可变当前存档推导目标');
+  assert.ok(proseEditSource.includes('api.editTurnProse(saveId, turnId, proseText)'), 'R-02/R-06: 正文保存 API 必须使用绑定存档');
+  const editAwaitIndex = proseEditSource.indexOf('await api.editTurnProse(saveId, turnId, proseText)');
+  const switchedSaveIndex = proseEditSource.indexOf('if (activeSaveIdRef.current !== saveId)');
+  const dispatchIndex = proseEditSource.indexOf("type: 'APPLY_TURN_UPDATE'");
+  assert.ok(editAwaitIndex >= 0 && switchedSaveIndex > editAwaitIndex && dispatchIndex > switchedSaveIndex, 'R-02/R-06: API 返回后必须先检查切档，再决定是否 dispatch');
+  assert.ok(proseEditSource.includes('原存档正文已保存，当前已切换存档，未执行场记重抽'), 'R-02/R-06: 切档后保存成功必须明确提示未重抽');
+  assert.ok(proseEditSource.includes('handleResyncAftermath(turnId, false, turn.proseVersion, saveId)'), 'R-02/R-06: 未切档时才允许对绑定存档重抽');
+
+  const sliceSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'web', 'components', 'worldpack-studio-slices.ts'), 'utf8');
+  assert.doesNotMatch(sliceSource, /from ['"]react(?:\/[^'"]*)?['"]|\b(?:window|document|fetch|XMLHttpRequest)\b|WorldPackStudio/);
+  console.log('✅ M2-1 六个纯函数直接断言、不可变性与旧入口引用一致性通过！\n');
+}
+
+async function verifyM20ApiBaseline(
+  ctx: M20AppContext,
+  worldPackId: string,
+  baseline: WorldPackMeta,
+): Promise<void> {
+  const detailRoute = `/api/worldpacks/${worldPackId}`;
+  const metaRoute = `${detailRoute}/meta`;
+  const readDetail = () => m20Request<{ meta: WorldPackMeta; initialState: LiveWorldState }>(ctx, detailRoute);
+  let persisted = (await readDetail()).meta;
+  const sidebarCases: Array<{
+    name: string;
+    patch: NonNullable<WorldPackMeta['uiConfig']>['sidebarLayout'];
+  }> = [
+    { name: 'showAgeClock', patch: { showAgeClock: false } },
+    { name: 'showMetersInHeader', patch: { showMetersInHeader: false } },
+    { name: 'defaultDrawerOpen', patch: { defaultDrawerOpen: false } },
+    { name: 'hiddenSections', patch: { hiddenSections: [] } },
+  ];
+
+  for (const testCase of sidebarCases) {
+    const singleDraft = structuredClone(persisted);
+    singleDraft.uiConfig = {
+      ...singleDraft.uiConfig,
+      sidebarLayout: { ...singleDraft.uiConfig?.sidebarLayout, ...testCase.patch },
+    };
+    assert.notDeepEqual(
+      extractConfigMetaSlice(singleDraft),
+      extractConfigMetaSlice(persisted),
+      `M2-0: ${testCase.name} 单独修改必须触发配置脏态`,
+    );
+    assert.deepEqual(
+      extractMechanicsMetaSlice(singleDraft),
+      extractMechanicsMetaSlice(persisted),
+      `M2-0: ${testCase.name} 单独修改不得污染机制切片`,
+    );
+    const payload = extractMetaFormSlice(singleDraft);
+    assert.equal(Object.hasOwn(payload, 'uiExtensions'), false);
+    assert.equal(Object.hasOwn(payload, 'textRules'), false);
+    const saved = await m20Request<{ meta: WorldPackMeta }>(ctx, metaRoute, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    persisted = (await readDetail()).meta;
+    assert.deepEqual(persisted.uiConfig?.sidebarLayout, singleDraft.uiConfig?.sidebarLayout, `M2-0: ${testCase.name} 必须精确持久化`);
+    assert.deepEqual(saved.meta.uiConfig?.sidebarLayout, persisted.uiConfig?.sidebarLayout);
+    assertM20PreservedMeta(persisted, baseline);
+
+    const otherPageDraft = structuredClone(singleDraft);
+    otherPageDraft.meters[0].label = '另一页未保存机制草稿';
+    otherPageDraft.uiConfig = {
+      ...otherPageDraft.uiConfig,
+      sidebarLayout: {
+        ...otherPageDraft.uiConfig?.sidebarLayout,
+        showAgeClock: !persisted.uiConfig?.sidebarLayout?.showAgeClock,
+      },
+    };
+    const discarded = replaceConfigMetaSlice(otherPageDraft, persisted);
+    assert.deepEqual(discarded.uiConfig?.sidebarLayout, persisted.uiConfig?.sidebarLayout, 'M2-0: 放弃配置必须恢复刚保存基线');
+    assert.equal(discarded.meters[0].label, '另一页未保存机制草稿', 'M2-0: 放弃配置必须保留另一页草稿');
+  }
+
+  const configDraft = structuredClone(persisted);
+  configDraft.uiConfig = {
+    ...configDraft.uiConfig,
+    sidebarLayout: { ...configDraft.uiConfig?.sidebarLayout, showAgeClock: !persisted.uiConfig?.sidebarLayout?.showAgeClock },
+  };
+  configDraft.meters[0].label = '不得落盘的机制草稿';
+  const configOnly = extractConfigMetaSlice(configDraft);
+  assertM20Keys(configOnly, Object.keys(extractConfigMetaSlice(persisted)), '仅配置保存载荷');
+  const configSaved = await m20Request<{ meta: WorldPackMeta }>(ctx, metaRoute, {
+    method: 'PATCH',
+    body: JSON.stringify(configOnly),
+  });
+  persisted = (await readDetail()).meta;
+  assert.equal(persisted.uiConfig?.sidebarLayout?.showAgeClock, configDraft.uiConfig?.sidebarLayout?.showAgeClock);
+  assert.notEqual(persisted.meters[0].label, configDraft.meters[0].label, 'M2-0: 仅保存配置不得把机制草稿写入服务端');
+  assert.deepEqual(configSaved.meta, persisted);
+  assertM20PreservedMeta(persisted, baseline);
+  const afterConfigSave = replaceConfigMetaSlice(configDraft, persisted);
+  assert.equal(afterConfigSave.meters[0].label, configDraft.meters[0].label, 'M2-0: 配置保存后必须保留机制草稿');
+
+  const mechanicsDraft = structuredClone(persisted);
+  mechanicsDraft.uiConfig = {
+    ...mechanicsDraft.uiConfig,
+    sidebarLayout: { ...mechanicsDraft.uiConfig?.sidebarLayout, showMetersInHeader: !persisted.uiConfig?.sidebarLayout?.showMetersInHeader },
+  };
+  mechanicsDraft.meters[0].label = '仅机制保存值';
+  const mechanicsOnly = extractMechanicsMetaSlice(mechanicsDraft);
+  assertM20Keys(mechanicsOnly, Object.keys(extractMechanicsMetaSlice(persisted)), '仅机制保存载荷');
+  const mechanicsSaved = await m20Request<{ meta: WorldPackMeta }>(ctx, metaRoute, {
+    method: 'PATCH',
+    body: JSON.stringify(mechanicsOnly),
+  });
+  persisted = (await readDetail()).meta;
+  assert.equal(persisted.meters[0].label, mechanicsDraft.meters[0].label);
+  assert.notEqual(persisted.uiConfig?.sidebarLayout?.showMetersInHeader, mechanicsDraft.uiConfig?.sidebarLayout?.showMetersInHeader, 'M2-0: 仅保存机制不得把配置草稿写入服务端');
+  assert.deepEqual(mechanicsSaved.meta, persisted);
+  assertM20PreservedMeta(persisted, baseline);
+  const afterMechanicsSave = replaceMechanicsMetaSlice(mechanicsDraft, persisted);
+  assert.equal(afterMechanicsSave.uiConfig?.sidebarLayout?.showMetersInHeader, mechanicsDraft.uiConfig?.sidebarLayout?.showMetersInHeader, 'M2-0: 机制保存后必须保留配置草稿');
+  assert.equal(afterMechanicsSave.meters[0].label, mechanicsDraft.meters[0].label, 'M2-0: 机制保存后必须恢复机制已保存值');
+
+  const boundary = structuredClone(persisted);
+  Object.assign(boundary, {
+    tags: [],
+    guardrailEnabled: false,
+    guardrailRules: [],
+    styleFingerprint: { targetMinChars: null, targetMaxChars: null, actionRepeatBlacklist: [] },
+    narrativeGuidance: { ...boundary.narrativeGuidance, antiComplianceDefault: '   ', narrativeCadence: null },
+    calendarConfig: {
+      ...boundary.calendarConfig,
+      fallbackRuleText: '   ',
+      childTracker: { characterName: '   ', label: '' },
+      protagonistAppearance: { minAge: 0, note: '   ' },
+    },
+    meters: [],
+    uiConfig: {
+      ...boundary.uiConfig,
+      terminology: { turnUnit: '   ', appName: '' },
+      sidebarLayout: { ...boundary.uiConfig?.sidebarLayout, hiddenSections: [] },
+    },
+  });
+  persisted = (await m20Request<{ meta: WorldPackMeta }>(ctx, metaRoute, {
+    method: 'PATCH',
+    body: JSON.stringify(extractMetaFormSlice(boundary)),
+  })).meta;
+  persisted = (await readDetail()).meta;
+  assert.deepEqual(persisted.tags, []);
+  assert.deepEqual(persisted.guardrailRules, []);
+  assert.equal(persisted.guardrailEnabled, false);
+  assert.deepEqual(persisted.meters, []);
+  assert.deepEqual(persisted.uiConfig?.sidebarLayout?.hiddenSections, []);
+  assert.equal(Object.hasOwn(persisted.styleFingerprint, 'targetMinChars'), false);
+  assert.equal(Object.hasOwn(persisted.styleFingerprint, 'targetMaxChars'), false);
+  assert.equal(Object.hasOwn(persisted.narrativeGuidance, 'narrativeCadence'), false);
+  assert.equal(Object.hasOwn(persisted.narrativeGuidance, 'antiComplianceDefault'), false);
+  assert.equal(Object.hasOwn(persisted.calendarConfig, 'fallbackRuleText'), false);
+  assert.equal(Object.hasOwn(persisted.calendarConfig, 'childTracker'), false);
+  assert.equal(Object.hasOwn(persisted.calendarConfig, 'protagonistAppearance'), false);
+  assert.equal(Object.hasOwn(persisted.uiConfig || {}, 'terminology'), false);
+  assertM20PreservedMeta(persisted, baseline);
+
+  const initialStateResult = await m20Request<{ initialState: LiveWorldState; meta: WorldPackMeta }>(
+    ctx,
+    `${detailRoute}/initial-state`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        world: { region: null },
+        protagonist: { name: '改名后的主角', rankTitle: null, health: null },
+      }),
+    },
+  );
+  assert.equal(Object.hasOwn(initialStateResult.initialState.world, 'region'), false, 'M2-0: 显式 null 必须清空 world.region');
+  assert.equal(Object.hasOwn(initialStateResult.initialState.protagonist, 'rankTitle'), false, 'M2-0: 显式 null 必须清空 rankTitle');
+  assert.equal(Object.hasOwn(initialStateResult.initialState.protagonist, 'health'), false, 'M2-0: 显式 null 必须清空 health');
+  assert.equal(initialStateResult.initialState.protagonist.name, '改名后的主角');
+  assert.equal(initialStateResult.initialState.worldEntities?.['item:signal_beacon']?.owner, '改名后的主角');
+  assert.equal(initialStateResult.initialState.worldEntities?.['item:sealed_case']?.owner, '其他人物');
+  assert.equal(initialStateResult.meta.protagonistName, '改名后的主角');
+  const finalDetail = await readDetail();
+  assert.deepEqual(finalDetail.initialState, initialStateResult.initialState, 'M2-0: 初始状态保存后必须经 GET 重读一致');
+  assert.equal(finalDetail.meta.protagonistName, '改名后的主角');
+  assertM20PreservedMeta(finalDetail.meta, baseline);
+
+  const detailBeforeRename = await readDetail();
+  const oldProtagonistName = detailBeforeRename.initialState.protagonist.name;
+  const nextProtagonistName = '同步改名后的主角';
+  const staleInitialState = structuredClone(detailBeforeRename.initialState);
+  const staleOwnedItem = staleInitialState.worldEntities?.['item:signal_beacon'];
+  const staleThirdPartyItem = staleInitialState.worldEntities?.['item:sealed_case'];
+  assert.ok(staleOwnedItem && staleThirdPartyItem, 'R-04: 改名回归夹具必须包含主角物品与第三方物品');
+  assert.equal(staleOwnedItem.owner, oldProtagonistName, 'R-04: 夹具旧主角持有物必须指向旧主角名');
+  staleThirdPartyItem.owner = '手工指定人物';
+  const renamedMeta = await m20Request<{ meta: WorldPackMeta }>(ctx, metaRoute, {
+    method: 'PATCH',
+    body: JSON.stringify({ protagonistName: nextProtagonistName }),
+  });
+  assert.equal(renamedMeta.meta.protagonistName, nextProtagonistName, 'R-04: 元信息改名必须先成功');
+  const syncedStaleState = syncInitialStateProtagonist(staleInitialState, oldProtagonistName, nextProtagonistName);
+  assert.equal(syncedStaleState.protagonist.name, nextProtagonistName, 'R-04: 旧初始状态草稿必须同步主角名');
+  assert.equal(syncedStaleState.worldEntities?.['item:signal_beacon']?.owner, nextProtagonistName, 'R-04: 旧主角持有物必须同步新主角名');
+  assert.equal(syncedStaleState.worldEntities?.['item:sealed_case']?.owner, '手工指定人物', 'R-04: 第三方物品的人工 owner 必须保留');
+  const simultaneousRenameResult = await m20Request<{ initialState: LiveWorldState; meta: WorldPackMeta }>(
+    ctx,
+    `${detailRoute}/initial-state`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(buildInitialStatePatchPayload(syncedStaleState)),
+    },
+  );
+  assert.equal(simultaneousRenameResult.meta.protagonistName, nextProtagonistName, 'R-04: 初始状态保存后元信息主角名必须一致');
+  assert.equal(simultaneousRenameResult.initialState.protagonist.name, nextProtagonistName, 'R-04: 初始状态主角名必须同步');
+  assert.equal(simultaneousRenameResult.initialState.worldEntities?.['item:signal_beacon']?.owner, nextProtagonistName, 'R-04: 持有物 owner 必须落盘为新主角名');
+  assert.equal(simultaneousRenameResult.initialState.worldEntities?.['item:sealed_case']?.owner, '手工指定人物', 'R-04: 第三方物品人工 owner 必须原样落盘');
+  const renamedSignal = simultaneousRenameResult.initialState.worldEntities?.['item:signal_beacon'];
+  assert.ok(renamedSignal, 'R-04: 改名后的主角持有物必须存在');
+  assert.equal(
+    evaluateConditionSpec(
+      {
+      worldEntityChecks: [{ name: renamedSignal.name, ownerRole: 'protagonist' }],
+      },
+      {
+        state: simultaneousRenameResult.initialState,
+        currentRegion: simultaneousRenameResult.initialState.world.region ?? '',
+        meta: simultaneousRenameResult.meta,
+        allEntities: [],
+      },
+    ).matched,
+    true,
+    'R-04: 改名后的主角持有物必须满足 ownerRole=protagonist',
+  );
+  console.log('✅ M2-0 四项侧栏全链路、双向切片保存、边界落盘与初始状态契约通过！\n');
+}
+
 async function main() {
   console.log('🧪 启动造梦工坊 v0.4 Phase 4 全栈自动化验收套件（P4.1 沙盒微件 SDK + P4.2 双标杆微件）...\n');
+
+  const cleanedOwner61 = cleanConditionSpec({
+    worldEntityChecks: [{ name: '灯', kind: 'item', owner: '旧名', ownerRole: 'protagonist' }],
+    anyOf: [{ worldEntityChecks: [{ name: '钥', kind: 'item', owner: '指定人物', ownerRole: undefined }] }],
+  });
+  assert.equal(cleanedOwner61?.worldEntityChecks?.[0].owner, undefined, 'P4-R2: 当前主角模式必须删除旧 owner 键');
+  assert.equal(cleanedOwner61?.worldEntityChecks?.[0].ownerRole, 'protagonist');
+  assert.equal(cleanedOwner61?.anyOf?.[0].worldEntityChecks?.[0].ownerRole, undefined, 'P4-R2: 指定姓名模式必须删除旧 ownerRole 键');
+  assert.equal(cleanedOwner61?.anyOf?.[0].worldEntityChecks?.[0].owner, '指定人物');
+  const cleanedNone61 = cleanConditionSpec({ worldEntityChecks: [{ name: '灯', kind: 'item', owner: '   ' }] });
+  assert.equal(cleanedNone61?.worldEntityChecks?.[0].owner, undefined, 'P4-R2: 不限模式必须删除空 owner 键');
+  assert.ok(summarizeConditionSpec(cleanedOwner61).join(' ').includes('当前主角持有'), 'P4-R2: 条件摘要必须区分当前主角持有');
+  const rootCondition611: ConditionSpec = {
+    minElapsedDays: 2,
+    worldEntityChecks: [{ name: '灯', kind: 'item', owner: 'John ' }],
+    anyOf: [{ minPhase: 2 }],
+  };
+  assert.deepEqual(
+    extractRootAtomic(rootCondition611),
+    {
+      minElapsedDays: 2,
+      worldEntityChecks: [{ name: '灯', kind: 'item', owner: 'John ' }],
+    },
+    'R-11: 根原子草稿必须剥离 anyOf 并保留未清洗输入',
+  );
+  assert.deepEqual(extractRootAtomic(undefined), {}, 'R-11: 未定义条件必须得到空根原子草稿');
+  assert.equal(
+    shouldSyncConditionDraft(rootCondition611, rootCondition611),
+    false,
+    'R-11: 同一个已发射条件对象不得回写并打断输入',
+  );
+  assert.equal(shouldSyncConditionDraft(undefined, {}), false, 'R-11: 两个空条件都不得触发草稿同步');
+  assert.equal(shouldSyncConditionDraft(rootCondition611, {}), true, 'R-11: 空条件变为有效条件必须同步草稿');
+  assert.equal(shouldSyncConditionDraft(undefined, rootCondition611), true, 'R-11: 有效条件被清空必须同步草稿');
+  const blankOwnerDraft611 = extractRootAtomic({
+    worldEntityChecks: [{ name: '灯', kind: 'item', owner: '' }],
+  });
+  assert.equal(blankOwnerDraft611.worldEntityChecks?.[0].owner, '', 'R-11: 指定姓名模式必须保留空 owner 以维持下拉框状态');
+  const spacedOwnerDraft611 = extractRootAtomic({
+    worldEntityChecks: [{ name: '灯', kind: 'item', owner: 'John ' }],
+  });
+  assert.equal(spacedOwnerDraft611.worldEntityChecks?.[0].owner, 'John ', 'R-11: 草稿必须保留正在输入的空格与未完成姓名');
+  assert.equal(
+    cleanConditionSpec({ worldEntityChecks: [{ name: '灯', kind: 'item', owner: '   ' }] })?.worldEntityChecks?.[0].owner,
+    undefined,
+    'R-11: 严格清洗仍必须删除纯空白 owner',
+  );
+  assert.equal(
+    cleanConditionSpec({ worldEntityChecks: [{ name: '灯', kind: 'item', owner: 'John ' }] })?.worldEntityChecks?.[0].owner,
+    'John',
+    'R-11: 严格清洗仍必须裁剪非空 owner 首尾空格',
+  );
+  console.log('✅ P4-R2 条件三态清洗与摘要 PASSED');
+
+  assert.equal(deriveEntityCard('  第一句。第二句！  '), '第一句。', 'P4-R2: 摘要必须取首句并保留句末标点');
+  assert.equal(deriveEntityCard('第一行\n第二行'), '第一行', 'P4-R2: 摘要必须在换行处截断');
+  assert.equal(deriveEntityCard('𠀀'.repeat(121)), '𠀀'.repeat(120), 'P4-R2: 摘要必须按 120 Unicode 码点截断');
+  assert.equal(Array.from(deriveEntityCard('🧭'.repeat(121))).length, 120, 'P4-R2: 非 BMP 字符不得被劈裂');
+  assert.equal(deriveEntityCard('   '), '', 'P4-R2: 空正文必须返回空摘要');
+  const appSource62 = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'web', 'App.tsx'), 'utf8');
+  const bootstrapSource62 = appSource62.slice(appSource62.indexOf('const loadBootstrap'), appSource62.indexOf('void loadBootstrap'));
+  assert.equal(bootstrapSource62.includes('api.createSave'), false, 'P4-R2: 启动加载不得自动建档');
+  const openWorkSource62 = appSource62.slice(appSource62.indexOf('const handleOpenOrStartWorldPack'), appSource62.indexOf('const handleImportSaveFromHeader'));
+  assert.equal(openWorkSource62.includes('api.createSave'), false, 'P4-R2: 开始游玩必须进入显式建档弹窗');
+  const librarySource62 = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'web', 'components', 'LibraryWorkspace.tsx'), 'utf8');
+  assert.ok(librarySource62.includes('编辑作品') && librarySource62.includes('开始游玩'), 'P4-R2: 书架必须提供编辑作品与开始游玩入口');
+  console.log('✅ P4-R2 显式建档 / 书架入口 / Unicode 摘要补齐 PASSED');
+
+  const quickEntity62: WorldPackEntity = {
+    id: 'ent_quick', comment: 'Quick', category: 'character', entityScope: 'single', minPhase: 1, maxPhase: null,
+    mvuNames: ['Quick'], aliases: [], keywords: [], card: '', content: '首句正文。第二句。', constant: false,
+    activationPolicy: 'auto', priority: 50,
+  };
+  assert.equal(validateQuickEntityDraft(quickEntity62, [], true).comment, undefined);
+  assert.ok(validateQuickEntityDraft({ ...quickEntity62, comment: ' ' }, [], true).comment);
+  assert.ok(validateQuickEntityDraft({ ...quickEntity62, content: ' ' }, [], true).content);
+  assert.ok(validateQuickEntityDraft(quickEntity62, [quickEntity62], true).id);
+  assert.ok(validateQuickEntityDraft(quickEntity62, [{ ...quickEntity62, id: 'ent_other' }], true).mvuNames);
+  assert.ok(validateQuickEntityDraft({ ...quickEntity62, minPhase: 3, maxPhase: 2 }, [], true).maxPhase);
+  assert.equal(resolveQuickEntityCard(quickEntity62), '首句正文。');
+  assert.equal(resolveQuickEntityCard({ ...quickEntity62, card: '手写摘要' }), '手写摘要');
+  assert.equal(
+    resolveQuickEntityCard({ ...quickEntity62, constant: true, activationPolicy: 'auto' }),
+    '首句正文。',
+    'P4-R2: 原常驻词条切到 auto 后必须按当前策略补卡',
+  );
+  console.log('✅ P4-R2 词条字段校验 / 重复与范围错误 / 手写摘要保留 PASSED');
 
   // ==================== 1. 全源码零作品硬编码 & 沙盒安全静态审计 ====================
   console.log('--- [1/5] 全源码零作品硬编码 + iframe 沙盒权限安全审计 ---');
@@ -320,6 +1168,231 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   assert.ok(compiledDoc.includes('旧港四号码头\\u003c/script\\u003e'));
   console.log('✅ [2/5] SDK srcDoc 编译、</script> 防注入转义、流式安全 inline_widget 与 Markdown 降级全部通过！\n');
 
+  // R4：侧边栏配置切片、运行纯函数、术语与低频折叠区。
+  const r4Base: WorldPackMeta = {
+    ...dummyMeta,
+    uiConfig: {
+      themePreset: 'cyber_terminal',
+      terminology: { turnUnit: '章', overviewTab: '总览' },
+      coverAsset: 'asset:cover',
+      ambientAsset: 'asset:ambient',
+      regionAssets: { core: 'asset:region' },
+      paletteOverrides: { accentPrimary: '#22d3ee' },
+      sidebarLayout: {
+        showAgeClock: true,
+        showMetersInHeader: true,
+        defaultDrawerOpen: true,
+        hiddenSections: ['age', 'author:custom'],
+        futurePanel: { density: 'compact' },
+      },
+    },
+    textRules: [{ id: 'author_rule', name: '作者规则', pattern: '旧', replacement: '新', flags: 'g', scope: 'on_store', order: 50, enabled: true }],
+    uiExtensions: [modernPhone, inlinePhone],
+  };
+  const r4Cases: Array<{ name: string; patch: NonNullable<WorldPackMeta['uiConfig']>['sidebarLayout'] }> = [
+    { name: 'showAgeClock', patch: { showAgeClock: false } },
+    { name: 'showMetersInHeader', patch: { showMetersInHeader: false } },
+    { name: 'defaultDrawerOpen', patch: { defaultDrawerOpen: false } },
+    { name: 'hiddenSections clear', patch: { hiddenSections: [] } },
+    { name: 'hiddenSections custom', patch: { hiddenSections: ['overview', 'author:custom'] } },
+  ];
+  for (const testCase of r4Cases) {
+    const draft: WorldPackMeta = {
+      ...structuredClone(r4Base),
+      uiConfig: {
+        ...structuredClone(r4Base.uiConfig),
+        sidebarLayout: { ...structuredClone(r4Base.uiConfig?.sidebarLayout), ...testCase.patch },
+      },
+    };
+    const configSlice = extractConfigMetaSlice(draft);
+    assert.notDeepEqual(configSlice, extractConfigMetaSlice(r4Base), `R4: ${testCase.name} 必须触发配置脏态`);
+    assert.deepEqual(extractMechanicsMetaSlice(draft), extractMechanicsMetaSlice(r4Base), `R4: ${testCase.name} 不得污染机制切片`);
+    assert.equal(configSlice.uiConfig.sidebarLayout.futurePanel && (configSlice.uiConfig.sidebarLayout.futurePanel as { density: string }).density, 'compact');
+    assert.ok(configSlice.uiConfig.sidebarLayout.hiddenSections.includes('author:custom') || testCase.name === 'hiddenSections clear', 'R4: 未知隐藏键必须保留');
+  }
+  const configDraft: WorldPackMeta = {
+    ...structuredClone(r4Base),
+    uiConfig: {
+      ...structuredClone(r4Base.uiConfig),
+      sidebarLayout: { ...structuredClone(r4Base.uiConfig?.sidebarLayout), showAgeClock: false },
+    },
+  };
+  const bothDirty = structuredClone(configDraft);
+  bothDirty.meters[0].label = '机制草稿';
+  const mechanicsRestored = replaceMechanicsMetaSlice(bothDirty, r4Base);
+  assert.equal(mechanicsRestored.meters[0].label, '信用点', 'R4: 放弃机制切片必须恢复已保存基线');
+  assert.equal(mechanicsRestored.uiConfig?.sidebarLayout?.showAgeClock, false, 'R4: 放弃机制切片必须保留界面草稿');
+  const configRestored = replaceConfigMetaSlice(bothDirty, r4Base);
+  assert.equal(configRestored.uiConfig?.sidebarLayout?.showAgeClock, true, 'R4: 放弃配置切片必须恢复已保存基线');
+  assert.equal(configRestored.meters[0].label, '机制草稿', 'R4: 放弃配置切片必须保留机制草稿');
+  const missingSidebarBase = structuredClone(r4Base);
+  delete missingSidebarBase.uiConfig?.sidebarLayout;
+  const missingSidebarDirty: WorldPackMeta = {
+    ...structuredClone(missingSidebarBase),
+    uiConfig: {
+      ...structuredClone(missingSidebarBase.uiConfig),
+      sidebarLayout: { showAgeClock: false },
+    },
+  };
+  assert.notDeepEqual(extractConfigMetaSlice(missingSidebarDirty), extractConfigMetaSlice(missingSidebarBase), 'R4: 缺省基线改为 false 必须触发脏态');
+  missingSidebarDirty.uiConfig = {
+    ...missingSidebarDirty.uiConfig,
+    sidebarLayout: { ...missingSidebarDirty.uiConfig?.sidebarLayout, showAgeClock: true },
+  };
+  assert.deepEqual(extractConfigMetaSlice(missingSidebarDirty), extractConfigMetaSlice(missingSidebarBase), 'R4: 缺省基线改回 true 必须恢复非脏态');
+  const narrowPatch = extractMetaFormSlice(configDraft);
+  assert.equal(narrowPatch.uiConfig?.sidebarLayout?.showAgeClock, false);
+  assert.deepEqual(narrowPatch.uiConfig?.sidebarLayout?.hiddenSections, ['age', 'author:custom']);
+  assert.equal(narrowPatch.uiExtensions, undefined);
+  assert.equal(narrowPatch.textRules, undefined);
+  assert.equal(narrowPatch.uiConfig?.coverAsset, undefined);
+  assert.equal(narrowPatch.uiConfig?.ambientAsset, undefined);
+  assert.equal(narrowPatch.uiConfig?.regionAssets, undefined);
+
+  assert.deepEqual(resolveVisibleSandboxTabs(['overview', 'characters', 'memory', 'canon'], ['probe'], ['characters', 'unknown']), ['overview', 'memory', 'canon', 'ext:probe']);
+  const hiddenCurrentTabs = resolveVisibleSandboxTabs(['overview', 'characters', 'memory'], [], ['overview']);
+  assert.equal(hiddenCurrentTabs.includes('overview'), false);
+  assert.equal(hiddenCurrentTabs[0], 'characters', 'R4: 当前页被隐藏时必须切到首个可见页');
+  assert.deepEqual(resolveVisibleSandboxTabs(['overview', 'characters'], ['probe'], ['overview', 'characters']), ['ext:probe']);
+  assert.deepEqual(resolveVisibleSandboxTabs(['overview'], [], ['overview', 'unknown']), []);
+  assert.deepEqual(resolveVisibleSandboxTabs(['overview'], [], ['unknown']), ['overview']);
+  assert.equal(resolveInitialDrawerOpen({ viewportWidth: 1440, defaultDrawerOpen: true }), true);
+  assert.equal(resolveInitialDrawerOpen({ viewportWidth: 1440, defaultDrawerOpen: false }), false);
+  assert.equal(resolveInitialDrawerOpen({ viewportWidth: 1099, defaultDrawerOpen: true }), false);
+  assert.equal(UI_DOMAIN_TERMS.entity, '设定词条');
+  assert.equal(UI_DOMAIN_TERMS.chronicler, '场记');
+  assert.ok(UI_TECHNICAL_TERM_LABELS.L0_cold.includes('极冷固定上下文'));
+  assert.equal(extractConfigMetaSlice(r4Base).uiConfig.terminology.turnUnit, '章', 'R4: 作者自定义术语必须保留');
+  const ledgerEvent = {
+    id: 'ev_r4', turnId: 'turn_r4', seq: 1, enabled: true, source: 'system_rule' as const, createdAt: 1,
+    payload: { type: 'METER_CHANGED' as const, meterKey: 'credits', delta: -10, reason: '测试' },
+  };
+  assert.deepEqual(formatEventLedgerItem(ledgerEvent, dummyMeta), { tag: '数值', group: '状态', detail: '信用点 -10 测试' });
+  assert.equal(formatEventBadge(ledgerEvent, dummyMeta), '信用点 -10 测试');
+  const calendarSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src/web/components/WorldPackCalendarConfigEditor.tsx'), 'utf8');
+  assert.ok(!calendarSource.includes('showAgeClock'), 'R4: 历法编辑器不得保留年龄标尺双入口');
+  const entityDetailsSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src/web/components/WorldPackEntityDetails.tsx'), 'utf8');
+  assert.ok(entityDetailsSource.includes('entity-advanced-identity') && entityDetailsSource.includes('open={entityFieldErrors.id ? true : undefined}'));
+  const rulesSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src/web/components/PresetsRulesWorkspace.tsx'), 'utf8');
+  assert.ok(rulesSource.includes('rule-regex-flags') && rulesSource.includes('open={regexValidationError ? true : undefined}'));
+  const settingsSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src/web/components/InspectorSettingsWorkspace.tsx'), 'utf8');
+  assert.ok(settingsSource.includes('advanced-retrieval-settings') && settingsSource.includes('open={retrievalValidationError ? true : undefined}'));
+  const sandboxDrawerSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src/web/components/SandboxDrawer.tsx'), 'utf8');
+  assert.ok(sandboxDrawerSource.includes('作品档案 → 界面与显示'), 'R-13: 隐藏页签空态必须指向作品档案');
+  assert.equal(sandboxDrawerSource.includes('作品配置 → 界面与显示'), false, 'R-13: 隐藏页签空态不得残留旧作品配置入口');
+
+  const sdkGuide = fs.readFileSync(path.join(PROJECT_ROOT, 'docs/guides/自定义UI面板SDK开发指南.md'), 'utf8');
+  for (const container of ['主角指标', '人物指标', '势力指标', 'kv_map', 'metric_map', 'item_list', 'worldEntities']) {
+    assert.ok(sdkGuide.includes(container), `R4: SDK 指南缺少容器 ${container}`);
+  }
+  assert.ok(sdkGuide.includes('referenceTimeline: false') && sdkGuide.includes('轻量文本账本'));
+  for (const statePath of [
+    "state.worldEntities['faction:' + name].metrics[key]",
+    'state.modules[moduleId].entries[key]',
+    'state.modules[moduleId].values[key]',
+    'state.modules[moduleId].items',
+  ]) {
+    assert.ok(sdkGuide.includes(statePath), `R-12: SDK 指南必须写明真实状态读取路径 ${statePath}`);
+  }
+  assert.equal(sdkGuide.includes('MODULE_UPDATED(moduleId, op, key, delta/setValue)'), false, 'R-12: SDK 指南不得保留错误 MODULE_UPDATED 签名');
+  assert.equal((sdkGuide.match(/^## 三、/gm) || []).length, 1, 'R-12: SDK 指南不得出现重复的三级标题');
+  assert.ok(sdkGuide.includes('## 四、七类状态容器选型表'), 'R-12: 七类状态容器选型表编号必须修正');
+  assert.ok(sdkGuide.includes('## 五、最小完整示例'), 'R-12: 最小完整示例编号必须修正');
+  const guideExamples = [...sdkGuide.matchAll(/```html\s*\n([\s\S]*?)```/g)]
+    .map((match) => match[1])
+    .filter((html) => html.includes('data-widget-example='));
+  assert.equal(guideExamples.length, 2, 'R4: 应提取两个最小完整微件范例');
+  for (const htmlBundle of guideExamples) {
+    const exampleDoc = compileSandboxWidgetSrcDoc({ htmlBundle, channelId: 'ch_r4_guide', initialSnapshot: snap, slot: 'sidebar_tab' });
+    assert.ok(exampleDoc.includes(DREAMFORGE_WIDGET_PROTOCOL));
+    assert.ok(exampleDoc.includes("emitStateEvents: function") && exampleDoc.includes("stageTurnPayload: function") && exampleDoc.includes("submitAction: function"));
+  }
+  const exampleB = guideExamples.find((html) => html.includes('data-widget-example="turn-action"'));
+  assert.ok(exampleB, 'R-12: 必须能定位暂存并直发示例 B');
+  const basePatchStart = exampleB.indexOf('function basePatch()');
+  const basePatchEnd = exampleB.indexOf("document.getElementById('stage')", basePatchStart);
+  assert.ok(basePatchStart >= 0 && basePatchEnd > basePatchStart, 'R-12: 示例 B 必须提取独立 basePatch');
+  assert.equal(exampleB.slice(basePatchStart, basePatchEnd).includes('overwriteText'), false, 'R-12: basePatch 不得携带 overwriteText');
+  assert.ok(exampleB.includes('stageTurnPayload({ ...basePatch(), overwriteText: false })'), 'R-12: overwriteText 只能传给 stageTurnPayload');
+  assert.ok(exampleB.includes('submitAction(basePatch())'), 'R-12: submitAction 必须接收不含 overwriteText 的 basePatch');
+  assert.doesNotMatch(exampleB, /submitAction\([^)]*overwriteText/, 'R-12: submitAction 不得接收 overwriteText');
+  console.log('✅ R4 侧边栏切片隔离、隐藏页签、冷启动、术语、折叠定位与 SDK 指南编译通过！\n');
+
+  verifyM21DirectSliceBaseline(r4Base, testState);
+  verifyM20PureSliceBaseline(r4Base, quickEntity62);
+  const m20Root = fs.mkdtempSync(path.join(os.tmpdir(), 'dreamforge-m2-0-'));
+  let m20Context: M20AppContext | undefined;
+  try {
+    const m20WorldPackId = 'm2_0_baseline';
+    const m20Meta: WorldPackMeta = {
+      ...structuredClone(r4Base),
+      id: m20WorldPackId,
+      title: 'M2-0 切片等价性基线',
+      tags: ['baseline'],
+      capabilities: {
+        ...r4Base.capabilities,
+        worldEntities: { enabled: true, kinds: ['item'] },
+      },
+    };
+    const m20InitialState: LiveWorldState = {
+      ...structuredClone(testState),
+      world: { ...testState.world, region: 'core' },
+      protagonist: {
+        ...testState.protagonist,
+        rankTitle: '行者',
+        health: '良好',
+      },
+      worldEntities: {
+        'item:signal_beacon': {
+          key: 'item:signal_beacon',
+          name: '信号信标',
+          kind: 'item',
+          status: 'active',
+          owner: testState.protagonist.name,
+          summary: '主角持有的测试信标',
+          createdTurnId: 'turn_seed',
+          updatedTurnId: 'turn_seed',
+        },
+        'item:sealed_case': {
+          key: 'item:sealed_case',
+          name: '封存箱',
+          kind: 'item',
+          status: 'sealed',
+          owner: '其他人物',
+          summary: '其他人持有的测试箱子',
+          createdTurnId: 'turn_seed',
+          updatedTurnId: 'turn_seed',
+        },
+      },
+    };
+    const m20Store = new WorldPackStore(path.join(m20Root, 'worldpacks', `${m20WorldPackId}.worldpack.sqlite`));
+    try {
+      m20Store.writeBundle({
+        meta: m20Meta,
+        initialState: m20InitialState,
+        openings: [{ id: 'op_m20', title: '基线开场', description: '隔离夹具', content: '基线开场正文。' }],
+        entities: [],
+        relations: [],
+      });
+    } finally {
+      m20Store.close();
+    }
+    m20Context = createAppContext({
+      savesDir: path.join(m20Root, 'saves'),
+      worldPacksDir: path.join(m20Root, 'worldpacks'),
+      presetsDir: path.join(m20Root, 'presets'),
+      assetsDir: path.join(m20Root, 'assets'),
+      tmpDir: path.join(m20Root, 'tmp'),
+      aftermathQueue: new AftermathQueueManager(),
+      coordinator: new SaveMutationCoordinator(),
+      skipProcessHooks: true,
+    });
+    await verifyM20ApiBaseline(m20Context, m20WorldPackId, m20Meta);
+  } finally {
+    m20Context?.closeAll();
+    fs.rmSync(m20Root, { recursive: true, force: true });
+  }
+
   // ==================== 3. 验证《姜大人》WorldPack v3 已默认挂载古风黑金卷轴微件 ====================
   console.log('--- [3/5] 验证《姜大人》WorldPack v3 已持久化挂载古风黑金卷轴微件 ---');
   const jdStore = new WorldPackStore(path.join(WORLDPACKS_DIR, 'jiang_daren.worldpack.sqlite'));
@@ -346,7 +1419,19 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     uiConfig: {
       themePreset: 'cyber_terminal',
       defaultColorMode: 'dark',
+      coverAsset: 'asset:cover',
+      ambientAsset: 'asset:ambient',
+      regionAssets: { core: 'asset:region' },
+      paletteOverrides: { accentPrimary: '#22d3ee' },
+      sidebarLayout: {
+        showAgeClock: true,
+        showMetersInHeader: true,
+        defaultDrawerOpen: true,
+        hiddenSections: ['age', 'author:custom'],
+        futurePanel: { density: 'compact' },
+      },
     },
+    textRules: r4Base.textRules,
     explicitSkills: [
       {
         id: 'signal_trace',
@@ -408,6 +1493,38 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   let createdSaveId = '';
   try {
     await waitForHealth(baseUrl);
+
+    let r4Persisted = demoMeta;
+    for (const testCase of r4Cases) {
+      const updated = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          uiConfig: {
+            sidebarLayout: {
+              ...(r4Persisted.uiConfig?.sidebarLayout || {}),
+              ...testCase.patch,
+            },
+          },
+        }),
+      });
+      r4Persisted = updated.meta;
+      const reread = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}/meta`);
+      assert.deepEqual(reread.meta.uiConfig?.sidebarLayout, updated.meta.uiConfig?.sidebarLayout);
+      if (testCase.name === 'hiddenSections clear') {
+        assert.deepEqual(reread.meta.uiConfig?.sidebarLayout?.hiddenSections, [], 'R4: 显式 [] 必须清空隐藏项');
+      }
+    }
+    assert.equal(r4Persisted.uiConfig?.sidebarLayout?.showAgeClock, false);
+    assert.equal(r4Persisted.uiConfig?.sidebarLayout?.showMetersInHeader, false);
+    assert.equal(r4Persisted.uiConfig?.sidebarLayout?.defaultDrawerOpen, false);
+    assert.deepEqual(r4Persisted.uiConfig?.sidebarLayout?.hiddenSections, ['overview', 'author:custom']);
+    assert.deepEqual(r4Persisted.uiConfig?.sidebarLayout?.futurePanel, { density: 'compact' });
+    assert.deepEqual(r4Persisted.uiExtensions, demoMeta.uiExtensions);
+    assert.deepEqual(r4Persisted.textRules, demoMeta.textRules);
+    assert.equal(r4Persisted.uiConfig?.coverAsset, 'asset:cover');
+    assert.equal(r4Persisted.uiConfig?.ambientAsset, 'asset:ambient');
+    assert.deepEqual(r4Persisted.uiConfig?.regionAssets, { core: 'asset:region' });
+    console.log('✅ R4 四项 sidebarLayout 逐项 PUT 保存重读，并保留 false、[]、未知键、微件、规则与资产！\n');
 
     // 4.1 通过 PATCH /api/worldpacks/:id/meta 动态新增第 3 个微件并验证持久化
     const customWidget: WorldPackUiExtension = {

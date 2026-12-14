@@ -797,6 +797,7 @@ export async function runPass0Compiler(params: {
   } = selectActiveOpenLoops(state.openLoops, state.world.elapsedDays, 80);
 
   const caps = resolveWorldCapabilities(meta);
+  const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
   const phase = state.world.phase;
   const allEntities = worldPack.listEntities();
   const prevTurnRecord = lineageTurns[lineageTurns.length - 1];
@@ -1594,7 +1595,11 @@ export async function runPass0Compiler(params: {
       proseSnippetsByTurnId.set(memory.turnId, [...new Set([...focused, ...existing])]);
     }
 
+    const sourceByTurnId = new Map(
+      [...eligibleMemoriesAll, ...finalSelected].map((memory) => [memory.turnId, memory.source]),
+    );
     for (const d of baseDiagnostics) {
+      d.source = sourceByTurnId.get(d.turnId);
       if (!d.selected) continue;
       d.deliveryMode = fullProseByTurnId.has(d.turnId)
         ? 'full_prose'
@@ -1690,7 +1695,7 @@ export async function runPass0Compiler(params: {
   const entityReasonMap = new Map<string, string>();
   const entityThresholdMap = new Map<string, number>();
   const currentScores: Record<string, number> = {};
-  const presentHints = new Set<string>([meta.protagonistName]);
+  const presentHints = new Set<string>([protagonistName]);
   const cseLinkedNames = new Set<string>();
 
   const isLivingChar = (name: string): boolean => {
@@ -1801,7 +1806,7 @@ export async function runPass0Compiler(params: {
     const isDue = l.triggerAfterDay !== undefined && state.world.elapsedDays >= l.triggerAfterDay;
     const isDirectMention =
       (l.title.length >= 3 && actionIntent.text.includes(l.title)) ||
-      Boolean(l.owner && l.owner !== meta.protagonistName && actionIntent.text.includes(l.owner)) ||
+      Boolean(l.owner && l.owner !== protagonistName && actionIntent.text.includes(l.owner)) ||
       Boolean(l.counterparty && actionIntent.text.includes(l.counterparty));
     const isStrongTermHit =
       !isDue &&
@@ -1809,8 +1814,8 @@ export async function runPass0Compiler(params: {
       matchesStrongRelevance(`${l.title} ${l.detail.slice(0, 80)}`, stateRelevanceTerms).matched;
     if (isStrongTermHit) openLoopsMatchedByStrongTerms += 1;
     if (isDue || isDirectMention || isStrongTermHit) {
-      if (l.owner && l.owner !== meta.protagonistName) relevantLoopNames.add(l.owner);
-      if (l.counterparty && l.counterparty !== meta.protagonistName) relevantLoopNames.add(l.counterparty);
+      if (l.owner && l.owner !== protagonistName) relevantLoopNames.add(l.owner);
+      if (l.counterparty && l.counterparty !== protagonistName) relevantLoopNames.add(l.counterparty);
     }
   }
   if (relevantLoopNames.size > 0) {
@@ -1930,7 +1935,7 @@ export async function runPass0Compiler(params: {
         e.category === 'character'
           ? [...memoryMentionedNames].find(
               (mn) =>
-                mn !== meta.protagonistName &&
+                mn !== protagonistName &&
                 (e.mvuNames.includes(mn) || e.aliases.includes(mn) || e.comment === mn),
             )
           : undefined;
@@ -1961,7 +1966,7 @@ export async function runPass0Compiler(params: {
     .filter(Boolean)
     .join('\n');
   for (const name of prevPresentEntities) {
-    if (!name || name === meta.protagonistName) continue;
+    if (!name || name === protagonistName) continue;
     const access = evaluateCharacterPresence(name, state, currentRegion, {
       meta,
       allEntities,
@@ -1985,7 +1990,7 @@ export async function runPass0Compiler(params: {
     ...memoryMentionedNames,
   ].join('\n');
   const addByCue = (name: string, aliases: string[], wpEnt?: WorldPackEntity) => {
-    if (!name || name === meta.protagonistName) return;
+    if (!name || name === protagonistName) return;
     const access = evaluateCharacterPresence(name, state, currentRegion, {
       meta,
       allEntities,
@@ -2022,7 +2027,7 @@ export async function runPass0Compiler(params: {
     }
   }
   for (const [name, c] of Object.entries(state.characters)) {
-    if (name === meta.protagonistName || c.status !== '活跃') continue;
+    if (name === protagonistName || c.status !== '活跃') continue;
     if (c.tier === 'core' || c.tier === 'promoted') {
       const wpEnt = entityByMvuName.get(name);
       addByCue(name, wpEnt?.aliases || [], wpEnt);
@@ -2038,7 +2043,7 @@ export async function runPass0Compiler(params: {
   }
   const autoPulls = worldPack.getAutoPullNeighbors([...fullSeedNames], phase);
   for (const pull of autoPulls) {
-    if (pull.targetName === meta.protagonistName) continue;
+    if (pull.targetName === protagonistName) continue;
     const isTargetMatch = (e: WorldPackEntity) =>
       !isSingleEntityDeceased(e, state) &&
       (e.mvuNames.includes(pull.targetName) || e.aliases.includes(pull.targetName));

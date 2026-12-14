@@ -375,7 +375,7 @@ export function renderLiveEntitiesSection(params: {
 
   const alwaysLiveOverlayNames = new Set<string>();
   for (const name of new Set([...presentList, ...cseLinkedNames])) {
-    if (name === meta.protagonistName) continue;
+    if (name === (state.protagonist.name.trim() || meta.protagonistName)) continue;
     const ch = state.characters[name];
     if (!ch || ch.status === '未登场') continue;
     if (!activatedCharNames.has(name)) {
@@ -422,7 +422,7 @@ export function renderLiveEntitiesSection(params: {
         (!normWeReg || !normCurrRegion || normWeReg === normCurrRegion);
       const isRelevantEmergent =
         Boolean(we.detail?.trim()) &&
-        (we.owner === meta.protagonistName ||
+        (we.owner === (state.protagonist.name.trim() || meta.protagonistName) ||
           presentOrMentioned.has(we.name) ||
           (querySurface && we.name.length >= 2 && querySurface.includes(we.name)));
       if (!isCurrentRegionRule && !isRelevantEmergent) continue;
@@ -527,7 +527,7 @@ export function reconcileDeepDirectorCast(params: {
 
   // 检查是否即使集合一致，也有在场角色在 P0 仍为 summary/未激活（如深谋保留但之前仅为 summary）
   const needsUpgradeCheck = p1List.some((name) => {
-    if (name === meta.protagonistName) return false;
+    if (name === (state.protagonist.name.trim() || meta.protagonistName)) return false;
     const ent = allEntities.find(
       (e) =>
         e.category === 'character' &&
@@ -583,7 +583,7 @@ export function reconcileDeepDirectorCast(params: {
 
   // 1. 处理被深谋移出在场名单的 P0 角色
   for (const oldName of p0Set) {
-    if (p1Set.has(oldName) || oldName === meta.protagonistName) continue;
+    if (p1Set.has(oldName) || oldName === (state.protagonist.name.trim() || meta.protagonistName)) continue;
     cseLinkedSet.delete(oldName);
     for (const [id, ent] of Array.from(activatedMap.entries())) {
       if (ent.category !== 'character') continue;
@@ -606,7 +606,7 @@ export function reconcileDeepDirectorCast(params: {
 
   // 2. 激活或升级深谋确认在场的合法角色（含合阶段 hidden 角色）
   for (const name of p1List) {
-    if (!name || name === meta.protagonistName) continue;
+    if (!name || name === (state.protagonist.name.trim() || meta.protagonistName)) continue;
     const charEnt =
       allEntities.find(
         (e) =>

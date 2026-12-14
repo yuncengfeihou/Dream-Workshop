@@ -32,7 +32,7 @@ import {
 import {
   escapeXmlAttr,
   estimateTokens,
-  formatRecalledMemoriesWithBudget,
+  formatRecalledMemoriesWithBudgetDetailed,
   formatWindowBridgeSummary,
   wrapXmlSection,
   type FullProseTurnPayload,
@@ -87,6 +87,7 @@ export interface AssemblePass2PromptParams {
   directorSheet: DirectorBeatSheet;
   actionIntent: ActionIntent;
   worldExtensionContextText?: string;
+  recalledMemoryBudgetChars?: number;
 }
 
 export interface AssembledPass2Prompt {
@@ -95,6 +96,7 @@ export interface AssembledPass2Prompt {
   layerSummary: TurnInspectLayerSummary;
   promptSegments: TurnInspectPromptSegment[];
   mergedRules: ReturnType<typeof mergeTextRules>;
+  injectedMemories: ReturnType<typeof formatRecalledMemoriesWithBudgetDetailed>['injectedItems'];
 }
 
 export function buildPass2WriterRulesText(meta: Pick<WorldPackMeta, 'headerFormatHint'>): string {
@@ -136,7 +138,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     writerPresetMaxChars: preset.spec?.targetMaxChars,
   });
   const presetVars = {
-    protagonist: meta.protagonistName,
+    protagonist: state.protagonist.name.trim() || meta.protagonistName,
     targetMinCharsOverride: charBounds.minChars,
     targetMaxCharsOverride: charBounds.maxChars,
   };
@@ -265,19 +267,19 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     for (const [tid, list] of compiled.proseSnippetsByTurnId.entries()) {
       sanitizedSnippetsMap.set(
         tid,
-        list.map((s) => sanitizeProseForPrompt(s, mergedRules)),
+        list.map((s) => sanitizeProseForPrompt(s, mergedRules)).filter((s) => s.trim()),
       );
     }
   }
-  const recalledFormatted = formatRecalledMemoriesWithBudget(
+  const recalledFormatted = formatRecalledMemoriesWithBudgetDetailed(
     compiled.recalledMemories,
-    160_000,
+    params.recalledMemoryBudgetChars ?? 160_000,
     sanitizedSnippetsMap,
     sanitizedFullProseMap,
     { currentElapsedDays: state.world.elapsedDays, daysPerYear: meta.calendarConfig.daysPerYear },
   );
-  const recalledMemoryBlock = recalledFormatted
-    ? wrapXmlSection('recalled_history', recalledFormatted)
+  const recalledMemoryBlock = recalledFormatted.text
+    ? wrapXmlSection('recalled_history', recalledFormatted.text)
     : '';
 
   const scheduleLines: string[] = [
@@ -425,7 +427,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
 
   const hotTurnMessage = `${wrapXmlSection('turn_context', hotContextSections.join('\n'))}
 
-${wrapXmlSection('player_action', `${actionIntent.text}${skillClickHint}`, { actor: meta.protagonistName })}
+${wrapXmlSection('player_action', `${actionIntent.text}${skillClickHint}`, { actor: state.protagonist.name.trim() || meta.protagonistName })}
 
 ${wrapXmlSection('pre_write_checklist', checklistContent)}`;
 
@@ -525,6 +527,7 @@ ${wrapXmlSection('pre_write_checklist', checklistContent)}`;
     layerSummary,
     promptSegments,
     mergedRules,
+    injectedMemories: recalledFormatted.injectedItems,
   };
 }
 
@@ -537,6 +540,7 @@ export async function runPass2WriterStream(
       layerSummary: TurnInspectLayerSummary;
       promptSegmentsCount: number;
       promptSegments: TurnInspectPromptSegment[];
+      injectedMemories: AssembledPass2Prompt['injectedMemories'];
     }) => void;
     onUsage?: (usage: AnthropicUsage, phase: 'start' | 'final') => void;
     signal?: AbortSignal;
@@ -553,16 +557,18 @@ export async function runPass2WriterStream(
   promptDiagnostics: {
     layerSummary: TurnInspectLayerSummary;
     promptSegments: TurnInspectPromptSegment[];
+    injectedMemories: AssembledPass2Prompt['injectedMemories'];
   };
 }> {
   const cfg = getEngineConfig();
-  const { systemBlocks, messages, layerSummary, promptSegments, mergedRules } =
+  const { systemBlocks, messages, layerSummary, promptSegments, mergedRules, injectedMemories } =
     assemblePass2WriterPrompt(params);
 
   params.onPromptReady?.({
     layerSummary,
     promptSegmentsCount: promptSegments.length,
     promptSegments,
+    injectedMemories,
   });
 
   const streamStartedAt = Date.now();
@@ -660,6 +666,7 @@ export async function runPass2WriterStream(
     promptDiagnostics: {
       layerSummary,
       promptSegments,
+      injectedMemories,
     },
   };
 }

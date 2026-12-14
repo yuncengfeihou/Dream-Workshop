@@ -10,6 +10,48 @@ import type {
   WorldPackMeta,
 } from '../shared/types.js';
 
+export const UI_DOMAIN_TERMS = {
+  work: '作品',
+  turn: '回合',
+  entity: '设定词条',
+  chronicler: '场记',
+  characterMetrics: '人物数值',
+  openLoops: '伏笔待办',
+  triggerCondition: '触发条件',
+  retrievalMode: '读取方式',
+  memory: '记忆',
+  overview: '概览',
+  characters: '人物',
+  canon: '考据',
+  age: '年龄标尺',
+  interfaceDisplay: '界面与显示',
+} as const;
+
+/** 诊断界面保留协议标识，并提供稳定中文释义。 */
+export const UI_TECHNICAL_TERM_LABELS: Record<string, string> = {
+  L0_cold: 'L0_cold（极冷固定上下文）',
+  L0_l2_volumes: 'L0_l2_volumes（已归档卷宗）',
+  L1_window: 'L1_window（近期原文滑窗）',
+  L2_hot: 'L2_hot（动态热区）',
+  RRF: 'RRF（多路排名融合）',
+  FTS: 'FTS（全文检索）',
+  PPR: 'PPR（图谱扩散排序）',
+  CSE: 'CSE（人物心理状态）',
+};
+
+export const MEMORY_SOURCE_LABELS: Record<'ai' | 'user' | 'fallback_degraded' | 'user_deleted', string> = {
+  ai: '自动记忆',
+  user: '人工校订',
+  fallback_degraded: '降级记忆',
+  user_deleted: '已抹除',
+};
+
+export const MEMORY_DELIVERY_LABELS: Record<'full_prose' | 'snippet_card' | 'rich_card', string> = {
+  full_prose: '无损原稿',
+  snippet_card: '富卡+净化原段',
+  rich_card: '富卡',
+};
+
 export const CSE_LAYER_LABELS: Record<CseHistoryEntry['layer'], string> = {
   core: '性格底色',
   adaptive: '长期倾向',

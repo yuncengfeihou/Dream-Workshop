@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ResolvedTerminology } from '../../shared/themes.js';
 import {
+  AlertTriangle,
   Activity,
   Check,
   ChevronDown,
@@ -25,6 +26,7 @@ import { formatTokens } from '../../shared/tokens.js';
 import { DEFAULT_DIRECTOR_QUICK_CHIPS, type DirectorQuickChip } from '../../shared/ui-state.js';
 import { getUiStateCache, queueUiStatePatch } from '../uiState.js';
 import { api } from '../api.js';
+import type { AftermathWatchPhase } from '../aftermath-watcher.js';
 import type {
   ActionExtensionBadge,
   ActionExtensionContextItem,
@@ -68,6 +70,8 @@ export interface ExternalActionDraft {
   appendDirectorNote?: boolean;
   /** true 时强制完整替换 text 与 directorNote（含清空空纸条），用于撤销/回滚恢复与 prose_done 清空 */
   forceReplace?: boolean;
+  /** prose_done 确认消费后清空本轮火花与导演暂态。 */
+  clearTransient?: boolean;
   /** 是否自动展开导演纸条栏（默认 true） */
   openNote?: boolean;
   skillId?: string;
@@ -87,7 +91,10 @@ interface Props {
   resyncing?: boolean;
   /** 后台场记结算中：允许继续打字起草与暂存微件载荷，禁用发送并隐藏旧建议选项 */
   aftermathPending?: boolean;
+  aftermathPhase?: AftermathWatchPhase;
   aftermathStage?: string;
+  aftermathElapsedSec?: number;
+  onRecheckAftermath?: () => void;
   stageMessage: string;
   directorMode: DirectorMode;
   terminology: ResolvedTerminology;
@@ -153,7 +160,10 @@ export const ActionDock: React.FC<Props> = ({
   streaming,
   resyncing = false,
   aftermathPending = false,
+  aftermathPhase = aftermathPending ? 'busy' : 'idle',
   aftermathStage = '',
+  aftermathElapsedSec = 0,
+  onRecheckAftermath,
   stageMessage,
   directorMode,
   terminology,
@@ -230,6 +240,7 @@ export const ActionDock: React.FC<Props> = ({
   textRef.current = text;
   noteRef.current = directorNote;
   const activeNote = notePinned ? pinnedNote : directorNote;
+  const aftermathUncertain = aftermathPhase === 'uncertain';
 
   useEffect(() => {
     const doc = getUiStateCache();
@@ -463,6 +474,12 @@ export const ActionDock: React.FC<Props> = ({
       setDirectorNote(nextNote);
       if (externalDraft.directorNote !== undefined && nextNote.trim()) setNotePinned(false);
       setNoteOpen(externalDraft.openNote !== undefined ? externalDraft.openNote : Boolean(nextNote.trim()));
+      if (externalDraft.clearTransient) {
+        setSuppressSpark(false);
+        setManualSpark(null);
+        setEndActiveSpark(false);
+        setSparkCandidates([]);
+      }
     } else {
       if (externalDraft.directorNote !== undefined) {
         const incoming = externalDraft.directorNote.trim();
@@ -534,7 +551,12 @@ export const ActionDock: React.FC<Props> = ({
 
   const handleSend = async (overrideText?: string) => {
     const finalText = (overrideText ?? text).trim();
-    if (!finalText || streaming || resyncing || aftermathPending) return;
+    if (!finalText || streaming || resyncing || aftermathPending) {
+      if (finalText && aftermathPending) {
+        setBridgeToast(aftermathUncertain ? '暂时无法确认后台进度，请先重新检查' : '后台场记正在结算，请稍候');
+      }
+      return;
+    }
 
     const extensionContexts: ActionExtensionContextItem[] = [];
     const extensionBadges: ActionExtensionBadge[] = [];
@@ -555,7 +577,7 @@ export const ActionDock: React.FC<Props> = ({
       text: finalText,
       directorMode,
       directorNote: directorNote.trim() || undefined,
-      pinnedDirectorNote: pinnedNote.trim() || undefined,
+      pinnedDirectorNote: pinnedNote.trim() || '',
       directorIntensity,
       suppressSpark,
       manualSpark: manualSpark || undefined,
@@ -577,13 +599,7 @@ export const ActionDock: React.FC<Props> = ({
     setActivePopoverExtId(null);
     setPopoverMenuOpen(false);
     // 流式推演期间冻结草稿与暂存槽；仅在 prose_done 确认新回合落盘后统一清空（报错/中止无损恢复）
-    const result = await onSubmit(intent);
-    if (result && result.ok) {
-      setSuppressSpark(false);
-      setManualSpark(null);
-      setEndActiveSpark(false);
-      setSparkCandidates([]);
-    }
+    await onSubmit(intent);
   };
   void onDraftClear;
 
@@ -689,14 +705,22 @@ export const ActionDock: React.FC<Props> = ({
             }}
           >
             <span className="flex min-w-0 items-center gap-2">
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              {aftermathUncertain
+                ? <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                : <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
               <span className="truncate font-medium">
-                正在整理本轮状态与生成新行动建议{aftermathStage ? `（${aftermathStage}）` : '…'}
+                {aftermathUncertain
+                  ? '暂时无法确认进度'
+                  : `正在整理本轮状态（${aftermathStage || '处理中'} · ${aftermathElapsedSec}s）`}
               </span>
             </span>
-            <span className="hidden shrink-0 text-[10.5px] opacity-80 sm:inline">
-              可先起草下轮行动，完成后自动解锁发送
-            </span>
+            {aftermathUncertain ? (
+              <button type="button" onClick={onRecheckAftermath} className="shrink-0 text-[10.5px] font-medium underline underline-offset-2">
+                重新检查
+              </button>
+            ) : (
+              <span className="hidden shrink-0 text-[10.5px] opacity-80 sm:inline">可先起草下轮行动</span>
+            )}
           </div>
         )}
 
@@ -1585,16 +1609,22 @@ export const ActionDock: React.FC<Props> = ({
                 type="button"
                 onClick={() => handleSend()}
                 disabled={streaming || resyncing || aftermathPending || !text.trim()}
-                aria-label={aftermathPending ? '上一轮场记结算中，完成后自动解锁发送' : terminology.submitAction}
+                aria-label={aftermathUncertain ? '暂时无法确认后台进度，请重新检查' : aftermathPending ? '上一轮场记结算中，完成后自动解锁发送' : terminology.submitAction}
                 title={
-                  aftermathPending
+                  aftermathUncertain
+                    ? '暂时无法确认进度 · 重新检查'
+                    : aftermathPending
                     ? `上一轮场记结算中（${aftermathStage || '整理状态与记忆'}），完成后自动解锁发送`
                     : `${terminology.submitAction}（${enterToSend ? 'Enter' : 'Ctrl/Cmd+Enter'}）`
                 }
                 data-aftermath-locked={aftermathPending ? 'true' : undefined}
                 className="df-btn-primary df-send-btn shrink-0"
               >
-                {aftermathPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                {aftermathUncertain
+                  ? <AlertTriangle className="h-3.5 w-3.5" />
+                  : aftermathPending
+                    ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    : <Send className="h-3.5 w-3.5" />}
               </button>
             </div>
           </div>

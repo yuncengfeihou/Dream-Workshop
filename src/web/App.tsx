@@ -62,6 +62,13 @@ import {
   type WorldPackListItem,
 } from './api.js';
 import { reduceActiveSave, type ActiveSaveMergeAction } from './saveStateReducer.js';
+import { selectHeadTurn } from './turn-selection.js';
+import {
+  applyPersistentDirectorPrefs,
+  resolveUiStateAfterSubmission,
+  type TurnSubmissionIdentity,
+  type TurnSubmitSource,
+} from './draft-submit.js';
 import { clientLog, setLogContext } from './logger.js';
 import { AmbientBackdrop } from './components/AmbientBackdrop.js';
 import type { ExternalActionDraft } from './components/ActionDock.js';
@@ -77,6 +84,12 @@ import { MemoryDagWorkspace } from './components/MemoryDagWorkspace.js';
 import { NavRail, type WorkspaceId } from './components/NavRail.js';
 import { NoticeHistoryModal, NoticePopupStack } from './components/NoticePopupStack.js';
 import { PlayWorkspace, type PlaySidePanel } from './components/PlayWorkspace.js';
+import {
+  createAftermathWatcher,
+  isAftermathBlocking,
+  type AftermathWatchPhase,
+  type AftermathWatcher,
+} from './aftermath-watcher.js';
 import {
   StudioWorkspace,
   type PresetStudioTab,
@@ -95,6 +108,8 @@ import {
 } from './theme.js';
 import {
   cancelSaveUiStatePending,
+  flushSaveUiState,
+  getSaveUiStateCache,
   getUiStateCache,
   loadUiState,
   queueSaveUiStatePatch,
@@ -105,6 +120,16 @@ import {
 
 const EMPTY_TRACE_STEPS: TurnTraceStep[] = [];
 
+export function resolveInitialDrawerOpen({
+  viewportWidth,
+  defaultDrawerOpen,
+}: {
+  viewportWidth: number;
+  defaultDrawerOpen?: boolean;
+}): boolean {
+  return viewportWidth >= 1100 && defaultDrawerOpen !== false;
+}
+
 export const App: React.FC = () => {
   const [workspace, setWorkspace] = useState<WorkspaceId>('play');
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -114,7 +139,7 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' ? window.innerWidth < 1200 : false,
   );
   const [drawerOpen, setDrawerOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1160 : true,
+    resolveInitialDrawerOpen({ viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1440 }),
   );
   const [newSaveModalOpen, setNewSaveModalOpen] = useState(false);
   const [newSavePreferredWpId, setNewSavePreferredWpId] = useState<string | null>(null);
@@ -160,7 +185,7 @@ export const App: React.FC = () => {
         setMobileNavOpen(false);
         setMobilePlayMenuOpen(false);
       }
-      if (prev >= 1160 && w < 1160) setDrawerOpen(false);
+      if (prev >= 1100 && w < 1100) setDrawerOpen(false);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -220,8 +245,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (streaming) setPlayAuxPanel(null);
   }, [streaming]);
-  const [aftermathSyncing, setAftermathSyncing] = useState(false);
+  const [aftermathPhase, setAftermathPhase] = useState<AftermathWatchPhase>('idle');
   const [aftermathStage, setAftermathStage] = useState('');
+  const [aftermathElapsedSec, setAftermathElapsedSec] = useState(0);
+  const aftermathSyncing = aftermathPhase !== 'idle';
+  const aftermathLocked = isAftermathBlocking(aftermathPhase);
   const [resyncingTurnId, setResyncingTurnId] = useState<string | null>(null);
   const [repairingTurnId, setRepairingTurnId] = useState<string | null>(null);
   const [stageMessage, setStageMessage] = useState('');
@@ -248,7 +276,7 @@ export const App: React.FC = () => {
   const [loadingOlderTurns, setLoadingOlderTurns] = useState(false);
   const [loadingNewerTurns, setLoadingNewerTurns] = useState(false);
 
-  const aftermathPollRef = useRef<number | null>(null);
+  const aftermathWatcherRef = useRef<AftermathWatcher | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const seenNoticeIdsRef = useRef<Set<string>>(new Set());
   const proseBufRef = useRef('');
@@ -264,16 +292,30 @@ export const App: React.FC = () => {
   const pendingSwitchSaveIdRef = useRef<string | null>(null);
   const streamingRef = useRef(streaming);
   const aftermathSyncingRef = useRef(aftermathSyncing);
+  const aftermathPhaseRef = useRef(aftermathPhase);
   const watchBackgroundAftermathRef = useRef<(saveId: string, initialStage?: string) => void>(() => {});
   const widgetStateWriteInFlightRef = useRef(false);
   const directorModeRef = useRef(directorMode);
   const resyncingTurnIdRef = useRef(resyncingTurnId);
+  const submitInFlightRef = useRef(false);
+  const submitSeqRef = useRef(0);
+  const draftVersionRef = useRef<Map<string, number>>(new Map());
+
+  const getDraftVersion = useCallback((saveId: string): number => {
+    return draftVersionRef.current.get(saveId) ?? 0;
+  }, []);
+  const bumpDraftVersion = useCallback((saveId: string): number => {
+    const next = getDraftVersion(saveId) + 1;
+    draftVersionRef.current.set(saveId, next);
+    return next;
+  }, [getDraftVersion]);
 
   activeSaveIdRef.current = activeSave?.meta.id ?? null;
   activeSaveRef.current = activeSave;
   bookmarksRef.current = bookmarks;
   streamingRef.current = streaming;
   aftermathSyncingRef.current = aftermathSyncing;
+  aftermathPhaseRef.current = aftermathPhase;
   directorModeRef.current = directorMode;
   resyncingTurnIdRef.current = resyncingTurnId;
 
@@ -309,6 +351,15 @@ export const App: React.FC = () => {
     },
     [pushNotice],
   );
+
+  const resetAftermathWatch = useCallback(() => {
+    aftermathWatcherRef.current?.stop();
+    aftermathPhaseRef.current = 'idle';
+    aftermathSyncingRef.current = false;
+    setAftermathPhase('idle');
+    setAftermathStage('');
+    setAftermathElapsedSec(0);
+  }, []);
 
   const notifyStreamingBlocked = useCallback(
     (stage: string, title: string) => {
@@ -383,7 +434,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     return () => {
-      if (aftermathPollRef.current) window.clearTimeout(aftermathPollRef.current);
+      aftermathWatcherRef.current?.stop();
       if (proseRafRef.current !== null) window.cancelAnimationFrame(proseRafRef.current);
       if (thinkingRafRef.current !== null) window.cancelAnimationFrame(thinkingRafRef.current);
       if (globalToastTimerRef.current !== null) window.clearTimeout(globalToastTimerRef.current);
@@ -572,12 +623,7 @@ export const App: React.FC = () => {
       } else {
         pendingSwitchSaveIdRef.current = saveId;
         if (activeSaveIdRef.current && activeSaveIdRef.current !== saveId) {
-          if (aftermathPollRef.current) {
-            window.clearTimeout(aftermathPollRef.current);
-            aftermathPollRef.current = null;
-          }
-          setAftermathSyncing(false);
-          setAftermathStage('');
+          resetAftermathWatch();
           loadingOlderRef.current = false;
           setLoadingOlderTurns(false);
           loadingNewerRef.current = false;
@@ -613,16 +659,16 @@ export const App: React.FC = () => {
         });
         rememberActiveSave(saveId);
         setSaves(svRes.saves);
+        const watchState = aftermathWatcherRef.current?.getState();
         if (nextDetail.aftermathStatus?.busy) {
           activeSaveIdRef.current = saveId;
-          if (!aftermathPollRef.current) {
+          if (!watchState || watchState.saveId !== saveId || watchState.phase === 'idle') {
             watchBackgroundAftermathRef.current(saveId, nextDetail.aftermathStatus.latest?.stage || '');
-          } else if (nextDetail.aftermathStatus.latest?.stage) {
+          } else if (watchState.phase !== 'uncertain' && nextDetail.aftermathStatus.latest?.stage) {
             setAftermathStage(nextDetail.aftermathStatus.latest.stage);
           }
-        } else if (!aftermathPollRef.current) {
-          setAftermathSyncing(false);
-          setAftermathStage('');
+        } else if (watchState?.saveId === saveId || aftermathPhaseRef.current !== 'idle') {
+          resetAftermathWatch();
         }
       } finally {
         if (!onlyIfCurrent && seq === saveReqSeqRef.current) {
@@ -630,7 +676,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [dispatchActiveSave, rememberActiveSave, resolveDetailAndReadingTarget],
+    [dispatchActiveSave, rememberActiveSave, resetAftermathWatch, resolveDetailAndReadingTarget],
   );
 
   const handleLoadOlderTurns = useCallback(
@@ -879,90 +925,85 @@ export const App: React.FC = () => {
 
   const watchBackgroundAftermath = useCallback(
     (saveId: string, initialStage = '') => {
-      if (aftermathPollRef.current) {
-        window.clearTimeout(aftermathPollRef.current);
-        aftermathPollRef.current = null;
-      }
-      aftermathSyncingRef.current = true;
-      setAftermathSyncing(true);
-      setAftermathStage(initialStage);
-      let ticks = 0;
-      let consecutiveErrors = 0;
-      let stopped = false;
-
-      const scheduleNext = () => {
-        if (stopped) return;
-        const delayMs = ticks >= 40 ? 3000 : 1500;
-        const timer = window.setTimeout(() => {
-          if (stopped || aftermathPollRef.current !== timer || activeSaveIdRef.current !== saveId) {
-            stopped = true;
-            if (aftermathPollRef.current === timer) {
-              aftermathPollRef.current = null;
-              setAftermathSyncing(false);
-              setAftermathStage('');
-            }
-            return;
-          }
-          ticks += 1;
-          void api
-            .getAftermathStatus(saveId)
-            .then(({ aftermathStatus }) => {
-              if (stopped || aftermathPollRef.current !== timer || activeSaveIdRef.current !== saveId) {
-                return;
-              }
-              consecutiveErrors = 0;
-              setAftermathStage(aftermathStatus.latest?.stage || '');
-              if (aftermathStatus.latest?.notices?.length) {
-                aftermathStatus.latest.notices.forEach(pushNotice);
-              }
-              // C3 (P3-3): 只要服务端仍忙碌且未触及 300 tick (~14min) 兜底上限，不在 135s 强行停轮询
-              if (!aftermathStatus.busy || ticks >= 300) {
-                stopped = true;
-                aftermathPollRef.current = null;
-                if (
-                  aftermathStatus.latest?.state === 'failed' &&
-                  aftermathStatus.latest.error &&
-                  !(aftermathStatus.latest.notices && aftermathStatus.latest.notices.length > 0)
-                ) {
-                  pushNotice({
-                    id: `ntc_am_fail_${aftermathStatus.latest.turnId}`,
-                    level: 'error',
-                    stage: 'Pass 3 · 后台场记',
-                    title: '后台场记同步失败',
-                    detail: aftermathStatus.latest.error,
-                    turnId: aftermathStatus.latest.turnId,
-                    createdAt: Date.now(),
-                  });
-                }
-                setAftermathSyncing(false);
-                setAftermathStage('');
-                void refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch((err) =>
-                  pushErrorNotice('后台场记', '同步完成后刷新存档失败', err),
-                );
-              } else {
-                scheduleNext();
-              }
-            })
-            .catch(() => {
-              consecutiveErrors += 1;
-              if (consecutiveErrors >= 10 && aftermathPollRef.current === timer) {
-                stopped = true;
-                aftermathPollRef.current = null;
-                setAftermathSyncing(false);
-                setAftermathStage('');
-              } else {
-                scheduleNext();
-              }
-            });
-        }, delayMs);
-        aftermathPollRef.current = timer;
-      };
-
-      scheduleNext();
+      aftermathWatcherRef.current?.start(saveId, initialStage);
     },
-    [pushNotice, pushErrorNotice, refreshActiveSave],
+    [],
   );
   watchBackgroundAftermathRef.current = watchBackgroundAftermath;
+
+  useEffect(() => {
+    const watcher = createAftermathWatcher({
+      fetchStatus: (saveId, options) => api.getAftermathStatus(saveId, options),
+      onUpdate: (state) => {
+        if (activeSaveIdRef.current && state.saveId !== activeSaveIdRef.current) return;
+        aftermathPhaseRef.current = state.phase;
+        aftermathSyncingRef.current = state.phase !== 'idle';
+        setAftermathPhase(state.phase);
+        setAftermathStage(state.stage);
+        setAftermathElapsedSec(state.elapsedSec);
+        state.status?.latest?.notices?.forEach(pushNotice);
+      },
+      onSettled: (state) => {
+        if (!state.saveId) return;
+        const settledSaveId = state.saveId;
+        const latest = state.status?.latest;
+        if (latest?.state === 'failed' && latest.error && !(latest.notices && latest.notices.length > 0)) {
+          pushNotice({
+            id: `ntc_am_fail_${latest.turnId}`,
+            level: 'error',
+            stage: 'Pass 3 · 后台场记',
+            title: '后台场记同步失败',
+            detail: latest.error,
+            turnId: latest.turnId,
+            createdAt: Date.now(),
+          });
+        }
+        if (latest?.state === 'degraded' && !(latest.notices && latest.notices.length > 0)) {
+          pushNotice({
+            id: `ntc_am_degraded_${latest.turnId}`,
+            level: 'warn',
+            stage: latest.operation === 'resync' ? '重抽场记' : 'Pass 3 · 后台场记',
+            title: latest.operation === 'resync'
+              ? '场记重抽未应用，原回合结算已保留'
+              : '首次场记已降级保存，请在记忆卡片核对',
+            detail: latest.error || '服务端未返回详细降级原因',
+            turnId: latest.turnId,
+            createdAt: Date.now(),
+          });
+        }
+        void refreshActiveSave(settledSaveId, { preserveWindow: true, onlyIfCurrent: true }).catch((err) =>
+          pushErrorNotice('后台场记', '同步完成后刷新存档失败', err),
+        );
+      },
+      onUncertain: () => undefined,
+    });
+    aftermathWatcherRef.current = watcher;
+    return () => {
+      watcher.stop();
+      if (aftermathWatcherRef.current === watcher) aftermathWatcherRef.current = null;
+    };
+  }, [pushErrorNotice, pushNotice, refreshActiveSave]);
+
+  useEffect(() => {
+    if (aftermathPhase !== 'busy') return;
+    const timer = window.setInterval(() => {
+      setAftermathElapsedSec(aftermathWatcherRef.current?.getState().elapsedSec ?? 0);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [aftermathPhase]);
+
+  const handleRecheckAftermath = useCallback(() => {
+    const saveId = activeSaveIdRef.current;
+    if (saveId) aftermathWatcherRef.current?.recheck(saveId);
+  }, []);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      if (aftermathPhaseRef.current === 'uncertain') handleRecheckAftermath();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [handleRecheckAftermath]);
 
   const loadBootstrap = async () => {
     const [uiDoc, wpRes, prRes, svRes, setRes] = await Promise.all([
@@ -1000,13 +1041,16 @@ export const App: React.FC = () => {
       const resolved = await resolveDetailAndReadingTarget(saveId, detail, true, () => true);
       dispatchActiveSave({ type: 'REPLACE_DETAIL', detail: resolved.detail });
       rememberActiveSave(saveId);
+      activeSaveIdRef.current = saveId;
+      const watchState = aftermathWatcherRef.current?.getState();
       if (resolved.detail.aftermathStatus?.busy) {
-        activeSaveIdRef.current = saveId;
-        if (!aftermathPollRef.current) {
+        if (!watchState || watchState.saveId !== saveId || watchState.phase === 'idle') {
           watchBackgroundAftermathRef.current(saveId, resolved.detail.aftermathStatus.latest?.stage || '');
-        } else if (resolved.detail.aftermathStatus.latest?.stage) {
+        } else if (watchState.phase !== 'uncertain' && resolved.detail.aftermathStatus.latest?.stage) {
           setAftermathStage(resolved.detail.aftermathStatus.latest.stage);
         }
+      } else if (watchState?.saveId === saveId || aftermathPhaseRef.current !== 'idle') {
+        resetAftermathWatch();
       }
       setHasUnsentDraft(
         Boolean(
@@ -1017,21 +1061,10 @@ export const App: React.FC = () => {
       if (resolved.target) {
         setScrollTarget(resolved.target);
       }
-      if (resolved.detail.worldPackMeta.uiConfig?.sidebarLayout?.defaultDrawerOpen === false) {
-        setDrawerOpen(false);
-      }
-    } else if (wpRes.worldpacks.length > 0) {
-      const created = await api.createSave({
-        worldPackId: wpRes.worldpacks[0].id,
-        openingId: wpRes.worldpacks[0].openings[0]?.id,
-        presetId: prRes.presets[0]?.id,
-      });
-      const detail = await api.getSave(created.meta.id);
-      setSaveUiStateCache(created.meta.id, detail.uiState);
-      dispatchActiveSave({ type: 'REPLACE_DETAIL', detail });
-      rememberActiveSave(created.meta.id);
-      const refreshed = await api.listSaves();
-      setSaves(refreshed.saves);
+      setDrawerOpen(resolveInitialDrawerOpen({
+        viewportWidth: window.innerWidth,
+        defaultDrawerOpen: resolved.detail.worldPackMeta.uiConfig?.sidebarLayout?.defaultDrawerOpen,
+      }));
     }
   };
 
@@ -1054,17 +1087,81 @@ export const App: React.FC = () => {
     streamAbortRef.current?.abort();
   }, []);
 
+  const restoreAuthoritativeDraft = useCallback(
+    (saveId: string, uiState: SaveUiStateRecord | undefined) => {
+      if (!uiState) return;
+      setSaveUiStateCache(saveId, uiState);
+      bumpDraftVersion(saveId);
+      if (activeSaveIdRef.current !== saveId) return;
+      if (activeSaveIdRef.current === saveId) {
+        dispatchActiveSave({ type: 'PATCH_UI_STATE', saveId, uiState });
+      }
+      externalDraftNonceRef.current += 1;
+      setExternalDraftOverride({
+        nonce: externalDraftNonceRef.current,
+        text: uiState.draftText,
+        directorNote: uiState.draftDirectorNote,
+        forceReplace: true,
+        openNote: Boolean(uiState.draftDirectorNote.trim()),
+      });
+      setHasUnsentDraft(Boolean(uiState.draftText.trim() || uiState.draftDirectorNote.trim()));
+    },
+    [bumpDraftVersion, dispatchActiveSave],
+  );
+
   const executeTurnStream = useCallback(
     async (params: {
       saveId: string;
       userInput: string;
       mode: 'append' | 'replace';
+      submission: TurnSubmissionIdentity;
       run: (onEvent: (ev: TurnSSEEvent) => void, signal: AbortSignal) => Promise<void>;
       onErrorBeforeOpen?: (message: string) => void;
     }) => {
-      const { saveId, userInput, mode, run, onErrorBeforeOpen } = params;
-      if (!saveId || streamingRef.current || resyncingTurnIdRef.current) return;
-      cancelSaveUiStatePending(saveId);
+      const { saveId, userInput, mode, submission, run, onErrorBeforeOpen } = params;
+      if (!saveId || streamingRef.current || resyncingTurnIdRef.current || submitInFlightRef.current) return;
+      submitInFlightRef.current = true;
+      try {
+        const flushResult = await flushSaveUiState(saveId);
+        if (!flushResult.ok) {
+          if (flushResult.conflict) {
+            await refreshActiveSave(saveId, { onlyIfCurrent: true }).catch(() => undefined);
+            restoreAuthoritativeDraft(saveId, getSaveUiStateCache(saveId) ?? flushResult.uiState);
+            pushErrorNotice(
+              '提交前保存',
+              '时间线已变更，已加载最新草稿；请核对后重新发送',
+              new Error(flushResult.error || 'REVISION_CONFLICT'),
+              saveId,
+            );
+            onErrorBeforeOpen?.('时间线已变更，已刷新草稿；请核对后重新发送');
+          } else {
+            pushErrorNotice(
+              '提交前保存',
+              '草稿保存失败，未发起推演；输入与可重试补丁已保留',
+              new Error(flushResult.error || 'UI_STATE_FLUSH_FAILED'),
+              saveId,
+            );
+            onErrorBeforeOpen?.(flushResult.error || '草稿保存失败，未发起推演');
+          }
+          return;
+        }
+      } finally {
+        submitInFlightRef.current = false;
+      }
+      if (activeSaveIdRef.current !== saveId) return;
+      if (
+        submission.source === 'ui' &&
+        getDraftVersion(saveId) !== submission.draftVersion
+      ) {
+        pushErrorNotice(
+          '提交前保存',
+          '草稿在保存期间已更新，未发起推演；请使用最新内容重试',
+          new Error('DRAFT_VERSION_CHANGED'),
+          saveId,
+        );
+        onErrorBeforeOpen?.('草稿在保存期间已更新，未发起推演；请使用最新内容重试');
+        return;
+      }
       streamingRef.current = true;
       const abortCtrl = new AbortController();
       streamAbortRef.current = abortCtrl;
@@ -1093,6 +1190,7 @@ export const App: React.FC = () => {
 
       let streamedTurn: TurnRecord | null = null;
       let streamReportedError = false;
+      let proseDoneHandled = false;
       try {
         if (mode === 'append' && activeSaveRef.current?.hasMoreAfter) {
           try {
@@ -1144,6 +1242,8 @@ export const App: React.FC = () => {
             } else if (ev.event === 'prose_delta') {
               scheduleProseDelta(ev.data.text);
             } else if (ev.event === 'prose_done') {
+              if (proseDoneHandled) return;
+              proseDoneHandled = true;
               flushThinkingBuffer();
               flushProseBuffer();
               streamedTurn = ev.data.turn;
@@ -1173,43 +1273,54 @@ export const App: React.FC = () => {
                       : cur,
                   );
                 }
-                // 统一在 prose_done 确认落盘成功后清空输入框草稿、技能锁定与当轮暂存胶囊
-                setHasUnsentDraft(false);
-                setClearStagedNonce((n) => n + 1);
-                externalDraftNonceRef.current += 1;
-                setExternalDraftOverride({
-                  nonce: externalDraftNonceRef.current,
-                  text: '',
-                  directorNote: '',
-                  skillId: '',
-                  skillTarget: '',
-                  forceReplace: true,
-                  openNote: false,
-                });
+                const draftVersion = getDraftVersion(saveId);
+                const baseUiState = curSave?.meta.id === saveId ? curSave.uiState : undefined;
+                const nextRevision =
+                  ev.data.timelineRevision ??
+                  (curSave?.meta.id === saveId ? curSave.meta.timelineRevision + 1 : 1);
+                const draftResolution = baseUiState
+                  ? resolveUiStateAfterSubmission({
+                      base: baseUiState,
+                      current: getSaveUiStateCache(saveId),
+                      submission,
+                      currentSaveId: activeSaveIdRef.current,
+                      currentDraftVersion: draftVersion,
+                      turnId: newTurn.id,
+                      timelineRevision: nextRevision,
+                      updatedAt: newTurn.createdAt,
+                    })
+                  : null;
+                const nextUiState = draftResolution?.uiState;
+                if (draftResolution && nextUiState) {
+                  setSaveUiStateCache(saveId, nextUiState);
+                  setHasUnsentDraft(Boolean(nextUiState.draftText.trim() || nextUiState.draftDirectorNote.trim()));
+                  if (submission.clearDraft && !draftResolution.clearLocal) {
+                    queueSaveUiStatePatch(saveId, {
+                      draftText: nextUiState.draftText,
+                      draftDirectorNote: nextUiState.draftDirectorNote,
+                      baseTimelineRevision: nextRevision,
+                    });
+                  }
+                  if (draftResolution.clearLocal) {
+                    setClearStagedNonce((n) => n + 1);
+                    externalDraftNonceRef.current += 1;
+                    setExternalDraftOverride({
+                      nonce: externalDraftNonceRef.current,
+                      text: '',
+                      directorNote: '',
+                      skillId: '',
+                      skillTarget: '',
+                      forceReplace: true,
+                      clearTransient: true,
+                      openNote: false,
+                    });
+                  }
+                }
                 if (needsFullRefresh) {
                   void refreshActiveSave(saveId, { onlyIfCurrent: true }).catch((err) =>
                     pushErrorNotice('回合落盘', '刷新最新章节状态失败', err),
                   );
                 } else {
-                  const baseUiState = curSave?.meta.id === saveId ? curSave.uiState : undefined;
-                  const nextRevision =
-                    ev.data.timelineRevision ??
-                    (curSave?.meta.id === saveId ? curSave.meta.timelineRevision + 1 : 1);
-                  const nextUiState: SaveUiStateRecord | undefined = baseUiState
-                    ? {
-                        ...baseUiState,
-                        readingTurnId: newTurn.id,
-                        readingOffset: 0,
-                        readingAtBottom: true,
-                        draftText: '',
-                        draftDirectorNote: '',
-                        timelineRevision: nextRevision,
-                        updatedAt: newTurn.createdAt,
-                      }
-                    : undefined;
-                  if (nextUiState) {
-                    setSaveUiStateCache(saveId, nextUiState);
-                  }
                   dispatchActiveSave({
                     type: 'APPLY_PROSE_DONE',
                     saveId,
@@ -1240,8 +1351,7 @@ export const App: React.FC = () => {
                   .catch(() => undefined);
               }
             } else if (ev.event === 'aftermath_done') {
-              setAftermathSyncing(false);
-              setAftermathStage('');
+              resetAftermathWatch();
               if (activeSaveIdRef.current === saveId) {
                 void refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch((err) =>
                   pushErrorNotice('后台场记', '刷新场记完成状态失败', err),
@@ -1262,9 +1372,9 @@ export const App: React.FC = () => {
                 createdAt: Date.now(),
               });
               if (ev.data.code === 'REVISION_CONFLICT' && activeSaveIdRef.current === saveId) {
-                void refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch(
-                  () => undefined,
-                );
+                void refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true })
+                  .then(() => restoreAuthoritativeDraft(saveId, getSaveUiStateCache(saveId) ?? undefined))
+                  .catch(() => undefined);
               }
             }
           },
@@ -1279,6 +1389,18 @@ export const App: React.FC = () => {
           await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch(
             () => undefined,
           );
+          if (getDraftVersion(saveId) === submission.draftVersion) {
+            const serverUiState = getSaveUiStateCache(saveId) ?? undefined;
+            restoreAuthoritativeDraft(saveId, serverUiState);
+            if (
+              submission.clearDraft &&
+              serverUiState &&
+              !serverUiState.draftText.trim() &&
+              !serverUiState.draftDirectorNote.trim()
+            ) {
+              setClearStagedNonce((n) => n + 1);
+            }
+          }
         }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
@@ -1288,6 +1410,7 @@ export const App: React.FC = () => {
             await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch(
               () => undefined,
             );
+            restoreAuthoritativeDraft(saveId, getSaveUiStateCache(saveId) ?? undefined);
           }
         } else {
           pushNotice({
@@ -1305,6 +1428,7 @@ export const App: React.FC = () => {
             await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch(
               () => undefined,
             );
+            restoreAuthoritativeDraft(saveId, getSaveUiStateCache(saveId) ?? undefined);
           }
         }
       } finally {
@@ -1345,22 +1469,42 @@ export const App: React.FC = () => {
       scheduleProseDelta,
       flushProseBuffer,
       refreshActiveSave,
+      resetAftermathWatch,
       refreshBookmarks,
       watchBackgroundAftermath,
+      getDraftVersion,
+      restoreAuthoritativeDraft,
     ],
   );
 
   const handleSubmitTurn = useCallback(
-    (intent: ActionIntent): Promise<{ ok: boolean; error?: string }> => {
+    (
+      intent: ActionIntent,
+      options?: { source: Exclude<TurnSubmitSource, 'regenerate'>; clearDraft?: boolean },
+    ): Promise<{ ok: boolean; error?: string }> => {
       const saveId = activeSaveIdRef.current;
       const expectedRevision = activeSaveRef.current?.meta.timelineRevision;
       if (!saveId) return Promise.resolve({ ok: false, error: '当前未加载存档' });
       if (streamingRef.current || resyncingTurnIdRef.current) {
         return Promise.resolve({ ok: false, error: '当前回合正在推演或重同步场记中，请稍候' });
       }
-      if (aftermathSyncingRef.current) {
-        return Promise.resolve({ ok: false, error: '上一轮场记正在结算中，请稍候完成后再提交' });
+      if (aftermathPhaseRef.current !== 'idle') {
+        return Promise.resolve({
+          ok: false,
+          error: aftermathPhaseRef.current === 'uncertain'
+            ? '暂时无法确认后台进度，请先重新检查状态'
+            : '上一轮场记正在结算中，请稍候完成后再提交',
+        });
       }
+      submitSeqRef.current += 1;
+      const submission: TurnSubmissionIdentity = {
+        source: options?.source ?? 'ui',
+        saveId,
+        submitId: `submit_${Date.now().toString(36)}_${submitSeqRef.current}`,
+        draftVersion: getDraftVersion(saveId),
+        clearDraft: options?.clearDraft !== false,
+      };
+      const effectiveIntent = applyPersistentDirectorPrefs(intent, saveId, getUiStateCache());
       return new Promise((resolve) => {
         let settled = false;
         const settle = (res: { ok: boolean; error?: string }) => {
@@ -1371,10 +1515,15 @@ export const App: React.FC = () => {
         };
         void executeTurnStream({
           saveId,
-          userInput: intent.text,
+          userInput: effectiveIntent.text,
           mode: 'append',
+          submission,
           run: (onEvent, signal) =>
-            streamTurn(saveId, { ...intent, expectedRevision }, onEvent, signal, {
+            streamTurn(saveId, {
+              ...effectiveIntent,
+              expectedRevision,
+              clearDraft: submission.clearDraft,
+            }, onEvent, signal, {
               onOpen: () => settle({ ok: true }),
             }),
           onErrorBeforeOpen: (msg) => settle({ ok: false, error: msg }),
@@ -1383,25 +1532,43 @@ export const App: React.FC = () => {
         });
       });
     },
-    [executeTurnStream],
+    [executeTurnStream, getDraftVersion],
   );
 
   const handleRegenerateTurn = useCallback(
     (turn: TurnRecord) => {
       const saveId = activeSaveIdRef.current;
       const expectedRevision = activeSaveRef.current?.meta.timelineRevision;
+      const headTurn = activeSaveRef.current
+        ? selectHeadTurn(activeSaveRef.current.turns, activeSaveRef.current.meta.headTurnId)
+        : null;
+      if (aftermathPhaseRef.current !== 'idle') {
+        pushToast(aftermathPhaseRef.current === 'uncertain'
+          ? '暂时无法确认后台进度，请先重新检查状态'
+          : '后台场记正在结算，请稍候完成后再重续');
+        return;
+      }
       if (
         !saveId ||
         streamingRef.current ||
         turn.turnIndex === 0 ||
-        turn.turnIndex !== activeSaveRef.current?.totalTurns
+        headTurn?.id !== turn.id
       ) {
         return;
       }
+      submitSeqRef.current += 1;
+      const submission: TurnSubmissionIdentity = {
+        source: 'regenerate',
+        saveId,
+        submitId: `submit_${Date.now().toString(36)}_${submitSeqRef.current}`,
+        draftVersion: getDraftVersion(saveId),
+        clearDraft: true,
+      };
       void executeTurnStream({
         saveId,
         userInput: turn.userInput,
         mode: 'replace',
+        submission,
         run: (onEvent, signal) =>
           streamRegenerateTurn(
             saveId,
@@ -1415,7 +1582,7 @@ export const App: React.FC = () => {
           ),
       });
     },
-    [executeTurnStream],
+    [executeTurnStream, getDraftVersion, pushToast],
   );
 
   const handleDeleteTurn = useCallback(
@@ -1423,12 +1590,7 @@ export const App: React.FC = () => {
       const saveId = activeSaveIdRef.current;
       if (!saveId || streamingRef.current || turn.turnIndex < 1) return;
       cancelSaveUiStatePending(saveId);
-      if (aftermathPollRef.current) {
-        window.clearTimeout(aftermathPollRef.current);
-        aftermathPollRef.current = null;
-      }
-      setAftermathSyncing(false);
-      setAftermathStage('');
+      resetAftermathWatch();
       const expectedRevision = activeSaveRef.current?.meta.timelineRevision;
       try {
         const res = await api.deleteTurn(saveId, turn.id, expectedRevision);
@@ -1471,16 +1633,34 @@ export const App: React.FC = () => {
         await refreshActiveSave(saveId, { onlyIfCurrent: true }).catch(() => undefined);
       }
     },
-    [pushErrorNotice, refreshActiveSave, refreshBookmarks],
+    [pushErrorNotice, refreshActiveSave, refreshBookmarks, resetAftermathWatch],
   );
 
   const handleResyncAftermath = useCallback(
-    async (turnId: string, forceOverwriteUserMemory = false) => {
-      const saveId = activeSaveIdRef.current;
-      if (!saveId || streamingRef.current || resyncingTurnIdRef.current) return;
+    async (
+      turnId: string,
+      forceOverwriteUserMemory = false,
+      expectedProseVersion?: number,
+      targetSaveId?: string,
+    ) => {
+      const saveId = targetSaveId ?? activeSaveIdRef.current;
+      if (!saveId || activeSaveIdRef.current !== saveId) {
+        return { ok: false, error: '已切换存档' };
+      }
+      const requestedTurn = activeSaveRef.current?.turns.find((turn) => turn.id === turnId);
+      const requestedVersion = expectedProseVersion ?? requestedTurn?.proseVersion;
+      if (
+        !saveId ||
+        streamingRef.current ||
+        resyncingTurnIdRef.current ||
+        aftermathPhaseRef.current !== 'idle'
+      ) {
+        return { ok: false, error: '当前场记忙碌或正在推演，暂不能重抽' };
+      }
       setResyncingTurnId(turnId);
       try {
         const res = await api.resyncTurnAftermath(saveId, turnId, { forceOverwriteUserMemory });
+        if (activeSaveIdRef.current !== saveId) return { ok: false, error: '已切换存档' };
         if (res.notices?.length) {
           res.notices.forEach(pushNotice);
         }
@@ -1494,27 +1674,104 @@ export const App: React.FC = () => {
             createdAt: Date.now(),
           });
         }
-        if (activeSaveIdRef.current === saveId) {
+        const currentTurn = activeSaveRef.current?.turns.find((turn) => turn.id === turnId);
+        if (
+          currentTurn &&
+          requestedVersion !== undefined &&
+          currentTurn.proseVersion !== requestedVersion
+        ) {
+          await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
+          return { ok: false, error: '回合版本已变更，已刷新存档，请核对后重试' };
+        }
+        if (currentTurn) {
           dispatchActiveSave({
             type: 'APPLY_TURN_RESYNC',
             saveId,
             turn: res.turn,
             events: res.events,
             state: res.state,
+            expectedProseVersion: requestedVersion ?? currentTurn.proseVersion,
             contentRevision: res.contentRevision,
           });
         }
         await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
+        return { ok: true, degraded: res.degraded };
       } catch (err) {
+        if (activeSaveIdRef.current !== saveId) return { ok: false, error: '已切换存档' };
+        if (err instanceof ApiHttpError && err.code === 'RESYNC_DEGRADED') {
+          pushNotice({
+            id: `ntc_resync_degraded_${turnId}_${Date.now().toString(36)}`,
+            level: 'warn',
+            stage: '重抽场记',
+            title: '场记未更新，原结算已保留',
+            detail: err.message,
+            turnId,
+            createdAt: Date.now(),
+          });
+          return { ok: false, degraded: true, error: err.message };
+        }
+        if (err instanceof ApiHttpError && err.status === 409) {
+          pushNotice({
+            id: `ntc_resync_conflict_${turnId}_${Date.now().toString(36)}`,
+            level: 'warn',
+            stage: '重抽场记',
+            title: '场记重抽已取消',
+            detail: err.message,
+            turnId,
+            createdAt: Date.now(),
+          });
+          return { ok: false, error: err.message };
+        }
+        if (!(err instanceof ApiHttpError)) {
+          try {
+            const { aftermathStatus } = await api.getAftermathStatus(saveId);
+            if (activeSaveIdRef.current !== saveId) return { ok: false, error: '已切换存档' };
+            const latest = aftermathStatus.latest;
+            if (
+              latest?.operation === 'resync' &&
+              latest.turnId === turnId &&
+              (requestedVersion === undefined || latest.proseVersion === requestedVersion)
+            ) {
+              latest.notices?.forEach(pushNotice);
+              if (aftermathStatus.busy) {
+                watchBackgroundAftermathRef.current(saveId, latest.stage);
+                return { ok: false, error: '重抽请求连接中断，服务端仍在处理，请等待状态确认' };
+              }
+              if (latest.state === 'done') {
+                await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
+                pushNotice({
+                  id: `ntc_resync_unknown_done_${turnId}_${Date.now().toString(36)}`,
+                  level: 'warn',
+                  stage: '重抽场记',
+                  title: '重抽请求连接中断，服务端已确认完成',
+                  detail: '已刷新存档，未自动重复重抽。',
+                  turnId,
+                  createdAt: Date.now(),
+                });
+                return { ok: true };
+              }
+              if (latest.state === 'degraded') {
+                return { ok: false, degraded: true, error: latest.error || '场记重抽未应用，原结算已保留' };
+              }
+              if (latest.state === 'failed') {
+                return { ok: false, error: latest.error || '场记重抽执行失败' };
+              }
+            }
+          } catch {
+            aftermathWatcherRef.current?.recheck(saveId);
+            return { ok: false, error: '重抽结果未知，状态查询也失败；请手动重新检查，未自动重复重抽' };
+          }
+        }
         pushNotice({
           id: `ntc_resync_err_${turnId}_${Date.now().toString(36)}`,
           level: 'error',
           stage: '重抽场记',
-          title: '场记重同步失败',
+          title: '场记重同步失败，原回合结算未被主动覆盖',
           detail: err instanceof Error ? err.message : String(err),
           turnId,
           createdAt: Date.now(),
         });
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       } finally {
         setResyncingTurnId(null);
       }
@@ -1523,28 +1780,51 @@ export const App: React.FC = () => {
   );
 
   const handleSaveProseEdit = useCallback(
-    async (turnId: string, proseText: string, alsoResync: boolean) => {
-      const saveId = activeSaveIdRef.current;
+    async (targetSaveId: string, turnId: string, proseText: string, alsoResync: boolean) => {
+      const saveId = targetSaveId;
       if (!saveId) return;
+      if (alsoResync && isAftermathBlocking(aftermathPhaseRef.current)) {
+        const err = new Error(aftermathPhaseRef.current === 'uncertain'
+          ? '暂时无法确认后台进度，请先重新检查状态；也可选择仅保存正文'
+          : '后台场记正在结算，暂不能保存并重抽；也可选择仅保存正文');
+        pushErrorNotice('正文润色', '保存并重抽暂不可用', err, turnId);
+        throw err;
+      }
+      const previousTurn = activeSaveIdRef.current === saveId
+        ? activeSaveRef.current?.turns.find((turn) => turn.id === turnId)
+        : undefined;
       if (streamingRef.current) {
         const err = new Error('当前回合正在推演中，请等待完成或中止后再保存润色正文');
         pushErrorNotice('正文润色', '推演期间暂不可保存润色正文', err, turnId);
         throw err;
       }
       try {
-        const { turn } = await api.editTurnProse(saveId, turnId, proseText);
-        if (activeSaveIdRef.current === saveId) {
-          dispatchActiveSave({ type: 'APPLY_TURN_UPDATE', saveId, turn });
+        const { turn, contentRevision } = await api.editTurnProse(saveId, turnId, proseText);
+        if (activeSaveIdRef.current !== saveId) {
+          if (alsoResync && turn.turnIndex > 0) {
+            pushToast('原存档正文已保存，当前已切换存档，未执行场记重抽');
+          }
+          return;
         }
+        dispatchActiveSave({
+          type: 'APPLY_TURN_UPDATE',
+          saveId,
+          turn,
+          expectedProseVersion: previousTurn?.proseVersion,
+          contentRevision,
+        });
         if (alsoResync && turn.turnIndex > 0) {
-          await handleResyncAftermath(turnId);
+          const resyncResult = await handleResyncAftermath(turnId, false, turn.proseVersion, saveId);
+          if (!resyncResult.ok) {
+            pushToast('正文已保存，场记未更新；可稍后重试');
+          }
         }
       } catch (err) {
         pushErrorNotice('正文润色', '保存润色正文失败', err, turnId);
         throw err;
       }
     },
-    [dispatchActiveSave, handleResyncAftermath, pushErrorNotice],
+    [dispatchActiveSave, handleResyncAftermath, pushErrorNotice, pushToast],
   );
 
   const handleToggleEvent = useCallback(
@@ -1802,12 +2082,7 @@ export const App: React.FC = () => {
       const saveId = activeSaveIdRef.current;
       if (!saveId || streamingRef.current) return;
       cancelSaveUiStatePending(saveId);
-      if (aftermathPollRef.current) {
-        window.clearTimeout(aftermathPollRef.current);
-        aftermathPollRef.current = null;
-      }
-      setAftermathSyncing(false);
-      setAftermathStage('');
+      resetAftermathWatch();
       try {
         const res = await api.forkSave(saveId, turnId, saveTitle);
         if (activeSaveIdRef.current !== saveId) return;
@@ -1841,7 +2116,7 @@ export const App: React.FC = () => {
         pushErrorNotice('分叉克隆', '克隆为独立平行存档失败', err, turnId);
       }
     },
-    [dispatchActiveSave, pushErrorNotice, refreshBookmarks, rememberActiveSave],
+    [dispatchActiveSave, pushErrorNotice, refreshBookmarks, rememberActiveSave, resetAftermathWatch],
   );
 
   const [studioWorldPackId, setStudioWorldPackId] = useState<string | null>(null);
@@ -1857,6 +2132,7 @@ export const App: React.FC = () => {
   const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
 
   const handleDraftChange = useCallback((saveId: string, draft: { text: string; directorNote: string }) => {
+    bumpDraftVersion(saveId);
     setHasUnsentDraft(Boolean(draft.text.trim() || draft.directorNote.trim()));
     queueSaveUiStatePatch(saveId, {
       draftText: draft.text,
@@ -1866,7 +2142,7 @@ export const App: React.FC = () => {
           ? activeSaveRef.current.meta.timelineRevision
           : undefined,
     });
-  }, []);
+  }, [bumpDraftVersion]);
 
   const handleDraftClear = useCallback((saveId: string) => {
     setHasUnsentDraft(false);
@@ -1956,23 +2232,12 @@ export const App: React.FC = () => {
           setWorkspace('play');
           return;
         }
-        const wp = worldpacks.find((w) => w.id === worldPackId);
-        if (wp && wp.openings.length >= 2) {
-          openNewSaveModal(worldPackId);
-          return;
-        }
-        const created = await api.createSave({
-          worldPackId,
-          openingId: wp?.openings[0]?.id,
-          presetId: activeSaveRef.current?.meta.presetId || presets[0]?.id,
-        });
-        await refreshActiveSave(created.meta.id, { restoreReading: true });
-        setWorkspace('play');
+        openNewSaveModal(worldPackId);
       } catch (err) {
         pushErrorNotice('打开作品', '进入作品会话失败', err);
       }
     },
-    [notifyStreamingBlocked, openNewSaveModal, presets, pushErrorNotice, refreshActiveSave, saves, worldpacks],
+    [notifyStreamingBlocked, openNewSaveModal, pushErrorNotice, refreshActiveSave, saves],
   );
 
   const handleImportSaveFromHeader = useCallback(
@@ -2080,7 +2345,10 @@ export const App: React.FC = () => {
   }, []);
 
   const handleSubmitTurnAction = useCallback(
-    (intent: ActionIntent) => handleSubmitTurn(intent),
+    (
+      intent: ActionIntent,
+      options?: { source: Exclude<TurnSubmitSource, 'regenerate'>; clearDraft?: boolean },
+    ) => handleSubmitTurn(intent, options),
     [handleSubmitTurn],
   );
 
@@ -2960,7 +3228,7 @@ export const App: React.FC = () => {
             onOpenSearchHit={handleOpenSearchHit}
             resolvedTheme={resolvedTheme}
             drawerOpen={drawerOpen}
-            isCompactViewport={viewportWidth < 1160}
+        isCompactViewport={viewportWidth < 1100}
             isMobile={isMobile}
             onCloseDrawer={handleCloseDrawer}
             copilotOpen={copilotOpen}
@@ -2969,7 +3237,11 @@ export const App: React.FC = () => {
             onSidePanelChange={handleSidePanelChange}
             streaming={isStreamingCurrentSave}
             aftermathPending={aftermathSyncing}
+            aftermathLocked={aftermathLocked}
+            aftermathPhase={aftermathPhase}
             aftermathStage={aftermathStage}
+            aftermathElapsedSec={aftermathElapsedSec}
+            onRecheckAftermath={handleRecheckAftermath}
             clearStagedNonce={clearStagedNonce}
             stageMessage={isStreamingCurrentSave ? stageMessage : ''}
             traceSteps={isStreamingCurrentSave ? traceSteps : EMPTY_TRACE_STEPS}
@@ -2995,7 +3267,7 @@ export const App: React.FC = () => {
             onRegenerateTurn={handleRegenerateTurn}
             onDeleteTurn={handleDeleteTurn}
             onSaveProseEdit={handleSaveProseEdit}
-            onResyncAftermath={handleResyncAftermath}
+            onResyncAftermath={async (turnId) => { await handleResyncAftermath(turnId); }}
             onToggleEvent={handleToggleEvent}
             onManualInstruction={handleManualInstruction}
             onApplyStateEvents={handleApplyStateEvents}
@@ -3155,6 +3427,7 @@ export const App: React.FC = () => {
             }}
             terminology={terminology}
             resyncingTurnId={resyncingTurnId}
+            aftermathLocked={aftermathLocked}
             onSaveMutated={() => refreshActiveSave(activeSave.meta.id, { onlyIfCurrent: true })}
             onResyncTurn={(turnId) => handleResyncAftermath(turnId)}
             onNotice={pushNotice}

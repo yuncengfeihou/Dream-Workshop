@@ -203,7 +203,11 @@ export function formatWindowBridgeSummary(
     if (memory?.source === 'user_deleted') continue;
     if (turn.turnIndex === 0) {
       const clean = sanitizeProseForPrompt(turn.proseText, textRules);
-      blocks.push(`[第0回 · 序幕锚点]\n${clean.slice(0, 600)}`);
+      const points = Array.from(clean);
+      const body = points.length > 1200
+        ? `${points.slice(0, 600).join('')}……（中间已节选省略）……${points.slice(-600).join('')}`
+        : clean;
+      blocks.push(`[第0回 · 序幕锚点]\n${body}`);
       continue;
     }
     if (memory && memory.source !== 'fallback_degraded') {
@@ -251,7 +255,31 @@ export function formatRecalledMemoriesWithBudget(
   fullProseByTurnId?: Map<string, FullProseTurnPayload>,
   options?: { currentElapsedDays?: number; daysPerYear?: number },
 ): string {
-  if (memories.length === 0) return '';
+  return formatRecalledMemoriesWithBudgetDetailed(
+    memories,
+    maxTotalChars,
+    proseSnippetsByTurnId,
+    fullProseByTurnId,
+    options,
+  ).text;
+}
+
+export interface InjectedRecallMemory {
+  memoryId: string;
+  turnId: string;
+  deliveryMode: 'rich_card' | 'snippet_card' | 'full_prose';
+  source: FloorMemoryRecord['source'];
+  snippets?: string[];
+}
+
+export function formatRecalledMemoriesWithBudgetDetailed(
+  memories: FloorMemoryRecord[],
+  maxTotalChars = 160_000,
+  proseSnippetsByTurnId?: Map<string, string[]>,
+  fullProseByTurnId?: Map<string, FullProseTurnPayload>,
+  options?: { currentElapsedDays?: number; daysPerYear?: number },
+): { text: string; injectedItems: InjectedRecallMemory[] } {
+  if (memories.length === 0) return { text: '', injectedItems: [] };
 
   const ordered = [...memories].sort((a, b) => a.turnIndex - b.turnIndex);
 
@@ -264,7 +292,12 @@ export function formatRecalledMemoriesWithBudget(
   const dpy = Math.max(1, options?.daysPerYear || 365);
   const curDays = options?.currentElapsedDays;
 
-  const renderedItems: Array<{ turnIndex: number; isFullProse: boolean; block: string }> = [];
+  const renderedItems: Array<{
+    turnIndex: number;
+    isFullProse: boolean;
+    block: string;
+    injected?: InjectedRecallMemory;
+  }> = [];
   for (const m of ordered) {
     const timeDiff =
       curDays !== undefined && m.elapsedDays !== undefined ? curDays - m.elapsedDays : undefined;
@@ -273,7 +306,7 @@ export function formatRecalledMemoriesWithBudget(
         ? `距今 ${timeDiff} 日${timeDiff >= dpy ? ` / 约 ${(timeDiff / dpy).toFixed(1)} 年前` : ''}`
         : '';
     const fullPayload = fullProseByTurnId?.get(m.turnId);
-    const snippets = proseSnippetsByTurnId?.get(m.turnId);
+    const snippets = proseSnippetsByTurnId?.get(m.turnId)?.filter((snippet) => snippet.trim());
     const mode: 'full_prose' | 'snippet' | 'card' =
       fullPayload && fullPayload.proseText.trim()
         ? 'full_prose'
@@ -282,19 +315,8 @@ export function formatRecalledMemoriesWithBudget(
           : 'card';
 
     const lines: string[] = [];
-    if (mode === 'full_prose' && fullPayload) {
-      if (relTimeNote) lines.push(`- 时间差：${relTimeNote}`);
-      if (m.notableDetails && m.notableDetails.length > 0) {
-        lines.push(`- 微细节锚点：${m.notableDetails.join('；')}`);
-      }
-      if (m.privateNotes?.trim()) {
-        lines.push(`- 彼时私密算计：${m.privateNotes.trim()}`);
-      }
-      if (fullPayload.userInput.trim()) {
-        lines.push(`- 当时行动：${fullPayload.userInput.trim()}`);
-      }
-      lines.push(fullPayload.proseText.trim());
-    } else {
+    const isUserRevision = m.source === 'user';
+    if (isUserRevision || mode !== 'full_prose') {
       lines.push(`${relTimeNote ? `（${relTimeNote}）` : ''}${m.summary}`);
       if (m.exactQuotes.length > 0) {
         lines.push(
@@ -326,6 +348,20 @@ export function formatRecalledMemoriesWithBudget(
       if (m.privateNotes?.trim()) {
         lines.push(`  彼时私密算计：${m.privateNotes.trim()}`);
       }
+    }
+    if (mode === 'full_prose' && fullPayload) {
+      if (!isUserRevision && relTimeNote) lines.push(`- 时间差：${relTimeNote}`);
+      if (!isUserRevision && m.notableDetails && m.notableDetails.length > 0) {
+        lines.push(`- 微细节锚点：${m.notableDetails.join('；')}`);
+      }
+      if (!isUserRevision && m.privateNotes?.trim()) {
+        lines.push(`- 彼时私密算计：${m.privateNotes.trim()}`);
+      }
+      if (fullPayload.userInput.trim()) {
+        lines.push(`- 当时行动：${fullPayload.userInput.trim()}`);
+      }
+      lines.push(fullPayload.proseText.trim());
+    } else {
       if (snippets && snippets.length > 0) {
         lines.push(`  原文上下文摘录：\n${snippets.map((s) => `    「${s}」`).join('\n')}`);
       }
@@ -343,7 +379,19 @@ export function formatRecalledMemoriesWithBudget(
       arc: m.arcTag || undefined,
       mode,
     });
-    renderedItems.push({ turnIndex: m.turnIndex, isFullProse: mode === 'full_prose', block });
+    const deliveryMode = mode === 'card' ? 'rich_card' : mode === 'snippet' ? 'snippet_card' : 'full_prose';
+    renderedItems.push({
+      turnIndex: m.turnIndex,
+      isFullProse: mode === 'full_prose',
+      block,
+      injected: {
+        memoryId: m.id,
+        turnId: m.turnId,
+        deliveryMode,
+        source: m.source,
+        ...(deliveryMode === 'snippet_card' ? { snippets } : {}),
+      },
+    });
   }
 
   const headerReserve = epistemicGuardRule.length + (renderedItems.length > 1 ? chronoRule.length : 0);
@@ -370,7 +418,10 @@ export function formatRecalledMemoriesWithBudget(
   }
 
   const headerBlocks = kept.length > 1 ? [epistemicGuardRule, chronoRule] : [epistemicGuardRule];
-  return [...headerBlocks, ...kept.map((item) => item.block)].join('\n\n');
+  return {
+    text: [...headerBlocks, ...kept.map((item) => item.block)].join('\n\n'),
+    injectedItems: kept.flatMap((item) => item.injected ? [item.injected] : []),
+  };
 }
 
 /**

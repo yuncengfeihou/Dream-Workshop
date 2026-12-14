@@ -25,9 +25,12 @@ import type {
   ActionIntent,
   CopilotMessageRecord,
   DirectorBeatSheet,
+  FloorMemoryRecord,
   LiveWorldState,
   PipelineNotice,
   StoredDomainEvent,
+  TurnInspectMemoryDetail,
+  TurnInspectSnapshot,
   TurnSSEEvent,
   TextTransformRule,
   WorldPackEntity,
@@ -39,17 +42,19 @@ import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { R2_REALISTIC_DB_PATH } from '../benchmarks/lib/p5-r2-dataset-lib.js';
 import { aftermathQueue } from '../../src/server/engine/aftermath-queue.js';
 import { EntityCanonicalizer } from '../../src/server/engine/entity-canonicalizer.js';
-import { SaveBusyError, turnPipelineGate } from '../../src/server/engine/orchestrator.js';
+import { buildSharedContextFrame } from '../../src/server/engine/context/context-frame.js';
+import { buildTurnInspectSnapshot, SaveBusyError, turnPipelineGate } from '../../src/server/engine/orchestrator.js';
 import { buildLiveScopedDirectory, runPass0Compiler, type CompiledTurnContext } from '../../src/server/engine/pass0-compiler.js';
 import { assembleCopilotPrompt, buildCopilotRolePrompt } from '../../src/server/engine/copilot-context.js';
 import { assemblePass2WriterPrompt } from '../../src/server/engine/pass2-writer.js';
 import { runPass1Director } from '../../src/server/engine/pass1-director.js';
-import { buildChroniclerPromptInputs, buildL2SliceDigest, maybeCompressL2Volume } from '../../src/server/engine/pass3-aftermath.js';
+import { buildChroniclerPromptInputs, buildL2SliceDigest, maybeCompressL2Volume, rebuildL2VolumeById } from '../../src/server/engine/pass3-aftermath.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
 import { TurnTrace } from '../../src/server/engine/turn-trace.js';
 import { streamAnthropicText } from '../../src/server/llm/anthropic.js';
 import { shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
-import { formatRecalledMemoriesWithBudget } from '../../src/server/llm/retrieval.js';
+import { formatRecalledMemoriesWithBudget, formatRecalledMemoriesWithBudgetDetailed, formatWindowBridgeSummary } from '../../src/server/llm/retrieval.js';
+import { partitionInspectMemories } from '../../src/web/components/TurnInspectContent.js';
 import { extractFocusedLineSnippets, selectTimeBucketDiverse, toFtsPhrase } from '../../src/server/engine/recall-primitives.js';
 import { RecallGraphCache } from '../../src/server/engine/recall-graph.js';
 import {
@@ -2687,7 +2692,317 @@ document.getElementById('root').textContent = s.saveTitle;
 
     console.log('✅ [18/19] v0.4.7 上下文生命周期收尾补丁回归通过');
 
-    // ==================== 19. 收尾清理 ====================
+    // ==================== 19. R3a / R3b 记忆校订、实际注入与序幕边界 ====================
+    console.log('--- [19/20] R3a / R3b 记忆与序幕回归 ---');
+    const countOccurrences = (text: string, needle: string) => text.split(needle).length - 1;
+    const r3Memory = (
+      turnIndex: number,
+      summary: string,
+      source: FloorMemoryRecord['source'] = 'ai',
+      overrides: Partial<FloorMemoryRecord> = {},
+    ): FloorMemoryRecord => ({
+      id: `r3_mem_${turnIndex}`,
+      turnId: `r3_turn_${turnIndex}`,
+      turnIndex,
+      eraDate: `新历元年${turnIndex + 1}月1日`,
+      elapsedDays: turnIndex,
+      location: '王都',
+      summary,
+      source,
+      presentEntities: ['沈砚'],
+      mentionedEntities: [],
+      locations: ['王都'],
+      keyActions: [{ actor: '沈砚', action: `R3_ACTION_${turnIndex}`, outcome: '完成' }],
+      exactQuotes: [{ speaker: '陆青', quote: `R3_QUOTE_${turnIndex}`, context: '低声' }],
+      commitments: [`R3_COMMIT_${turnIndex}`],
+      infoTransfers: [{ from: '陆青', to: '沈砚', content: `R3_INFO_${turnIndex}` }],
+      notableDetails: [`R3_DETAIL_${turnIndex}`],
+      privateNotes: `R3_PRIVATE_${turnIndex}`,
+      createdAt: turnIndex,
+      ...overrides,
+    });
+    const revised = r3Memory(2, 'R3_SUMMARY_REVISED', 'user');
+    const r3Markers = [
+      revised.summary,
+      revised.exactQuotes[0].quote,
+      revised.keyActions[0].action,
+      revised.commitments[0],
+      revised.infoTransfers[0].content,
+      revised.notableDetails![0],
+      revised.privateNotes!,
+    ];
+    const r3FullMap = new Map([[revised.turnId, { userInput: 'R3_PLAYER_ACTION', proseText: 'R3_ORIGINAL_PROSE' }]]);
+    const r3SnippetMap = new Map([[revised.turnId, ['R3_CLEAN_SNIPPET']]]);
+    for (const mode of ['card', 'snippet', 'full_prose'] as const) {
+      const rendered = formatRecalledMemoriesWithBudgetDetailed(
+        [revised], 160_000,
+        mode === 'snippet' ? r3SnippetMap : undefined,
+        mode === 'full_prose' ? r3FullMap : undefined,
+      );
+      for (const marker of r3Markers) {
+        assert.equal(countOccurrences(rendered.text, marker), 1, `R3a: ${mode} 人工校定字段 ${marker} 必须只出现一次`);
+      }
+      if (mode === 'full_prose') {
+        for (const marker of r3Markers) assert.ok(rendered.text.indexOf(marker) < rendered.text.indexOf('R3_PLAYER_ACTION'), `R3a: ${marker} 必须位于当时行动前`);
+        assert.ok(rendered.text.indexOf('R3_PLAYER_ACTION') < rendered.text.indexOf('R3_ORIGINAL_PROSE'));
+      }
+      assert.deepEqual(rendered.injectedItems[0], {
+        memoryId: revised.id,
+        turnId: revised.turnId,
+        source: 'user',
+        deliveryMode: mode === 'card' ? 'rich_card' : mode === 'snippet' ? 'snippet_card' : 'full_prose',
+        ...(mode === 'snippet' ? { snippets: ['R3_CLEAN_SNIPPET'] } : {}),
+      });
+    }
+    const older = r3Memory(1, 'R3_OLDER_SUMMARY', 'ai', { commitments: ['R3_OLD_PROMISE'] });
+    const newer = r3Memory(3, 'R3_NEWER_SUMMARY', 'user', { commitments: ['R3_NEW_PROMISE'] });
+    const orderedRecall = formatRecalledMemoriesWithBudget([newer, older]);
+    assert.ok(orderedRecall.includes('较晚回合为最新有效事实'), 'R3a: 必须保留后约覆盖前约铁律');
+    assert.ok(orderedRecall.indexOf('R3_OLD_PROMISE') < orderedRecall.indexOf('R3_NEW_PROMISE'));
+
+    const r3Compiled: CompiledTurnContext = {
+      ...dummyCompiled,
+      ageReport: computeAgeReport(initState, meta.calendarConfig),
+      recalledMemories: [revised],
+      proseSnippetsByTurnId: new Map([[revised.turnId, ['<think>R3_REMOVED_THOUGHT</think>R3_CLEAN_SNIPPET']]]),
+      memoryDiagnostics: [{ memoryId: revised.id, turnId: revised.turnId, turnIndex: 2, eraDate: revised.eraDate, location: revised.location, summary: revised.summary, selected: true, source: 'user', deliveryMode: 'snippet_card', reason: 'R3' }],
+    };
+    for (const mode of ['card', 'snippet', 'full_prose'] as const) {
+      const assembled = assemblePass2WriterPrompt({
+        meta, constantEntities: entities.filter((entity) => entity.constant), preset, presetEngine,
+        state: initState, l2Volumes: [], windowTurns: [rootTurn],
+        compiled: {
+          ...r3Compiled,
+          proseSnippetsByTurnId: mode === 'card'
+            ? new Map([[revised.turnId, ['<think>R3_REMOVED_THOUGHT</think>']]])
+            : mode === 'snippet' ? r3Compiled.proseSnippetsByTurnId : new Map(),
+          fullProseByTurnId: mode === 'full_prose' ? r3FullMap : new Map(),
+        },
+        directorSheet: turboSheet, actionIntent: { text: 'R3 行动', directorMode: 'turbo' },
+      });
+      const request = assembled.messages.map((message) => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n');
+      for (const marker of r3Markers) assert.equal(countOccurrences(request, marker), 1, `R3a: Pass2 ${mode} 必须实际发送 ${marker} 一次`);
+      assert.equal(assembled.injectedMemories[0].deliveryMode, mode === 'card' ? 'rich_card' : mode === 'snippet' ? 'snippet_card' : 'full_prose');
+      if (mode === 'card') assert.ok(!request.includes('R3_REMOVED_THOUGHT') && !request.includes('原文上下文摘录'), 'R3a: 净化后空片段必须回退富卡');
+      if (mode === 'snippet') {
+        assert.ok(!request.includes('R3_REMOVED_THOUGHT'), 'R3a: 片段思考必须净化');
+        assert.deepEqual(assembled.injectedMemories[0].snippets, ['R3_CLEAN_SNIPPET']);
+      }
+    }
+    const r3DirectorJson = JSON.stringify({
+      sceneSummary: 'R3 导演', presentCharacters: ['沈砚'], beats: [{ act: 1, goal: '推进', tensionOrTwist: '悬念', characterAgendas: [] }],
+      antiComplianceNotes: [], safetyNails: [], handoffHook: '收束', targetMinChars: 1500,
+    });
+    const originalFetchR3 = globalThis.fetch;
+    try {
+      for (const mode of ['rich', 'snippet'] as const) {
+        let captured = '';
+        globalThis.fetch = async (_input, init) => {
+          captured = String(init?.body || '');
+          return new Response(JSON.stringify({ type: 'message', stop_reason: 'end_turn', content: [{ type: 'text', text: r3DirectorJson }], usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200 });
+        };
+        await runPass1Director({
+          meta, preset, presetEngine, state: initState, actionIntent: { text: 'R3', directorMode: 'deep' },
+          recentTurns: [rootTurn], canonicalizeName: (name) => name,
+          compiled: {
+            ...r3Compiled,
+            proseSnippetsByTurnId: mode === 'snippet' ? r3SnippetMap : new Map(),
+          },
+        });
+        for (const marker of r3Markers) assert.equal(countOccurrences(captured, marker), 1, `R3a: Pass1 ${mode} 必须实际发送 ${marker} 一次`);
+      }
+    } finally {
+      globalThis.fetch = originalFetchR3;
+    }
+    const copilot = assembleCopilotPrompt({
+      meta, constantEntities: entities.filter((entity) => entity.constant), preset: { name: 'R3' },
+      state: initState, l2Volumes: [], windowTurns: [rootTurn], compiled: r3Compiled,
+      history: [], question: 'R3', persona: 'companion', unlockHiddenLore: false, textRules: DEFAULT_GLOBAL_TEXT_RULES,
+    });
+    const copilotRequest = copilot.messages.map((message) => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n');
+    for (const marker of r3Markers) assert.equal(countOccurrences(copilotRequest, marker), 1, `R3a: Copilot 必须实际发送 ${marker} 一次`);
+
+    const selectedOld = r3Memory(5, `R3_BUDGET_OLD_${'旧'.repeat(900)}`);
+    const selectedNew = r3Memory(6, `R3_BUDGET_NEW_${'新'.repeat(200)}`);
+    const r3BudgetMemories = [selectedOld, selectedNew];
+    const latestOnly = formatRecalledMemoriesWithBudgetDetailed([selectedNew]);
+    const budget = latestOnly.text.length + 1;
+    const r3Diagnostics: CompiledTurnContext['memoryDiagnostics'] = [
+      ...[selectedOld, selectedNew].map((memory) => ({ memoryId: memory.id, turnId: memory.turnId, turnIndex: memory.turnIndex, eraDate: memory.eraDate, location: memory.location, summary: memory.summary, selected: true, source: memory.source, deliveryMode: 'rich_card' as const, reason: '初选' })),
+      ...Array.from({ length: 30 }, (_, index) => {
+        const memory = r3Memory(index + 10, `R3_CANDIDATE_${index}`);
+        return { memoryId: memory.id, turnId: memory.turnId, turnIndex: memory.turnIndex, eraDate: memory.eraDate, location: memory.location, summary: memory.summary, selected: false, source: memory.source, reason: '候选' };
+      }),
+    ];
+    const budgetCompiled: CompiledTurnContext = { ...r3Compiled, recalledMemories: r3BudgetMemories, memoryDiagnostics: r3Diagnostics, proseSnippetsByTurnId: new Map() };
+    const budgetPass2 = assemblePass2WriterPrompt({
+      meta, constantEntities: entities.filter((entity) => entity.constant), preset, presetEngine,
+      state: initState, l2Volumes: [], windowTurns: [rootTurn], compiled: budgetCompiled,
+      directorSheet: turboSheet, actionIntent: { text: 'R3', directorMode: 'turbo' }, recalledMemoryBudgetChars: budget,
+    });
+    assert.equal(budgetPass2.injectedMemories.length, 1, 'R3a: 预算裁切后必须只记录 1 条实际注入');
+    assert.equal(budgetPass2.injectedMemories[0].turnId, selectedNew.turnId, 'R3a: 超预算必须优先保留最新事实');
+    const budgetRequest = String(budgetPass2.messages[budgetPass2.messages.length - 1].content);
+    assert.ok(!budgetRequest.includes(selectedOld.summary));
+    const makeR3Snapshot = (turnId: string, promptSegments: TurnInspectSnapshot['promptSegments'] = []): TurnInspectSnapshot => buildTurnInspectSnapshot({
+      turnId, turnIndex: 7, createdAt: Date.now(), directorMode: 'turbo', compiled: budgetCompiled,
+      pass1Ms: 0, pass2FirstTokenMs: 1, pass2TotalMs: 2, tokenUsage: { writerInputTokens: 0, writerCacheReadTokens: 0, writerCacheCreateTokens: 0, writerOutputTokens: 0 },
+      layerSummary: budgetPass2.layerSummary, promptSegments, trace: TurnTrace.silent(), injectedMemories: budgetPass2.injectedMemories,
+    });
+    const liveR3Snapshot = makeR3Snapshot('streaming', budgetPass2.promptSegments);
+    assert.equal(liveR3Snapshot.recalledMemories.length, 1);
+    assert.equal(liveR3Snapshot.recalledMemories[0].injected, true);
+    assert.equal(liveR3Snapshot.candidateMemories[0].turnId, selectedOld.turnId);
+    assert.equal(liveR3Snapshot.candidateMemories[0].selected, true);
+    assert.equal(liveR3Snapshot.candidateMemories[0].injected, false);
+    assert.equal(liveR3Snapshot.candidateMemories.filter((memory) => !memory.selected).length, 24, 'R3a: 仅纯候选限量为 24 条');
+    const r3PersistStore = new SaveStore(path.join(tmpDir, 'r3_snapshot.sqlite'));
+    try {
+      const { rootTurn: r3Root } = r3PersistStore.initNewSave({ id: 'sv_r3_snapshot', title: 'R3 快照', worldPackId: meta.id, presetId: 'default', openingId: 'op1', openingProse: 'R3 开场', initialState: initState });
+      const persistedSnapshot = { ...makeR3Snapshot(r3Root.id, budgetPass2.promptSegments), turnIndex: 0 };
+      r3PersistStore.saveTurnInspectSnapshot(r3Root.id, persistedSnapshot);
+      r3PersistStore.upsertFloorMemory({ turnId: r3Root.id, turnIndex: 0, eraDate: '新历', location: '王都', summary: 'R3 事后修改不得影响历史快照', presentEntities: [], mentionedEntities: [], locations: [], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [] });
+      const reread = r3PersistStore.getTurnInspectSnapshot(r3Root.id)!;
+      assert.equal(reread.recalledMemories.length, 1);
+      assert.equal(reread.recalledMemories[0].injected, true);
+      assert.equal(reread.recalledMemories[0].turnId, selectedNew.turnId);
+      assert.ok(!reread.recalledMemories.some((memory) => memory.summary.includes('事后修改')));
+      const detail = (turnIndex: number, selected: boolean, injected?: boolean): TurnInspectMemoryDetail => ({ memoryId: `m${turnIndex}`, turnId: `t${turnIndex}`, turnIndex, eraDate: '元年', location: '王都', summary: 'R3', selected, injected, reason: 'R3' });
+      const partitioned = partitionInspectMemories({ recalledMemories: [detail(1, true, true), detail(2, true), detail(3, true, false)], candidateMemories: [detail(4, false)] });
+      assert.deepEqual(partitioned.injected.map((memory) => memory.turnIndex), [1]);
+      assert.deepEqual(partitioned.historicalUnknown.map((memory) => memory.turnIndex), [2], 'R3a: 旧快照必须归类为本次未记录');
+      assert.deepEqual(partitioned.selectedNotInjected.map((memory) => memory.turnIndex), [3]);
+      assert.deepEqual(partitioned.candidates.map((memory) => memory.turnIndex), [4]);
+    } finally {
+      r3PersistStore.close();
+    }
+    const r3EntityStore = new SaveStore(path.join(tmpDir, 'r3_entity.sqlite'));
+    try {
+      const { rootTurn: entityRoot } = r3EntityStore.initNewSave({ id: 'sv_r3_entity', title: 'R3 人物筛选', worldPackId: meta.id, presetId: 'default', openingId: 'op1', openingProse: 'R3', initialState: initState });
+      let parentId = entityRoot.id;
+      for (let index = 1; index <= 3; index += 1) {
+        const turn = r3EntityStore.appendTurn({ parentId, userInput: '行动', actionIntent: null, proseText: '正文', directorSheet: null, activatedLoreIds: [], metrics: {} });
+        parentId = turn.id;
+        r3EntityStore.upsertFloorMemory({ turnId: turn.id, turnIndex: index, eraDate: '元年', location: '王都', summary: index === 1 ? '林昭提起梧桐巷' : '其他记录', presentEntities: index === 1 ? ['  林昭  '] : [], mentionedEntities: index === 1 ? [] : index === 2 ? ['lIN zHAO'] : ['林'], locations: [], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [] });
+      }
+      assert.equal(r3EntityStore.listAllLineageFloorMemories(parentId, { entity: '林' }).memories.length, 1, 'R3a: 相似名不得命中林昭');
+      assert.equal(r3EntityStore.listAllLineageFloorMemories(parentId, { entity: '  林昭  ' }).memories.length, 1, 'R3a: 完整名 trim 后精确命中');
+      assert.equal(r3EntityStore.listAllLineageFloorMemories(parentId, { entity: 'lin zhao' }).memories.length, 1, 'R3a: 完整名大小写归一化命中');
+      assert.equal(r3EntityStore.listAllLineageFloorMemories(parentId, { q: '梧桐巷' }).memories.length, 1, 'R3a: q 仍保留全文子串语义');
+    } finally {
+      r3EntityStore.close();
+    }
+
+    const makeR3Opening = (length: number) => {
+      const points: string[] = Array.from({ length }, (_, index) => index % 11 === 0 ? '𠀀' : index % 7 === 0 ? '🧭' : '文');
+      if (points.length > 100) points[100] = '中';
+      return points.join('');
+    };
+    const markOpeningMiddle = (name: string, body: string) => {
+      const marker = `R3_MIDDLE_${name.toUpperCase()}`;
+      const middleAt = Math.floor(body.length / 2);
+      return {
+        prose: 'R3_OPEN_START' + body.slice(0, middleAt) + marker + body.slice(middleAt + marker.length) + 'R3_OPEN_END',
+        middle: marker,
+      };
+    };
+    const shortMarked = markOpeningMiddle('short', makeR3Opening(1076));
+    const longMarked = markOpeningMiddle('long', makeR3Opening(3976));
+    const shortOpening = shortMarked.prose;
+    const longOpening = longMarked.prose;
+    const openingCases = [
+      { name: 'short', ...shortMarked },
+      { name: 'long', ...longMarked },
+    ];
+    const validL2Json = JSON.stringify({ title: 'R3 重建卷', summaryText: '这是一份达到长度要求且用于验证重建保护的阶段卷宗摘要内容。' });
+    const createR3OpeningStore = (name: string, prose: string, turnCount = 10) => {
+      const openingStore = new SaveStore(path.join(tmpDir, `r3_opening_${name}.sqlite`));
+      const { rootTurn: openingRoot } = openingStore.initNewSave({ id: `sv_r3_${name}`, title: `R3 ${name}`, worldPackId: meta.id, presetId: 'default', openingId: 'op1', openingProse: prose, initialState: initState });
+      const openingTurns = [openingRoot];
+      for (let index = 1; index <= turnCount; index += 1) {
+        const turn = openingStore.appendTurn({ parentId: openingTurns[openingTurns.length - 1].id, userInput: `R3 行动${index}`, actionIntent: null, proseText: `R3 第${index}回正文`, directorSheet: null, activatedLoreIds: [], metrics: {} });
+        openingTurns.push(turn);
+        openingStore.upsertFloorMemory({ turnId: turn.id, turnIndex: index, eraDate: '元年', location: '王都', summary: `R3 第${index}回摘要`, presentEntities: [], mentionedEntities: [], locations: [], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [] });
+      }
+      return { openingStore, openingTurns };
+    };
+    for (const openingCase of openingCases) {
+      const { openingStore, openingTurns } = createR3OpeningStore(openingCase.name, openingCase.prose);
+      try {
+        const bridge = formatWindowBridgeSummary([{ turn: openingTurns[0] }], DEFAULT_GLOBAL_TEXT_RULES);
+        if (openingCase.name === 'short') {
+          assert.ok(bridge.includes('R3_OPEN_START') && bridge.includes(openingCase.middle) && bridge.includes('R3_OPEN_END'), 'R3b: 短桥接必须保留首中尾');
+        } else {
+          assert.ok(bridge.includes('R3_OPEN_START') && bridge.includes('R3_OPEN_END') && !bridge.includes(openingCase.middle), 'R3b: 长桥接只保留首尾');
+        }
+        let captured = '';
+        globalThis.fetch = async (_input, init) => {
+          captured = String(init?.body || '');
+          return new Response(JSON.stringify({ type: 'message', stop_reason: 'end_turn', content: [{ type: 'text', text: validL2Json }], usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200 });
+        };
+        const compressed = await maybeCompressL2Volume({ saveStore: openingStore, lineageTurns: openingTurns, latestTurnId: openingTurns[openingTurns.length - 1].id, windowOptions: { minWindowTurns: 2, batchSize: 4 }, force: true });
+        assert.equal(compressed.created, true, `R3b: ${openingCase.name} 自动压缩应成功`);
+        assert.ok(captured.includes('R3_OPEN_START') && captured.includes(openingCase.middle) && captured.includes('R3_OPEN_END'), `R3b: ${openingCase.name} 自动压缩模型输入必须含首中尾`);
+        const volume = openingStore.getLineageL2Volumes(openingTurns[openingTurns.length - 1].id).find((item) => item.fromTurnIndex === 0)!;
+        captured = '';
+        await rebuildL2VolumeById({ saveStore: openingStore, volumeId: volume.id });
+        assert.ok(captured.includes('R3_OPEN_START') && captured.includes(openingCase.middle) && captured.includes('R3_OPEN_END'), `R3b: ${openingCase.name} 手动重建模型输入必须含首中尾`);
+        const oldVolume = openingStore.getL2VolumeById(volume.id)!;
+        globalThis.fetch = async () => { throw new Error('R3 overload'); };
+        await assert.rejects(rebuildL2VolumeById({ saveStore: openingStore, volumeId: volume.id }), /R3 overload/);
+        assert.deepEqual(openingStore.getL2VolumeById(volume.id), oldVolume, 'R3b: 重建超载必须保留旧卷');
+        const failedCompression = await maybeCompressL2Volume({ saveStore: openingStore, lineageTurns: openingTurns, latestTurnId: openingTurns[openingTurns.length - 1].id, windowOptions: { minWindowTurns: 2, batchSize: 4 }, force: true });
+        assert.equal(failedCompression.created, false);
+        assert.deepEqual(openingStore.getL2VolumeById(volume.id), oldVolume, 'R3b: 自动压缩异常不得覆写旧卷');
+        globalThis.fetch = async () => new Response(JSON.stringify({ type: 'message', content: [{ type: 'text', text: '{"title":"R3","summaryText":"过短"}' }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 });
+        await assert.rejects(rebuildL2VolumeById({ saveStore: openingStore, volumeId: volume.id }), /L2_EMPTY_SUMMARY/);
+        assert.deepEqual(openingStore.getL2VolumeById(volume.id), oldVolume, 'R3b: L2 校验失败必须保留旧卷');
+      } finally {
+        globalThis.fetch = originalFetchR3;
+        openingStore.close();
+      }
+    }
+    const boundaryOpening = makeR3Opening(1200);
+    const exactBridge = formatWindowBridgeSummary([{ turn: { ...rootTurn, proseText: boundaryOpening } }], DEFAULT_GLOBAL_TEXT_RULES);
+    assert.ok(exactBridge.includes(boundaryOpening) && !exactBridge.includes('中间已节选省略'), 'R3b: 1200 码点边界必须完整保留');
+    const longPoints = Array.from('𠀀'.repeat(700) + '🧭'.repeat(500) + '文'.repeat(3000));
+    const longBridge = formatWindowBridgeSummary([{ turn: { ...rootTurn, proseText: longPoints.join('') } }], DEFAULT_GLOBAL_TEXT_RULES);
+    assert.ok(longBridge.includes(longPoints.slice(0, 600).join('')), 'R3b: 长桥接必须保留首 600 码点');
+    assert.ok(longBridge.includes(longPoints.slice(-600).join('')), 'R3b: 长桥接必须保留尾 600 码点');
+    assert.ok(longBridge.includes('……（中间已节选省略）……') && !longBridge.includes('𠀀'.repeat(601)), 'R3b: 长桥接必须按码点节选且不劈裂非 BMP 字符');
+    const { openingStore: tombstoneStore, openingTurns: tombstoneTurns } = createR3OpeningStore('tombstone', longOpening, 24);
+    try {
+      const tombstone = tombstoneStore.upsertFloorMemory({ turnId: tombstoneTurns[0].id, turnIndex: 0, eraDate: '', location: '', summary: '', source: 'user_deleted', presentEntities: [], mentionedEntities: [], locations: [], keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [] });
+      assert.equal(formatWindowBridgeSummary([{ turn: tombstoneTurns[0], memory: tombstone }], DEFAULT_GLOBAL_TEXT_RULES), '', 'R3b: 序幕墓碑不得在桥接复活');
+      assert.ok(!buildL2SliceDigest([tombstoneTurns[0]], new Map([[tombstone.turnId, tombstone]])).includes('R3_OPEN_START'), 'R3b: 序幕墓碑不得在压缩摘要输入复活');
+      const tombstoneFrame = buildSharedContextFrame({
+        saveStore: tombstoneStore,
+        worldPack: wp,
+        targetTurnId: tombstoneTurns[tombstoneTurns.length - 1].id,
+      });
+      assert.equal(
+        tombstoneFrame.gapBridgeTurns.find((item) => item.turn.turnIndex === 0)?.memory?.source,
+        'user_deleted',
+        'R3b: 共享帧必须实际查出第 0 回墓碑',
+      );
+      let captured = '';
+      globalThis.fetch = async (_input, init) => {
+        captured = String(init?.body || '');
+        return new Response(JSON.stringify({ type: 'message', stop_reason: 'end_turn', content: [{ type: 'text', text: validL2Json }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 });
+      };
+      await maybeCompressL2Volume({ saveStore: tombstoneStore, lineageTurns: tombstoneTurns, latestTurnId: tombstoneTurns[tombstoneTurns.length - 1].id, windowOptions: { minWindowTurns: 2, batchSize: 4 }, force: true });
+      assert.ok(!captured.includes('R3_OPEN_START'), 'R3b: 自动压缩不得复活序幕墓碑');
+      const tombstoneVolume = tombstoneStore.getLineageL2Volumes(tombstoneTurns[tombstoneTurns.length - 1].id).find((item) => item.fromTurnIndex === 0)!;
+      captured = '';
+      await rebuildL2VolumeById({ saveStore: tombstoneStore, volumeId: tombstoneVolume.id });
+      assert.ok(!captured.includes('R3_OPEN_START'), 'R3b: 手动重建不得复活序幕墓碑');
+    } finally {
+      globalThis.fetch = originalFetchR3;
+      tombstoneStore.close();
+    }
+    console.log('✅ [19/20] R3a / R3b 全部通过');
+
+    // ==================== 20. 收尾清理 ====================
     console.log('--- [19/19] 资源释放 ---');
     store?.close();
     store = undefined;

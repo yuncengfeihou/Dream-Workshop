@@ -36,6 +36,7 @@ export type ActiveSaveMergeAction =
       type: 'APPLY_TURN_UPDATE';
       saveId: string;
       turn: TurnRecord;
+      expectedProseVersion?: number;
       contentRevision?: number;
     }
   | {
@@ -44,6 +45,7 @@ export type ActiveSaveMergeAction =
       turn: TurnRecord;
       events: StoredDomainEvent[];
       state: LiveWorldState;
+      expectedProseVersion?: number;
       contentRevision?: number;
     }
   | {
@@ -285,6 +287,14 @@ export function reduceActiveSave(
 
     case 'APPLY_TURN_UPDATE': {
       if (!current || current.meta.id !== action.saveId) return current;
+      const currentTurn = current.turns.find((turn) => turn.id === action.turn.id);
+      if (!currentTurn) return current;
+      if (
+        action.expectedProseVersion !== undefined &&
+        currentTurn.proseVersion !== action.expectedProseVersion
+      ) {
+        return current;
+      }
       const nextTurns = current.turns.map((t) => (t.id === action.turn.id ? action.turn : t));
       return {
         ...current,
@@ -301,6 +311,17 @@ export function reduceActiveSave(
 
     case 'APPLY_TURN_RESYNC': {
       if (!current || current.meta.id !== action.saveId) return current;
+      if (action.contentRevision !== undefined && action.contentRevision < current.meta.contentRevision) {
+        return current;
+      }
+      const currentTurn = current.turns.find((turn) => turn.id === action.turn.id);
+      if (!currentTurn || currentTurn.id !== action.turn.id) return current;
+      if (
+        action.expectedProseVersion !== undefined &&
+        currentTurn.proseVersion !== action.expectedProseVersion
+      ) {
+        return current;
+      }
       const nextTurns = current.turns.map((t) => (t.id === action.turn.id ? action.turn : t));
       return {
         ...current,

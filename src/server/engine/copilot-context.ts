@@ -233,7 +233,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
   for (const [tid, list] of compiled.proseSnippetsByTurnId.entries()) {
     sanitizedSnippetsMap.set(
       tid,
-      list.map((s) => sanitize(s)),
+      list.map((s) => sanitize(s)).filter((s) => s.trim()),
     );
   }
   const recalledFormatted = formatRecalledMemoriesWithBudget(

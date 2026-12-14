@@ -114,17 +114,19 @@ export function extractJsonFromText<T = unknown>(raw: string): T {
   const direct = tryParse(candidate);
   if (direct !== null) return direct;
 
-  const balanced = firstBalancedObject(candidate);
-  if (balanced) {
-    const parsed = tryParse(balanced);
-    if (parsed !== null) return parsed;
-  }
+  if (!candidate.startsWith('[')) {
+    const balanced = firstBalancedObject(candidate);
+    if (balanced) {
+      const parsed = tryParse(balanced);
+      if (parsed !== null) return parsed;
+    }
 
-  const firstBrace = candidate.indexOf('{');
-  const lastBrace = candidate.lastIndexOf('}');
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    const sub = tryParse(candidate.slice(firstBrace, lastBrace + 1));
-    if (sub !== null) return sub;
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      const sub = tryParse(candidate.slice(firstBrace, lastBrace + 1));
+      if (sub !== null) return sub;
+    }
   }
   const firstBracket = candidate.indexOf('[');
   const lastBracket = candidate.lastIndexOf(']');

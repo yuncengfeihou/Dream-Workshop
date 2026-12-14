@@ -48,8 +48,18 @@ const WorldEntityConditionCheckSchema = z.object({
   kind: WorldEntityKindSchema.optional(),
   status: WorldEntityStatusSchema.optional(),
   owner: z.string().optional(),
+  ownerRole: z.literal('protagonist').optional(),
   minCount: z.number().int().min(0).optional(),
   absent: z.boolean().optional(),
+}).superRefine((check, ctx) => {
+  const hasOwner = check.owner !== undefined;
+  const hasOwnerRole = check.ownerRole !== undefined;
+  if (hasOwner && hasOwnerRole) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'owner 与 ownerRole 不得同时出现', path: ['owner'] });
+  }
+  if (hasOwner && !check.owner?.trim()) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'owner 必须为非空姓名', path: ['owner'] });
+  }
 });
 const EntityTriggerBucketMatchSchema = z.object({
   bucketKey: z.string().min(1),
@@ -158,7 +168,7 @@ export const WorldPackUiConfigSchema = z.object({
     showMetersInHeader: z.boolean().optional(),
     defaultDrawerOpen: z.boolean().optional(),
     hiddenSections: stringArray.optional(),
-  }).optional(),
+  }).passthrough().optional(),
   coverAsset: z.string().optional(),
   ambientAsset: z.string().optional(),
   regionAssets: z.record(z.string(), z.string()).optional(),

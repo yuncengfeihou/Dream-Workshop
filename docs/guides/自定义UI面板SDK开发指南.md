@@ -211,7 +211,75 @@ await window.DreamForgeUI.closePopover();
 
 ---
 
-## 四、最小完整示例（`action_popover` 快捷道具消耗面板）
+## 四、七类状态容器选型表
+
+| 状态容器 | 适用范围 | 读写入口 | Prompt 影响 |
+| :--- | :--- | :--- | :--- |
+| 主角指标 `meters` | 全局唯一主角的金钱、体力、境界等标量 | 快照 `state.protagonist.meters[key]` 只读；`METER_CHANGED(scope='protagonist', meterKey, delta/setValue, reason)` 写入 | 按世界包能力与活跃上下文规则进入导演、主笔或场记提示；不是微件私有缓存 |
+| 人物指标 `characterMetrics` | 每个具名人物的独立数值，如好感、伤势、戒备 | 快照 `state.characters[name].metrics[key]` 只读；`METER_CHANGED(scope='character', target, meterKey, delta/setValue, reason)` 写入 | 进入对应人物状态与上下文投影；`target` 必须非空且引用已存在人物 |
+| 势力指标 `factionMetrics` | 按势力维护的资源、声望、控制力 | 快照 `state.worldEntities['faction:' + name].metrics[key]`（或对应势力实体 `metrics[key]`）只读；`METER_CHANGED(scope='faction', target, meterKey, delta/setValue, reason)` 写入 | 进入势力状态与上下文投影；不要借主角指标存放多势力数据 |
+| 自定义键值表 `customModules` + `kv_map` | 名称、开关、短文本等非数值条目 | 快照 `state.modules[moduleId].entries[key]` 只读；`MODULE_UPDATED(moduleId, op: 'set' | 'remove', key, value)` 写入 | `showInPrompt=true` 时按活跃模块进入 Pass 1/2/3 的动态提示；`false` 时仅作服务端持久化数据舱 |
+| 自定义数值表 `customModules` + `metric_map` | 任意模组内的数值字段 | 快照 `state.modules[moduleId].values[key]` 只读；`MODULE_UPDATED(moduleId, op: 'set' | 'delta' | 'remove', key, value/delta)` 写入，数值必须有限；`op: 'set'` 使用 `value`，`op: 'delta'` 使用 `delta`，不使用 `setValue` | 同上；需要标准化增减或主角/人物/势力语义时优先使用对应指标容器 |
+| 自定义条目表 `customModules` + `item_list` | 模组私有的条目清单、收集进度、队列 | 快照 `state.modules[moduleId].items` 只读；`MODULE_UPDATED(moduleId, op: 'upsert' | 'remove', key, count/countDelta/detail/tag)` 写入 | 同上；条目减至零自动移除，适合“模组背包/任务清单” |
+| 动态世界实体 `worldEntities` | `place / faction / item / rule` 四类具有名称、归属、状态与生命周期的世界对象 | 快照 `state.worldEntities` 只读；`WORLD_ENTITY_UPSERTED(kind, name, owner?, status?, countDelta?, summary?)` 写入 | 进入活体目录、实体渲染与上下文投影；能力关闭或未声明 `kind` 时不可写入 |
+
+**非原著参考轨的 `buckets` 边界**：当 `referenceTimeline: false` 时，`buckets` 仅适合作为轻量文本账本，记录“某日某人留下的一句话”“章节索引备注”等低频附注。它不建议替代上表七类容器作为微件主存储：`buckets` 没有类型化指标、人物/势力作用域、字段白名单或条目数量语义，也不应承担核心规则状态。需要精确数值请选指标或 `metric_map`，需要对象生命周期请选 `worldEntities`，需要持久模组数据请选 `customModules`。
+
+### 最小完整范例 A：回合间 `emitStateEvents` 记账
+
+```html
+<div data-widget-example="ledger" style="padding:12px;font-size:12px;">
+  <button id="record" type="button">记录 1 点专注</button>
+  <div id="result" style="margin-top:8px;color:var(--text-muted);"></div>
+</div>
+<script>
+  const button = document.getElementById('record');
+  const result = document.getElementById('result');
+  button.onclick = async function () {
+    const response = await window.DreamForgeUI.emitStateEvents([
+      { type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'focus', delta: 1, reason: '回合间手动记账' }
+    ]);
+    result.textContent = response.ok ? '已写入当前回合' : response.error;
+  };
+</script>
+```
+
+### 最小完整范例 B：`stageTurnPayload` 暂存并 `submitAction` 直发
+
+```html
+<div data-widget-example="turn-action" style="padding:12px;font-size:12px;">
+  <button id="stage" type="button">暂存下回合行动</button>
+  <button id="submit" type="button" style="margin-left:8px;">暂存并直发</button>
+  <div id="result" style="margin-top:8px;color:var(--text-muted);"></div>
+</div>
+<script>
+  const result = document.getElementById('result');
+  function basePatch() {
+    return {
+      text: '集中精神，继续推进当前目标。',
+      extensionContext: '玩家在回合开始前额外投入了 1 点专注。',
+      extensionBadge: { text: '专注 +1', tone: 'success' },
+      stagedStateEvents: [
+        { type: 'METER_CHANGED', scope: 'protagonist', meterKey: 'focus', delta: 1, reason: '下回合行动准备' }
+      ]
+    };
+  }
+  document.getElementById('stage').onclick = async function () {
+    const response = await window.DreamForgeUI.stageTurnPayload({ ...basePatch(), overwriteText: false });
+    result.textContent = response.ok ? '已暂存，可补充台词后发送' : response.error;
+  };
+  document.getElementById('submit').onclick = async function () {
+    const response = await window.DreamForgeUI.submitAction(basePatch());
+    result.textContent = response.ok ? '已提交' : response.error;
+  };
+</script>
+```
+
+> 两个范例都假定世界包已声明主角指标 `focus`。微件只能写入已声明且通过引用校验的键；非法 `meterKey` 会返回 `{ ok: false, error }`，不会写入脏数据。
+
+---
+
+## 五、最小完整示例（`action_popover` 快捷道具消耗面板）
 
 ```html
 <div style="padding:10px;font-size:12px;">

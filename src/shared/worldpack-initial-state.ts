@@ -73,6 +73,21 @@ export const InitialStatePatchSchema = z
       .partial()
       .optional(),
     characters: z.record(z.string(), CharacterLiveStateSchema).optional(),
+    worldEntities: z.record(z.string(), z.object({
+      key: z.string().min(1),
+      name: z.string().min(1),
+      kind: z.enum(['place', 'faction', 'item', 'rule']),
+      status: z.enum(['active', 'destroyed', 'consumed', 'lost', 'sealed', 'archived']),
+      region: z.string().optional(),
+      owner: z.string().optional(),
+      count: z.number().int().min(0).optional(),
+      tag: z.string().optional(),
+      summary: z.string(),
+      detail: z.string().optional(),
+      metrics: z.record(z.string(), finiteNumber).optional(),
+      createdTurnId: z.string(),
+      updatedTurnId: z.string(),
+    })).optional(),
   })
   .strict();
 
@@ -117,6 +132,7 @@ export function mergeInitialStatePatch(current: LiveWorldState, patch: InitialSt
     world: nextWorld,
     protagonist: nextProtagonist,
     characters: patch.characters ? structuredClone(patch.characters) : current.characters,
+    worldEntities: patch.worldEntities ? structuredClone(patch.worldEntities) : current.worldEntities,
   };
 }
 

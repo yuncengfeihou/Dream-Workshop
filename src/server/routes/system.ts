@@ -1,0 +1,226 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+import type { ReasoningEffort, TextTransformRule } from '../../shared/types.js';
+import { ASSET_EXT_MIME, ASSET_MAX_BYTES, ASSET_MIME_EXT } from '../../shared/ui-state.js';
+import { TextTransformRuleSchema } from '../../shared/worldpack-schemas.js';
+import {
+  getEngineConfig,
+  getGlobalTextRules,
+  getMaskedModelsSummary,
+  probeModelConnectivity,
+  updateEngineSettings,
+  updateRetrievalConfig,
+  type EngineRetrievalConfig,
+  type ModelEndpointKey,
+  type ModelEndpointPatch,
+} from '../config.js';
+import { patchUiState, readUiState } from '../ui-state.js';
+import type { SystemRouteDeps } from './route-deps.js';
+
+function validateRetrievalPatch(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return '检索配置必须是有效的 JSON 对象';
+  }
+  const patch = raw as Record<string, unknown>;
+  for (const key of ['enableGraphPpr', 'enableAgenticEscapeHatch']) {
+    if (patch[key] !== undefined && typeof patch[key] !== 'boolean') {
+      return '检索布尔开关必须是 boolean';
+    }
+  }
+  return null;
+}
+
+export function registerSystemRoutes(deps: SystemRouteDeps): void {
+  const {
+    app,
+    engineVersion,
+    assetsDir,
+    listAvailableWorldPackIds,
+    openOptionalReferenceCanon,
+    sanitizeAssetScope,
+    resolveAssetPath,
+    assetExt,
+    assetMime,
+    formatZodIssues,
+  } = deps;
+
+  app.get('/api/health', (c) => {
+    const cfg = getEngineConfig();
+    return c.json({
+      ok: true,
+      engine: `造梦工坊 DreamForge ${engineVersion}`,
+      defaultPipeline: 'turbo_two_pass',
+      runtimeCanonRag: false,
+      retrieval: cfg.retrieval,
+      models: {
+        writer: {
+          model: cfg.writer.model,
+          ...(cfg.writer.effort ? { effort: cfg.writer.effort } : {}),
+          configured: Boolean(cfg.writer.apiKey),
+        },
+        logic: { model: cfg.logic.model, effort: cfg.logic.effort, fastEffort: cfg.logic.fastEffort, configured: Boolean(cfg.logic.apiKey) },
+        fastRewrite: { model: cfg.fastRewrite.model, configured: Boolean(cfg.fastRewrite.apiKey) },
+        jev: { model: cfg.jev.model, configured: Boolean(cfg.jev.apiKey) },
+        embedding: { model: cfg.embedding.model, configured: Boolean(cfg.embedding.apiKey) },
+        rerank: { model: cfg.rerank.model, configured: Boolean(cfg.rerank.apiKey) },
+      },
+    });
+  });
+
+  app.get('/api/settings', (c) => {
+    const cfg = getEngineConfig();
+    return c.json({
+      engine: `造梦工坊 DreamForge ${engineVersion}`,
+      retrieval: cfg.retrieval,
+      models: getMaskedModelsSummary(),
+      globalTextRules: getGlobalTextRules(),
+    });
+  });
+
+  app.patch('/api/settings', async (c) => {
+    const rawBody = await c.req.json().catch(() => null);
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return c.json({ error: '请求体必须是有效的 JSON 对象' }, 400);
+    }
+    const body = rawBody as {
+      retrieval?: Partial<EngineRetrievalConfig>;
+      logicEffort?: ReasoningEffort;
+      logicFastEffort?: ReasoningEffort;
+      models?: Partial<Record<ModelEndpointKey, ModelEndpointPatch>>;
+      globalTextRules?: unknown;
+    };
+    if (body.retrieval !== undefined) {
+      const retrievalError = validateRetrievalPatch(body.retrieval);
+      if (retrievalError) return c.json({ error: retrievalError }, 400);
+    }
+    let validatedRules: TextTransformRule[] | undefined;
+    if (body.globalTextRules !== undefined) {
+      const parsedRules = z.array(TextTransformRuleSchema).safeParse(body.globalTextRules);
+      if (!parsedRules.success) {
+        return c.json(
+          {
+            error: '全局文本规则格式不正确',
+            issues: formatZodIssues(parsedRules.error),
+          },
+          400,
+        );
+      }
+      validatedRules = parsedRules.data;
+    }
+    const updated = updateEngineSettings(
+      {
+        retrieval: body.retrieval,
+        logicEffort: body.logicEffort,
+        logicFastEffort: body.logicFastEffort,
+        models: body.models,
+        globalTextRules: validatedRules,
+      },
+      true,
+    );
+    return c.json({
+      engine: `造梦工坊 DreamForge ${engineVersion}`,
+      retrieval: updated.retrieval,
+      models: getMaskedModelsSummary(),
+      globalTextRules: updated.globalTextRules,
+    });
+  });
+
+  app.post('/api/settings/test-models', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      target?: 'all' | ModelEndpointKey;
+    };
+    const results = await probeModelConnectivity(body.target || 'all');
+    return c.json({ results, testedAt: Date.now() });
+  });
+
+  app.get('/api/settings/retrieval', (c) => {
+    return c.json({ retrieval: getEngineConfig().retrieval });
+  });
+
+  app.patch('/api/settings/retrieval', async (c) => {
+    const rawBody = await c.req.json().catch(() => null);
+    const validationError = validateRetrievalPatch(rawBody);
+    if (validationError) return c.json({ error: validationError }, 400);
+    const body = rawBody as Partial<EngineRetrievalConfig>;
+    const updated = updateRetrievalConfig(body, true);
+    return c.json({ retrieval: updated });
+  });
+
+  app.get('/api/ui-state', (c) => {
+    return c.json(readUiState());
+  });
+
+  app.put('/api/ui-state', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    return c.json(patchUiState(body));
+  });
+
+  app.get('/api/assets/:scope/:file', (c) => {
+    const scope = c.req.param('scope');
+    const file = c.req.param('file');
+    const fp = resolveAssetPath(scope, file);
+    if (!fp || !fs.existsSync(fp)) return c.json({ error: 'Asset not found' }, 404);
+    const buf = fs.readFileSync(fp);
+    const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+    return c.body(ab, 200, {
+      'content-type': assetMime(file),
+      'content-length': String(buf.byteLength),
+      'cache-control': 'public, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+    });
+  });
+
+  app.post('/api/assets/:scope', async (c) => {
+    const scope = sanitizeAssetScope(c.req.param('scope'));
+    const contentLength = Number(c.req.header('content-length') || 0);
+    if (contentLength > ASSET_MAX_BYTES + 1024 * 1024) {
+      return c.json({ error: `图片超过上限 ${Math.floor(ASSET_MAX_BYTES / 1024 / 1024)}MB` }, 413);
+    }
+    const form = await c.req.formData().catch(() => null);
+    const file = form?.get('file');
+    if (!file || typeof file === 'string' || typeof (file as File).arrayBuffer !== 'function') {
+      return c.json({ error: '请以 multipart/form-data 上传 file 字段' }, 400);
+    }
+    const blob = file as File;
+    if (blob.size <= 0) return c.json({ error: '文件为空' }, 400);
+    if (blob.size > ASSET_MAX_BYTES) {
+      return c.json({ error: `图片超过上限 ${Math.floor(ASSET_MAX_BYTES / 1024 / 1024)}MB` }, 413);
+    }
+    const extFromMime = ASSET_MIME_EXT[blob.type];
+    const extFromName = assetExt(blob.name || '');
+    const ext = extFromMime || (ASSET_EXT_MIME[extFromName] ? extFromName : '');
+    if (!ext) {
+      return c.json({ error: '仅支持 png / jpg / webp / avif / gif 图片' }, 400);
+    }
+    const name = `img_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
+    const dir = path.join(assetsDir, scope);
+    fs.mkdirSync(dir, { recursive: true });
+    const fp = path.join(dir, name);
+    fs.writeFileSync(fp, Buffer.from(await blob.arrayBuffer()));
+    return c.json({ asset: { id: `${scope}/${name}`, url: `/api/assets/${scope}/${name}`, size: blob.size, mime: assetMime(name) } });
+  });
+
+  app.delete('/api/assets/:scope/:file', (c) => {
+    const scope = c.req.param('scope');
+    const file = c.req.param('file');
+    const fp = resolveAssetPath(scope, file);
+    if (!fp) return c.json({ error: 'Invalid asset id' }, 400);
+    if (!fs.existsSync(fp)) return c.json({ ok: true });
+    fs.unlinkSync(fp);
+    return c.json({ ok: true });
+  });
+
+  // 仅人工手动查参考典籍（完全不介入运行时自动 RAG）
+  app.get('/api/canon/search', async (c) => {
+    const wpId = c.req.query('worldPackId') || listAvailableWorldPackIds()[0] || '';
+    const query = c.req.query('q') || '';
+    const maxPhase = Number(c.req.query('maxPhase') || 99);
+    const sourceFilter = (c.req.query('source') || 'all') as 'all' | 'chapter' | 'wiki';
+    const rag = wpId ? openOptionalReferenceCanon(wpId) : null;
+    if (!rag) return c.json({ excerpts: [], available: false });
+    const excerpts = await rag.search({ query, maxPhase, topK: 6, sourceFilter });
+    return c.json({ excerpts, available: true, stats: rag.getStats() });
+  });
+}

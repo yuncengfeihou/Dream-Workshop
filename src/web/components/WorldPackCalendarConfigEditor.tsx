@@ -29,7 +29,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
             max={1000}
             value={config.daysPerYear || 365}
             onChange={(event) => patch({ daysPerYear: Math.max(1, Number(event.target.value) || 365) })}
-            className="df-input h-8 px-2.5 text-xs"
+            className="df-input h-8 min-w-0 px-2.5 text-xs"
           />
         </label>
         <label className="flex flex-col gap-1">
@@ -49,7 +49,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
               }
             }}
             placeholder="留空不锁定外观下限"
-            className="df-input h-8 px-2.5 text-xs"
+            className="df-input h-8 min-w-0 px-2.5 text-xs"
           />
         </label>
         <label className="flex flex-col gap-1">
@@ -66,7 +66,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
               }
             }}
             placeholder="如：外貌恒定停留在双十年华"
-            className="df-input h-8 px-2.5 text-xs"
+            className="df-input h-8 min-w-0 px-2.5 text-xs"
           />
         </label>
       </div>
@@ -96,7 +96,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
                 patch({ benchmarks: next });
               }}
               placeholder="人物名"
-              className="df-input h-7 px-2 text-[11px]"
+              className="df-input h-7 min-w-0 px-2 text-[11px]"
             />
             <input
               value={benchmark.label || ''}
@@ -106,7 +106,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
                 patch({ benchmarks: next });
               }}
               placeholder="称谓（可选）"
-              className="df-input h-7 px-2 text-[11px]"
+              className="df-input h-7 min-w-0 px-2 text-[11px]"
             />
             <input
               type="number"
@@ -118,7 +118,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
                 patch({ benchmarks: next });
               }}
               placeholder="基准年龄"
-              className="df-input h-7 px-2 text-[11px]"
+              className="df-input h-7 min-w-0 px-2 text-[11px]"
             />
             <input
               type="number"
@@ -133,7 +133,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
                 patch({ benchmarks: next });
               }}
               placeholder="年龄上限（可选）"
-              className="df-input h-7 px-2 text-[11px]"
+              className="df-input h-7 min-w-0 px-2 text-[11px]"
             />
             <button
               type="button"
@@ -170,7 +170,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
           </button>
         </div>
         {(config.generationMilestones || []).map((milestone, index) => (
-          <div key={index} className="flex items-center gap-2 rounded-lg p-2" style={{ background: 'var(--bg-panel)' }}>
+          <div key={index} className="flex flex-wrap items-center gap-2 rounded-lg p-2 sm:flex-nowrap" style={{ background: 'var(--bg-panel)' }}>
             <input
               type="number"
               min={1}
@@ -180,7 +180,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
                 next[index] = { ...milestone, minElapsedYears: Math.max(1, Number(event.target.value) || 1) };
                 patch({ generationMilestones: next });
               }}
-              className="df-input h-7 w-20 px-2 text-[11px]"
+              className="df-input h-7 min-w-0 w-20 px-2 text-[11px]"
             />
             <span className="shrink-0 text-[10.5px]">年后</span>
             <input
@@ -190,7 +190,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
                 next[index] = { ...milestone, prompt: event.target.value };
                 patch({ generationMilestones: next });
               }}
-              className="df-input h-7 flex-1 px-2 text-[11px]"
+              className="df-input h-7 min-w-0 flex-1 basis-[160px] px-2 text-[11px]"
             />
             <button
               type="button"
@@ -199,7 +199,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
                   generationMilestones: (config.generationMilestones || []).filter((_, itemIndex) => itemIndex !== index),
                 })
               }
-              className="df-btn-ghost h-7 w-7 p-0"
+              className="df-btn-ghost h-7 w-7 shrink-0 p-0"
               style={{ color: 'var(--accent-danger)' }}
             >
               <Trash2 className="h-3 w-3" />
@@ -213,7 +213,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
         <input
           value={config.fallbackRuleText || ''}
           onChange={(event) => patch({ fallbackRuleText: event.target.value || undefined })}
-          className="df-input h-8 px-2.5 text-xs"
+          className="df-input h-8 min-w-0 px-2.5 text-xs"
         />
       </label>
 
@@ -229,7 +229,7 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
                   : undefined,
               })
             }
-            className="df-input h-8 px-2.5 text-xs"
+            className="df-input h-8 min-w-0 px-2.5 text-xs"
           />
         </label>
         <label className="flex flex-col gap-1">
@@ -250,30 +250,11 @@ export const WorldPackCalendarConfigEditor: React.FC<Props> = ({ meta, onChange 
                 },
               });
             }}
-            className="df-input h-8 px-2.5 text-xs"
+            className="df-input h-8 min-w-0 px-2.5 text-xs"
           />
         </label>
       </div>
 
-      <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px]">
-        <input
-          type="checkbox"
-          checked={meta.uiConfig?.sidebarLayout?.showAgeClock !== false}
-          onChange={(event) =>
-            onChange({
-              ...meta,
-              uiConfig: {
-                ...(meta.uiConfig || {}),
-                sidebarLayout: {
-                  ...(meta.uiConfig?.sidebarLayout || {}),
-                  showAgeClock: event.target.checked,
-                },
-              },
-            })
-          }
-        />
-        右侧沙盘显示年龄标尺
-      </label>
     </div>
   );
 };

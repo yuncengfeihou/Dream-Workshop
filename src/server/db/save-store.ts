@@ -2521,8 +2521,8 @@ export class SaveStore {
       if (arcTag && (m.arcTag || '').trim() !== arcTag) return false;
       if (entity) {
         const hasEnt =
-          m.presentEntities.some((e) => e.toLowerCase().includes(entity)) ||
-          m.mentionedEntities.some((e) => e.toLowerCase().includes(entity));
+          m.presentEntities.some((e) => e.trim().toLowerCase() === entity) ||
+          m.mentionedEntities.some((e) => e.trim().toLowerCase() === entity);
         if (!hasEnt) return false;
       }
       if (q) {

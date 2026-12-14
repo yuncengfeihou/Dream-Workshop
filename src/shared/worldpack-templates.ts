@@ -278,8 +278,6 @@ export function buildWorldPackBundleFromTemplate(params: {
         title: '序章',
         description: '从空白世界启幕，随后在游玩台落笔第一回合',
         content: '（从空白世界启幕，在此撰写开场白，或直接在游玩台落笔第一回合。）',
-        initialLocation: '未命名地点',
-        initialWeather: '晴',
       },
     ];
     return { meta, initialState, openings, entities: buildCoreEntities({ protagonistName }), relations: [] };
@@ -731,7 +729,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         priority: 50,
         condition: { minPhase: 1 },
         resolvedCondition: {
-          worldEntityChecks: [{ name: '旧铜星灯', kind: 'item', owner: protagonistName }],
+          worldEntityChecks: [{ name: '旧铜星灯', kind: 'item', ownerRole: 'protagonist' }],
         },
         instruction: '灰石镇工会的悬赏仍在进行中：商队失落于沉雾林地的「旧铜星灯」尚未寻回，沿途可投放蛛丝马迹与线索。',
       },
@@ -945,7 +943,7 @@ export function buildWorldPackBundleFromTemplate(params: {
       priority: 80,
       condition: { requiredRegions: ['零号病房'] },
       resolvedCondition: {
-        worldEntityChecks: [{ name: '黎明通行卡', kind: 'item', owner: protagonistName }],
+        worldEntityChecks: [{ name: '黎明通行卡', kind: 'item', ownerRole: 'protagonist' }],
       },
       instruction: '在零号病房副本中，须严格遵循值班守则撑过凌晨巡房，并取得「黎明通行卡」方可返回中转大厅。',
     },

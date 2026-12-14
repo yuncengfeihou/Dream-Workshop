@@ -19,11 +19,19 @@ let timer: TimerHandle | null = null;
 let flushing = false;
 let globalRetryCount = 0;
 
+export interface SaveUiFlushResult {
+  ok: boolean;
+  conflict?: boolean;
+  error?: string;
+  uiState?: SaveUiStateRecord;
+}
+
 interface PendingSaveUiEntry {
   patch: SaveUiStatePatch;
   inFlightPatch: SaveUiStatePatch | null;
   timer: TimerHandle | null;
   flushing: boolean;
+  flight: Promise<SaveUiFlushResult> | null;
   retryCount: number;
   cancelled: boolean;
 }
@@ -257,48 +265,116 @@ function mergeSavePatch(older: SaveUiStatePatch, newer: SaveUiStatePatch): SaveU
   };
 }
 
-async function flushSaveUiNow(saveId: string, keepalive: boolean): Promise<void> {
+function flushSaveUiNow(
+  saveId: string,
+  keepalive: boolean,
+  strict = false,
+): Promise<SaveUiFlushResult> {
   const entry = saveUiPending.get(saveId);
-  if (!entry || entry.cancelled || entry.flushing || !hasSavePatch(entry.patch)) return;
+  if (!entry || entry.cancelled) {
+    return Promise.resolve({ ok: true, uiState: saveUiCache.get(saveId) ?? undefined });
+  }
+  if (entry.flushing && entry.flight) return entry.flight;
   if (entry.timer !== null) {
     globalThis.clearTimeout(entry.timer);
     entry.timer = null;
+  }
+  if (!hasSavePatch(entry.patch)) {
+    if (!entry.flushing) saveUiPending.delete(saveId);
+    return Promise.resolve({ ok: true, uiState: saveUiCache.get(saveId) ?? undefined });
   }
   const patchToSend = { ...entry.patch };
   entry.patch = {};
   entry.inFlightPatch = patchToSend;
   entry.flushing = true;
 
-  let shouldContinueFlush = false;
-  try {
-    const res = await fetch(`/api/saves/${encodeURIComponent(saveId)}/ui-state`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(patchToSend),
-      keepalive,
-    });
-    if (entry.cancelled) return;
+  let result: SaveUiFlushResult = { ok: false, error: 'UI 状态刷盘未完成' };
+  const flight = (async (): Promise<SaveUiFlushResult> => {
+    try {
+      const res = await fetch(`/api/saves/${encodeURIComponent(saveId)}/ui-state`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(patchToSend),
+        keepalive,
+      });
+      if (entry.cancelled) return { ok: false, error: 'UI 状态刷盘已取消' };
 
-    if (res.ok) {
-      const data = (await res.json()) as { uiState: SaveUiStateRecord };
-      if (!entry.cancelled && data?.uiState) {
-        saveUiCache.set(saveId, data.uiState);
+      if (res.ok) {
+        const data = (await res.json()) as { uiState: SaveUiStateRecord };
+        if (!entry.cancelled && data?.uiState) {
+          saveUiCache.set(saveId, data.uiState);
+        }
+        entry.retryCount = 0;
+        result = { ok: true, uiState: saveUiCache.get(saveId) ?? undefined };
+      } else if (res.status === 409) {
+        // 时间线已变更：旧 patch（含飞行期间累积的 patch）全部作废，只拉取权威状态。
+        entry.patch = {};
+        entry.retryCount = 0;
+        try {
+          const freshRes = await fetch(`/api/saves/${encodeURIComponent(saveId)}/ui-state`);
+          if (!entry.cancelled && freshRes.ok) {
+            const freshData = (await freshRes.json()) as { uiState: SaveUiStateRecord };
+            if (freshData?.uiState) saveUiCache.set(saveId, freshData.uiState);
+          }
+        } catch (err) {
+          result = {
+            ok: false,
+            conflict: true,
+            error: err instanceof Error ? err.message : String(err),
+            uiState: saveUiCache.get(saveId) ?? undefined,
+          };
+          return result;
+        }
+        entry.patch = {};
+        result = {
+          ok: false,
+          conflict: true,
+          error: '时间线已变更，陈旧 UI 补丁已丢弃',
+          uiState: saveUiCache.get(saveId) ?? undefined,
+        };
+      } else {
+        entry.patch = mergeSavePatch(patchToSend, entry.patch);
+        entry.retryCount += 1;
+        result = { ok: false, error: `HTTP ${res.status}` };
       }
-      entry.retryCount = 0;
-      shouldContinueFlush = true;
-    } else if (res.status === 409) {
-      // 时间线 revision 已过期：放弃陈旧 patch 并拉取最新 save_ui_state
-      entry.patch = {};
-      entry.retryCount = 0;
-      const freshRes = await fetch(`/api/saves/${encodeURIComponent(saveId)}/ui-state`);
-      if (!entry.cancelled && freshRes.ok) {
-        const freshData = (await freshRes.json()) as { uiState: SaveUiStateRecord };
-        if (freshData?.uiState) saveUiCache.set(saveId, freshData.uiState);
+    } catch (err) {
+      if (!entry.cancelled) {
+        entry.patch = mergeSavePatch(patchToSend, entry.patch);
+        entry.retryCount += 1;
+        result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+      } else {
+        result = { ok: false, error: 'UI 状态刷盘已取消' };
       }
-    } else {
-      entry.patch = mergeSavePatch(patchToSend, entry.patch);
-      entry.retryCount += 1;
-      if (!entry.cancelled && !keepalive && entry.retryCount <= maxRetries && entry.timer === null) {
+    } finally {
+      entry.inFlightPatch = null;
+      entry.flushing = false;
+      const current = saveUiPending.get(saveId);
+      if (current === entry) {
+        if (entry.cancelled) {
+          saveUiPending.delete(saveId);
+        } else if (!hasSavePatch(entry.patch) && entry.timer === null) {
+          saveUiPending.delete(saveId);
+        }
+      }
+      if (
+        !strict &&
+        result.ok &&
+        !entry.cancelled &&
+        hasSavePatch(entry.patch) &&
+        entry.timer === null
+      ) {
+        entry.timer = globalThis.setTimeout(() => {
+          entry.timer = null;
+          void flushSaveUiNow(saveId, false);
+        }, 0);
+      } else if (
+        !strict &&
+        !result.ok &&
+        !result.conflict &&
+        !entry.cancelled &&
+        entry.retryCount <= maxRetries &&
+        entry.timer === null
+      ) {
         const delay = retryBaseBackoffMs * 2 ** (entry.retryCount - 1);
         entry.timer = globalThis.setTimeout(() => {
           entry.timer = null;
@@ -306,32 +382,18 @@ async function flushSaveUiNow(saveId: string, keepalive: boolean): Promise<void>
         }, delay);
       }
     }
-  } catch {
-    if (!entry.cancelled) {
-      entry.patch = mergeSavePatch(patchToSend, entry.patch);
-      entry.retryCount += 1;
-      if (!keepalive && entry.retryCount <= maxRetries && entry.timer === null) {
-        const delay = retryBaseBackoffMs * 2 ** (entry.retryCount - 1);
-        entry.timer = globalThis.setTimeout(() => {
-          entry.timer = null;
-          void flushSaveUiNow(saveId, false);
-        }, delay);
-      }
-    }
-  } finally {
-    entry.inFlightPatch = null;
-    entry.flushing = false;
-    const current = saveUiPending.get(saveId);
-    if (current === entry) {
-      if (entry.cancelled) {
-        saveUiPending.delete(saveId);
-      } else if (shouldContinueFlush && hasSavePatch(entry.patch) && entry.timer === null) {
-        await flushSaveUiNow(saveId, false);
-      } else if (!hasSavePatch(entry.patch) && entry.timer === null) {
-        saveUiPending.delete(saveId);
-      }
-    }
-  }
+    return result;
+  })();
+  entry.flight = flight;
+  void flight.then(
+    () => {
+      if (entry.flight === flight) entry.flight = null;
+    },
+    () => {
+      if (entry.flight === flight) entry.flight = null;
+    },
+  );
+  return flight;
 }
 
 export function queueSaveUiStatePatch(saveId: string, patch: SaveUiStatePatch): void {
@@ -362,6 +424,7 @@ export function queueSaveUiStatePatch(saveId: string, patch: SaveUiStatePatch): 
       inFlightPatch: null,
       timer: null,
       flushing: false,
+      flight: null,
       retryCount: 0,
       cancelled: false,
     };
@@ -379,13 +442,25 @@ export function queueSaveUiStatePatch(saveId: string, patch: SaveUiStatePatch): 
   saveUiPending.set(saveId, existing);
 }
 
-export function flushSaveUiState(saveId?: string, keepalive = false): Promise<void> {
+export async function flushSaveUiState(
+  saveId?: string,
+  keepalive = false,
+): Promise<SaveUiFlushResult> {
   if (saveId) {
-    return flushSaveUiNow(saveId, keepalive);
+    while (true) {
+      const result = await flushSaveUiNow(saveId, keepalive, true);
+      if (!result.ok) return result;
+      const entry = saveUiPending.get(saveId);
+      if (!entry || entry.cancelled || !hasSavePatch(entry.patch)) {
+        return { ok: true, uiState: saveUiCache.get(saveId) ?? undefined };
+      }
+    }
   }
-  return Promise.all(
-    Array.from(saveUiPending.keys()).map((id) => flushSaveUiNow(id, keepalive)),
-  ).then(() => undefined);
+  const results = await Promise.all(
+    Array.from(saveUiPending.keys()).map((id) => flushSaveUiState(id, keepalive)),
+  );
+  const failure = results.find((result) => !result.ok);
+  return failure ?? { ok: true };
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {

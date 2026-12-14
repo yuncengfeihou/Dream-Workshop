@@ -130,6 +130,7 @@ export function buildWidgetSnapshot(params: {
   state: LiveWorldState;
   latestTurn: TurnRecord | null;
   latestEvents: StoredDomainEvent[];
+  totalTurns?: number;
   formatEventBadge: (ev: StoredDomainEvent, meta: WorldPackMeta) => string;
   theme: ResolvedUiTheme;
   inlineContext?: DreamForgeWidgetInlineContext;
@@ -148,6 +149,7 @@ export function buildWidgetSnapshot(params: {
     state,
     latestTurn,
     latestEvents,
+    totalTurns,
     formatEventBadge,
     theme,
     inlineContext,
@@ -160,7 +162,7 @@ export function buildWidgetSnapshot(params: {
     saveId,
     saveTitle,
     headTurnId,
-    turnIndex: latestTurn?.turnIndex ?? 0,
+    turnIndex: latestTurn?.turnIndex ?? totalTurns ?? 0,
     streaming,
     aftermathPending,
     resyncing,
@@ -178,7 +180,7 @@ export function buildWidgetSnapshot(params: {
       title: worldPackMeta.title,
       subtitle: worldPackMeta.subtitle,
       genre: worldPackMeta.genre,
-      protagonistName: worldPackMeta.protagonistName,
+      protagonistName: state.protagonist.name || worldPackMeta.protagonistName,
       capabilities: worldPackMeta.capabilities,
       meters: worldPackMeta.meters || [],
       characterMetrics: worldPackMeta.characterMetrics,

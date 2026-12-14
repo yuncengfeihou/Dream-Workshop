@@ -1,0 +1,213 @@
+import { streamSSE } from 'hono/streaming';
+import type { DirectorMode } from '../../shared/types.js';
+import { applyTextRules, mergeTextRules } from '../../shared/text-rules.js';
+import { getGlobalTextRules } from '../config.js';
+import { RevisionConflictError } from '../db/save-store.js';
+import { validateAndNormalizeActionIntent } from '../engine/context/user-state-validation.js';
+import { getSaveRuntimeWorldPackMeta } from '../engine/opening-state.js';
+import { SaveBusyError, TurnAbortedError } from '../engine/orchestrator.js';
+import { repairProseWithCritic } from '../engine/pass3-aftermath.js';
+import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
+import { log } from '../logger.js';
+import type { SaveStreamRouteDeps } from './route-deps.js';
+
+export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
+  const { app, lifecycle, presetEngine, openWorldPack } = deps;
+
+  app.post('/api/saves/:id/turns/stream', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as unknown;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json({ error: '行动请求体必须为对象' }, 400);
+    }
+    const { expectedRevision: rawExpectedRevision, clearDraft, ...rawActionIntent } = body as Record<string, unknown>;
+    const expectedRevision =
+      typeof rawExpectedRevision === 'number' && Number.isFinite(rawExpectedRevision)
+        ? Math.floor(rawExpectedRevision)
+        : undefined;
+    if (clearDraft !== undefined && typeof clearDraft !== 'boolean') {
+      return c.json({ error: 'clearDraft 仅允许布尔值' }, 400);
+    }
+
+    if (typeof rawActionIntent.text !== 'string' || !rawActionIntent.text.trim()) {
+      return c.json({ error: '请输入行动内容' }, 400);
+    }
+    const { store, meta } = lifecycle.prepareAppendStream({
+      rawSaveId: c.req.param('id'),
+      expectedRevision,
+    });
+    const wp = openWorldPack(meta.worldPackId);
+    const validatedIntent = validateAndNormalizeActionIntent(rawActionIntent, wp.getMeta());
+    if (!validatedIntent.ok) {
+      return c.json({ error: validatedIntent.error }, 400);
+    }
+    const actionIntent = validatedIntent.intent;
+
+    return streamSSE(c, async (stream) => {
+      const abortController = new AbortController();
+      const abortPipeline = () => abortController.abort();
+      if (c.req.raw.signal.aborted) {
+        abortPipeline();
+      } else {
+        c.req.raw.signal.addEventListener('abort', abortPipeline, { once: true });
+      }
+      stream.onAbort(abortPipeline);
+
+      let lastWrite: Promise<unknown> = Promise.resolve();
+      const emitToStream = (event: string, data: unknown): void => {
+        if (abortController.signal.aborted) return;
+        lastWrite = stream.writeSSE({ event, data: JSON.stringify(data) }).catch(() => undefined);
+      };
+
+      try {
+        await lifecycle.runAppendStream({
+          worldPack: wp,
+          store,
+          presetEngine,
+          actionIntent,
+          expectedRevision,
+          clearDraft: clearDraft !== false,
+          signal: abortController.signal,
+          emit: (ev) => emitToStream(ev.event, ev.data),
+        });
+        await lastWrite;
+      } catch (err) {
+        if (err instanceof TurnAbortedError || abortController.signal.aborted) {
+          log.info('turn.stream_aborted', `客户端已断开，中止本轮推演 save=${meta.id}`);
+          return;
+        }
+        log.error('turn.stream_error', `回合推演失败 save=${meta.id}：${err instanceof Error ? err.message : String(err)}`, err);
+        await lastWrite;
+        await stream
+          .writeSSE({
+            event: 'error',
+            data: JSON.stringify({
+              message: err instanceof Error ? err.message : String(err),
+              ...(err instanceof SaveBusyError
+                ? { code: 'SAVE_BUSY' }
+                : err instanceof RevisionConflictError
+                  ? { code: 'REVISION_CONFLICT', currentRevision: err.currentRevision }
+                  : {}),
+              timelineRevision: store.getMeta().timelineRevision,
+            }),
+          })
+          .catch(() => undefined);
+      }
+    });
+  });
+
+  app.post('/api/saves/:id/regenerate/stream', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      targetTurnId?: string;
+      directorMode?: DirectorMode;
+      directorNote?: string;
+      expectedRevision?: number;
+    };
+    const targetTurnId = String(body.targetTurnId || '').trim();
+    if (!targetTurnId) {
+      return c.json({ error: '缺少重续目标 targetTurnId' }, 400);
+    }
+    const { store, meta } = lifecycle.prepareReplaceStream({
+      rawSaveId: c.req.param('id'),
+      targetTurnId,
+      expectedRevision: body.expectedRevision,
+    });
+    const wp = openWorldPack(meta.worldPackId);
+
+    return streamSSE(c, async (stream) => {
+      const abortController = new AbortController();
+      const abortPipeline = () => abortController.abort();
+      if (c.req.raw.signal.aborted) {
+        abortPipeline();
+      } else {
+        c.req.raw.signal.addEventListener('abort', abortPipeline, { once: true });
+      }
+      stream.onAbort(abortPipeline);
+
+      let lastWrite: Promise<unknown> = Promise.resolve();
+      const emitToStream = (event: string, data: unknown): void => {
+        if (abortController.signal.aborted) return;
+        lastWrite = stream.writeSSE({ event, data: JSON.stringify(data) }).catch(() => undefined);
+      };
+
+      try {
+        await lifecycle.runReplaceStream({
+          worldPack: wp,
+          store,
+          presetEngine,
+          targetTurnId,
+          directorMode: body.directorMode,
+          directorNote: body.directorNote,
+          expectedRevision: body.expectedRevision ?? meta.timelineRevision,
+          signal: abortController.signal,
+          emit: (ev) => emitToStream(ev.event, ev.data),
+        });
+        await lastWrite;
+      } catch (err) {
+        if (err instanceof TurnAbortedError || abortController.signal.aborted) {
+          log.info('turn.regenerate_aborted', `客户端已断开，保留旧时间线 save=${meta.id} target=${targetTurnId}`);
+          return;
+        }
+        log.error('turn.regenerate_error', `重续失败已保留旧时间线 save=${meta.id}：${err instanceof Error ? err.message : String(err)}`, err);
+        await lastWrite;
+        await stream
+          .writeSSE({
+            event: 'error',
+            data: JSON.stringify({
+              message: err instanceof Error ? err.message : String(err),
+              preservedOldTimeline: true,
+              ...(err instanceof SaveBusyError
+                ? { code: 'SAVE_BUSY' }
+                : err instanceof RevisionConflictError
+                  ? { code: 'REVISION_CONFLICT', currentRevision: err.currentRevision }
+                  : {}),
+              timelineRevision: store.getMeta().timelineRevision,
+            }),
+          })
+          .catch(() => undefined);
+      }
+    });
+  });
+
+  app.post('/api/saves/:id/turns/:turnId/repair', async (c) => {
+    const turnId = c.req.param('turnId');
+    return lifecycle.mutateContentInPlace({
+      rawSaveId: c.req.param('id'),
+      label: '护栏精修正文',
+      drain: { kind: 'none' },
+      abortCopilot: false,
+      validate: (store, meta) => {
+        const turn = store.getTurn(turnId);
+        if (!turn) throw new SaveLifecycleHttpError('Turn not found', 404);
+        const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+        if (!preset) throw new SaveLifecycleHttpError('Preset not found', 404);
+        const wp = openWorldPack(meta.worldPackId);
+        const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), turn.id);
+        return { turn, preset, wpMeta };
+      },
+      run: async (store, meta, validated) => {
+        const { turn, preset, wpMeta } = validated;
+        const repaired = await repairProseWithCritic({
+          meta: wpMeta,
+          preset,
+          presetEngine,
+          proseText: turn.proseText,
+          alerts: turn.guardrailAlerts,
+        });
+        const textRules = mergeTextRules(getGlobalTextRules(), preset.textRules, wpMeta.textRules);
+        const cleanRepaired = applyTextRules(repaired, textRules, 'on_store');
+        const origLen = turn.proseText.trim().length;
+        const newLen = cleanRepaired.trim().length;
+        if (newLen === 0) {
+          return c.json({ error: '精修结果经净化后为空，已中止覆盖并完整保留原正文' }, 502);
+        }
+        if (origLen >= 300 && newLen < Math.max(80, Math.floor(origLen * 0.4))) {
+          return c.json({ error: '精修返回正文疑似异常截断，已保留原正文与护栏告警' }, 502);
+        }
+        await lifecycle.drainTurnBeforeCommit(meta.id, turn.id);
+        const updated = store.updateTurnProse(turn.id, cleanRepaired, { clearGuardrailAlerts: true });
+        if (!updated) return c.json({ error: 'Turn not found' }, 404);
+        return c.json({ turn: updated, contentRevision: store.getMeta().contentRevision });
+      },
+    });
+  });
+}

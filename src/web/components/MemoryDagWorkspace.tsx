@@ -52,6 +52,7 @@ import {
   EPISTEMIC_VISIBILITY_META,
   OPEN_LOOP_KIND_LABELS,
   OPEN_LOOP_STATUS_META,
+  UI_DOMAIN_TERMS,
   formatEventBadge,
 } from '../domainLabels.js';
 
@@ -61,13 +62,16 @@ interface Props {
   saves?: SaveListItem[];
   worldpacks?: WorldPackListItem[];
   streaming?: boolean;
+  aftermathLocked?: boolean;
   onSwitchSave?: (saveId: string) => void;
   onJumpToPlay?: () => void;
   onJumpToTurnInPlay?: (turnIndex: number) => void;
   terminology: ResolvedTerminology;
   resyncingTurnId?: string | null;
   onSaveMutated: () => Promise<void>;
-  onResyncTurn?: (turnId: string) => Promise<void>;
+  onResyncTurn?: (
+    turnId: string,
+  ) => Promise<{ ok: boolean; degraded?: boolean; error?: string } | void>;
   onNotice?: (notice: PipelineNotice) => void;
   onFork: (turnId: string, saveTitle: string) => Promise<void>;
   onDeleteTurn?: (turnId: string, turnIndex?: number) => Promise<void>;
@@ -105,6 +109,7 @@ export const MemoryDagWorkspace: React.FC<Props> = ({
   saves = [],
   worldpacks = [],
   streaming = false,
+  aftermathLocked = false,
   onSwitchSave,
   onJumpToPlay,
   onJumpToTurnInPlay,
@@ -121,6 +126,7 @@ export const MemoryDagWorkspace: React.FC<Props> = ({
   const [tab, setTab] = useState<ArchiveTab>('memories');
   const [mobileCharView, setMobileCharView] = useState<'list' | 'detail'>('list');
   const [rebuildingVolumeId, setRebuildingVolumeId] = useState<string | null>(null);
+  const [pendingRebuildVolume, setPendingRebuildVolume] = useState<{ id: string; volumeIndex: number } | null>(null);
 
   useEffect(() => {
     setMobileCharView('list');
@@ -323,6 +329,12 @@ const handleSaveMemory = async () => {
 };
 
 const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
+  if (rebuildingVolumeId) return;
+  setPendingRebuildVolume({ id: volumeId, volumeIndex });
+};
+
+const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
+  setPendingRebuildVolume(null);
   if (rebuildingVolumeId) return;
   setRebuildingVolumeId(volumeId);
   try {
@@ -570,7 +582,7 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
 
   const tabs: Array<{ id: ArchiveTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }>; count?: number }> = [
     { id: 'memories', label: '剧情记忆', shortLabel: '记忆', icon: Brain, count: totalMemories || activeSave.recentFloorMemories.length },
-    { id: 'loops', label: '伏笔与待办', shortLabel: '伏笔', icon: ListChecks, count: activeLoopsCount },
+    { id: 'loops', label: UI_DOMAIN_TERMS.openLoops, shortLabel: '伏笔', icon: ListChecks, count: activeLoopsCount },
     { id: 'cse', label: '角色变化', shortLabel: '角色', icon: Users, count: charEntries.length },
     { id: 'volumes', label: '阶段卷宗', shortLabel: '卷宗', icon: BookMarked, count: activeSave.l2Volumes.length },
     { id: 'dag', label: '时间线', shortLabel: '时间线', icon: GitBranch, count: activeSave.totalTurns + 1 },
@@ -780,6 +792,9 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
               <div className="space-y-3">
                 {visibleMemories.map((fm) => {
                   const isEditing = editingMem?.id === fm.id;
+                  const archivedVolume = activeSave.l2Volumes.find(
+                    (volume) => fm.turnIndex >= volume.fromTurnIndex && fm.turnIndex <= volume.toTurnIndex,
+                  );
                   return (
                     <div key={fm.id} className="df-card p-3.5 sm:p-4">
                       {isEditing && editingMem ? (
@@ -797,6 +812,23 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                                 <span>保存纠错</span>
                               </button>
                             </div>
+                          </div>
+                          <div className="space-y-2 border-l-2 pl-3 text-[11px] leading-relaxed" style={{ borderColor: 'var(--accent-primary)', color: 'var(--text-secondary)' }}>
+                            <p>保存后本回记忆将标记为人工校订并锁定，同时更新检索索引与向量。校订不会重写原正文、状态树或已归档的阶段卷宗。</p>
+                            {archivedVolume ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span>已归入第 {archivedVolume.volumeIndex} 卷（第 {archivedVolume.fromTurnIndex}–{archivedVolume.toTurnIndex} 回）。</span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRebuildVolume(archivedVolume.id, archivedVolume.volumeIndex)}
+                                  disabled={Boolean(rebuildingVolumeId)}
+                                  className="df-btn px-2.5 py-1 text-[11px]"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                  {rebuildingVolumeId === archivedVolume.id ? '正在重建…' : '重建该卷'}
+                                </button>
+                              </div>
+                            ) : <span>本回尚未归入阶段卷宗。</span>}
                           </div>
                           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                             <label className="flex flex-col gap-1">
@@ -883,10 +915,21 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                               )}
                               {fm.source === 'fallback_degraded' && onResyncTurn && (
                                 <button
-                                  onClick={() =>
-                                    void onResyncTurn(fm.turnId).then(() => loadMemories())
-                                  }
-                                  disabled={resyncingTurnId === fm.turnId}
+                                  onClick={async () => {
+                                    const result = await onResyncTurn(fm.turnId);
+                                    if (result && !result.ok) {
+                                      onToast?.(
+                                        result.error ||
+                                          (result.degraded
+                                            ? '场记重抽未应用，原结算已保留'
+                                            : '重新提取失败'),
+                                      );
+                                    } else {
+                                      await loadMemories();
+                                      onToast?.('已重新提取该回记忆');
+                                    }
+                                  }}
+                                  disabled={aftermathLocked || resyncingTurnId === fm.turnId}
                                   className="df-btn px-2 py-1 text-[11px]"
                                   style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b' }}
                                 >
@@ -2085,6 +2128,20 @@ const handleRebuildVolume = async (volumeId: string, volumeIndex: number) => {
           if (!deleteTurnDialog || !onDeleteTurn) return;
           void onDeleteTurn(deleteTurnDialog.turnId, deleteTurnDialog.turnIndex);
           setDeleteTurnDialog(null);
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingRebuildVolume)}
+        title={`重建第 ${pendingRebuildVolume?.volumeIndex ?? ''} 卷`}
+        description={pendingRebuildVolume
+          ? `将按最新记忆重新压缩第 ${pendingRebuildVolume.volumeIndex} 卷（第 ${activeSave.l2Volumes.find((volume) => volume.id === pendingRebuildVolume.id)?.fromTurnIndex ?? '?'}–${activeSave.l2Volumes.find((volume) => volume.id === pendingRebuildVolume.id)?.toTurnIndex ?? '?'} 回），并覆盖当前卷宗标题与摘要。已手写的卷宗摘要将被覆盖，且无法撤销。`
+          : ''}
+        confirmText="确认重建"
+        tone="danger"
+        onClose={() => setPendingRebuildVolume(null)}
+        onConfirm={() => {
+          if (!pendingRebuildVolume) return;
+          void performRebuildVolume(pendingRebuildVolume.id, pendingRebuildVolume.volumeIndex);
         }}
       />
     </main>

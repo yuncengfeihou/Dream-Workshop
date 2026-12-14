@@ -1048,7 +1048,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
           style={{ color: 'var(--text-main)' }}
         >
           <Layers className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-          <span>编辑设定</span>
+          <span>编辑作品</span>
         </button>
 
         <button
@@ -1151,7 +1151,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
           style={{ color: 'var(--text-main)' }}
         >
           <Plus className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
-          <span>新建存档</span>
+          <span>开始游玩</span>
         </button>
 
         <a

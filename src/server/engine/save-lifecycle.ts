@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   ActionIntent,
+  AftermathOperation,
   DirectorMode,
   LiveWorldState,
   SaveMeta,
@@ -121,6 +122,7 @@ export class SaveLifecycleService {
     presetEngine: PresetEngine;
     actionIntent: ActionIntent;
     expectedRevision?: number;
+    clearDraft?: boolean;
     signal?: AbortSignal;
     emit: (ev: TurnSSEEvent) => void;
   }): Promise<void> {
@@ -130,6 +132,7 @@ export class SaveLifecycleService {
       presetEngine: params.presetEngine,
       actionIntent: params.actionIntent,
       expectedRevision: params.expectedRevision,
+      clearDraft: params.clearDraft,
       backgroundAftermath: true,
       signal: params.signal,
       emit: params.emit,
@@ -420,9 +423,9 @@ export class SaveLifecycleService {
     turnId: string;
     turnIndex: number;
     proseVersion: number;
-    task: (signal: AbortSignal) => Promise<{ aborted?: boolean } | void>;
-    onTurnFailed?: (turnId: string) => void;
-  }): Promise<void> {
+    operation: AftermathOperation;
+    task: (signal: AbortSignal) => Promise<{ aborted?: boolean; degraded?: boolean } | void>;
+  }): Promise<Awaited<ReturnType<AftermathQueueManager['enqueue']>>> {
     return this.aftermathQueue.enqueue(params);
   }
 

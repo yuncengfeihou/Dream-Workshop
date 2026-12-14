@@ -265,8 +265,10 @@ function evaluateAtomicCondition(
       if (wc.status !== undefined && matchedEnt.status !== wc.status) {
         failed.push(`worldEntity "${matchedEnt.name}".status=${matchedEnt.status} != ${wc.status}`);
       }
-      if (wc.owner !== undefined) {
-        const expectedOwner = charCanon.canonicalizeName(wc.owner);
+      if (wc.owner !== undefined || wc.ownerRole === 'protagonist') {
+        const expectedOwner = charCanon.canonicalizeName(
+          wc.ownerRole === 'protagonist' ? state.protagonist.name : wc.owner || '',
+        );
         if ((matchedEnt.owner || '') !== expectedOwner) {
           failed.push(`worldEntity "${matchedEnt.name}".owner=${matchedEnt.owner || '无'} != ${expectedOwner}`);
         }

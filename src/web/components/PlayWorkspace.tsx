@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ResolvedTerminology, ResolvedUiTheme } from '../../shared/themes.js';
+import type { AftermathWatchPhase } from '../aftermath-watcher.js';
 import type {
   ActionExtensionBadge,
   ActionExtensionContextItem,
@@ -25,7 +26,6 @@ import type {
   ProseSearchHit,
   StoredDomainEvent,
   TextTransformRule,
-  TurnOptionsItem,
   TurnRecord,
   TurnTraceStep,
   UiColorMode,
@@ -33,6 +33,14 @@ import type {
 import type { UiAmbienceSettings, UiScrollMode } from '../../shared/ui-state.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
 import { api, type PromoteEntityPayload, type SaveDetailPayload } from '../api.js';
+import {
+  applyPersistentDirectorPrefs,
+  buildWidgetDirectIntent,
+  buildWidgetSkillIntent,
+  type TurnSubmitSource,
+} from '../draft-submit.js';
+import { getUiStateCache } from '../uiState.js';
+import { resolveHeadContext, selectStreamBaselineTurnId } from '../turn-selection.js';
 import {
   ActionDock,
   type ExternalActionDraft,
@@ -83,7 +91,11 @@ interface Props {
   onSidePanelChange: (panel: PlaySidePanel) => void;
   streaming: boolean;
   aftermathPending?: boolean;
+  aftermathLocked?: boolean;
+  aftermathPhase?: AftermathWatchPhase;
   aftermathStage?: string;
+  aftermathElapsedSec?: number;
+  onRecheckAftermath?: () => void;
   clearStagedNonce?: number;
   stageMessage: string;
   traceSteps: TurnTraceStep[];
@@ -104,11 +116,19 @@ interface Props {
   mergedDisplayRules: TextTransformRule[];
   terminology: ResolvedTerminology;
   colorMode: UiColorMode;
-  onSubmitTurn: (intent: ActionIntent) => Promise<{ ok: boolean; error?: string }>;
+  onSubmitTurn: (
+    intent: ActionIntent,
+    options?: { source: Exclude<TurnSubmitSource, 'regenerate'>; clearDraft?: boolean },
+  ) => Promise<{ ok: boolean; error?: string }>;
   onAbortTurn?: () => void;
   onRegenerateTurn: (turn: TurnRecord) => void;
   onDeleteTurn: (turn: TurnRecord) => Promise<void>;
-  onSaveProseEdit: (turnId: string, proseText: string, alsoResync: boolean) => Promise<void>;
+  onSaveProseEdit: (
+    saveId: string,
+    turnId: string,
+    proseText: string,
+    alsoResync: boolean,
+  ) => Promise<void>;
   onResyncAftermath: (turnId: string) => Promise<void>;
   onToggleEvent: (eventId: string, enabled: boolean) => Promise<void>;
   onManualInstruction: (instruction: string) => Promise<void>;
@@ -182,7 +202,11 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   onSidePanelChange,
   streaming,
   aftermathPending = false,
+  aftermathLocked = aftermathPending,
+  aftermathPhase = aftermathPending ? 'busy' : 'idle',
   aftermathStage = '',
+  aftermathElapsedSec = 0,
+  onRecheckAftermath,
   clearStagedNonce = 0,
   stageMessage,
   traceSteps,
@@ -636,9 +660,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     [activeSave.degradedMemoryTurnIds],
   );
 
-  const lastTurn = activeSave.turns[activeSave.turns.length - 1] || null;
-  const latestOptions: TurnOptionsItem[] = lastTurn?.options || [];
-  const latestEvents = lastTurn ? activeSave.eventsByTurn[lastTurn.id] || EMPTY_EVENTS : EMPTY_EVENTS;
+  const windowTailTurn = activeSave.turns[activeSave.turns.length - 1] || null;
+  const { headTurnId, headTurn, latestOptions, latestEvents } = resolveHeadContext(activeSave);
 
   // 开始流式推演时定位一次；流式期间仅在非锁定开头模式且玩家仍在底部时跟随
   useEffect(() => {
@@ -646,7 +669,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       userScrolledDuringStreamRef.current = false;
       setNewTurnReadyHint(null);
       if (!lastTurnIdBeforeStreamRef.current) {
-        lastTurnIdBeforeStreamRef.current = lastTurn?.id ?? null;
+        lastTurnIdBeforeStreamRef.current = selectStreamBaselineTurnId(activeSave);
       }
       if (scrollMode === 'lock_turn_start') {
         const timer = window.setTimeout(() => alignStreamingCardTop(true), 40);
@@ -654,7 +677,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       }
     }
     return undefined;
-  }, [streaming, scrollMode, lastTurn?.id, alignStreamingCardTop]);
+  }, [streaming, scrollMode, headTurnId, alignStreamingCardTop]);
 
   useEffect(() => {
     if (
@@ -672,23 +695,23 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     const prevStreaming = wasStreamingRef.current;
     wasStreamingRef.current = streaming;
     if (!prevStreaming || streaming) return;
-    if (!lastTurn || lastTurn.id === lastTurnIdBeforeStreamRef.current) return;
+    if (!windowTailTurn || windowTailTurn.id === lastTurnIdBeforeStreamRef.current) return;
     lastTurnIdBeforeStreamRef.current = null;
 
     if (scrollMode === 'lock_turn_start') {
       if (!userScrolledDuringStreamRef.current) {
-        alignTurnCardTop(lastTurn.id, false);
+        alignTurnCardTop(windowTailTurn.id, false);
       } else {
-        setNewTurnReadyHint({ turnIndex: lastTurn.turnIndex, turnId: lastTurn.id });
+        setNewTurnReadyHint({ turnIndex: windowTailTurn.turnIndex, turnId: windowTailTurn.id });
       }
       return;
     }
 
     if (scrollMode === 'snap_start_on_done') {
       if (isStickyBottomRef.current && !userScrolledDuringStreamRef.current) {
-        alignTurnCardTop(lastTurn.id, true);
+        alignTurnCardTop(windowTailTurn.id, true);
       } else {
-        setNewTurnReadyHint({ turnIndex: lastTurn.turnIndex, turnId: lastTurn.id });
+        setNewTurnReadyHint({ turnIndex: windowTailTurn.turnIndex, turnId: windowTailTurn.id });
       }
       return;
     }
@@ -696,16 +719,30 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     if (isStickyBottomRef.current && !userScrolledDuringStreamRef.current) {
       readerBottomRef.current?.scrollIntoView({ behavior: 'auto' });
     } else {
-      setNewTurnReadyHint({ turnIndex: lastTurn.turnIndex, turnId: lastTurn.id });
+      setNewTurnReadyHint({ turnIndex: windowTailTurn.turnIndex, turnId: windowTailTurn.id });
     }
-  }, [streaming, lastTurn?.id, lastTurn?.turnIndex, scrollMode, alignTurnCardTop]);
+  }, [streaming, windowTailTurn?.id, windowTailTurn?.turnIndex, scrollMode, alignTurnCardTop]);
 
   const handleSubmitAndScroll = useCallback(
-    async (intent: ActionIntent): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      intent: ActionIntent,
+      submitOptions?: { source: Exclude<TurnSubmitSource, 'regenerate'>; clearDraft?: boolean },
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (aftermathLocked) {
+        return {
+          ok: false,
+          error: aftermathPhase === 'uncertain'
+            ? '暂时无法确认后台进度，请先重新检查状态'
+            : '后台场记正在结算，请稍候完成后再提交',
+        };
+      }
       userScrolledDuringStreamRef.current = false;
       setNewTurnReadyHint(null);
-      lastTurnIdBeforeStreamRef.current = lastTurn?.id ?? null;
-      const res = await onSubmitTurn(intent);
+      lastTurnIdBeforeStreamRef.current = selectStreamBaselineTurnId(activeSave);
+      const res = await onSubmitTurn(
+        applyPersistentDirectorPrefs(intent, activeSave.meta.id, getUiStateCache()),
+        submitOptions,
+      );
       if (!res.ok) return res;
       if (pendingScrollTimerRef.current !== null) {
         window.clearTimeout(pendingScrollTimerRef.current);
@@ -725,14 +762,14 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       }
       return res;
     },
-    [lastTurn?.id, onSubmitTurn, scrollMode, alignStreamingCardTop],
+    [activeSave.meta.id, activeSave.meta.headTurnId, aftermathLocked, aftermathPhase, onSubmitTurn, scrollMode, alignStreamingCardTop],
   );
 
   const handleRegenerateAndScroll = useCallback(
     (turn: TurnRecord) => {
       userScrolledDuringStreamRef.current = false;
       setNewTurnReadyHint(null);
-      lastTurnIdBeforeStreamRef.current = lastTurn?.id ?? null;
+      lastTurnIdBeforeStreamRef.current = selectStreamBaselineTurnId(activeSave);
       onRegenerateTurn(turn);
       if (pendingScrollTimerRef.current !== null) {
         window.clearTimeout(pendingScrollTimerRef.current);
@@ -751,7 +788,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         }, 80);
       }
     },
-    [lastTurn?.id, onRegenerateTurn, scrollMode, alignStreamingCardTop],
+    [activeSave.meta.headTurnId, onRegenerateTurn, scrollMode, alignStreamingCardTop],
   );
 
   // Batch 8A-3: 按 extensionId 分槽暂存本回合载荷（切档/删回/切开场白/prose_done 统一清空）
@@ -787,8 +824,9 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         directiveEvaluations: activeSave.directiveEvaluations || [],
         worldPackMeta: activeSave.worldPackMeta,
         state: activeSave.state,
-        latestTurn: lastTurn,
+        latestTurn: headTurn,
         latestEvents,
+        totalTurns: activeSave.totalTurns,
         formatEventBadge,
         theme: resolvedTheme,
       }),
@@ -804,8 +842,9 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       activeSave.directiveEvaluations,
       activeSave.worldPackMeta,
       activeSave.state,
-      lastTurn,
+      headTurn,
       latestEvents,
+      activeSave.totalTurns,
       resolvedTheme,
     ],
   );
@@ -945,16 +984,16 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           return { ok: false, error: '当前回合正在推演或重同步场记中，请稍候' };
         }
         if (aftermathPending) {
-          return { ok: false, error: '上一轮场记正在结算中，请稍候完成后再提交' };
+          return { ok: false, error: aftermathPhase === 'uncertain' ? '暂时无法确认后台进度，请先重新检查状态' : '上一轮场记正在结算中，请稍候完成后再提交' };
         }
         if (!intent.text?.trim()) {
           return { ok: false, error: '行动内容不能为空' };
         }
         // 微件一键直发仅发送自身载荷，绝不暗中合并其他微件暂存胶囊
         return handleSubmitAndScroll({
-          ...intent,
-          directorMode: intent.directorMode || directorMode,
-        });
+          ...buildWidgetDirectIntent(intent, activeSave.meta.id, getUiStateCache()),
+          directorMode: intent.directorMode,
+        }, { source: 'widget_action', clearDraft: false });
       },
       onTriggerSkill: async (skillId: string, targetName?: string, options?: DreamForgeTriggerSkillOptions) => {
         const skills = activeSave.worldPackMeta.explicitSkills || [];
@@ -977,17 +1016,20 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
             return { ok: false, error: '当前回合正在推演或重同步场记中' };
           }
           if (aftermathPending) {
-            return { ok: false, error: '上一轮场记正在结算中，请稍候完成后再提交' };
+            return { ok: false, error: aftermathPhase === 'uncertain' ? '暂时无法确认后台进度，请先重新检查状态' : '上一轮场记正在结算中，请稍候完成后再提交' };
           }
-          return handleSubmitAndScroll({
-            text: defaultActionText,
-            directorMode: options.directorMode || directorMode,
-            directorNote: options.directorNote,
-            explicitSkill: {
-              skillId: sk.id,
-              targetName: sk.requiresTarget ? targetName : undefined,
-            },
-          });
+          return handleSubmitAndScroll(
+            buildWidgetSkillIntent({
+              text: defaultActionText,
+              directorMode: options.directorMode,
+              directorNote: options.directorNote,
+              explicitSkill: {
+                skillId: sk.id,
+                targetName: sk.requiresTarget ? targetName : undefined,
+              },
+            }, activeSave.meta.id, getUiStateCache()),
+            { source: 'widget_skill', clearDraft: false },
+          );
         }
 
         draftNonceRef.current += 1;
@@ -1006,6 +1048,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     [
       streaming,
       aftermathPending,
+      aftermathPhase,
       resyncingTurnId,
       directorMode,
       activeSave.worldPackMeta,
@@ -1370,7 +1413,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
             style={{ overflowAnchor: 'none' }}
           >
             <div className="mx-auto max-w-[740px] space-y-7">
-              {(activeSave.hasMoreBefore || activeSave.hasMoreAfter) && (
+              {(activeSave.hasMoreBefore || activeSave.hasMoreAfter || !headTurn) && (
                 <div
                   className="df-surface flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
                   style={{ color: 'var(--text-muted)' }}
@@ -1380,6 +1423,17 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                     {terminology.turnUnit}（共 {activeSave.totalTurns} {terminology.turnUnit}）
                   </span>
                   <div className="flex items-center gap-2">
+                    {!headTurn && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToTurn(activeSave.totalTurns)}
+                        className="df-btn h-7 gap-1.5 px-3 text-xs font-medium"
+                        style={{ color: 'var(--accent-primary)' }}
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                        <span>回到最新章节</span>
+                      </button>
+                    )}
                     {activeSave.hasMoreBefore && (
                       <button
                         type="button"
@@ -1418,7 +1472,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
 
               {activeSave.turns.map((turn) => (
                 <TurnCard
-                  key={turn.id}
+                  key={`${activeSave.meta.id}:${turn.id}`}
+                  saveId={activeSave.meta.id}
                   turn={turn}
                   events={activeSave.eventsByTurn[turn.id] || EMPTY_EVENTS}
                   isDegradedMemory={degradedTurnIdSet.has(turn.id)}
@@ -1429,11 +1484,12 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   widgetHostActions={widgetHostActions}
                   colorMode={colorMode}
                   streaming={streaming}
+                  aftermathLocked={aftermathLocked}
                   isResyncing={resyncingTurnId === turn.id}
                   isRepairing={repairingTurnId === turn.id}
                   flash={flashTurnId === turn.id}
                   bookmarked={bookmarkedTurnIds.has(turn.id)}
-                  totalTurns={activeSave.totalTurns}
+                  totalTurns={headTurn?.turnIndex ?? -1}
                   worldPackOpenings={activeSave.worldPackOpenings}
                   activeOpeningId={activeSave.meta.openingId}
                   switchingOpening={switchingOpening}
@@ -1494,7 +1550,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                       onInspectLive={(tab) =>
                         onQuickInspect(
                           '__live__',
-                          liveContext?.snapshot?.turnIndex ?? (lastTurn?.turnIndex ?? 0) + 1,
+                          liveContext?.snapshot?.turnIndex ?? activeSave.totalTurns + 1,
                           tab || (liveContext?.snapshot ? 'prompt' : 'trace'),
                         )
                       }
@@ -1532,7 +1588,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           </main>
 
           {/* 新回合已生成（等待期间翻旧章时轻提示） + 回到底部圆钮 */}
-          {(newTurnReadyHint || showScrollToBottom) && (
+          {(newTurnReadyHint || showScrollToBottom || !headTurn) && (
             <div className="pointer-events-none absolute bottom-3 right-3 z-20 flex items-center gap-2 sm:bottom-4 sm:right-5">
               {newTurnReadyHint && (
                 <button
@@ -1551,7 +1607,22 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 </button>
               )}
 
-              {showScrollToBottom && (
+              {!headTurn && (
+                <button
+                  type="button"
+                  onClick={() => onJumpToTurn(activeSave.totalTurns)}
+                  className={`df-pill df-play-float-pill pointer-events-auto shadow-md transition-all duration-200 hover:opacity-100 ${
+                    isMobile ? 'h-9 w-9 p-0' : 'h-8 gap-1.5 px-3 text-xs font-medium'
+                  }`}
+                  style={{ color: 'var(--accent-primary)' }}
+                  title="回到最新章节"
+                >
+                  <ArrowDown className={isMobile ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
+                  {!isMobile && <span>回到最新章节</span>}
+                </button>
+              )}
+
+              {showScrollToBottom && headTurn && (
                 <button
                   type="button"
                   onClick={() => scrollToBottom(true)}
@@ -1580,7 +1651,10 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           streaming={streaming}
           resyncing={Boolean(resyncingTurnId)}
           aftermathPending={aftermathPending}
+          aftermathPhase={aftermathPhase}
           aftermathStage={aftermathStage}
+          aftermathElapsedSec={aftermathElapsedSec}
+          onRecheckAftermath={onRecheckAftermath}
           stageMessage={stageMessage}
           directorMode={directorMode}
           terminology={terminology}
@@ -1594,7 +1668,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           isMobile={isMobile}
           mobileBottomNavVisible={mobileBottomNavVisible}
           immersiveActive={Boolean(ambientUrl && immersiveChrome)}
-          latestTurn={lastTurn}
+          latestTurn={headTurn}
           streamingStartedAt={streamingStartedAt}
           streamingChars={streamingProse.length}
           liveContext={liveContext}
@@ -1610,7 +1684,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           onInspectLive={() =>
             onQuickInspect(
               '__live__',
-              liveContext?.snapshot?.turnIndex ?? (lastTurn?.turnIndex ?? 0) + 1,
+              liveContext?.snapshot?.turnIndex ?? activeSave.totalTurns + 1,
               liveContext?.snapshot ? 'prompt' : 'trace',
             )
           }

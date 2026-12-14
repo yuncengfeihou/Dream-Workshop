@@ -38,6 +38,7 @@ interface TurnProseEditorProps {
   initialProse: string;
   canResyncAftermath: boolean;
   disabled?: boolean;
+  resyncDisabled?: boolean;
   onCancel: () => void;
   onSave: (proseText: string, alsoResync: boolean) => Promise<void>;
 }
@@ -50,6 +51,7 @@ const TurnProseEditor = React.memo(React.forwardRef<TurnProseEditorHandle, TurnP
   initialProse,
   canResyncAftermath,
   disabled = false,
+  resyncDisabled = false,
   onCancel,
   onSave,
 }, ref) => {
@@ -122,7 +124,7 @@ const TurnProseEditor = React.memo(React.forwardRef<TurnProseEditorHandle, TurnP
         {canResyncAftermath && (
           <button
             type="button"
-            disabled={saving || disabled}
+            disabled={saving || disabled || resyncDisabled}
             onClick={() => void handleSave(true)}
             className="df-btn-primary h-8 px-4"
             title="保存润色后的正文，并立即按新正文重同步本回场记与 FloorMemory"
@@ -149,6 +151,7 @@ const TurnProseEditor = React.memo(React.forwardRef<TurnProseEditorHandle, TurnP
 }));
 
 export interface TurnCardProps {
+  saveId: string;
   turn: TurnRecord;
   events: StoredDomainEvent[];
   isDegradedMemory: boolean;
@@ -160,6 +163,7 @@ export interface TurnCardProps {
   colorMode: UiColorMode;
   quoteHighlight?: boolean;
   streaming: boolean;
+  aftermathLocked?: boolean;
   isResyncing: boolean;
   isRepairing: boolean;
   flash?: boolean;
@@ -174,7 +178,12 @@ export interface TurnCardProps {
   onResyncAftermath: (turnId: string) => Promise<void>;
   onRegenerateTurn: (turn: TurnRecord) => void;
   onForkTurn: (turnId: string, saveTitle: string) => Promise<void>;
-  onSaveProseEdit: (turnId: string, proseText: string, alsoResync: boolean) => Promise<void>;
+  onSaveProseEdit: (
+    saveId: string,
+    turnId: string,
+    proseText: string,
+    alsoResync: boolean,
+  ) => Promise<void>;
   onRepairTurn: (turnId: string) => Promise<void>;
   onWriteDirectorNote?: (note: string) => void;
   onToggleEvent: (eventId: string, enabled: boolean) => Promise<void>;
@@ -187,6 +196,7 @@ export interface TurnCardProps {
 }
 
 export const TurnCard: React.FC<TurnCardProps> = React.memo(({
+  saveId,
   turn,
   events,
   isDegradedMemory,
@@ -198,6 +208,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   colorMode,
   quoteHighlight = true,
   streaming,
+  aftermathLocked = false,
   isResyncing,
   isRepairing,
   flash = false,
@@ -470,7 +481,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
               {turn.turnIndex > 0 && (
                 <button
                   type="button"
-                  disabled={isResyncing || streaming}
+                  disabled={isResyncing || streaming || aftermathLocked}
                   onClick={() => void onResyncAftermath(turn.id)}
                   className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium transition-opacity disabled:opacity-45"
                   style={{
@@ -533,7 +544,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           {isLatestTurn && (
             <button
               type="button"
-              disabled={streaming || isResyncing}
+              disabled={streaming || isResyncing || aftermathLocked}
               onClick={() => setRegenerateConfirm(true)}
               className="df-btn-ghost h-7 w-7 sm:ml-2"
               title="重新生成（按本回原输入直接重新生成，失败或中止时保留旧正文）"
@@ -592,7 +603,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                     <button
                       type="button"
                       role="menuitem"
-                      disabled={isResyncing || streaming}
+                      disabled={isResyncing || streaming || aftermathLocked}
                       onClick={() => {
                         setMoreMenuOpen(false);
                         void onResyncAftermath(turn.id);
@@ -727,7 +738,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           <button
             type="button"
             onClick={() => void onResyncAftermath(turn.id)}
-            disabled={isResyncing || streaming}
+            disabled={isResyncing || streaming || aftermathLocked}
             className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-white disabled:opacity-50"
             style={{ background: '#d97706' }}
           >
@@ -793,12 +804,13 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
       {isEditing ? (
         <TurnProseEditor
           ref={proseEditorRef}
-          key={`${turn.id}:${turn.proseVersion}`}
+          key={`${saveId}:${turn.id}:${turn.proseVersion}`}
           initialProse={turn.proseText}
           canResyncAftermath={turn.turnIndex > 0}
           disabled={streaming}
+          resyncDisabled={aftermathLocked}
           onCancel={() => setIsEditing(false)}
-          onSave={(draftText, alsoResync) => onSaveProseEdit(turn.id, draftText, alsoResync)}
+          onSave={(draftText, alsoResync) => onSaveProseEdit(saveId, turn.id, draftText, alsoResync)}
         />
       ) : (
         <ProseRenderer

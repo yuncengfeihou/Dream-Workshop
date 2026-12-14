@@ -41,7 +41,9 @@ import {
 } from './context/user-state-validation.js';
 import { stepDirectorOnTurn } from './context/story-director.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
+import { projectSaveStateWithIdentity } from './opening-state.js';
 import { runPass0Compiler, type CompiledTurnContext } from './pass0-compiler.js';
+import type { InjectedRecallMemory } from '../llm/retrieval.js';
 import {
   normalizeDirectorMode,
   resolveExplicitSkillDecision,
@@ -68,7 +70,7 @@ export class TurnAbortedError extends Error {
  * - Pass 2：spark-x2.6 流式纯正文直出 + P1.0 诊断快照（含实时步骤轨迹）落库 + prose_done 即刻交付
  * - Pass 3：Per-Save 带锁串行后台队列（turnId + proseVersion 乐观锁 + AbortController + EntityCanonicalizer）
  */
-function buildInspectSnapshot(params: {
+export function buildTurnInspectSnapshot(params: {
   turnId: string;
   turnIndex: number;
   createdAt: number;
@@ -81,8 +83,53 @@ function buildInspectSnapshot(params: {
   layerSummary: TurnInspectLayerSummary;
   promptSegments: TurnInspectPromptSegment[];
   trace: TurnTrace;
+  injectedMemories?: InjectedRecallMemory[];
 }): TurnInspectSnapshot {
   const { compiled } = params;
+  const injectedByTurn = new Map((params.injectedMemories || []).map((item) => [item.turnId, item]));
+  const injectedByMemory = new Map((params.injectedMemories || []).map((item) => [item.memoryId, item]));
+  const recalledMemories: TurnInspectSnapshot['recalledMemories'] = [];
+  const selectedNotInjected: TurnInspectSnapshot['recalledMemories'] = [];
+  const candidateMemories: TurnInspectSnapshot['recalledMemories'] = [];
+  const matchedInjected = new Set<string>();
+  for (const memory of compiled.memoryDiagnostics) {
+    const injected = injectedByMemory.get(memory.memoryId) || injectedByTurn.get(memory.turnId);
+    if (injected) {
+      matchedInjected.add(injected.turnId);
+      recalledMemories.push({
+        ...memory,
+        injected: true,
+        deliveryMode: injected.deliveryMode,
+        source: injected.source,
+        ...(injected.deliveryMode === 'snippet_card' ? { snippets: injected.snippets } : {}),
+      });
+    } else {
+      const detail = { ...memory, injected: false };
+      if (memory.selected) selectedNotInjected.push(detail);
+      else candidateMemories.push(detail);
+    }
+  }
+  for (const injected of params.injectedMemories || []) {
+    if (matchedInjected.has(injected.turnId)) continue;
+    const memory = compiled.recalledMemories.find((item) => item.turnId === injected.turnId);
+    if (!memory) continue;
+    recalledMemories.push({
+      memoryId: injected.memoryId,
+      turnId: injected.turnId,
+      turnIndex: memory.turnIndex,
+      eraDate: memory.eraDate,
+      location: memory.location,
+      summary: memory.summary,
+      selected: true,
+      injected: true,
+      source: injected.source,
+      deliveryMode: injected.deliveryMode,
+      ...(injected.deliveryMode === 'snippet_card' ? { snippets: injected.snippets } : {}),
+      reason: 'Pass 2 实际注入',
+    });
+  }
+  candidateMemories.unshift(...selectedNotInjected);
+  recalledMemories.sort((a, b) => a.turnIndex - b.turnIndex);
   return {
     turnId: params.turnId,
     turnIndex: params.turnIndex,
@@ -111,8 +158,8 @@ function buildInspectSnapshot(params: {
     activatedEntities: compiled.entityDiagnostics.filter((e) => e.activated),
     candidateEntities: compiled.entityDiagnostics.filter((e) => !e.activated).slice(0, 24),
     excludedEntityDiagnostics: compiled.excludedEntityDiagnostics,
-    recalledMemories: compiled.memoryDiagnostics.filter((m) => m.selected),
-    candidateMemories: compiled.memoryDiagnostics.filter((m) => !m.selected).slice(0, 24),
+    recalledMemories,
+    candidateMemories: candidateMemories.slice(0, 24 + selectedNotInjected.length),
     activeOpenLoopsCount: compiled.activeOpenLoops.length,
     relationsCount: compiled.activeRelations.length,
     directiveEvaluations: compiled.directiveEvaluations,
@@ -274,6 +321,8 @@ export interface TurnPipelineParams {
   emit: (ev: TurnSSEEvent) => void;
   /** 可选期望 revision（防止客户端过期提交） */
   expectedRevision?: number;
+  /** 普通提交默认清稿；微件直发传 false 保留输入框与单轮纸条。 */
+  clearDraft?: boolean;
   /** 为 true 时 prose_done 即刻返回解锁输入，Pass 3 在后台串行队列执行；默认 false 供 CLI/回归脚本同步等待 */
   backgroundAftermath?: boolean;
   /** 可选覆盖项（供 A/B 基准脚本切换路由器） */
@@ -701,7 +750,7 @@ async function generateTurnFromParent(
     actionIntent,
     worldExtensionContextText,
     signal,
-    onPromptReady: ({ layerSummary, promptSegmentsCount, promptSegments }) => {
+    onPromptReady: ({ layerSummary, promptSegmentsCount, promptSegments, injectedMemories }) => {
       promptStep.done(`${promptSegmentsCount} 段 · 约 ${layerSummary.totalEstTokens.toLocaleString()} tokens`, [
         `L0 冷区：~${layerSummary.l0ColdEstTokens.toLocaleString()} tok`,
         `L0 卷宗：~${layerSummary.l0VolumesEstTokens.toLocaleString()} tok`,
@@ -709,7 +758,7 @@ async function generateTurnFromParent(
         `L2 热区：~${layerSummary.l2HotEstTokens.toLocaleString()} tok`,
       ]);
       writeStep = trace.begin('p2.write', 'pass2', '主笔写作', '已发送请求，等待首字…');
-      const liveSnapshot = buildInspectSnapshot({
+      const liveSnapshot = buildTurnInspectSnapshot({
         turnId: 'streaming',
         turnIndex: (lineageTurns[lineageTurns.length - 1]?.turnIndex ?? 0) + 1,
         createdAt: Date.now(),
@@ -727,6 +776,7 @@ async function generateTurnFromParent(
         layerSummary,
         promptSegments,
         trace,
+        injectedMemories,
       });
       emit({
         event: 'context_ready',
@@ -798,7 +848,7 @@ async function generateTurnFromParent(
     writerOutputTokens: writerRes.usage.outputTokens,
     proseChars: proseStats.proseChars,
     activatedLoreCount: effectiveCompiled.activatedEntities.length,
-    recalledMemoryCount: effectiveCompiled.recalledMemories.length,
+    recalledMemoryCount: writerRes.promptDiagnostics.injectedMemories.length,
     activeOpenLoopsCount: effectiveCompiled.activeOpenLoops.length,
     memoryRerankMode: effectiveCompiled.memoryRerankMode,
     queryRewriteMode: effectiveCompiled.queryRewriteMode,
@@ -808,7 +858,7 @@ async function generateTurnFromParent(
     layerSummary: writerRes.promptDiagnostics.layerSummary,
     promptSegmentsCount: writerRes.promptDiagnostics.promptSegments.length,
   };
-  const inspectSnapshot = buildInspectSnapshot({
+  const inspectSnapshot = buildTurnInspectSnapshot({
     turnId: 'pending',
     turnIndex: (lineageTurns[lineageTurns.length - 1]?.turnIndex ?? 0) + 1,
     createdAt: Date.now(),
@@ -826,6 +876,7 @@ async function generateTurnFromParent(
     layerSummary: writerRes.promptDiagnostics.layerSummary,
     promptSegments: writerRes.promptDiagnostics.promptSegments,
     trace,
+    injectedMemories: writerRes.promptDiagnostics.injectedMemories,
   });
 
   return {
@@ -877,6 +928,7 @@ async function dispatchPass3Aftermath(params: {
     turnId: params.newTurn.id,
     turnIndex: params.newTurn.turnIndex,
     proseVersion: params.newTurn.proseVersion,
+    operation: 'initial',
     task: async (signal) => {
       aftermathResult = await runPass3Aftermath({
         meta: params.wpMeta,
@@ -896,7 +948,10 @@ async function dispatchPass3Aftermath(params: {
         onStage: (stage) => queue.setStage(params.saveMetaId, params.newTurn.id, stage),
         onNotice: (notice) => queue.addNotice(params.saveMetaId, params.newTurn.id, notice),
       });
-      return aftermathResult.aborted ? { aborted: true } : undefined;
+      return {
+        aborted: aftermathResult.aborted,
+        degraded: aftermathResult.degraded,
+      };
     },
     onTurnFailed: (turnId) => {
       params.saveStore.markTurnAftermathFailed(turnId);
@@ -937,6 +992,7 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
     actionIntent,
     emit,
     expectedRevision,
+    clearDraft,
     backgroundAftermath = false,
     routerProviderOverride,
     signal,
@@ -1001,6 +1057,7 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
     inspectSnapshot: gen.inspectSnapshot,
     initialSystemEvents,
     expectedRevision: expectedRevision ?? metaBefore.timelineRevision,
+    clearDraft: clearDraft !== false,
   });
   const latestMeta = saveStore.getMeta();
   const stateAfterBirth = saveStore.projectStateAt(newTurn.id, {
@@ -1133,12 +1190,15 @@ async function runRegenerateTurnPipeline(
   }
 
   // 进入 generateTurnFromParent 之前即完成对继承 stagedStateEvents / 扩展载荷的安全清洗与双归并器归一化
-  const regenWpMeta = worldPack.getMeta();
   const regenAllEntities = worldPack.listEntities();
-  const regenParentState = saveStore.projectStateAt(targetTurn.parentId, {
-    meta: regenWpMeta,
+  const regenProjected = projectSaveStateWithIdentity({
+    saveStore,
+    meta: worldPack.getMeta(),
     allEntities: regenAllEntities,
+    targetTurnId: targetTurn.parentId,
   });
+  const regenWpMeta = regenProjected.wpMeta;
+  const regenParentState = regenProjected.state;
   const effectiveActionIntent = sanitizeInheritedActionIntent({
     intent: rawInheritedIntent,
     wpMeta: regenWpMeta,

@@ -1,24 +1,17 @@
-import type { PipelineNotice } from '../../shared/types.js';
+import type {
+  AftermathJobStatus,
+  AftermathOperation,
+  AftermathTaskResult,
+  PipelineNotice,
+} from '../../shared/types.js';
 import { log } from '../logger.js';
 
-export interface AftermathJobStatus {
-  saveId: string;
-  turnId: string;
-  turnIndex: number;
-  proseVersion: number;
-  state: 'queued' | 'running' | 'done' | 'aborted' | 'failed';
-  /** 运行中的具体阶段（场记抽取 / 记忆向量化 等） */
-  stage?: string;
-  startedAt: number;
-  finishedAt?: number;
-  error?: string;
-  notices?: PipelineNotice[];
-}
+export type { AftermathJobStatus } from '../../shared/types.js';
 
 interface ActiveJobEntry {
   status: AftermathJobStatus;
   controller: AbortController;
-  donePromise: Promise<void>;
+  donePromise: Promise<AftermathTaskResult>;
 }
 
 /**
@@ -29,7 +22,7 @@ interface ActiveJobEntry {
  * - 即使后台任务与主线并发，外键与乐观锁仍阻止任何孤儿数据写入。
  */
 export class AftermathQueueManager {
-  private readonly saveTails = new Map<string, Promise<void>>();
+  private readonly saveTails = new Map<string, Promise<unknown>>();
   private readonly activeByTurn = new Map<string, Set<ActiveJobEntry>>();
   private readonly latestStatusBySave = new Map<string, AftermathJobStatus>();
 
@@ -53,10 +46,12 @@ export class AftermathQueueManager {
     turnId: string;
     turnIndex?: number;
     proseVersion: number;
-    task: (signal: AbortSignal) => Promise<{ aborted?: boolean } | void>;
+    operation?: AftermathOperation;
+    task: (signal: AbortSignal) => Promise<{ aborted?: boolean; degraded?: boolean } | void>;
     onTurnFailed?: (turnId: string) => void;
-  }): Promise<void> {
+  }): Promise<AftermathTaskResult> {
     const { saveId, turnId, proseVersion, task, onTurnFailed } = params;
+    const operation = params.operation ?? 'initial';
     const turnIndex = Math.max(0, Math.floor(params.turnIndex ?? 0));
     const key = this.turnKey(saveId, turnId);
 
@@ -69,6 +64,7 @@ export class AftermathQueueManager {
       turnId,
       turnIndex,
       proseVersion,
+      operation,
       state: 'queued',
       startedAt: Date.now(),
     };
@@ -76,53 +72,55 @@ export class AftermathQueueManager {
 
     let entry!: ActiveJobEntry;
     const prevTail = this.saveTails.get(saveId) || Promise.resolve();
-    const runPromise = prevTail
+    const runPromise: Promise<AftermathTaskResult> = prevTail
       .catch(() => {})
       .then(async () => {
         try {
           if (controller.signal.aborted) {
             status.state = 'aborted';
-            return;
+            return { state: 'aborted' };
           }
           status.state = 'running';
           const result = await task(controller.signal);
           if (controller.signal.aborted || (result && result.aborted)) {
             status.state = 'aborted';
-          } else {
-            status.state = 'done';
+            return { state: 'aborted' };
           }
+          const finalState: 'done' | 'degraded' = result?.degraded ? 'degraded' : 'done';
+          status.state = finalState;
+          return { state: finalState };
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
-          const isDeletedTurn =
+          const isAbort =
             controller.signal.aborted ||
             errMsg.includes('L2_TURN_DELETED') ||
-            errMsg.includes('Turn not found') ||
             errMsg.includes('FOREIGN KEY constraint failed');
-          if (isDeletedTurn) {
+          if (isAbort) {
             status.state = 'aborted';
-          } else {
-            status.state = 'failed';
-            status.error = errMsg;
-            status.notices = [
-              ...(status.notices || []),
-              {
-                id: `ntc_am_${Date.now().toString(36)}`,
-                level: 'error',
-                stage: 'Pass 3 · 后台场记',
-                title: '后台场记队列执行失败',
-                detail: status.error,
-                turnId,
-                createdAt: Date.now(),
-              },
-            ];
-            try {
-              onTurnFailed?.(turnId);
-            } catch {
-              // ignore mark-failed error if save closed/deleted
-            }
-            console.warn(`[AftermathQueue ${saveId}/${turnId}] failed:`, status.error);
-            log.error('aftermath.failed', `后台场记失败 save=${saveId} turn=${turnId}：${status.error}`, err);
+            return { state: 'aborted' };
           }
+          status.state = 'failed';
+          status.error = errMsg;
+          status.notices = [
+            ...(status.notices || []),
+            {
+              id: `ntc_am_${Date.now().toString(36)}`,
+              level: 'error',
+              stage: 'Pass 3 · 后台场记',
+              title: '后台场记队列执行失败',
+              detail: status.error,
+              turnId,
+              createdAt: Date.now(),
+            },
+          ];
+          try {
+            onTurnFailed?.(turnId);
+          } catch {
+            // ignore mark-failed error if save closed/deleted
+          }
+          console.warn(`[AftermathQueue ${saveId}/${turnId}] failed:`, status.error);
+          log.error('aftermath.failed', `后台场记失败 save=${saveId} turn=${turnId}：${status.error}`, err);
+          return { state: 'failed', error: err };
         } finally {
           status.finishedAt = Date.now();
           if (status.state !== 'failed') {

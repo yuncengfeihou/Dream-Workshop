@@ -37,6 +37,7 @@ import {
   type SaveListItem,
   type WorldPackListItem,
 } from '../api.js';
+import { UI_DOMAIN_TERMS } from '../domainLabels.js';
 import { DfSelect } from './DfSelect.js';
 import { LogsPanel } from './LogsPanel.js';
 import { TurnInspectContent } from './TurnInspectContent.js';
@@ -300,8 +301,6 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   const [tab, setTab] = useState<SettingsTab>('engine');
   const [diagSubTab, setDiagSubTab] = useState<'inspect' | 'logs'>('inspect');
   const [mobileInspectView, setMobileInspectView] = useState<'list' | 'detail'>('list');
-  const [advancedRetrievalOpen, setAdvancedRetrievalOpen] = useState(false);
-
   // 主力 2 路（writer / logic）默认展开，辅助检索 4 路默认折叠为状态摘要行
   const [expandedModels, setExpandedModels] = useState<Record<ModelEndpointKey, boolean>>({
     writer: true,
@@ -328,6 +327,9 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
 
   // Settings & Model Health state
   const [retrievalDraft, setRetrievalDraft] = useState(settings?.retrieval || null);
+  const retrievalValidationError = retrievalDraft && retrievalDraft.windowMinTurns > retrievalDraft.windowBatchSize
+    ? '滑窗下限不能大于归档步长'
+    : null;
   const [modelDrafts, setModelDrafts] = useState<Record<ModelEndpointKey, ModelDraftItem>>(() =>
     buildModelDrafts(settings),
   );
@@ -690,7 +692,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                     }}
                   >
                     <Activity className="h-3.5 w-3.5 shrink-0" />
-                    <span>回合透视</span>
+                    <span>{UI_DOMAIN_TERMS.turn}透视</span>
                   </button>
                   <button
                     type="button"
@@ -837,7 +839,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                     className="border-b px-3.5 py-2.5 text-xs font-semibold"
                     style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent-primary)' }}
                   >
-                    主线诊断回合（{turnList.length}）
+                    主线诊断{UI_DOMAIN_TERMS.turn}（{turnList.length}）
                   </div>
                   <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
                     {turnList.length === 0 ? (
@@ -1651,20 +1653,19 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                   </label>
                 </div>
 
-                {/* 折叠式高级检索参数 */}
-                <div className="border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <button
-                    type="button"
-                    onClick={() => setAdvancedRetrievalOpen((v) => !v)}
-                    aria-expanded={advancedRetrievalOpen}
-                    className="inline-flex items-center gap-1.5 text-[11.5px] font-medium"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {advancedRetrievalOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                    <span>高级检索参数（滑窗数值与宽漏斗阈值）</span>
-                  </button>
-
-                  {advancedRetrievalOpen && (
+                {/* 低频高级参数默认折叠，校验错误时自动展开 */}
+                <details
+                  className="border-t pt-3"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                  open={retrievalValidationError ? true : undefined}
+                  data-testid="advanced-retrieval-settings"
+                >
+                  <summary className="cursor-pointer text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    高级检索参数（滑窗数值与宽漏斗阈值）
+                  </summary>
+                  {retrievalValidationError && (
+                    <div className="mt-2 text-[11px]" style={{ color: 'var(--accent-danger)' }}>{retrievalValidationError}</div>
+                  )}
                     <div className="mt-3 space-y-4 rounded-xl p-3.5" style={{ background: 'var(--bg-elevated)' }}>
                       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                         <label className="flex flex-col gap-1.5">
@@ -1774,8 +1775,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                         </div>
                       </div>
                     </div>
-                  )}
-                </div>
+                </details>
               </section>
             </div>
           </div>

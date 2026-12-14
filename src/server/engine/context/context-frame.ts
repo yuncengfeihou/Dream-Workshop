@@ -19,6 +19,7 @@ import type { WorldPackStore } from '../../db/worldpack.js';
 import type { GapBridgeTurnItem } from '../../llm/retrieval.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../entity-canonicalizer.js';
 import { evaluateEntityAccess, resolveStickyCurrentRegion } from './entity-gate.js';
+import { projectSaveStateWithIdentity } from '../opening-state.js';
 
 export interface SharedContextFrame {
   wpMeta: WorldPackMeta;
@@ -57,14 +58,17 @@ export function buildSharedContextFrame(params: {
 }): SharedContextFrame {
   const { saveStore, worldPack, targetTurnId, presetTextRules, unlockHiddenLore = false } = params;
   const cfg = getEngineConfig();
-  const wpMeta = worldPack.getMeta();
+  const baseWpMeta = worldPack.getMeta();
   const allWpEntities = worldPack.listEntities();
 
   const lineageTurns = saveStore.getLineageTurns(targetTurnId);
-  const state = saveStore.projectStateAt(targetTurnId, {
-    meta: wpMeta,
+  const projected = projectSaveStateWithIdentity({
+    saveStore,
+    meta: baseWpMeta,
     allEntities: allWpEntities,
+    targetTurnId,
   });
+  const { state, wpMeta } = projected;
   const canonicalizer = new EntityCanonicalizer({
     entities: allWpEntities,
     state,
@@ -110,7 +114,7 @@ export function buildSharedContextFrame(params: {
       ? new Map(
           saveStore
             .getFloorMemoriesByTurnIds(
-              gapTurns.filter((t) => t.turnIndex > 0).map((t) => t.id),
+              gapTurns.map((t) => t.id),
               { includeDeleted: true },
             )
             .map((m) => [m.turnId, m]),

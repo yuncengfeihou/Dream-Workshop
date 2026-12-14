@@ -1,0 +1,427 @@
+import crypto from 'node:crypto';
+import type {
+  ActivationPolicy,
+  DirectoryVisibility,
+  DomainEventPayload,
+  LifeStatus,
+  WorldEntityKind,
+  WorldEntityStatus,
+  WorldPackEntity,
+} from '../../shared/types.js';
+import {
+  cleanEntityDisplayName,
+  hasAnyCondition,
+  makeWorldEntityKey,
+  resolveWorldCapabilities,
+  STATIC_TO_WORLD_ENTITY_KIND,
+  WORLD_ENTITY_TO_STATIC_CATEGORY,
+} from '../../shared/world-capabilities.js';
+import { lintWorldPack } from '../../shared/worldpack-linter.js';
+import { normalizeRegionName } from '../engine/context/entity-gate.js';
+import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../engine/entity-canonicalizer.js';
+import { getSaveRuntimeWorldPackMeta } from '../engine/opening-state.js';
+import type { SavePromoteRouteDeps } from './route-deps.js';
+
+export function registerSavePromoteRoutes(deps: SavePromoteRouteDeps): void {
+  const { app, openWorldPack, lifecycle, projectCanonicalState } = deps;
+
+app.post('/api/saves/:id/promote-entity', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    targetType?: 'world_entity' | 'character';
+    mode?: 'save_only' | 'worldpack';
+    onConflict?: 'reject' | 'merge';
+    // 共同基础字段
+    name?: string;
+    comment?: string;
+    aliases?: string[];
+    region?: string;
+    shortHook?: string;
+    card?: string;
+    content?: string;
+    activationPolicy?: ActivationPolicy;
+    directoryVisibility?: DirectoryVisibility;
+    // world_entity 专用
+    kind?: WorldEntityKind;
+    status?: WorldEntityStatus;
+    owner?: string;
+    count?: number;
+    tag?: string;
+    // character 专用
+    role?: string;
+    tier?: 'core' | 'vip' | 'promoted' | 'minor';
+    lifeStatus?: LifeStatus;
+    location?: string;
+    attitude?: string;
+    cseCore?: string;
+    cseAdaptive?: string;
+    cseSituational?: string;
+  };
+
+  const targetType = body.targetType;
+  const mode = body.mode === 'worldpack' ? 'worldpack' : 'save_only';
+  const onConflict = body.onConflict === 'merge' ? 'merge' : 'reject';
+  const rawName = String(body.name || '').trim();
+  if ((targetType !== 'world_entity' && targetType !== 'character') || !rawName) {
+    return c.json({ error: '请指定有效的固化目标类型与名称' }, 400);
+  }
+
+  return lifecycle.mutateContentInPlace({
+    rawSaveId: c.req.param('id'),
+    label: mode === 'worldpack' ? '固化实体并写回世界包' : '本档强化实体详卡',
+    drain: { kind: 'save_idle' },
+    abortCopilot: true,
+    run: (store, meta) => {
+      const wp = openWorldPack(meta.worldPackId);
+      const allEntities = wp.listEntities();
+      const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), allEntities, meta.headTurnId);
+      const curState = projectCanonicalState(store, wp, meta.headTurnId);
+      const aliases = Array.isArray(body.aliases)
+        ? Array.from(new Set(body.aliases.map((x) => String(x || '').trim()).filter(Boolean)))
+        : [];
+      const cleanRegion = body.region?.trim() || undefined;
+      const cleanCard = String(body.card || '').trim();
+      const cleanContent = String(body.content || '').trim();
+      const cleanShortHook = String(body.shortHook || '').trim();
+
+      const resolveSafePromoteRegion = (
+        rawReg: string | undefined,
+        fallback?: string,
+      ): string | undefined => {
+        if (rawReg === undefined) return fallback;
+        const trimmed = rawReg.trim();
+        if (!trimmed || trimmed === '通用') return undefined;
+        const norm = normalizeRegionName(trimmed, wpMeta);
+        const declaredRegions = new Set((wpMeta.regions || []).map((r) => r.name).filter(Boolean));
+        if (declaredRegions.size === 0 || declaredRegions.has(norm)) return norm;
+        return undefined;
+      };
+      const validatePromoteDraftLint = (
+        draftEntity: WorldPackEntity,
+        hasExistingConflict: boolean,
+      ): ReturnType<typeof lintWorldPack> | Response => {
+        const lintSig = (issue: { code: string; targetId: string; message: string }) =>
+          `${issue.code}::${issue.targetId}::${issue.message}`;
+        const baseLint = lintWorldPack({
+          meta: wpMeta,
+          initialState: wp.getInitialState(),
+          entities: allEntities,
+          relations: wp.listRelations(),
+          openings: wp.listOpenings(),
+        });
+        const baseSigs = new Set(baseLint.errors.map(lintSig));
+        const draftEntities = hasExistingConflict
+          ? allEntities.map((e) => (e.id === draftEntity.id ? draftEntity : e))
+          : [...allEntities, draftEntity];
+        const preLint = lintWorldPack({
+          meta: wpMeta,
+          initialState: wp.getInitialState(),
+          entities: draftEntities,
+          relations: wp.listRelations(),
+          openings: wp.listOpenings(),
+        });
+        const blocking = preLint.errors.filter(
+          (err) => err.targetId === draftEntity.id || !baseSigs.has(lintSig(err)),
+        );
+        if (blocking.length > 0) {
+          return c.json(
+            {
+              error: `固化实体未通过世界包契约校验：${blocking.map((e) => e.message).join('；')}`,
+              code: 'WORLDPACK_LINT_ERROR',
+              lintReport: preLint,
+            },
+            400,
+          );
+        }
+        return preLint;
+      };
+
+      if (targetType === 'world_entity') {
+        const kind = body.kind;
+        if (!kind || !['place', 'faction', 'item', 'rule'].includes(kind)) {
+          return c.json({ error: '动态世界实体必须指定有效 kind（place/faction/item/rule）' }, 400);
+        }
+        const staticWeCanon = new WorldEntityCanonicalizer({ entities: allEntities });
+        const weCanon = new WorldEntityCanonicalizer({ entities: allEntities, state: curState });
+        const charCanon = new EntityCanonicalizer({ entities: allEntities, state: curState });
+        const canonicalName = weCanon.canonicalizeName(kind, rawName) || rawName;
+        const cleanComment = String(body.comment || '').trim() || canonicalName;
+        const caps = resolveWorldCapabilities(wpMeta);
+
+        let persistedEntity: WorldPackEntity | null = null;
+        let lintReport: ReturnType<typeof lintWorldPack> | null = null;
+
+        if (mode === 'worldpack') {
+          if (!cleanCard || !cleanContent) {
+            return c.json({ error: '写回 WorldPack 百科库时，摘要（card）与详卡正文（content）均不可为空' }, 400);
+          }
+          // 强制经 WorldEntityCanonicalizer 重名校验（含主名与全部别名）
+          let conflictEntity =
+            staticWeCanon.findStaticEntity(kind, canonicalName) ||
+            staticWeCanon.findStaticEntity(kind, cleanComment);
+          if (!conflictEntity) {
+            for (const al of aliases) {
+              const hit = staticWeCanon.findStaticEntity(kind, al);
+              if (hit) {
+                conflictEntity = hit;
+                break;
+              }
+            }
+          }
+          if (conflictEntity && onConflict !== 'merge') {
+            return c.json(
+              {
+                error: `WorldPack 中已存在同类型实体「${conflictEntity.comment}」，为防止重名分裂已拦截写入；可修改名称或选择合并更新`,
+                code: 'ENTITY_CONFLICT',
+                conflict: {
+                  id: conflictEntity.id,
+                  comment: conflictEntity.comment,
+                  canonicalName: cleanEntityDisplayName(conflictEntity),
+                  category: conflictEntity.category,
+                },
+              },
+              409,
+            );
+          }
+
+          const staticCategory = WORLD_ENTITY_TO_STATIC_CATEGORY[kind];
+          const safeRegion = resolveSafePromoteRegion(body.region, conflictEntity?.region);
+          const mergedAliases = Array.from(
+            new Set([
+              ...(conflictEntity?.aliases || []),
+              ...aliases,
+              ...(cleanComment !== canonicalName ? [canonicalName] : []),
+            ]),
+          ).filter((al) => al !== cleanComment);
+          let activationPolicy: ActivationPolicy =
+            body.activationPolicy === 'always' || body.activationPolicy === 'auto' || body.activationPolicy === 'semantic'
+              ? body.activationPolicy
+              : conflictEntity?.activationPolicy || (kind === 'rule' ? 'auto' : 'semantic');
+          let nextTriggers = conflictEntity?.triggers;
+          const nextAttachedLocations = conflictEntity?.attachedLocations || [];
+          if (
+            kind === 'rule' &&
+            activationPolicy === 'auto' &&
+            !hasAnyCondition(nextTriggers) &&
+            nextAttachedLocations.length === 0
+          ) {
+            if (caps.regions && safeRegion) {
+              nextTriggers = { requiredRegions: [safeRegion] };
+            } else {
+              activationPolicy = 'always';
+            }
+          }
+          const directoryVisibility: DirectoryVisibility =
+            body.directoryVisibility === 'always' || body.directoryVisibility === 'hidden' || body.directoryVisibility === 'auto'
+              ? body.directoryVisibility
+              : conflictEntity?.directoryVisibility || 'auto';
+
+          const draftEntity: WorldPackEntity = {
+            id: conflictEntity?.id || `ent_${kind}_${crypto.randomBytes(4).toString('hex')}`,
+            comment: conflictEntity ? conflictEntity.comment : cleanComment,
+            category: staticCategory,
+            entityScope: conflictEntity?.entityScope || (kind === 'faction' ? 'group' : 'single'),
+            minPhase: conflictEntity?.minPhase ?? 1,
+            maxPhase: conflictEntity?.maxPhase ?? null,
+            // 遵守契约 4.6：非角色实体严禁填人物主键入 mvuNames
+            mvuNames: [],
+            aliases: mergedAliases,
+            keywords: Array.from(new Set([...(conflictEntity?.keywords || []), canonicalName, ...mergedAliases])),
+            card: cleanCard,
+            content: cleanContent,
+            canonArcHints: conflictEntity?.canonArcHints || [],
+            constant: activationPolicy === 'always',
+            activationPolicy,
+            directoryVisibility,
+            shortHook: cleanShortHook || cleanCard.slice(0, 26),
+            region: safeRegion,
+            attachedLocations: nextAttachedLocations,
+            triggers: nextTriggers,
+            priority: conflictEntity?.priority ?? 60,
+          };
+          const lintOrResp = validatePromoteDraftLint(draftEntity, Boolean(conflictEntity));
+          if (lintOrResp instanceof Response) return lintOrResp;
+          persistedEntity = wp.upsertEntity(draftEntity);
+          lintReport = lintOrResp;
+        }
+
+        const existingDyn = curState.worldEntities?.[makeWorldEntityKey(kind, canonicalName)];
+        const upsertPayload: DomainEventPayload = {
+          type: 'WORLD_ENTITY_UPSERTED',
+          name: persistedEntity ? cleanEntityDisplayName(persistedEntity) : canonicalName,
+          kind,
+          status: body.status || existingDyn?.status || 'active',
+          region: cleanRegion ?? existingDyn?.region,
+          owner:
+            body.owner !== undefined
+              ? body.owner.trim()
+                ? charCanon.canonicalizeName(body.owner.trim())
+                : ''
+              : existingDyn?.owner,
+          count: body.count !== undefined ? body.count : existingDyn?.count,
+          tag: body.tag !== undefined ? body.tag.trim() : existingDyn?.tag,
+          summary: cleanCard || existingDyn?.summary || canonicalName,
+          detail: cleanContent || existingDyn?.detail,
+        };
+        const inserted = store.appendDomainEvents(meta.headTurnId, [
+          { source: 'user_edit', payload: upsertPayload },
+        ]);
+        const nextState = projectCanonicalState(store, wp, meta.headTurnId);
+        return c.json({
+          ok: true,
+          mode,
+          targetType,
+          persistedEntity,
+          lintReport,
+          events: inserted,
+          state: nextState,
+        });
+      }
+
+      // targetType === 'character'
+      const staticCharCanon = new EntityCanonicalizer({ entities: allEntities });
+      const liveCharCanon = new EntityCanonicalizer({ entities: allEntities, state: curState });
+      const canonicalName = liveCharCanon.canonicalizeName(rawName) || rawName;
+      const existingChar = curState.characters[canonicalName];
+      const cleanComment = String(body.comment || '').trim() || canonicalName;
+
+      let persistedEntity: WorldPackEntity | null = null;
+      let lintReport: ReturnType<typeof lintWorldPack> | null = null;
+
+      if (mode === 'worldpack') {
+        if (!cleanCard || !cleanContent) {
+          return c.json({ error: '写回 WorldPack 百科库时，摘要（card）与详卡正文（content）均不可为空' }, 400);
+        }
+        const findStaticCharConflict = (candidate: string): WorldPackEntity | undefined => {
+          if (!candidate.trim() || !staticCharCanon.hasKnownCharacter(candidate)) return undefined;
+          const resolved = staticCharCanon.canonicalizeName(candidate);
+          return allEntities.find(
+            (e) =>
+              e.category === 'character' &&
+              (e.mvuNames.includes(resolved) ||
+                e.aliases.includes(resolved) ||
+                cleanEntityDisplayName(e) === resolved),
+          );
+        };
+        let conflictEntity =
+          findStaticCharConflict(canonicalName) || findStaticCharConflict(cleanComment);
+        if (!conflictEntity) {
+          for (const al of aliases) {
+            const hit = findStaticCharConflict(al);
+            if (hit) {
+              conflictEntity = hit;
+              break;
+            }
+          }
+        }
+        if (conflictEntity && onConflict !== 'merge') {
+          return c.json(
+            {
+              error: `WorldPack 中已存在同名/同别名角色「${conflictEntity.comment}」，为防止主键重复已拦截写入；可修改名称或选择合并更新`,
+              code: 'ENTITY_CONFLICT',
+              conflict: {
+                id: conflictEntity.id,
+                comment: conflictEntity.comment,
+                canonicalName: conflictEntity.mvuNames[0] || cleanEntityDisplayName(conflictEntity),
+                category: conflictEntity.category,
+              },
+            },
+            409,
+          );
+        }
+
+        const safeRegion = resolveSafePromoteRegion(body.region, conflictEntity?.region);
+        const primaryMvuName = conflictEntity?.mvuNames[0] || canonicalName;
+        const mergedAliases = Array.from(
+          new Set([
+            ...(conflictEntity?.aliases || []),
+            ...aliases,
+            ...(canonicalName !== primaryMvuName ? [canonicalName] : []),
+          ]),
+        ).filter((al) => al !== primaryMvuName);
+        const activationPolicy: ActivationPolicy =
+          body.activationPolicy === 'always' || body.activationPolicy === 'auto' || body.activationPolicy === 'semantic'
+            ? body.activationPolicy
+            : conflictEntity?.activationPolicy || 'semantic';
+        const directoryVisibility: DirectoryVisibility =
+          body.directoryVisibility === 'always' || body.directoryVisibility === 'hidden' || body.directoryVisibility === 'auto'
+            ? body.directoryVisibility
+            : conflictEntity?.directoryVisibility || 'auto';
+
+        const draftEntity: WorldPackEntity = {
+          id: conflictEntity?.id || `ent_char_${crypto.randomBytes(4).toString('hex')}`,
+          comment: conflictEntity ? conflictEntity.comment : cleanComment,
+          category: 'character',
+          entityScope: conflictEntity?.entityScope || 'single',
+          minPhase: conflictEntity?.minPhase ?? 1,
+          maxPhase: conflictEntity?.maxPhase ?? null,
+          mvuNames: conflictEntity?.mvuNames.length ? conflictEntity.mvuNames : [primaryMvuName],
+          aliases: mergedAliases,
+          keywords: Array.from(new Set([...(conflictEntity?.keywords || []), primaryMvuName, ...mergedAliases])),
+          card: cleanCard,
+          content: cleanContent,
+          canonArcHints: conflictEntity?.canonArcHints || [],
+          constant: activationPolicy === 'always',
+          activationPolicy,
+          directoryVisibility,
+          shortHook: cleanShortHook || cleanCard.slice(0, 26),
+          region: safeRegion,
+          attachedLocations: conflictEntity?.attachedLocations || [],
+          triggers: conflictEntity?.triggers,
+          priority: conflictEntity?.priority ?? 55,
+          physiologyAnchor: conflictEntity?.physiologyAnchor,
+        };
+        const lintOrResp = validatePromoteDraftLint(draftEntity, Boolean(conflictEntity));
+        if (lintOrResp instanceof Response) return lintOrResp;
+        persistedEntity = wp.upsertEntity(draftEntity);
+        lintReport = lintOrResp;
+      }
+
+      const nextTier =
+        body.tier ||
+        (existingChar?.tier === 'core' || existingChar?.tier === 'vip' ? existingChar.tier : 'promoted');
+      const charEvent: DomainEventPayload = existingChar
+        ? {
+            type: 'ENTITY_UPDATED',
+            name: canonicalName,
+            tier: nextTier,
+            status: body.lifeStatus || existingChar.status,
+            role: body.role?.trim() || existingChar.role,
+            attitude: body.attitude?.trim() || existingChar.attitude,
+            location: body.location?.trim() || existingChar.location,
+            ...(cleanRegion ? { region: cleanRegion } : {}),
+            cseCore: body.cseCore?.trim() || existingChar.cse?.core || cleanCard || undefined,
+            cseAdaptive: body.cseAdaptive?.trim() || existingChar.cse?.adaptive || undefined,
+            cseSituational: body.cseSituational?.trim() || existingChar.cse?.situational || undefined,
+            delta: cleanShortHook || existingChar.delta,
+          }
+        : {
+            type: 'NPC_CREATED',
+            name: canonicalName,
+            tier: nextTier === 'minor' ? 'minor' : 'promoted',
+            role: body.role?.trim() || '重要人物',
+            attitude: body.attitude?.trim() || '审慎观望',
+            delta: cleanShortHook || '已固化建档',
+            location: body.location?.trim() || curState.world.location,
+            ...(cleanRegion ? { region: cleanRegion } : {}),
+            cseCore: body.cseCore?.trim() || cleanCard || undefined,
+            cseAdaptive: body.cseAdaptive?.trim() || undefined,
+            cseSituational: body.cseSituational?.trim() || undefined,
+          };
+
+      const inserted = store.appendDomainEvents(meta.headTurnId, [
+        { source: 'user_edit', payload: charEvent },
+      ]);
+      const nextState = projectCanonicalState(store, wp, meta.headTurnId);
+      return c.json({
+        ok: true,
+        mode,
+        targetType,
+        persistedEntity,
+        lintReport,
+        events: inserted,
+        state: nextState,
+      });
+    },
+  });
+});
+}

@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
-> **架构状态**：当前已实现 **`DreamForge v0.10.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 3` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 4`；Save/Canon 零 SQLite Schema 变更；在 v0.6–v0.10 底座之上已完成**剧情推进与演绎演进（Batch P-1–P-5）**：双形态 `story-director.ts` 0ms 呼吸调度核（`novel` vs `dialogue`）、Preset 3 条通用控场模块与 `syncBuiltinModules()`、`CustomMeterDef` 单轮防膨胀限幅、认知误解 `misconceptions` + 在场焦点 + 四态 `OpenLoopItem.tensionStage` + `<time_lapse_catchup>`、`DirectorCueProvider` (`pass3_bundled`)、纯只读 `/director-sparks` 现构火花、`StoryArcCompass` 篇章指南针、`ActionDock` 三行导演抽屉、透视镜分通道排除诊断与 `spoiler` 盲盒原语）。
+> **架构状态**：当前已实现 **`DreamForge v0.10.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 3` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 4`；Save/Canon 零 SQLite Schema 变更；在 v0.6–v0.10 及剧情推进与演绎演进（Batch P-1–P-5）底座之上，已完成**创作体验、上下文与架构优化（Batch 1–4）**及**核心大文件渐进式模块化拆分（M1 服务端 120 条路由按 12 个域模块迁入 `src/server/routes/`、`index.ts` 由 5,013 行收敛至 781 行；M2 创作工坊纯函数切片与 6 个受控子组件迁出、`WorldPackStudio.tsx` 由 5,064 行降至 3,138 行）**）。
 > **体验第一性原理**：**`记忆力 > 生成速度（请求到正文落完，后台不算） >> 缓存率`**；千轮长会话总上下文控制在 **`≤ 300K tokens`** 均可接受（宁给高信号证据留足空间，绝不为省几千 Token 饿死记忆力）。
 
 ---
@@ -80,7 +80,7 @@ flowchart TB
 * 静态外部大事件由 `StoryDirective` 按 `ConditionSpec` 自然浮现并记录 `directiveStates`；动态幕外发酵由带可选 `triggerAfterDay` 的 `Open Loops` 承载，仅在大跨度跳日（`daysDelta ≥ 15`）或玩家主动打听风声时顺手推进已有因果。
 
 ### 3. 后台管线与状态树工程加固（拒绝过度复杂）
-* **真·非阻塞 Pass 3 后台串行队列与场记期流控（v0.9 补齐）**：`prose_done` 交付正文后，后端 Pass 3 进入带 **`turnId + proseVersion` 乐观锁与 `AbortController`** 的串行队列；前端采用「**禁发不禁写**」流控——结算期允许继续打字起草、编辑导演纸条（附 5 颗一次性风味速填芯片）与暂存微件载荷，同时隐藏过时旧选项、展示轻占位条、禁用发送与微件一键直发，且刷新/切档自动按 `aftermathStatus.busy` 接续锁定与自动刷新；后端 `hasPendingAncestors(saveId, N)` 保障重续第 `N` 回绝不因自身场记在跑误报等待步骤；
+* **真·非阻塞 Pass 3 后台串行队列、重抽保护与断联恢复**：`prose_done` 交付正文后，后端 Pass 3 进入带 **`turnId + proseVersion` 乐观锁与 `AbortController`** 的串行队列；队列状态 `AftermathJobStatus` 与持久化回合列严格分离，手动重抽出现任何输出残缺或领域事件丢弃均整次拒绝（HTTP 502 `RESYNC_DEGRADED`）保留原结算；前端采用「**禁发不禁写**」流控与 `aftermath-watcher.ts` 单飞超时轮询（15s 单次超时、10 次连错或 300 次仍忙进入 `uncertain` 并提供行内「重新检查」），结算与待确认期允许起草、保存草稿与单独保存正文，统一拦截发送、微件直发（`clearDraft: false` 隔离编辑器草稿）与全部重抽入口；后端 `hasPendingAncestors(saveId, N)` 保障重续第 `N` 回绝不因自身场记在跑误报等待步骤；
 * **规范名归一化（`EntityCanonicalizer`）与场记视力补齐**：写入/投影前按 WorldPack `mvuNames / aliases` 统一人物主键；场记输入补喂在场人物当前 CSE 与近期相关 `epistemicFacts`；润色正文后支持一键「按新正文重同步本回场记」；
 * **行动建议固定随场记合并**：无独立轻量快模型时不强拆为两次重模型调用（规避 `step-5` 并发争抢与翻倍成本），Pass 3 始终单次合并产出并归一化 `nextOptions`，不再提供关闭开关；
 * **克制的通用状态与条件模型**：`ConditionSpec` 统一承载时间、阶段、大区、账本、四作用域指标、模块键值/列表、角色状态、动态实体与前置指令条件，`anyOf` 深度仅 1；题材扩展状态收敛为 `worldEntities`（具名持久实体）、`customModules`（`kv_map / metric_map / item_list` 三种扁平原子容器）与宏观 `buckets`，全部经 Pass 3 后台场记或确定性系统规则写入，兼顾通用性与场记 99%+ 合法 JSON 落库率。
@@ -109,6 +109,8 @@ flowchart TB
 ## 四、延伸文档索引
 
 * **上下文生命周期与世界包核心契约（SSOT）**：[./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
+* **创作体验、上下文与架构优化方案（Batch 1–4 & T56–T62 已验收）**：[./docs/design/archive/[已完成]造梦工坊创作体验、上下文与架构优化施工方案.md](./docs/design/archive/[已完成]造梦工坊创作体验、上下文与架构优化施工方案.md)
+* **核心大文件渐进式模块化拆分规划方案（M1 服务端路由 + M2 创作工坊已验收，M3 暂缓）**：[./docs/design/archive/[已完成]造梦工坊核心大文件渐进式模块化拆分规划方案.md](./docs/design/archive/[已完成]造梦工坊核心大文件渐进式模块化拆分规划方案.md)；统一验收主报告：[./docs/reports/造梦工坊创作体验与上下文优化验收报告.md](./docs/reports/造梦工坊创作体验与上下文优化验收报告.md)
 * **剧情推进与演绎演进方案（Batch P-1–P-5 & T50–T55 已验收）**：[./docs/design/archive/[已完成]造梦工坊剧情推进与演绎演进方案.md](./docs/design/archive/[已完成]造梦工坊剧情推进与演绎演进方案.md)
 * **v0.10 创作工坊极简重构与上下文统一词条化方案（Batch 1–6 及独立主审已验收）**：[./docs/design/archive/[已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md](./docs/design/archive/[已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md)
 * **v0.9 上下文协议净化、场记流控与三段式写作预设优化方案（Batch 9A–9D / 9V 已验收）**：[./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)；主报告：[./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md](./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)

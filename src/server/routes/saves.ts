@@ -1,0 +1,547 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { WorldPackOpening } from '../../shared/types.js';
+import type { SaveUiStatePatch } from '../../shared/ui-state.js';
+import { mergeTextRules } from '../../shared/text-rules.js';
+import { getGlobalTextRules } from '../config.js';
+import { SaveStore } from '../db/save-store.js';
+import { SchemaVersionError } from '../db/schema-version.js';
+import {
+  alignInitialStateProtagonist,
+  getSaveRuntimeWorldPackMeta,
+  resolveOpeningState,
+  resolveSaveProtagonistName,
+  withProtagonistName,
+} from '../engine/opening-state.js';
+import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
+import type { SaveCoreRouteDeps } from './route-deps.js';
+
+export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
+  const {
+    app,
+    savesDir,
+    worldPacksDir,
+    tmpDir,
+    saveStoreCache,
+    openSave,
+    openWorldPack,
+    listAvailableWorldPackIds,
+    presetEngine,
+    lifecycle,
+    projectCanonicalState,
+    buildSaveDetailResponse,
+    safeSaveKey,
+    safeWorldPackKey,
+    makeLocalId,
+  } = deps;
+
+  app.get('/api/saves', (c) => {
+    const files = fs.existsSync(savesDir)
+      ? fs.readdirSync(savesDir).filter((f) => f.endsWith('.sqlite'))
+      : [];
+    const list = files
+      .map((f) => {
+        try {
+          const id = f.replace(/\.sqlite$/, '');
+          const store = openSave(id);
+          const meta = store.getMeta();
+          const wp = openWorldPack(meta.worldPackId);
+          const state = projectCanonicalState(store, wp, meta.headTurnId);
+          const lineage = store.getLineageTurnIds(meta.headTurnId);
+          return {
+            ...meta,
+            turnCount: Math.max(0, lineage.length - 1),
+            eraDate: state.world.eraDate,
+            location: state.world.location,
+            phaseName: state.world.phaseName,
+          };
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => (b?.updatedAt || 0) - (a?.updatedAt || 0));
+    return c.json({ saves: list });
+  });
+
+  app.post('/api/saves', async (c) => {
+    const body = (await c.req.json()) as {
+      worldPackId?: string;
+      openingId?: string;
+      presetId?: string;
+      title?: string;
+      customOpening?: {
+        title?: string;
+        content?: string;
+        initialLocation?: string;
+        initialWeather?: string;
+      };
+    };
+    const availableIds = listAvailableWorldPackIds();
+    const wpId = body.worldPackId || availableIds[0];
+    if (!wpId) return c.json({ error: 'No WorldPack available in data/worldpacks' }, 400);
+
+    const wp = openWorldPack(wpId);
+    const wpMeta = wp.getMeta();
+    const openings = wp.listOpenings();
+    const customContent = body.customOpening?.content?.trim();
+    const chosenOpening: WorldPackOpening = customContent
+      ? {
+          id: 'custom',
+          title: body.customOpening?.title?.trim() || '自定义开局',
+          description: '玩家自定义开场白',
+          content: customContent,
+          initialLocation: body.customOpening?.initialLocation?.trim() || undefined,
+          initialWeather: body.customOpening?.initialWeather?.trim() || undefined,
+        }
+      : openings.find((o) => o.id === body.openingId) || openings[0];
+    if (!chosenOpening) return c.json({ error: 'WorldPack has no openings' }, 400);
+
+    const wpEntities = wp.listEntities();
+    const initialState = resolveOpeningState({
+      initialState: wp.getInitialState(),
+      meta: wpMeta,
+      opening: chosenOpening,
+      allEntities: wpEntities,
+    });
+
+    const presetId = body.presetId || presetEngine.list()[0]?.id || 'default';
+    const saveId = `save_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const fp = path.join(savesDir, `${saveId}.sqlite`);
+    const store = new SaveStore(fp);
+    saveStoreCache.set(saveId, store);
+
+    const cleanTitlePrefix = wpMeta.title.split(/[（(]/)[0].trim().slice(0, 14) || wpMeta.title.slice(0, 14);
+    const cleanOpeningPrefix = chosenOpening.title.split(/[（(]/)[0].trim().slice(0, 12) || chosenOpening.title.slice(0, 12);
+    const { meta, rootTurn } = store.initNewSave({
+      id: saveId,
+      title: body.title?.trim() || `${cleanTitlePrefix} · ${cleanOpeningPrefix}`,
+      worldPackId: wpId,
+      presetId,
+      openingId: chosenOpening.id,
+      openingProse: chosenOpening.content,
+      initialState,
+    });
+
+    return c.json({
+      meta,
+      worldPackMeta: wpMeta,
+      turns: [rootTurn],
+      state: store.projectStateAt(rootTurn.id, { meta: wpMeta, allEntities: wp.listEntities() }),
+      uiState: store.getSaveUiState(),
+    });
+  });
+
+  app.get('/api/saves/:id', (c) => {
+    const store = openSave(c.req.param('id'));
+    const all = c.req.query('all') === '1';
+    const rawLimit = c.req.query('limit');
+    let limit = 30;
+    if (all || rawLimit === '0') {
+      limit = 0;
+    } else if (rawLimit !== undefined) {
+      const parsed = Number(rawLimit);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        limit = Math.min(5000, Math.floor(parsed));
+      }
+    }
+    const includeTree = c.req.query('includeTree') === '1';
+    return c.json(buildSaveDetailResponse(store, { limit, includeTree }));
+  });
+
+  app.get('/api/saves/:id/turns', (c) => {
+    const store = openSave(c.req.param('id'));
+    const meta = store.getMeta();
+    const lineageIds = store.getLineageTurnIds(meta.headTurnId);
+    const totalTurns = Math.max(0, lineageIds.length - 1);
+
+    const rawLimit = Number(c.req.query('limit') ?? 30);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 30;
+    const rawBefore = c.req.query('beforeTurnIndex');
+    const rawAfter = c.req.query('afterTurnIndex');
+    const rawAround = c.req.query('aroundTurnIndex');
+
+    let sliceStart = 0;
+    let sliceEnd = lineageIds.length;
+
+    if (rawAround !== undefined && rawAround !== '' && Number.isFinite(Number(rawAround))) {
+      const targetIdx = Math.floor(Number(rawAround));
+      const rawRadius = Number(c.req.query('radius') ?? 15);
+      const radius = Number.isFinite(rawRadius) && rawRadius >= 0 ? Math.min(100, Math.floor(rawRadius)) : 15;
+      let centerPos = lineageIds.findIndex((n) => n.turnIndex === targetIdx);
+      if (centerPos < 0) {
+        centerPos = lineageIds.reduce(
+          (best, n, i) =>
+            Math.abs(n.turnIndex - targetIdx) < Math.abs(lineageIds[best].turnIndex - targetIdx) ? i : best,
+          0,
+        );
+      }
+      sliceStart = Math.max(0, centerPos - radius);
+      sliceEnd = Math.min(lineageIds.length, centerPos + radius + 1);
+    } else if (rawBefore !== undefined && rawBefore !== '' && Number.isFinite(Number(rawBefore))) {
+      const beforeIdx = Math.floor(Number(rawBefore));
+      const endPos = lineageIds.findIndex((n) => n.turnIndex >= beforeIdx);
+      sliceEnd = endPos < 0 ? lineageIds.length : endPos;
+      sliceStart = Math.max(0, sliceEnd - limit);
+    } else if (rawAfter !== undefined && rawAfter !== '' && Number.isFinite(Number(rawAfter))) {
+      const afterIdx = Math.floor(Number(rawAfter));
+      const startPos = lineageIds.findIndex((n) => n.turnIndex > afterIdx);
+      sliceStart = startPos < 0 ? lineageIds.length : startPos;
+      sliceEnd = Math.min(lineageIds.length, sliceStart + limit);
+    } else {
+      sliceEnd = lineageIds.length;
+      sliceStart = Math.max(0, sliceEnd - limit);
+    }
+
+    const targetSlice = lineageIds.slice(sliceStart, sliceEnd);
+    const turns = store.getTurnsByIds(targetSlice.map((n) => n.id));
+    const eventsByTurn = store.getTurnEventsBatch(turns.map((t) => t.id));
+    const oldestLoadedTurnIndex = turns.length > 0 ? turns[0].turnIndex : 0;
+    const newestLoadedTurnIndex = turns.length > 0 ? turns[turns.length - 1].turnIndex : 0;
+
+    return c.json({
+      turns,
+      eventsByTurn,
+      totalTurns,
+      hasMoreBefore: sliceStart > 0,
+      hasMoreAfter: sliceEnd < lineageIds.length,
+      oldestLoadedTurnIndex,
+      newestLoadedTurnIndex,
+      timelineRevision: meta.timelineRevision,
+      contentRevision: meta.contentRevision,
+    });
+  });
+
+  app.get('/api/saves/:id/tree', (c) => {
+    const store = openSave(c.req.param('id'));
+    const tree = store.getAllTurnsTree();
+    return c.json({ tree, totalNodes: tree.length });
+  });
+
+  app.get('/api/saves/:id/events', (c) => {
+    const store = openSave(c.req.param('id'));
+    const meta = store.getMeta();
+    const rawLimit = Number(c.req.query('limit') ?? 100);
+    const rawOffset = Number(c.req.query('offset') ?? 0);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.floor(rawLimit)) : 100;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+    const order = c.req.query('order') === 'asc' ? 'asc' : 'desc';
+    return c.json(store.listLineageEvents(meta.headTurnId, { limit, offset, order }));
+  });
+
+  app.get('/api/saves/:id/search', (c) => {
+    const store = openSave(c.req.param('id'));
+    const q = (c.req.query('q') || '').trim();
+    if (!q) return c.json({ error: '请输入检索关键词' }, 400);
+    const scope = c.req.query('scope') === 'all' ? 'all' : 'lineage';
+    const rawLimit = Number(c.req.query('limit') ?? 30);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 30;
+    return c.json(store.searchProse({ q, scope, limit }));
+  });
+
+  app.get('/api/saves/:id/bookmarks', (c) => {
+    const store = openSave(c.req.param('id'));
+    return c.json({ bookmarks: store.listBookmarksWithTurn(store.getMeta().headTurnId) });
+  });
+
+  app.get('/api/saves/:id/bookmarks/export', (c) => {
+    const store = openSave(c.req.param('id'));
+    const meta = store.getMeta();
+    const wp = openWorldPack(meta.worldPackId);
+    const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
+    const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+    const mergedRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
+    const md = store.exportBookmarksMarkdown(wpMeta.title, meta.headTurnId, wpMeta, mergedRules);
+    return c.text(md, 200, {
+      'content-type': 'text/markdown; charset=utf-8',
+      'content-disposition': `attachment; filename="${encodeURIComponent(`${meta.title}-收藏`)}.md"`,
+    });
+  });
+
+  app.post('/api/saves/:id/bookmarks', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      turnId?: string;
+      note?: string;
+      tags?: string[];
+    };
+    const turnId = String(body.turnId || '').trim();
+    if (!turnId) return c.json({ error: '缺少 turnId' }, 400);
+    return lifecycle.mutateContentInPlace({
+      rawSaveId: c.req.param('id'),
+      label: '创建收藏',
+      drain: { kind: 'none' },
+      abortCopilot: false,
+      run: (store) => {
+        if (!store.getTurn(turnId)) return c.json({ error: 'Turn not found' }, 404);
+        if (store.getBookmarkByTurnId(turnId)) return c.json({ error: '该回已收藏' }, 409);
+        const bookmark = store.createBookmark(turnId, body.note, body.tags);
+        return c.json({ bookmark }, 201);
+      },
+    });
+  });
+
+  app.patch('/api/saves/:id/bookmarks/:bookmarkId', async (c) => {
+    const bookmarkId = c.req.param('bookmarkId');
+    const body = (await c.req.json().catch(() => ({}))) as { note?: string | null; tags?: string[] };
+    return lifecycle.mutateContentInPlace({
+      rawSaveId: c.req.param('id'),
+      label: '修改收藏',
+      drain: { kind: 'none' },
+      abortCopilot: false,
+      run: (store) => {
+        const bookmark = store.updateBookmark(bookmarkId, {
+          note: body.note,
+          tags: body.tags,
+        });
+        if (!bookmark) return c.json({ error: 'Bookmark not found' }, 404);
+        return c.json({ bookmark });
+      },
+    });
+  });
+
+  app.delete('/api/saves/:id/bookmarks/by-turn/:turnId', (c) => {
+    const turnId = c.req.param('turnId');
+    return lifecycle.mutateContentInPlace({
+      rawSaveId: c.req.param('id'),
+      label: '移除收藏',
+      drain: { kind: 'none' },
+      abortCopilot: false,
+      run: (store) => {
+        const deleted = store.deleteBookmarkByTurnId(turnId);
+        return c.json({ ok: true, deleted });
+      },
+    });
+  });
+
+  app.delete('/api/saves/:id/bookmarks/:bookmarkId', (c) => {
+    const bookmarkId = c.req.param('bookmarkId');
+    return lifecycle.mutateContentInPlace({
+      rawSaveId: c.req.param('id'),
+      label: '删除收藏',
+      drain: { kind: 'none' },
+      abortCopilot: false,
+      run: (store) => {
+        const deleted = store.deleteBookmark(bookmarkId);
+        if (!deleted) return c.json({ error: 'Bookmark not found' }, 404);
+        return c.json({ ok: true });
+      },
+    });
+  });
+
+  app.get('/api/saves/:id/ui-state', (c) => {
+    const store = openSave(c.req.param('id'));
+    return c.json({ uiState: store.getSaveUiState() });
+  });
+
+  app.patch('/api/saves/:id/ui-state', async (c) => {
+    const store = openSave(c.req.param('id'));
+    const patch = (await c.req.json().catch(() => ({}))) as SaveUiStatePatch;
+    const uiState = store.patchSaveUiState(patch);
+    return c.json({ uiState });
+  });
+
+  app.patch('/api/saves/:id', async (c) => {
+    const body = (await c.req.json()) as { title?: string; presetId?: string };
+    return lifecycle.mutateContentInPlace({
+      rawSaveId: c.req.param('id'),
+      label: '修改存档信息',
+      drain: { kind: 'none' },
+      abortCopilot: false,
+      run: (store) => {
+        if (body.title !== undefined) {
+          store.renameSave(body.title);
+        }
+        if (body.presetId !== undefined) {
+          store.updatePresetId(body.presetId);
+        }
+        return c.json({ meta: store.getMeta() });
+      },
+    });
+  });
+
+  app.patch('/api/saves/:id/opening', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      openingId?: string;
+      updateTitle?: boolean;
+      expectedRevision?: number;
+    };
+    const openingId = String(body.openingId || '').trim();
+    if (!openingId) return c.json({ error: '请指定开场白 openingId' }, 400);
+    const expectedRevision =
+      typeof body.expectedRevision === 'number' && Number.isFinite(body.expectedRevision)
+        ? Math.floor(body.expectedRevision)
+        : undefined;
+
+    const { store } = await lifecycle.switchOpening({
+      rawSaveId: c.req.param('id'),
+      expectedRevision,
+      prepare: (store, meta) => {
+        const wp = openWorldPack(meta.worldPackId);
+        const wpMeta = wp.getMeta();
+        const chosenOpening = wp.listOpenings().find((o) => o.id === openingId);
+        if (!chosenOpening) {
+          throw new SaveLifecycleHttpError('未找到指定开场白', 404);
+        }
+
+        const origProtagonist = resolveSaveProtagonistName(store, wpMeta.protagonistName);
+        const identityMeta = withProtagonistName(wpMeta, origProtagonist);
+        const workInitialState = wp.getInitialState();
+        const alignedInitialState = alignInitialStateProtagonist(
+          workInitialState,
+          origProtagonist,
+          [wpMeta.protagonistName, workInitialState.protagonist.name],
+        );
+        const initialState = resolveOpeningState({
+          initialState: alignedInitialState,
+          meta: identityMeta,
+          opening: chosenOpening,
+          allEntities: wp.listEntities(),
+        });
+
+        const cleanTitlePrefix = wpMeta.title.split(/[（(]/)[0].trim().slice(0, 14) || wpMeta.title.slice(0, 14);
+        const cleanOpeningPrefix =
+          chosenOpening.title.split(/[（(]/)[0].trim().slice(0, 12) || chosenOpening.title.slice(0, 12);
+        const shouldUpdateTitle =
+          body.updateTitle !== false && meta.title.startsWith(`${cleanTitlePrefix} · `);
+
+        return {
+          openingId: chosenOpening.id,
+          openingProse: chosenOpening.content,
+          initialState,
+          ...(shouldUpdateTitle ? { title: `${cleanTitlePrefix} · ${cleanOpeningPrefix}` } : {}),
+        };
+      },
+    });
+    return c.json(buildSaveDetailResponse(store));
+  });
+
+  app.delete('/api/saves/:id', async (c) => {
+    const id = c.req.param('id').replace(/[^a-zA-Z0-9_\-]/g, '_');
+    await lifecycle.deleteSaveCompletely(id);
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/saves/:id/preset', async (c) => {
+    const { presetId } = (await c.req.json()) as { presetId: string };
+    return lifecycle.mutateContentInPlace({
+      rawSaveId: c.req.param('id'),
+      label: '切换叙事预设',
+      drain: { kind: 'none' },
+      abortCopilot: false,
+      run: (store) => {
+        store.updatePresetId(presetId);
+        return c.json({ meta: store.getMeta() });
+      },
+    });
+  });
+
+  app.post('/api/saves/:id/fork', async (c) => {
+    const rawSaveId = c.req.param('id');
+    const body = (await c.req.json().catch(() => ({}))) as { turnId?: string; title?: string };
+    const turnId = String(body.turnId || '').trim();
+    if (!turnId) return c.json({ error: '请指定分叉目标 turnId' }, 400);
+
+    const forked = await lifecycle.forkSave({
+      rawSaveId,
+      turnId,
+      title: body.title,
+    });
+    return c.json({
+      newSaveId: forked.newSaveId,
+      title: forked.title,
+      targetTurnId: forked.targetTurnId,
+      detail: buildSaveDetailResponse(forked.newStore),
+    });
+  });
+
+  app.get('/api/saves/:id/export', (c) => {
+    const store = openSave(c.req.param('id'));
+    const meta = store.getMeta();
+    const wp = openWorldPack(meta.worldPackId);
+    const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
+    const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+    const mergedRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
+    const md = store.exportLineageMarkdown(
+      wpMeta.title,
+      meta.headTurnId,
+      { meta: wpMeta, allEntities: wp.listEntities() },
+      mergedRules,
+    );
+    return c.text(md, 200, {
+      'content-type': 'text/markdown; charset=utf-8',
+      'content-disposition': `attachment; filename="${encodeURIComponent(meta.title)}.md"`,
+    });
+  });
+
+  app.get('/api/saves/:id/backup', async (c) => {
+    const id = safeSaveKey(c.req.param('id'));
+    const tmp = path.join(tmpDir, `${id}-${Date.now()}.sqlite`);
+    const { title, buffer: buf } = await lifecycle.backupSave({ rawSaveId: id, tmpPath: tmp });
+    const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+    return c.body(ab, 200, {
+      'content-type': 'application/x-sqlite3',
+      'content-disposition': `attachment; filename="${encodeURIComponent(title)}.sqlite"`,
+      'content-length': String(buf.byteLength),
+      'cache-control': 'no-store',
+    });
+  });
+
+  app.post('/api/saves/import', async (c) => {
+    const form = await c.req.formData().catch(() => null);
+    const file = form?.get('file');
+    if (!file || typeof file === 'string' || typeof (file as File).arrayBuffer !== 'function') {
+      return c.json({ error: '请上传 .sqlite 存档备份文件' }, 400);
+    }
+    const blob = file as File;
+    if (!blob.name.toLowerCase().endsWith('.sqlite')) {
+      return c.json({ error: '仅支持导入 .sqlite 存档备份' }, 400);
+    }
+    if (blob.size > 1024 * 1024 * 1024) return c.json({ error: '文件过大' }, 413);
+    const tmp = path.join(tmpDir, `import-save-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.sqlite`);
+    fs.writeFileSync(tmp, Buffer.from(await blob.arrayBuffer()));
+    let probe: SaveStore | null = null;
+    try {
+      probe = new SaveStore(tmp);
+      const meta = probe.getMeta();
+      if (!fs.existsSync(path.join(worldPacksDir, `${safeWorldPackKey(meta.worldPackId)}.worldpack.sqlite`))) {
+        return c.json({ error: `该存档依赖的作品「${meta.worldPackId}」不存在，请先导入作品` }, 400);
+      }
+      const newId = makeLocalId('save');
+      const nextMeta = probe.replaceMetaForImport({
+        id: newId,
+        title: `${meta.title}（导入）`.slice(0, 120),
+      });
+      probe.checkpointAndPrepareForMove();
+      probe = null;
+      const final = path.join(savesDir, `${newId}.sqlite`);
+      fs.renameSync(tmp, final);
+      for (const ext of ['-wal', '-shm']) {
+        const fp = `${tmp}${ext}`;
+        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+      }
+      return c.json({ meta: nextMeta }, 201);
+    } catch (err) {
+      if (err instanceof SchemaVersionError) {
+        return c.json({ error: err.message }, 409);
+      }
+      return c.json({ error: `导入失败：${err instanceof Error ? err.message : String(err)}` }, 400);
+    } finally {
+      try {
+        probe?.close();
+      } catch {
+        // ignore
+      }
+      for (const ext of ['', '-wal', '-shm']) {
+        const fp = `${tmp}${ext}`;
+        if (fs.existsSync(fp)) {
+          try {
+            fs.unlinkSync(fp);
+          } catch {
+            // ignore cleanup failure
+          }
+        }
+      }
+    }
+  });
+}

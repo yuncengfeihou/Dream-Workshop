@@ -130,8 +130,9 @@ export function normalizeDeepDirectorPresentCharacters(params: {
   if (out.length === 0) {
     return fallback.slice(0, 16);
   }
-  if (!seen.has(meta.protagonistName)) {
-    out.unshift(meta.protagonistName);
+  const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
+  if (!seen.has(protagonistName)) {
+    out.unshift(protagonistName);
   }
   return out.slice(0, 16);
 }
@@ -242,7 +243,7 @@ export async function runPass1Director(params: {
     writerPresetMaxChars: preset.spec?.targetMaxChars,
   });
   const presetVars = {
-    protagonist: meta.protagonistName,
+    protagonist: state.protagonist.name.trim() || meta.protagonistName,
     targetMinCharsOverride: charBounds.minChars,
     targetMaxCharsOverride: charBounds.maxChars,
   };
@@ -380,7 +381,7 @@ ${directorRulesList.join('\n')}`,
   for (const [tid, list] of compiled.proseSnippetsByTurnId.entries()) {
     sanitizedSnippets.set(
       tid,
-      list.map((s) => sanitizeProseForPrompt(s, textRules)),
+      list.map((s) => sanitizeProseForPrompt(s, textRules)).filter((s) => s.trim()),
     );
   }
   const recalledText = formatRecalledMemoriesWithBudget(
@@ -453,7 +454,7 @@ ${directorRulesList.join('\n')}`,
 
   const userPrompt = `${wrapXmlSection('turn_context', dirContextSections.join('\n\n'))}
 
-${wrapXmlSection('player_action', actionIntent.text, { actor: meta.protagonistName })}
+${wrapXmlSection('player_action', actionIntent.text, { actor: state.protagonist.name.trim() || meta.protagonistName })}
 
 请仅输出合法 JSON（不要 Markdown 围栏以外的任何废话），严格符合以下 Schema：
 {

@@ -16,6 +16,7 @@ import type {
   WorldPackRelation,
 } from '../../shared/types.js';
 import { runSchemaInitWithVersionGuard, WORLDPACK_SCHEMA_VERSION } from './schema-version.js';
+import { alignInitialStateRename } from '../engine/opening-state.js';
 
 function safeParseJsonArray<T = string>(raw: unknown): T[] {
   if (typeof raw !== 'string' || !raw.trim()) return [];
@@ -502,6 +503,13 @@ export class WorldPackStore {
   public updateMeta(patch: Partial<WorldPackMeta>): WorldPackMeta {
     const cur = this.getMeta();
     const merged = mergeWorldPackMetaPatch(cur, patch);
+    const previousInitialState = this.getInitialState();
+    const nextInitialState = alignInitialStateRename({
+      previousInitialState,
+      previousMeta: cur,
+      initialState: previousInitialState,
+      meta: merged,
+    });
     this.db.exec('BEGIN');
     try {
       this.db
@@ -510,40 +518,12 @@ export class WorldPackStore {
         )
         .run('meta', JSON.stringify(merged));
 
-      const initRow = this.db.prepare('SELECT value_json FROM kv_store WHERE key = ?').get('initial_state') as
-        | { value_json: string }
-        | undefined;
-      if (initRow) {
-        const initState = JSON.parse(initRow.value_json) as LiveWorldState;
-        let changed = false;
-        const nextProt = merged.protagonistName?.trim();
-        if (
-          nextProt &&
-          nextProt !== cur.protagonistName &&
-          initState.protagonist.name === cur.protagonistName
-        ) {
-          initState.protagonist.name = nextProt;
-          if (initState.worldEntities) {
-            for (const we of Object.values(initState.worldEntities)) {
-              if (we.owner === cur.protagonistName) {
-                we.owner = nextProt;
-              }
-            }
-          }
-          changed = true;
-        }
-        const nextPhaseName = merged.phaseNames?.[initState.world.phase]?.trim();
-        if (nextPhaseName && nextPhaseName !== initState.world.phaseName) {
-          initState.world.phaseName = nextPhaseName;
-          changed = true;
-        }
-        if (changed) {
-          this.db
-            .prepare(
-              'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
-            )
-            .run('initial_state', JSON.stringify(initState));
-        }
+      if (JSON.stringify(nextInitialState) !== JSON.stringify(previousInitialState)) {
+        this.db
+          .prepare(
+            'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+          )
+          .run('initial_state', JSON.stringify(nextInitialState));
       }
 
       this.db.exec('COMMIT');
@@ -573,18 +553,31 @@ export class WorldPackStore {
   }
 
   public updateInitialState(next: LiveWorldState, syncProtagonistName = false): LiveWorldState {
+    const curMeta = this.getMeta();
+    const previousInitialState = this.getInitialState();
+    const candidate = syncProtagonistName
+      ? alignInitialStateRename({
+          previousInitialState,
+          previousMeta: curMeta,
+          initialState: next,
+          meta: mergeWorldPackMetaPatch(curMeta, { protagonistName: next.protagonist.name.trim() }),
+        })
+      : structuredClone(next);
     this.db.exec('BEGIN');
     try {
       this.db
         .prepare(
           'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
         )
-        .run('initial_state', JSON.stringify(next));
+        .run('initial_state', JSON.stringify(candidate));
 
       if (syncProtagonistName) {
-        const curMeta = this.getMeta();
-        const nextName = next.protagonist.name.trim();
-        if (nextName && nextName !== curMeta.protagonistName) {
+        const nextName = candidate.protagonist.name.trim();
+        if (
+          nextName &&
+          nextName !== previousInitialState.protagonist.name.trim() &&
+          nextName !== curMeta.protagonistName
+        ) {
           const mergedMeta = mergeWorldPackMetaPatch(curMeta, { protagonistName: nextName });
           this.db
             .prepare(
@@ -595,7 +588,7 @@ export class WorldPackStore {
       }
 
       this.db.exec('COMMIT');
-      return next;
+      return candidate;
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;

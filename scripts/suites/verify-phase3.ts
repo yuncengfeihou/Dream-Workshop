@@ -1,12 +1,478 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import type { Hono } from 'hono';
 import { DEFAULT_TERMINOLOGY, resolveUiTheme, THEME_PRESETS } from '../../src/shared/themes.js';
+import { buildWorldPackBundleFromTemplate } from '../../src/shared/worldpack-templates.js';
 import type { LiveWorldState, WorldPackEntity, WorldPackMeta, WorldPackOpening } from '../../src/shared/types.js';
 import { ENGINE_SETTINGS_PATH, PRESETS_DIR, PROJECT_ROOT, SAVES_DIR, UI_STATE_PATH, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
+import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
+import { SaveMutationCoordinator } from '../../src/server/engine/orchestrator.js';
+import { DEFAULT_NATIVE_PRESET_ID, PresetEngine } from '../../src/server/preset/preset-engine.js';
+import { createAppContext } from '../../src/server/index.js';
+
+// M1-0a: independent pre-refactor inventory. Never derive expectations from app.routes.
+const EXPECTED_API_ROUTES = [
+  ['POST', '/api/logs/client'],
+  ['GET', '/api/logs/settings'],
+  ['PATCH', '/api/logs/settings'],
+  ['POST', '/api/logs/settings/reset'],
+  ['GET', '/api/logs/files'],
+  ['GET', '/api/logs/stats'],
+  ['GET', '/api/logs/tail'],
+  ['GET', '/api/logs/export'],
+  ['GET', '/api/logs/diagnostic'],
+  ['DELETE', '/api/logs'],
+  ['GET', '/api/health'],
+  ['GET', '/api/settings'],
+  ['PATCH', '/api/settings'],
+  ['POST', '/api/settings/test-models'],
+  ['GET', '/api/settings/retrieval'],
+  ['PATCH', '/api/settings/retrieval'],
+  ['GET', '/api/ui-state'],
+  ['PUT', '/api/ui-state'],
+  ['GET', '/api/assets/:scope/:file'],
+  ['POST', '/api/assets/:scope'],
+  ['DELETE', '/api/assets/:scope/:file'],
+  ['GET', '/api/worldpacks/templates'],
+  ['POST', '/api/worldpacks'],
+  ['DELETE', '/api/worldpacks/:id'],
+  ['GET', '/api/worldpacks/:id/export-json'],
+  ['POST', '/api/worldpacks/import-json'],
+  ['GET', '/api/worldpacks/:id/export'],
+  ['POST', '/api/worldpacks/import'],
+  ['GET', '/api/worldpacks'],
+  ['GET', '/api/worldpacks/:id'],
+  ['GET', '/api/worldpacks/:id/lint'],
+  ['POST', '/api/worldpacks/:id/lint'],
+  ['GET', '/api/worldpacks/:id/meta'],
+  ['PUT', '/api/worldpacks/:id/meta'],
+  ['PATCH', '/api/worldpacks/:id/meta'],
+  ['PATCH', '/api/worldpacks/:id/initial-state'],
+  ['GET', '/api/worldpacks/:id/entities'],
+  ['POST', '/api/worldpacks/:id/entities'],
+  ['PUT', '/api/worldpacks/:id/entities/:entityId'],
+  ['DELETE', '/api/worldpacks/:id/entities/:entityId'],
+  ['GET', '/api/worldpacks/:id/relations'],
+  ['POST', '/api/worldpacks/:id/relations'],
+  ['PUT', '/api/worldpacks/:id/relations/:relationId'],
+  ['DELETE', '/api/worldpacks/:id/relations/:relationId'],
+  ['GET', '/api/worldpacks/:id/openings'],
+  ['PUT', '/api/worldpacks/:id/openings/reorder'],
+  ['POST', '/api/worldpacks/:id/openings'],
+  ['PUT', '/api/worldpacks/:id/openings/:openingId'],
+  ['DELETE', '/api/worldpacks/:id/openings/:openingId'],
+  ['POST', '/api/worldpacks/:id/simulate'],
+  ['GET', '/api/presets'],
+  ['POST', '/api/presets'],
+  ['POST', '/api/presets/import'],
+  ['GET', '/api/presets/:id'],
+  ['POST', '/api/presets/:id/sync-builtin-modules'],
+  ['GET', '/api/presets/:id/export'],
+  ['PATCH', '/api/presets/:id'],
+  ['DELETE', '/api/presets/:id'],
+  ['GET', '/api/presets/:id/preview'],
+  ['POST', '/api/presets/:id/modules'],
+  ['POST', '/api/presets/:id/modules/reorder'],
+  ['POST', '/api/presets/:id/modules/copy-from'],
+  ['PATCH', '/api/presets/:id/modules/:moduleId'],
+  ['DELETE', '/api/presets/:id/modules/:moduleId'],
+  ['PATCH', '/api/presets/:id/spec'],
+  ['GET', '/api/saves'],
+  ['POST', '/api/saves'],
+  ['GET', '/api/saves/:id'],
+  ['GET', '/api/saves/:id/turns'],
+  ['GET', '/api/saves/:id/tree'],
+  ['GET', '/api/saves/:id/events'],
+  ['GET', '/api/saves/:id/search'],
+  ['GET', '/api/saves/:id/bookmarks'],
+  ['GET', '/api/saves/:id/bookmarks/export'],
+  ['POST', '/api/saves/:id/bookmarks'],
+  ['PATCH', '/api/saves/:id/bookmarks/:bookmarkId'],
+  ['DELETE', '/api/saves/:id/bookmarks/by-turn/:turnId'],
+  ['DELETE', '/api/saves/:id/bookmarks/:bookmarkId'],
+  ['GET', '/api/saves/:id/copilot/topics'],
+  ['POST', '/api/saves/:id/copilot/topics'],
+  ['PATCH', '/api/saves/:id/copilot/topics/:topicId'],
+  ['DELETE', '/api/saves/:id/copilot/topics/:topicId'],
+  ['DELETE', '/api/saves/:id/copilot/topics/:topicId/messages'],
+  ['GET', '/api/saves/:id/copilot/topics/:topicId/messages'],
+  ['DELETE', '/api/saves/:id/copilot/messages/:messageId'],
+  ['POST', '/api/saves/:id/copilot/chat'],
+  ['POST', '/api/saves/:id/copilot/messages/:messageId/retry'],
+  ['POST', '/api/saves/:id/copilot/messages/:messageId/edit-resend'],
+  ['GET', '/api/saves/:id/ui-state'],
+  ['PATCH', '/api/saves/:id/ui-state'],
+  ['PATCH', '/api/saves/:id'],
+  ['PATCH', '/api/saves/:id/opening'],
+  ['DELETE', '/api/saves/:id'],
+  ['GET', '/api/saves/:id/memories'],
+  ['PATCH', '/api/saves/:id/memories/:memoryId'],
+  ['DELETE', '/api/saves/:id/memories/:memoryId'],
+  ['POST', '/api/saves/:id/open-loops'],
+  ['PATCH', '/api/saves/:id/open-loops/:loopId'],
+  ['GET', '/api/saves/:id/inspect/list'],
+  ['POST', '/api/saves/:id/preset'],
+  ['DELETE', '/api/saves/:id/turns/:turnId'],
+  ['POST', '/api/saves/:id/fork'],
+  ['GET', '/api/saves/:id/turns/:turnId/inspect'],
+  ['GET', '/api/saves/:id/aftermath-status'],
+  ['PATCH', '/api/saves/:id/turns/:turnId'],
+  ['POST', '/api/saves/:id/turns/:turnId/resync-aftermath'],
+  ['PATCH', '/api/saves/:id/volumes/:volumeId'],
+  ['POST', '/api/saves/:id/volumes/:volumeId/rebuild'],
+  ['GET', '/api/saves/:id/export'],
+  ['GET', '/api/saves/:id/backup'],
+  ['POST', '/api/saves/import'],
+  ['POST', '/api/saves/:id/manual-event'],
+  ['POST', '/api/saves/:id/director-sparks'],
+  ['POST', '/api/saves/:id/state-events'],
+  ['POST', '/api/saves/:id/promote-entity'],
+  ['GET', '/api/canon/search'],
+  ['PATCH', '/api/saves/:id/events/:eventId'],
+  ['POST', '/api/saves/:id/turns/stream'],
+  ['POST', '/api/saves/:id/regenerate/stream'],
+  ['POST', '/api/saves/:id/turns/:turnId/repair'],
+] as const satisfies ReadonlyArray<readonly [string, string]>;
+
+function assertRouteInventory(app: Hono): void {
+  assert.equal(EXPECTED_API_ROUTES.length, 120, '静态预期表必须固定为 120 条');
+  const expectedKeys = EXPECTED_API_ROUTES.map(([method, routePath]) => `${method} ${routePath}`);
+  assert.equal(new Set(expectedKeys).size, expectedKeys.length, '静态预期表自身不得重复');
+  const businessRoutes = app.routes.filter(
+    (route) => route.method !== 'ALL' && route.path.startsWith('/api/') && !route.path.includes('*'),
+  );
+  assert.equal(businessRoutes.length, 120, 'Hono 业务路由总数必须严格等于 120');
+  const actualKeys = businessRoutes.map((route) => `${route.method} ${route.path}`);
+  assert.equal(new Set(actualKeys).size, 120, 'Hono 业务路由不得重复');
+  const expectedCounts = new Map<string, number>();
+  const actualCounts = new Map<string, number>();
+  for (const key of expectedKeys) expectedCounts.set(key, (expectedCounts.get(key) || 0) + 1);
+  for (const key of actualKeys) actualCounts.set(key, (actualCounts.get(key) || 0) + 1);
+  const missing = expectedKeys.filter((key) => !actualCounts.has(key));
+  const extra = actualKeys.filter((key) => !expectedCounts.has(key));
+  assert.deepEqual(missing, [], `缺失业务路由：${missing.join(', ')}`);
+  assert.deepEqual(extra, [], `多出业务路由：${extra.join(', ')}`);
+  for (const key of expectedKeys) {
+    assert.equal(actualCounts.get(key), expectedCounts.get(key), `路由出现次数不一致：${key}`);
+  }
+
+  const routeIndex = (method: string, routePath: string): number =>
+    app.routes.findIndex((route) => route.method === method && route.path === routePath);
+  assert.ok(
+    routeIndex('PUT', '/api/worldpacks/:id/openings/reorder') < routeIndex('PUT', '/api/worldpacks/:id/openings/:openingId'),
+    '开场 reorder 必须注册在单条开场编辑之前',
+  );
+  const staticFallbacks = app.routes.filter(
+    (route) => route.method === 'ALL' && !route.path.startsWith('/api/') && route.path.includes('*'),
+  );
+  for (const fallback of staticFallbacks) {
+    const fallbackIndex = app.routes.indexOf(fallback);
+    assert.ok(
+      app.routes.slice(fallbackIndex + 1).every((route) => !route.path.startsWith('/api/')),
+      `静态托管兜底必须位于全部 API 路由之后：${fallback.path}`,
+    );
+  }
+}
+
+const M1_TEST_TOKEN = 'm1-route-baseline-token';
+
+async function requestJson<T>(
+  app: Hono,
+  routePath: string,
+  init: RequestInit = {},
+  authenticated = true,
+): Promise<{ response: Response; body: T }> {
+  const response = await app.request(`http://localhost${routePath}`, {
+    ...init,
+    headers: {
+      ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...(authenticated ? { authorization: `Bearer ${M1_TEST_TOKEN}` } : {}),
+      ...(init.headers || {}),
+    },
+  });
+  return { response, body: (await response.json()) as T };
+}
+
+function createIsolatedFixture(root: string, name: string) {
+  const directories = {
+    savesDir: path.join(root, name, 'saves'),
+    worldPacksDir: path.join(root, name, 'worldpacks'),
+    presetsDir: path.join(root, name, 'presets'),
+    assetsDir: path.join(root, name, 'assets'),
+    tmpDir: path.join(root, name, 'tmp'),
+  };
+  for (const directory of Object.values(directories)) fs.mkdirSync(directory, { recursive: true });
+  const worldPackId = 'shared_worldpack';
+  const presetId = DEFAULT_NATIVE_PRESET_ID;
+  const saveId = 'shared_save';
+  const bundle = buildWorldPackBundleFromTemplate({
+    templateId: 'blank',
+    id: worldPackId,
+    title: `${name} worldpack`,
+    protagonistName: `${name} protagonist`,
+  });
+  bundle.initialState.world.location = `${name} location`;
+  bundle.openings.push({
+    id: 'opening_second',
+    title: `${name} second opening`,
+    description: 'M1 isolation fixture',
+    content: `${name} second opening prose`,
+  });
+  const worldPackStore = new WorldPackStore(path.join(directories.worldPacksDir, `${worldPackId}.worldpack.sqlite`));
+  try {
+    worldPackStore.writeBundle(bundle);
+  } finally {
+    worldPackStore.close();
+  }
+  const presetEngine = new PresetEngine(directories.presetsDir);
+  const preset = presetEngine.ensureDefaultPreset();
+  presetEngine.save({ ...preset, name: `${name} preset`, description: `${name} preset description` });
+  const saveStore = new SaveStore(path.join(directories.savesDir, `${saveId}.sqlite`));
+  try {
+    saveStore.initNewSave({
+      id: saveId,
+      title: `${name} save`,
+      worldPackId,
+      presetId,
+      openingId: bundle.openings[0].id,
+      openingProse: bundle.openings[0].content,
+      initialState: bundle.initialState,
+    });
+  } finally {
+    saveStore.close();
+  }
+  fs.writeFileSync(path.join(directories.assetsDir, `${name}.marker`), name);
+  fs.writeFileSync(path.join(directories.tmpDir, `${name}.marker`), name);
+  const aftermathQueue = new AftermathQueueManager();
+  const coordinator = new SaveMutationCoordinator();
+  const ctx = createAppContext({
+    ...directories,
+    aftermathQueue,
+    coordinator,
+    skipProcessHooks: true,
+  });
+  return { ctx, ...directories, worldPackId, presetId, saveId, bundle, aftermathQueue, coordinator };
+}
+
+async function verifyM1RouteBaseline(): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dreamforge-m1-0-'));
+  const previousToken = process.env.DF_ACCESS_TOKEN;
+  process.env.DF_ACCESS_TOKEN = M1_TEST_TOKEN;
+  let fixtureA: ReturnType<typeof createIsolatedFixture> | undefined;
+  let fixtureB: ReturnType<typeof createIsolatedFixture> | undefined;
+  let releaseTask: (() => void) | undefined;
+  let pendingTask: Promise<unknown> | undefined;
+  try {
+    fixtureA = createIsolatedFixture(root, 'instance_a');
+    fixtureB = createIsolatedFixture(root, 'instance_b');
+    const { ctx: ctxA, worldPackId, saveId, presetId } = fixtureA;
+    const { ctx: ctxB } = fixtureB;
+    assertRouteInventory(ctxA.app);
+    assertRouteInventory(ctxB.app);
+
+    const templates = await requestJson<{ templates: unknown[] }>(ctxA.app, '/api/worldpacks/templates');
+    assert.equal(templates.response.status, 200);
+    assert.ok(Array.isArray(templates.body.templates) && templates.body.templates.length > 0);
+    const detail = await requestJson<{ meta: WorldPackMeta }>(ctxA.app, `/api/worldpacks/${worldPackId}`);
+    assert.equal(detail.response.status, 200);
+    assert.equal(detail.body.meta.id, worldPackId, '静态 templates 路由不得遮蔽动态作品详情');
+    const invalidJsonImport = await requestJson<{ error: string }>(ctxA.app, '/api/worldpacks/import-json', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(invalidJsonImport.response.status, 400);
+    assert.equal(typeof invalidJsonImport.body.error, 'string');
+    const invalidNativeImport = await ctxA.app.request('http://localhost/api/worldpacks/import', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${M1_TEST_TOKEN}` },
+      body: new FormData(),
+    });
+    assert.equal(invalidNativeImport.status, 400);
+    assert.equal(typeof ((await invalidNativeImport.json()) as { error?: unknown }).error, 'string');
+
+    const beforeReorder = await requestJson<{ openings: WorldPackOpening[] }>(
+      ctxA.app,
+      `/api/worldpacks/${worldPackId}/openings`,
+    );
+    assert.equal(beforeReorder.body.openings.length, 2);
+    const originalIds = beforeReorder.body.openings.map((opening) => opening.id);
+    const reorderedIds = [...originalIds].reverse();
+    const reordered = await requestJson<{ openings: WorldPackOpening[] }>(
+      ctxA.app,
+      `/api/worldpacks/${worldPackId}/openings/reorder`,
+      { method: 'PUT', body: JSON.stringify({ orderedIds: reorderedIds }) },
+    );
+    assert.equal(reordered.response.status, 200);
+    assert.deepEqual(reordered.body.openings.map((opening) => opening.id), reorderedIds);
+    const editedOpeningId = reorderedIds[0];
+    const editedOpening = reordered.body.openings[0];
+    const edited = await requestJson<{ opening: WorldPackOpening }>(
+      ctxA.app,
+      `/api/worldpacks/${worldPackId}/openings/${editedOpeningId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: editedOpening.title,
+          description: editedOpening.description,
+          content: 'M1 edited opening prose',
+        }),
+      },
+    );
+    assert.equal(edited.response.status, 200);
+    assert.equal(edited.body.opening.content, 'M1 edited opening prose');
+    const afterEdit = await requestJson<{ openings: WorldPackOpening[] }>(
+      ctxA.app,
+      `/api/worldpacks/${worldPackId}/openings`,
+    );
+    assert.deepEqual(afterEdit.body.openings.map((opening) => opening.id), reorderedIds);
+    assert.equal(afterEdit.body.openings[0].content, 'M1 edited opening prose');
+
+    const preflight = await ctxA.app.request('http://localhost/api/worldpacks', {
+      method: 'OPTIONS',
+      headers: { origin: 'http://127.0.0.1:3799', 'access-control-request-method': 'GET' },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://127.0.0.1:3799');
+    const unauthorized = await requestJson<{ error: string }>(ctxA.app, '/api/worldpacks', {}, false);
+    assert.equal(unauthorized.response.status, 401);
+    assert.equal(typeof unauthorized.body.error, 'string');
+    const health = await requestJson<{ ok: boolean }>(ctxA.app, '/api/health', {}, false);
+    assert.equal(health.response.status, 200);
+    assert.equal(health.body.ok, true, '健康检查必须保留免鉴权例外');
+    const onError = await requestJson<{ error: string }>(ctxA.app, '/api/worldpacks/missing_worldpack');
+    assert.equal(onError.response.status, 404);
+    assert.equal(typeof onError.body.error, 'string', 'onError 必须返回 JSON 错误');
+    const notFound = await requestJson<{ error: string }>(ctxA.app, '/api/m1-unknown-route');
+    assert.equal(notFound.response.status, 404);
+    assert.match(notFound.body.error, /API route not found/);
+    if (fs.existsSync(path.join(PROJECT_ROOT, 'dist', 'web', 'index.html'))) {
+      const homepage = await ctxA.app.request('http://localhost/');
+      assert.equal(homepage.status, 200, '构建后首页必须返回 200');
+      assert.match(homepage.headers.get('content-type') || '', /text\/html/i);
+      assert.match(await homepage.text(), /<html\b/i, '首页响应必须包含 HTML');
+    }
+
+    const assetDir = path.join(fixtureA.assetsDir, worldPackId);
+    fs.mkdirSync(assetDir, { recursive: true });
+    fs.writeFileSync(path.join(assetDir, 'shared.png'), Buffer.from('instance-a-asset'));
+    const assetA = await ctxA.app.request(`http://localhost/api/assets/${worldPackId}/shared.png`, {
+      headers: { authorization: `Bearer ${M1_TEST_TOKEN}` },
+    });
+    assert.equal(assetA.status, 200);
+    assert.equal(await assetA.text(), 'instance-a-asset');
+    const assetBBefore = await requestJson<{ error: string }>(ctxB.app, `/api/assets/${worldPackId}/shared.png`);
+    assert.equal(assetBBefore.response.status, 404, '同名资产不得跨实例串线');
+
+    await requestJson(ctxA.app, `/api/worldpacks/${worldPackId}/meta`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title: 'Instance A changed worldpack' }),
+    });
+    await requestJson(ctxA.app, `/api/presets/${presetId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ description: 'Instance A changed preset' }),
+    });
+    await requestJson(ctxA.app, `/api/saves/${saveId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title: 'Instance A changed save' }),
+    });
+    const bWorldPack = await requestJson<{ meta: WorldPackMeta }>(ctxB.app, `/api/worldpacks/${worldPackId}`);
+    const bPreset = await requestJson<{ preset: { description: string } }>(ctxB.app, `/api/presets/${presetId}`);
+    const bSave = await requestJson<{ meta: { title: string }; state: LiveWorldState }>(ctxB.app, `/api/saves/${saveId}`);
+    assert.equal(bWorldPack.body.meta.title, 'instance_b worldpack');
+    assert.equal(bPreset.body.preset.description, 'instance_b preset description');
+    assert.equal(bSave.body.meta.title, 'instance_b save');
+    assert.equal(bSave.body.state.world.location, 'instance_b location');
+    assert.notEqual(fixtureA.worldPacksDir, fixtureB.worldPacksDir);
+    assert.notEqual(fixtureA.presetsDir, fixtureB.presetsDir);
+    assert.notEqual(fixtureA.savesDir, fixtureB.savesDir);
+    assert.notEqual(fixtureA.assetsDir, fixtureB.assetsDir);
+    assert.notEqual(fixtureA.tmpDir, fixtureB.tmpDir);
+
+    pendingTask = fixtureA.aftermathQueue.enqueue({
+      saveId,
+      turnId: 'controlled_pending_turn',
+      turnIndex: 1,
+      proseVersion: 1,
+      task: (signal) =>
+        new Promise<void>((resolve) => {
+          const finish = (): void => {
+            signal.removeEventListener('abort', finish);
+            resolve();
+          };
+          releaseTask = finish;
+          signal.addEventListener('abort', finish, { once: true });
+        }),
+    });
+    await Promise.resolve();
+    const busyA = await requestJson<{ aftermathStatus: { busy: boolean } }>(ctxA.app, `/api/saves/${saveId}/aftermath-status`);
+    assert.equal(busyA.body.aftermathStatus.busy, true, 'A 的受控未决任务必须可见');
+    const busyB = await requestJson<{ aftermathStatus: { busy: boolean } }>(ctxB.app, `/api/saves/${saveId}/aftermath-status`);
+    assert.equal(busyB.body.aftermathStatus.busy, false, 'B 不得看到 A 的同名存档队列');
+    const writableB = await requestJson<{ meta: { title: string } }>(ctxB.app, `/api/saves/${saveId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title: 'Instance B writable while A busy' }),
+    });
+    assert.equal(writableB.response.status, 200);
+    assert.equal(writableB.body.meta.title, 'Instance B writable while A busy');
+
+    let releaseLock: (() => void) | undefined;
+    const lockedTask = fixtureA.coordinator.runExclusive(
+      saveId,
+      'm1_controlled_lock',
+      undefined,
+      () =>
+        new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        }),
+    );
+    try {
+      await Promise.resolve();
+      assert.equal(fixtureA.coordinator.isBusy(saveId), true, 'A 的受控协调器锁必须生效');
+      assert.equal(fixtureB.coordinator.isBusy(saveId), false, 'B 不得看到 A 的同名存档锁');
+      const writableDuringLock = await requestJson<{ meta: { title: string } }>(ctxB.app, `/api/saves/${saveId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title: 'Instance B writable while A locked' }),
+      });
+      assert.equal(writableDuringLock.response.status, 200);
+      assert.equal(writableDuringLock.body.meta.title, 'Instance B writable while A locked');
+    } finally {
+      releaseLock?.();
+      await lockedTask;
+    }
+
+    ctxA.closeAll();
+    const afterCloseWorldPack = await requestJson<{ meta: WorldPackMeta }>(ctxB.app, `/api/worldpacks/${worldPackId}`);
+    const afterCloseSave = await requestJson<{ meta: { title: string } }>(ctxB.app, `/api/saves/${saveId}`);
+    const afterClosePreset = await requestJson<{ preset: { description: string } }>(ctxB.app, `/api/presets/${presetId}`);
+    assert.equal(afterCloseWorldPack.response.status, 200);
+    assert.equal(afterCloseWorldPack.body.meta.title, 'instance_b worldpack');
+    assert.equal(afterCloseSave.response.status, 200);
+    assert.equal(afterCloseSave.body.meta.title, 'Instance B writable while A locked');
+    assert.equal(afterClosePreset.response.status, 200);
+    assert.equal(afterClosePreset.body.preset.description, 'instance_b preset description');
+
+    releaseTask?.();
+    releaseTask = undefined;
+    assert.ok(pendingTask);
+    await pendingTask;
+    pendingTask = undefined;
+    await fixtureA.aftermathQueue.waitForSaveIdle(saveId);
+    console.log('✅ M1-0a/b：120 条独立静态路由基线、高风险真实命中与同进程双实例隔离全部通过！\n');
+  } finally {
+    releaseTask?.();
+    if (pendingTask) await pendingTask;
+    fixtureA?.ctx.closeAll();
+    fixtureB?.ctx.closeAll();
+    if (previousToken === undefined) delete process.env.DF_ACCESS_TOKEN;
+    else process.env.DF_ACCESS_TOKEN = previousToken;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
 
 function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
   const out: string[] = [];
@@ -50,6 +516,8 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 async function main() {
   console.log('🧪 启动造梦工坊 v0.4 Phase 3 全栈验收套件（P3.1 CRUD + P3.2/P3.3 主题与通用性）...\n');
+
+  await verifyM1RouteBaseline();
 
   // ==================== 1. 全源码（含前端）零具体作品硬编码审计 ====================
   console.log('--- [1/4] 验证全源码（shared + server + web）零作品专名硬编码 ---');

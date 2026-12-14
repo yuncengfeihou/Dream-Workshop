@@ -12,11 +12,91 @@ import {
   ListChecks,
   Zap,
 } from 'lucide-react';
-import type { TurnInspectSnapshot, TurnTraceStep } from '../../shared/types.js';
+import type { TurnInspectMemoryDetail, TurnInspectSnapshot, TurnTraceStep } from '../../shared/types.js';
+import { MEMORY_DELIVERY_LABELS, MEMORY_SOURCE_LABELS, UI_TECHNICAL_TERM_LABELS } from '../domainLabels.js';
 import { TurnStateDiagnosticsPanel } from './TurnStateDiagnosticsPanel.js';
 import { TurnTracePanel } from './TurnTracePanel.js';
 
 export type TurnInspectContentTab = 'trace' | 'entities' | 'memories' | 'state' | 'prompt';
+
+export interface InspectMemoryPartition {
+  injected: TurnInspectMemoryDetail[];
+  selectedNotInjected: TurnInspectMemoryDetail[];
+  historicalUnknown: TurnInspectMemoryDetail[];
+  candidates: TurnInspectMemoryDetail[];
+}
+
+export function partitionInspectMemories(snapshot: Pick<TurnInspectSnapshot, 'recalledMemories' | 'candidateMemories'>): InspectMemoryPartition {
+  const partition: InspectMemoryPartition = {
+    injected: [],
+    selectedNotInjected: [],
+    historicalUnknown: [],
+    candidates: [],
+  };
+  for (const memory of [...snapshot.recalledMemories, ...snapshot.candidateMemories]) {
+    if (memory.injected === true) partition.injected.push(memory);
+    else if (memory.selected && memory.injected === false) partition.selectedNotInjected.push(memory);
+    else if (memory.selected && memory.injected === undefined) partition.historicalUnknown.push(memory);
+    else partition.candidates.push(memory);
+  }
+  return partition;
+}
+
+function InspectMemoryGroup({ title, memories, turnUnit }: {
+  title: string;
+  memories: TurnInspectMemoryDetail[];
+  turnUnit: string;
+}) {
+  if (memories.length === 0) return null;
+  return (
+    <div>
+      <div className="mb-2.5 text-[11.5px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+        {title}（{memories.length}）
+      </div>
+      <div className="space-y-2">
+        {memories.map((memory) => (
+          <div key={`${memory.memoryId}_${memory.turnId}`} className="df-surface p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium" style={{ color: 'var(--accent-primary)' }}>
+                第 {memory.turnIndex} {turnUnit} · {memory.eraDate} · {memory.location}
+              </span>
+              {memory.source && (
+                <span className="df-badge h-5 px-1.5 text-[10px] font-sans" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>
+                  {MEMORY_SOURCE_LABELS[memory.source]}
+                </span>
+              )}
+              {memory.deliveryMode && (
+                <span className="df-badge h-5 px-1.5 text-[10px] font-sans" style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)' }}>
+                  {MEMORY_DELIVERY_LABELS[memory.deliveryMode]}
+                </span>
+              )}
+              <div className="flex flex-wrap gap-1 font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                {memory.rrfRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)' }}>RRF #{memory.rrfRank}</span>}
+                {memory.proseFtsRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }} title={UI_TECHNICAL_TERM_LABELS.FTS}>原文FTS #{memory.proseFtsRank}</span>}
+                {memory.conjunctiveRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}>精确AND #{memory.conjunctiveRank}</span>}
+                {memory.graphPprRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-secondary)' }}>图谱PPR #{memory.graphPprRank}</span>}
+                {memory.escapeHatchHit && <span className="df-badge h-5 px-1.5 font-sans" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>逃生舱补查</span>}
+                {memory.rerankScore !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)' }}>Rerank {memory.rerankScore.toFixed(3)}</span>}
+                {memory.jevScore !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-secondary)' }}>Jev {memory.jevScore.toFixed(3)}</span>}
+              </div>
+            </div>
+            <p className="mt-1.5 leading-relaxed">{memory.summary}</p>
+            <div className="mt-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>判定：{memory.reason}</div>
+            {memory.snippets && memory.snippets.length > 0 && (
+              <div className="mt-2 space-y-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                {memory.snippets.map((snippet, index) => (
+                  <div key={`${memory.memoryId}_snippet_${index}`} className="border-l-2 pl-2 whitespace-pre-wrap break-words" style={{ borderColor: 'var(--border-subtle)' }}>
+                    {snippet}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 interface Props {
   snapshot: TurnInspectSnapshot;
@@ -56,6 +136,12 @@ export const TurnInspectContent: React.FC<Props> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [promptFilter, setPromptFilter] = useState('');
   const steps = traceSteps ?? snapshot.trace ?? [];
+  const memoryPartition = useMemo(() => partitionInspectMemories(snapshot), [snapshot]);
+  const historicalMemoryUnknown = memoryPartition.injected.length === 0 && memoryPartition.historicalUnknown.length > 0;
+  const memoryTotal = memoryPartition.injected.length + memoryPartition.selectedNotInjected.length + memoryPartition.candidates.length;
+  const memorySummary = historicalMemoryUnknown
+    ? '本次未记录'
+    : `${memoryPartition.injected.length}/${memoryTotal}`;
 
   useEffect(() => {
     setTab(initialTab);
@@ -98,7 +184,7 @@ export const TurnInspectContent: React.FC<Props> = ({
   const tabs = [
     { id: 'trace' as const, label: `处理流程 (${steps.length})`, icon: ListChecks },
     { id: 'entities' as const, label: `设定召回 (${snapshot.activatedEntities.length}/${snapshot.candidateEntities.length})`, icon: Layers },
-    { id: 'memories' as const, label: `记忆召回 (${snapshot.recalledMemories.length}/${snapshot.candidateMemories.length})`, icon: Database },
+    { id: 'memories' as const, label: `记忆召回 (${memorySummary})`, icon: Database },
     {
       id: 'state' as const,
       label: (snapshot.directiveEvaluations?.length ?? 0) > 0
@@ -139,7 +225,7 @@ export const TurnInspectContent: React.FC<Props> = ({
           <div className="df-surface px-3 py-2.5">
             <div style={{ color: 'var(--text-muted)' }}>召回与联动</div>
             <div className="df-tabular mt-1 font-mono font-medium">
-              实体 {snapshot.activatedEntities.length} · 记忆 {snapshot.recalledMemories.length}/{snapshot.recalledMemories.length + snapshot.candidateMemories.length} · 未决 {snapshot.activeOpenLoopsCount}
+              实体 {snapshot.activatedEntities.length} · 记忆 {memorySummary} · 未决 {snapshot.activeOpenLoopsCount}
             </div>
           </div>
           <div className="df-surface px-3 py-2.5">
@@ -334,63 +420,13 @@ export const TurnInspectContent: React.FC<Props> = ({
 
         {tab === 'memories' && (
           <div className="space-y-5">
-            <div>
-              <div className="mb-2.5 text-[11.5px] font-semibold" style={{ color: 'var(--accent-secondary)' }}>
-                已注入本回的剧情记忆（{snapshot.recalledMemories.length}）
-              </div>
-              {snapshot.recalledMemories.length === 0 ? (
-                <div style={{ color: 'var(--text-muted)' }}>本轮未注入远期剧情记忆（方式：{snapshot.memoryMethod}）。</div>
-              ) : (
-                <div className="space-y-2.5">
-                  {snapshot.recalledMemories.map((memory) => (
-                    <div key={memory.memoryId} className="rounded-xl p-3.5" style={{ background: 'var(--accent-secondary-soft)' }}>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                          第 {memory.turnIndex} {turnUnit} · {memory.eraDate} · {memory.location}
-                        </span>
-                        <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
-                          {memory.deliveryMode === 'full_prose' && <span className="df-badge h-5 px-1.5 font-sans font-semibold" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>无损原稿直出</span>}
-                          {memory.deliveryMode === 'snippet_card' && <span className="df-badge h-5 px-1.5 font-sans" style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)' }}>富卡+原段</span>}
-                          {memory.rrfRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)' }}>RRF #{memory.rrfRank}</span>}
-                          {memory.proseFtsRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}>原文FTS #{memory.proseFtsRank}</span>}
-                          {memory.conjunctiveRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}>精确AND #{memory.conjunctiveRank}</span>}
-                          {memory.graphPprRank !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-secondary)' }}>图谱PPR #{memory.graphPprRank}</span>}
-                          {memory.escapeHatchHit && <span className="df-badge h-5 px-1.5 font-sans" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>逃生舱补查</span>}
-                          {memory.rerankScore !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)' }}>Rerank {memory.rerankScore.toFixed(3)}</span>}
-                          {memory.jevScore !== undefined && <span className="df-badge h-5 px-1.5" style={{ background: 'var(--bg-page)', color: 'var(--accent-secondary)' }}>Jev {memory.jevScore.toFixed(3)}</span>}
-                        </div>
-                      </div>
-                      <p className="mt-1.5 leading-relaxed" style={{ color: 'var(--text-main)' }}>{memory.summary}</p>
-                      <div className="mt-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>判定：{memory.reason}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            {snapshot.candidateMemories.length > 0 && (
-              <div>
-                <div className="mb-2 text-[11.5px] font-semibold" style={{ color: 'var(--text-muted)' }}>候选池未入选记录（{snapshot.candidateMemories.length}）</div>
-                <div className="space-y-1.5">
-                  {snapshot.candidateMemories.map((memory) => (
-                    <div key={memory.memoryId} className="df-surface p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-medium">第 {memory.turnIndex} {turnUnit} · {memory.eraDate} · {memory.location}</span>
-                        <div className="df-tabular flex flex-wrap gap-1.5 font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          {memory.rrfRank !== undefined && <span>RRF #{memory.rrfRank}</span>}
-                          {memory.conjunctiveRank !== undefined && <span>精确AND #{memory.conjunctiveRank}</span>}
-                          {memory.graphPprRank !== undefined && <span>图谱PPR #{memory.graphPprRank}</span>}
-                          {memory.escapeHatchHit && <span>逃生舱补查</span>}
-                          {memory.rerankScore !== undefined && <span>Rerank {memory.rerankScore.toFixed(3)}</span>}
-                          {memory.jevScore !== undefined && <span>Jev {memory.jevScore.toFixed(3)}</span>}
-                          <span>({memory.reason})</span>
-                        </div>
-                      </div>
-                      <div className="mt-1 line-clamp-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>{memory.summary}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            {memoryPartition.injected.length === 0 && !historicalMemoryUnknown && (
+              <div style={{ color: 'var(--text-muted)' }}>本轮未注入远期剧情记忆（方式：{snapshot.memoryMethod}）。</div>
             )}
+            <InspectMemoryGroup title="已注入" memories={memoryPartition.injected} turnUnit={turnUnit} />
+            <InspectMemoryGroup title="选中未送" memories={memoryPartition.selectedNotInjected} turnUnit={turnUnit} />
+            <InspectMemoryGroup title="历史初选 · 本次未记录" memories={memoryPartition.historicalUnknown} turnUnit={turnUnit} />
+            <InspectMemoryGroup title="仅候选" memories={memoryPartition.candidates} turnUnit={turnUnit} />
           </div>
         )}
 

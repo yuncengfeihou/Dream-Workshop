@@ -53,6 +53,7 @@ import type {
 } from '../../shared/types.js';
 import { estimateTokens, formatTokens } from '../../shared/tokens.js';
 import { api, type PresetAgentPreview, type PresetPreviewAgent, type WorldPackListItem } from '../api.js';
+import { UI_DOMAIN_TERMS } from '../domainLabels.js';
 import { DfSelect } from './DfSelect.js';
 import { ConfirmDialog, PromptDialog, useConfirmDialog, useEscapeKey } from './DialogModal.js';
 import { ProseRenderer } from './ProseRenderer.js';
@@ -2913,7 +2914,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                     [
                       ['global', '全局', globalTextRules.length],
                       ['preset', '当前预设', currentPreset?.textRules?.length || 0],
-                      ['worldpack', '指定作品', targetRuleWpMeta?.textRules?.length || 0],
+                      ['worldpack', `指定${UI_DOMAIN_TERMS.work}`, targetRuleWpMeta?.textRules?.length || 0],
                     ] as const
                   ).map(([k, label, count]) => (
                     <button
@@ -3416,7 +3417,7 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                       {SCOPE_META[editingRule.scope].desc}
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_92px_92px]">
+                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_92px]">
                       <label className="flex min-w-0 flex-col gap-1">
                         <span className="flex items-center justify-between text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                           <span>匹配正则表达式</span>
@@ -3431,17 +3432,6 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                           onChange={(e) => setEditingRule({ ...editingRule, pattern: e.target.value })}
                           placeholder="输入正则表达式"
                           className="df-input h-8.5 w-full min-w-0 px-3 font-mono text-xs"
-                        />
-                      </label>
-                      <label className="flex min-w-0 flex-col gap-1">
-                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                          标志 Flags
-                        </span>
-                        <input
-                          value={editingRule.flags || 'gi'}
-                          onChange={(e) => setEditingRule({ ...editingRule, flags: e.target.value })}
-                          placeholder="gi"
-                          className="df-input h-8.5 w-full min-w-0 px-2.5 font-mono text-xs"
                         />
                       </label>
                       <label className="flex min-w-0 flex-col gap-1">
@@ -3463,6 +3453,31 @@ export const PresetsRulesWorkspace: React.FC<Props> = ({
                         />
                       </label>
                     </div>
+
+                    <details
+                      className="rounded-lg border px-3 py-2 text-[11px]"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                      open={regexValidationError ? true : undefined}
+                      data-testid="rule-regex-flags"
+                    >
+                      <summary className="cursor-pointer font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        正则标志与技术说明
+                      </summary>
+                      <div className="mt-3 space-y-3">
+                        <label className="flex min-w-0 flex-col gap-1">
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>标志 Flags</span>
+                          <input
+                            value={editingRule.flags || 'gi'}
+                            onChange={(e) => setEditingRule({ ...editingRule, flags: e.target.value })}
+                            placeholder="gi"
+                            className="df-input h-8.5 w-full min-w-0 px-2.5 font-mono text-xs"
+                          />
+                        </label>
+                        <p className="leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                          常用标志：g 全局匹配、i 忽略大小写、m 多行、s 允许点号匹配换行。替换文本支持 $1、$2 捕获组；复杂或高风险写法会在保存前被拦截。
+                        </p>
+                      </div>
+                    </details>
 
                     {regexValidationError && (
                       <div className="text-[11px]" style={{ color: 'var(--accent-danger)' }}>

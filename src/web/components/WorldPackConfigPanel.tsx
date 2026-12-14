@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Monitor,
   Palette,
   Plus,
   Shield,
@@ -21,6 +22,7 @@ import type {
   WorldPackMeta,
 } from '../../shared/types.js';
 import type { WorldPackDetailPayload } from '../api.js';
+import { UI_DOMAIN_TERMS } from '../domainLabels.js';
 import { CsvTextInput } from './CsvTextInput.js';
 import { DfSelect } from './DfSelect.js';
 import { DfSwitch } from './DfSwitch.js';
@@ -91,6 +93,27 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
     const next = [...metaDraft.guardrailRules];
     next[index] = { ...next[index], ...patch };
     onMetaChange({ ...metaDraft, guardrailRules: next });
+  };
+
+  const patchSidebarLayout = (patch: Partial<NonNullable<NonNullable<WorldPackMeta['uiConfig']>['sidebarLayout']>>) => {
+    onMetaChange({
+      ...metaDraft,
+      uiConfig: {
+        ...(metaDraft.uiConfig || {}),
+        sidebarLayout: {
+          ...(metaDraft.uiConfig?.sidebarLayout || {}),
+          ...patch,
+        },
+      },
+    });
+  };
+
+  const hiddenSections = metaDraft.uiConfig?.sidebarLayout?.hiddenSections || [];
+  const toggleHiddenSection = (key: string, hidden: boolean) => {
+    const next = hidden
+      ? Array.from(new Set([...hiddenSections, key]))
+      : hiddenSections.filter((section) => section !== key);
+    patchSidebarLayout({ hiddenSections: next });
   };
 
   return (
@@ -169,6 +192,69 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
               options={Object.values(THEME_PRESETS).map((theme) => ({ value: theme.id, label: theme.name }))}
             />
           </label>
+        </section>
+
+        <section className="df-card space-y-4 p-4 sm:p-5" data-testid="sidebar-layout-config">
+          <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
+            <Monitor className="h-4 w-4" />
+            {UI_DOMAIN_TERMS.interfaceDisplay}
+          </div>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[11.5px] font-medium">显示年龄标尺</div>
+                <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>仅开启历法算岁能力时生效</div>
+              </div>
+              <DfSwitch
+                checked={metaDraft.uiConfig?.sidebarLayout?.showAgeClock !== false}
+                onChange={(checked) => patchSidebarLayout({ showAgeClock: checked })}
+                ariaLabel="显示年龄标尺"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[11.5px] font-medium">在侧边沙盘顶栏显示主角数值</div>
+                <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>关闭后仍可在人物页查看与调整</div>
+              </div>
+              <DfSwitch
+                checked={metaDraft.uiConfig?.sidebarLayout?.showMetersInHeader !== false}
+                onChange={(checked) => patchSidebarLayout({ showMetersInHeader: checked })}
+                ariaLabel="在侧边沙盘顶栏显示主角数值"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[11.5px] font-medium">桌面端冷启动默认展开侧边沙盘</div>
+                <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>仅首次打开时应用，不覆盖手动开关；窄屏始终收起</div>
+              </div>
+              <DfSwitch
+                checked={metaDraft.uiConfig?.sidebarLayout?.defaultDrawerOpen !== false}
+                onChange={(checked) => patchSidebarLayout({ defaultDrawerOpen: checked })}
+                ariaLabel="桌面端冷启动默认展开侧边沙盘"
+              />
+            </div>
+          </div>
+          <div className="border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="mb-2 text-[11.5px] font-medium">隐藏侧边沙盘内建页签或区块</div>
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              {([
+                ['overview', '概览'],
+                ['characters', '人物'],
+                ['memory', '记忆'],
+                ['canon', '考据'],
+                ['age', '年龄标尺'],
+              ] as const).map(([key, label]) => (
+                <label key={key} className="flex cursor-pointer items-center gap-1.5 text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={hiddenSections.includes(key)}
+                    onChange={(event) => toggleHiddenSection(key, event.target.checked)}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
         </section>
 
         <section className="df-card overflow-hidden">

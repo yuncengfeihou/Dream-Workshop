@@ -48,6 +48,7 @@ import {
   EPISTEMIC_VISIBILITY_META,
   OPEN_LOOP_KIND_LABELS,
   OPEN_LOOP_STATUS_META,
+  UI_DOMAIN_TERMS,
   formatEventBadge,
 } from '../domainLabels.js';
 import type { WorkspaceId } from './NavRail.js';
@@ -90,8 +91,20 @@ interface Props {
   onNotice?: (notice: PipelineNotice) => void;
 }
 
-type BuiltinTabKey = 'overview' | 'characters' | 'memory' | 'canon';
-type TabKey = BuiltinTabKey | `ext:${string}`;
+export type BuiltinTabKey = 'overview' | 'characters' | 'memory' | 'canon';
+export type TabKey = BuiltinTabKey | `ext:${string}`;
+
+export function resolveVisibleSandboxTabs(
+  builtinTabs: readonly BuiltinTabKey[],
+  extensionIds: readonly string[],
+  hiddenSections: readonly string[] = [],
+): TabKey[] {
+  const hidden = new Set(hiddenSections);
+  return [
+    ...builtinTabs.filter((tab) => !hidden.has(tab)),
+    ...extensionIds.map((id) => `ext:${id}` as const),
+  ];
+}
 
 function getMeterColorVar(color?: 'gold' | 'jade' | 'crimson' | 'neutral'): string {
   switch (color) {
@@ -155,7 +168,7 @@ export const SandboxDrawer: React.FC<Props> = ({
   const caps = useMemo(() => resolveWorldCapabilities(worldPackMeta), [worldPackMeta]);
   const age = computeAgeReport(state, worldPackMeta.calendarConfig);
   const layout = worldPackMeta.uiConfig?.sidebarLayout;
-  const hiddenSet = new Set(layout?.hiddenSections || []);
+  const hiddenSet = useMemo(() => new Set(layout?.hiddenSections || []), [layout?.hiddenSections]);
   const effectiveRegion = (currentRegion || state.world.region || '').trim();
   const staticCharSet = useMemo(
     () => new Set(staticEntityKeys?.characters || []),
@@ -174,14 +187,20 @@ export const SandboxDrawer: React.FC<Props> = ({
     [worldPackMeta.uiExtensions],
   );
 
+  const visibleTabs = useMemo(
+    () => resolveVisibleSandboxTabs(
+      hasReferenceCanon ? ['overview', 'characters', 'memory', 'canon'] : ['overview', 'characters', 'memory'],
+      sidebarExtensions.map((ext) => ext.id),
+      layout?.hiddenSections,
+    ),
+    [hasReferenceCanon, sidebarExtensions, layout?.hiddenSections],
+  );
+
   useEffect(() => {
-    if (tab.startsWith('ext:')) {
-      const extId = tab.slice(4);
-      if (!sidebarExtensions.some((e) => e.id === extId)) {
-        setTab('overview');
-      }
+    if (!visibleTabs.includes(tab)) {
+      setTab(visibleTabs[0] || 'overview');
     }
-  }, [tab, sidebarExtensions]);
+  }, [tab, visibleTabs]);
 
   const chars = Object.entries(state.characters);
   const coreChars = chars.filter(([, c]) => c.tier === 'core');
@@ -352,15 +371,16 @@ export const SandboxDrawer: React.FC<Props> = ({
     );
   };
 
-  const tabs: Array<readonly [TabKey, string, React.ComponentType<{ className?: string }>, boolean]> = [
-    ['overview', terminology.overviewTab, ScrollText, false],
-    ['characters', terminology.charactersTab, Users, false],
-    ['memory', terminology.memoryTab, BookmarkCheck, false],
+  const allTabs: Array<readonly [TabKey, string, React.ComponentType<{ className?: string }>, boolean]> = [
+            ['overview', terminology.overviewTab || UI_DOMAIN_TERMS.overview, ScrollText, false],
+            ['characters', terminology.charactersTab || UI_DOMAIN_TERMS.characters, Users, false],
+            ['memory', terminology.memoryTab || UI_DOMAIN_TERMS.memory, BookmarkCheck, false],
     ...(hasReferenceCanon ? ([['canon', terminology.canonTab, Search, false]] as const) : []),
     ...sidebarExtensions.map((ext) => [`ext:${ext.id}` as TabKey, ext.title, Puzzle, true] as const),
   ];
+  const tabs = allTabs.filter(([key]) => visibleTabs.includes(key));
 
-  const activeSidebarExt = tab.startsWith('ext:')
+  const activeSidebarExt = visibleTabs.includes(tab) && tab.startsWith('ext:')
     ? sidebarExtensions.find((e) => e.id === tab.slice(4)) || null
     : null;
 
@@ -672,7 +692,14 @@ export const SandboxDrawer: React.FC<Props> = ({
 
       {/* 内容滚动区 */}
       <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs leading-relaxed">
-        {activeSidebarExt && widgetSnapshot && (
+        {visibleTabs.length === 0 && (
+          <div className="df-surface space-y-2 p-4 text-center text-[11.5px]" role="status">
+            <div className="font-medium" style={{ color: 'var(--text-main)' }}>侧边沙盘的内建页签已全部隐藏</div>
+            <div style={{ color: 'var(--text-muted)' }}>可在「作品档案 → 界面与显示」重新勾选需要显示的页签或区块。</div>
+          </div>
+        )}
+
+        {visibleTabs.includes(tab) && activeSidebarExt && widgetSnapshot && (
           <SandboxWidgetFrame
             extension={activeSidebarExt}
             snapshot={widgetSnapshot}
@@ -683,7 +710,7 @@ export const SandboxDrawer: React.FC<Props> = ({
           />
         )}
 
-        {tab === 'overview' && (
+        {visibleTabs.includes('overview') && tab === 'overview' && (
           <>
             {(state.protagonist.currentFocus || state.protagonist.rankTitle || state.protagonist.health) && (
               <section>
@@ -935,7 +962,7 @@ export const SandboxDrawer: React.FC<Props> = ({
           </>
         )}
 
-        {tab === 'characters' && (
+        {visibleTabs.includes('characters') && tab === 'characters' && (
           <>
             <section>
               <div className="mb-2.5 flex items-center justify-between">
@@ -1179,7 +1206,7 @@ export const SandboxDrawer: React.FC<Props> = ({
           </>
         )}
 
-        {tab === 'memory' && (
+        {visibleTabs.includes('memory') && tab === 'memory' && (
           <div className="space-y-5">
             {arcCompass && (
               <section className="df-surface p-3" data-story-arc-panel="true">
@@ -1394,7 +1421,7 @@ export const SandboxDrawer: React.FC<Props> = ({
           </div>
         )}
 
-        {tab === 'canon' && hasReferenceCanon && (
+        {visibleTabs.includes('canon') && tab === 'canon' && hasReferenceCanon && (
           <div className="space-y-3">
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
               手动查阅参考典籍（仅供随时对照，不影响对话生成速度）

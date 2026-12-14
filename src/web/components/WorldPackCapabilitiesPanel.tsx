@@ -108,7 +108,7 @@ function MeterListEditor(props: {
                   <input
                     value={m.label}
                     onChange={(e) => updateAt(idx, { label: e.target.value })}
-                    className="df-input h-7 px-2 text-[11px]"
+                    className="df-input h-7 min-w-0 px-2 text-[11px]"
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
@@ -117,7 +117,7 @@ function MeterListEditor(props: {
                     type="number"
                     value={m.min ?? ''}
                     onChange={(e) => updateAt(idx, { min: e.target.value !== '' ? Number(e.target.value) : undefined })}
-                    className="df-input h-7 px-2 text-[11px]"
+                    className="df-input h-7 min-w-0 px-2 text-[11px]"
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
@@ -126,7 +126,7 @@ function MeterListEditor(props: {
                     type="number"
                     value={m.max ?? ''}
                     onChange={(e) => updateAt(idx, { max: e.target.value !== '' ? Number(e.target.value) : undefined })}
-                    className="df-input h-7 px-2 text-[11px]"
+                    className="df-input h-7 min-w-0 px-2 text-[11px]"
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
@@ -137,7 +137,7 @@ function MeterListEditor(props: {
                     onChange={(e) =>
                       updateAt(idx, { defaultValue: e.target.value !== '' ? Number(e.target.value) : undefined })
                     }
-                    className="df-input h-7 px-2 text-[11px]"
+                    className="df-input h-7 min-w-0 px-2 text-[11px]"
                   />
                 </label>
               </div>
@@ -179,7 +179,7 @@ function MeterListEditor(props: {
                       <input
                         value={m.key}
                         onChange={(e) => updateAt(idx, { key: e.target.value.replace(/\s+/g, '_') })}
-                        className="df-input h-7 px-2 font-mono text-[11px]"
+                        className="df-input h-7 min-w-0 px-2 font-mono text-[11px]"
                       />
                     </label>
                     <label className="flex flex-col gap-0.5">
@@ -188,7 +188,7 @@ function MeterListEditor(props: {
                         value={m.unit || ''}
                         onChange={(e) => updateAt(idx, { unit: e.target.value || undefined })}
                         placeholder="如 HP/%"
-                        className="df-input h-7 px-2 text-[11px]"
+                        className="df-input h-7 min-w-0 px-2 text-[11px]"
                       />
                     </label>
                     <DfSelect value={m.color || 'gold'} onChange={(next) => updateAt(idx, { color: next as CustomMeterDef['color'] })} options={[...COLOR_OPTIONS.map((c) => ({ value: c.value, label: c.label }))]} size="sm" />
@@ -202,7 +202,7 @@ function MeterListEditor(props: {
                         step="any"
                         value={m.maxIncreasePerTurn ?? ''}
                         onChange={(e) => updateAt(idx, { maxIncreasePerTurn: e.target.value === '' ? null : Number(e.target.value) })}
-                        className="df-input h-7 px-2 text-[11px]"
+                        className="df-input h-7 min-w-0 px-2 text-[11px]"
                       />
                     </label>
                     <label className="flex flex-col gap-0.5">
@@ -213,7 +213,7 @@ function MeterListEditor(props: {
                         step="any"
                         value={m.maxDecreasePerTurn ?? ''}
                         onChange={(e) => updateAt(idx, { maxDecreasePerTurn: e.target.value === '' ? null : Number(e.target.value) })}
-                        className="df-input h-7 px-2 text-[11px]"
+                        className="df-input h-7 min-w-0 px-2 text-[11px]"
                       />
                     </label>
                   </div>
@@ -526,7 +526,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
       {/* 配套展开：多区清单与多幕阶段名称 */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         {(caps.regions || regions.length > 0) && (
-          <div className="df-surface space-y-2.5 p-3.5">
+          <div className="df-surface min-w-0 space-y-2.5 p-3.5">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-semibold">大区 / 副本清单</div>
@@ -555,8 +555,8 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
             </div>
             <div className="space-y-2">
               {regions.map((r, idx) => (
-                <div key={r.id || idx} className="space-y-1.5 rounded-xl p-2.5 text-[11px]" style={{ background: 'var(--bg-panel)' }}>
-                  <div className="flex items-center gap-1.5">
+                <div key={r.id || idx} className="min-w-0 space-y-1.5 rounded-xl p-2.5 text-[11px]" style={{ background: 'var(--bg-panel)' }}>
+                  <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
                     <input
                       value={r.name}
                       onChange={(e) => {
@@ -565,7 +565,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
                         onChange({ ...meta, regions: list });
                       }}
                       placeholder="大区/副本规范名"
-                      className="df-input h-7 flex-1 px-2 text-xs font-medium"
+                      className="df-input h-7 min-w-0 flex-1 basis-[140px] px-2 text-xs font-medium"
                     />
                     <CsvTextInput
                       values={r.aliases}
@@ -575,7 +575,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
                         onChange({ ...meta, regions: list });
                       }}
                       placeholder="别名/下属地名关键词（逗号分隔）"
-                      className="df-input h-7 flex-1 px-2 text-[11px]"
+                      className="df-input h-7 min-w-0 basis-[180px] flex-1 px-2 text-[11px] sm:basis-auto"
                     />
                     <button
                       type="button"
@@ -642,7 +642,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
                         phaseNames: { ...meta.phaseNames, [num]: e.target.value },
                       })
                     }
-                    className="df-input h-7 flex-1 px-2 text-xs"
+                    className="df-input h-7 min-w-0 flex-1 px-2 text-xs"
                   />
                   {phaseEntries.length > 1 && (
                     <button

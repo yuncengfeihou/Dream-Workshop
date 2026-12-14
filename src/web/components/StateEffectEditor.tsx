@@ -418,7 +418,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                     <input
                       value={eff.owner || ''}
                       onChange={(e) => updateAt(idx, { ...eff, owner: e.target.value.trim() || undefined })}
-                      placeholder="归属人物"
+                      placeholder={`默认：${meta.protagonistName}`}
                       className="df-input h-7 px-2 text-[11px]"
                     />
                     <input

@@ -1,6 +1,7 @@
 import type {
   ActionIntent,
   ActivationPolicy,
+  AftermathJobStatus,
   BookmarkListEntry,
   BookmarkRecord,
   CanonExcerpt,
@@ -152,13 +153,7 @@ export interface SaveDetailPayload {
   aftermathStatus?: {
     busy: boolean;
     pendingTurnIds: string[];
-    latest: {
-      turnId: string;
-      state: 'queued' | 'running' | 'done' | 'aborted' | 'failed';
-      stage?: string;
-      error?: string;
-      notices?: PipelineNotice[];
-    } | null;
+    latest: AftermathJobStatus | null;
   };
   degradedMemoryTurnIds?: string[];
 }
@@ -357,35 +352,67 @@ export class ApiHttpError extends Error {
   }
 }
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
+async function req<T>(url: string, init?: RequestInit, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<T> {
   const headers = new Headers(init?.headers || {});
   if (!(init?.body instanceof FormData) && !headers.has('content-type')) {
     headers.set('content-type', 'application/json');
   }
-  const res = await fetch(url, { ...init, headers });
-  if (!res.ok) {
-    const raw = await res.text().catch(() => '');
-    let msg = `HTTP ${res.status}: ${raw.slice(0, 200)}`;
-    let code: string | undefined;
-    let currentRevision: number | undefined;
-    let conflict: PromoteEntityConflictInfo | undefined;
-    try {
-      const parsed = JSON.parse(raw) as {
-        error?: string;
-        code?: string;
-        currentRevision?: number;
-        conflict?: PromoteEntityConflictInfo;
-      };
-      if (parsed?.error) msg = parsed.error;
-      if (parsed?.code) code = parsed.code;
-      if (typeof parsed?.currentRevision === 'number') currentRevision = parsed.currentRevision;
-      if (parsed?.conflict) conflict = parsed.conflict;
-    } catch {
-      // non-JSON error body
-    }
-    throw new ApiHttpError(msg, res.status, code, currentRevision, conflict);
+  const externalSignal = options?.signal ?? init?.signal;
+  if (externalSignal?.aborted) {
+    throw new DOMException('请求已取消', 'AbortError');
   }
-  return res.json() as Promise<T>;
+  const controller = new AbortController();
+  let rejectAborted: (reason: Error) => void = () => undefined;
+  const aborted = new Promise<never>((_resolve, reject) => { rejectAborted = reject; });
+  const abort = (reason: Error) => {
+    if (controller.signal.aborted) return;
+    controller.abort(reason);
+    rejectAborted(reason);
+  };
+  const onExternalAbort = () => abort(
+    externalSignal?.reason instanceof DOMException && externalSignal.reason.name === 'AbortError'
+      ? externalSignal.reason
+      : new DOMException('请求已取消', 'AbortError'),
+  );
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timeoutMs = options?.timeoutMs;
+  const timer = timeoutMs === undefined
+    ? null
+    : globalThis.setTimeout(() => abort(new DOMException('请求超时', 'TimeoutError')), timeoutMs);
+  const send = async (): Promise<T> => {
+    const res = await fetch(url, { ...init, headers, signal: controller.signal });
+    if (!res.ok) {
+      const raw = await res.text().catch(() => '');
+      let msg = `HTTP ${res.status}: ${raw.slice(0, 200)}`;
+      let code: string | undefined;
+      let currentRevision: number | undefined;
+      let conflict: PromoteEntityConflictInfo | undefined;
+      try {
+        const parsed = JSON.parse(raw) as {
+          error?: string;
+          code?: string;
+          currentRevision?: number;
+          conflict?: PromoteEntityConflictInfo;
+        };
+        if (parsed?.error) msg = parsed.error;
+        if (parsed?.code) code = parsed.code;
+        if (typeof parsed?.currentRevision === 'number') currentRevision = parsed.currentRevision;
+        if (parsed?.conflict) conflict = parsed.conflict;
+      } catch {
+        // non-JSON error body
+      }
+      throw new ApiHttpError(msg, res.status, code, currentRevision, conflict);
+    }
+    return res.json() as Promise<T>;
+  };
+  try {
+    const sendPromise = send();
+    void sendPromise.catch(() => undefined);
+    return await Promise.race([sendPromise, aborted]);
+  } finally {
+    if (timer !== null) globalThis.clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 export const api = {
@@ -906,7 +933,7 @@ export const api = {
       { method: 'POST' },
     ),
   editTurnProse: (saveId: string, turnId: string, proseText: string) =>
-    req<{ turn: TurnRecord }>(
+    req<{ turn: TurnRecord; contentRevision?: number }>(
       `/api/saves/${encodeURIComponent(saveId)}/turns/${encodeURIComponent(turnId)}`,
       {
         method: 'PATCH',
@@ -962,20 +989,17 @@ export const api = {
     }>(`/api/saves/${encodeURIComponent(saveId)}/volumes/${encodeURIComponent(volumeId)}/rebuild`, {
       method: 'POST',
     }),
-  getAftermathStatus: (saveId: string) =>
+  getAftermathStatus: (saveId: string, options?: { signal?: AbortSignal; timeoutMs?: number }) =>
     req<{
       aftermathStatus: {
         busy: boolean;
         pendingTurnIds: string[];
-        latest: {
-          turnId: string;
-          state: 'queued' | 'running' | 'done' | 'aborted' | 'failed';
-          stage?: string;
-          error?: string;
-          notices?: PipelineNotice[];
-        } | null;
+        latest: AftermathJobStatus | null;
       };
-    }>(`/api/saves/${encodeURIComponent(saveId)}/aftermath-status`),
+    }>(`/api/saves/${encodeURIComponent(saveId)}/aftermath-status`, undefined, {
+      ...options,
+      timeoutMs: options?.timeoutMs ?? 15_000,
+    }),
   listInspectableTurns: (saveId: string) =>
     req<{ turns: InspectableTurnItem[] }>(`/api/saves/${encodeURIComponent(saveId)}/inspect/list`),
   inspectTurn: (saveId: string, turnId: string) =>
@@ -1221,7 +1245,7 @@ async function readSseStream(
  */
 export async function streamTurn(
   saveId: string,
-  actionIntent: ActionIntent & { expectedRevision?: number },
+  actionIntent: ActionIntent & { expectedRevision?: number; clearDraft?: boolean },
   onEvent: (ev: TurnSSEEvent) => void,
   signal?: AbortSignal,
   options?: { onOpen?: () => void },

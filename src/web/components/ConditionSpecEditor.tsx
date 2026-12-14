@@ -32,7 +32,23 @@ interface Props {
   defaultExpanded?: boolean;
 }
 
-type AtomicCondition = Omit<ConditionSpec, 'anyOf'>;
+export type AtomicCondition = Omit<ConditionSpec, 'anyOf'>;
+
+export function extractRootAtomic(spec?: ConditionSpec): AtomicCondition {
+  if (!spec) return {};
+  const root: ConditionSpec = { ...spec };
+  delete root.anyOf;
+  return root;
+}
+
+export function shouldSyncConditionDraft(
+  nextValue: ConditionSpec | undefined,
+  lastEmitted: ConditionSpec | undefined,
+): boolean {
+  if (nextValue === lastEmitted) return false;
+  if (!hasAnyCondition(nextValue) && !hasAnyCondition(lastEmitted)) return false;
+  return true;
+}
 
 const COMPARE_OPS: Array<{ value: MetricCompareOp; label: string }> = [
   { value: 'gte', label: '≥ (大于等于)' },
@@ -75,7 +91,18 @@ function cleanAtomic(atom: AtomicCondition): AtomicCondition {
   if (atom.moduleKvChecks?.length) out.moduleKvChecks = atom.moduleKvChecks;
   if (atom.moduleListChecks?.length) out.moduleListChecks = atom.moduleListChecks;
   if (atom.characterChecks?.length) out.characterChecks = atom.characterChecks;
-  if (atom.worldEntityChecks?.length) out.worldEntityChecks = atom.worldEntityChecks;
+  if (atom.worldEntityChecks?.length) {
+    out.worldEntityChecks = atom.worldEntityChecks.map((check) => {
+      const next = { ...check };
+      if (next.ownerRole === 'protagonist') delete next.owner;
+      else {
+        delete next.ownerRole;
+        if (next.owner !== undefined && !next.owner.trim()) delete next.owner;
+        else if (next.owner !== undefined) next.owner = next.owner.trim();
+      }
+      return next;
+    });
+  }
   if (atom.requiredDirectivesFired?.length) out.requiredDirectivesFired = atom.requiredDirectivesFired;
   if (atom.excludedDirectivesFired?.length) out.excludedDirectivesFired = atom.excludedDirectivesFired;
   return out;
@@ -153,7 +180,8 @@ export function summarizeConditionSpec(cond?: ConditionSpec, meta?: WorldPackMet
     const kindLabel = check.kind ? WORLD_ENTITY_KINDS.find((k) => k.value === check.kind)?.label : '';
     const kind = kindLabel ? `${kindLabel} ` : '';
     const statusLabel = check.status ? WORLD_ENTITY_STATUS_LABELS[check.status] || check.status : null;
-    parts.push(`${kind}${check.name} ${check.absent ? '不存在' : statusLabel ? `处于「${statusLabel}」` : '存在'}`);
+    const owner = check.ownerRole === 'protagonist' ? '当前主角持有' : check.owner ? `由${check.owner}持有` : '';
+    parts.push(`${kind}${check.name} ${check.absent ? '不存在' : statusLabel ? `处于「${statusLabel}」` : '存在'}${owner ? ` · ${owner}` : ''}`);
   }
   for (const id of cond.requiredDirectivesFired || []) parts.push(`已触发「${directiveLabel(id)}」`);
   for (const id of cond.excludedDirectivesFired || []) parts.push(`尚未触发「${directiveLabel(id)}」`);
@@ -550,6 +578,17 @@ const AtomicConditionFields: React.FC<{
               list[idx] = { ...wc, ...partial };
               patch({ worldEntityChecks: list });
             };
+            const ownerMode = wc.ownerRole === 'protagonist' ? 'protagonist' : wc.owner !== undefined ? 'named' : 'none';
+            const setOwnerMode = (mode: string) => {
+              const next = { ...wc };
+              delete next.owner;
+              delete next.ownerRole;
+              if (mode === 'protagonist') next.ownerRole = 'protagonist';
+              if (mode === 'named') next.owner = wc.owner ?? '';
+              const list = [...(value.worldEntityChecks || [])];
+              list[idx] = next;
+              patch({ worldEntityChecks: list });
+            };
             return (
               <div key={idx} className="space-y-1 rounded-lg p-1.5" style={{ background: 'var(--bg-panel)' }}>
                 <div className="flex items-center gap-1">
@@ -574,12 +613,24 @@ const AtomicConditionFields: React.FC<{
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
                   <DfSelect value={wc.status || ''} onChange={(next) => updateRow({ status: (next || undefined) as WorldEntityStatus | undefined })} options={[{ value: "", label: "状态不限(默认非覆灭)" }, ...WORLD_ENTITY_STATUSES.map((s) => ({ value: s.value, label: s.label }))]} size="sm" />
-                  <input
-                    value={wc.owner || ''}
-                    onChange={(e) => updateRow({ owner: e.target.value || undefined })}
-                    placeholder="持有者(可选)"
-                    className="df-input h-6 w-24 px-1.5 text-[10px]"
+                  <DfSelect
+                    value={ownerMode}
+                    onChange={setOwnerMode}
+                    options={[
+                      { value: 'none', label: '持有者不限' },
+                      { value: 'protagonist', label: '当前主角持有' },
+                      { value: 'named', label: '指定姓名持有' },
+                    ]}
+                    size="sm"
                   />
+                  {ownerMode === 'named' && (
+                    <input
+                      value={wc.owner || ''}
+                      onChange={(e) => updateRow({ owner: e.target.value, ownerRole: undefined })}
+                      placeholder="持有者姓名"
+                      className="df-input h-6 w-24 px-1.5 text-[10px]"
+                    />
+                  )}
                   <input
                     type="number"
                     min={1}
@@ -909,18 +960,22 @@ export const ConditionSpecEditor: React.FC<Props> = ({
   defaultExpanded = false,
 }) => {
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const [draftRoot, setDraftRoot] = useState<AtomicCondition>(() => extractRootAtomic(value));
   const [draftBranches, setDraftBranches] = useState<AtomicCondition[]>(() => value?.anyOf || []);
   const lastEmittedRef = useRef<ConditionSpec | undefined>(value);
 
   useEffect(() => {
     if (value !== lastEmittedRef.current) {
+      const shouldSync = shouldSyncConditionDraft(value, lastEmittedRef.current);
       lastEmittedRef.current = value;
-      setDraftBranches(value?.anyOf || []);
+      if (shouldSync) {
+        setDraftRoot(extractRootAtomic(value));
+        setDraftBranches(value?.anyOf || []);
+      }
     }
   }, [value]);
 
   const summaryParts = useMemo(() => summarizeConditionSpec(value, meta), [value, meta]);
-  const curVal: ConditionSpec = value || {};
 
   const emitWithBranches = (nextRoot: AtomicCondition, nextBranches: AtomicCondition[]) => {
     const cleaned = cleanConditionSpec({ ...nextRoot, anyOf: nextBranches });
@@ -963,10 +1018,11 @@ export const ConditionSpecEditor: React.FC<Props> = ({
           )}
         </button>
 
-        {(summaryParts.length > 0 || draftBranches.length > 0) && (
+        {(summaryParts.length > 0 || draftBranches.length > 0 || hasAnyCondition(draftRoot)) && (
           <button
             type="button"
             onClick={() => {
+              setDraftRoot({});
               setDraftBranches([]);
               lastEmittedRef.current = undefined;
               onChange(undefined);
@@ -988,8 +1044,11 @@ export const ConditionSpecEditor: React.FC<Props> = ({
           )}
 
           <AtomicConditionFields
-            value={curVal}
-            onChange={(nextAtom) => emitWithBranches(nextAtom, draftBranches)}
+            value={draftRoot}
+            onChange={(nextAtom) => {
+              setDraftRoot(nextAtom);
+              emitWithBranches(nextAtom, draftBranches);
+            }}
             meta={meta}
             excludeDirectiveId={excludeDirectiveId}
           />
@@ -1003,7 +1062,11 @@ export const ConditionSpecEditor: React.FC<Props> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setDraftBranches((prev) => [...prev, {}])}
+                  onClick={() => {
+                    const nextList = [...draftBranches, {}];
+                    setDraftBranches(nextList);
+                    emitWithBranches(draftRoot, nextList);
+                  }}
                   className="df-btn-ghost h-6 gap-0.5 px-1.5 text-[10px]"
                   style={{ color: 'var(--accent-secondary)' }}
                 >
@@ -1026,7 +1089,7 @@ export const ConditionSpecEditor: React.FC<Props> = ({
                       onClick={() => {
                         const nextList = draftBranches.filter((_, i) => i !== bIdx);
                         setDraftBranches(nextList);
-                        emitWithBranches(curVal, nextList);
+                        emitWithBranches(draftRoot, nextList);
                       }}
                       className="df-btn-ghost h-6 px-1.5 text-[10px]"
                       style={{ color: 'var(--accent-danger)' }}
@@ -1040,7 +1103,7 @@ export const ConditionSpecEditor: React.FC<Props> = ({
                     onChange={(nextBranch) => {
                       const nextList = draftBranches.map((b, i) => (i === bIdx ? nextBranch : b));
                       setDraftBranches(nextList);
-                      emitWithBranches(curVal, nextList);
+                      emitWithBranches(draftRoot, nextList);
                     }}
                     meta={meta}
                     excludeDirectiveId={excludeDirectiveId}
