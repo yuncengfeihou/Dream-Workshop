@@ -2,7 +2,7 @@
 
 > **引擎版本**：`DreamForge v0.10.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 3` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 4`，服务端口 `127.0.0.1:3789`）
 > **当前状态**：**`DreamForge v0.10.0` 创作体验、上下文与架构优化（Batch 1–4 · T1–T63）、核心大文件模块化拆分（M1 + M2，M3 暂缓）及独立复核全部 14 项闭环修复（`R-01~R-13` + `T41`）已全部完成并复验通过，准予整体放行**；详见[独立复核与缺陷清单](./reports/造梦工坊v0.10.0独立复核与缺陷清单.md)与[主验收报告](./reports/造梦工坊创作体验与上下文优化验收报告.md)。
-> **活跃方案**：`docs/design/` 一级目录当前仅保留常驻核心契约 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md)，无未完工方案。
+> **活跃方案**：`docs/design/` 一级目录保留常驻核心契约 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 与 1 份定稿待动工方案 [[未开工]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md](./design/[未开工]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md)。
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -20,6 +20,7 @@
     │   └── 自定义UI面板SDK开发指南.md             # v0.8 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
+    │   ├── [未开工]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md # 【v0.11 定稿待动工】创作体验、工坊架构重组、单一真源与三协议文本模型升级（Batch 1–6）
     │   └── archive/                           # 【已完成方案历史归档（16 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
     │       ├── [已完成]上下文与记忆架构优化方案与反过度设计审计.md
     │       ├── [已完成]造梦工坊v0.5线性时间线与回合聚合重构方案.md

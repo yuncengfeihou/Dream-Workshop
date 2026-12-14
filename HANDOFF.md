@@ -4,7 +4,7 @@
 > **当前主线**　两份规划方案（[施工方案](./docs/design/archive/[已完成]造梦工坊创作体验、上下文与架构优化施工方案.md) Batch 1–4 + [拆分方案](./docs/design/archive/[已完成]造梦工坊核心大文件渐进式模块化拆分规划方案.md) M1/M2，M3 暂缓）及[独立复核缺陷清单](./docs/reports/造梦工坊v0.10.0独立复核与缺陷清单.md)全部 **14 项修复（`R-01~R-13 + T41`）** 已三批闭环并通过复验，**准予整体放行**。
 > **工作区**　`main` 保留未提交的 Plan 1 + Plan 2 + 缺陷闭环修复改动与本地运行数据。严禁暂存 `data/`、`.env` 或外层只读参考目录。
 > **上次服务核验**　2026-12-14，主工作区 `pnpm run build` 与 `git diff --check` 退出码 `0`；`pnpm run server:restart` 及常驻服务核验 `http://127.0.0.1:3789/api/health` 返回 HTTP 200、`ok: true`、`DreamForge v0.10.0`。
-> **契约与方案同步**　[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 已同步至 `T1–T63`（Schema、120 路由与数学不变量零变更）；`docs/design/` 一级目录仅留常驻核心契约，[docs/README.md](./docs/README.md) 与两份验收/复核报告已全部同步为放行状态。
+> **契约与方案同步**　[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 已同步至现行基线 `v0.10.0`（`T1–T63`）；`docs/design/` 一级目录新增 1 份定稿待动工方案 [[未开工]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md](./docs/design/[未开工]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md)（待验收后再合入契约正文），[docs/README.md](./docs/README.md) 已同步更新。
 
 ---
 
@@ -33,5 +33,5 @@
 
 ## 3. 待办与后续备忘
 
-- **Git 提交**：所有代码与文档均已放行就绪，审阅 `git status` 后可提交代码与文档变更（切勿暂存 `data/` 或 `.env`）。
-- **M3 暂缓备忘**：`PresetsRulesWorkspace.tsx` 仅在后续确需大改预设工坊时独立立项评估拆分，本期未建占位文件。
+- **下一主线（已定稿待动工）**：[[未开工]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md](./docs/design/[未开工]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md)（Batch 1–6，含原 M3 `PresetsRulesWorkspace.tsx` 拆解、3 套主题、三协议文本模型、单一真源与 1.5 层上下文总览）。
+- **Git 提交**：v0.10.0 代码与文档均已放行就绪，审阅 `git status` 后可提交变更（切勿暂存 `data/` 或 `.env`）。
