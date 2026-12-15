@@ -14,7 +14,7 @@ import type {
 import { mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
 import { resolveMeterDefault, resolveTargetCharBounds } from '../../shared/world-capabilities.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
-import { callAnthropicJson } from '../llm/anthropic.js';
+import { callTextLlmJson } from '../llm/text-llm.js';
 import { formatRecalledMemoriesWithBudget, wrapXmlSection } from '../llm/retrieval.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
 import { evaluateCharacterPresence, evaluateEntityAccess } from './context/entity-gate.js';
@@ -237,7 +237,6 @@ export async function runPass1Director(params: {
   const cfg = getEngineConfig();
   const directorMode = normalizeDirectorMode(actionIntent.directorMode);
   const charBounds = resolveTargetCharBounds({
-    meta,
     presetSpec: preset.spec,
     writerPresetMinChars: preset.spec?.targetMinChars ?? 1600,
     writerPresetMaxChars: preset.spec?.targetMaxChars,
@@ -487,7 +486,7 @@ ${wrapXmlSection('player_action', actionIntent.text, { actor: state.protagonist.
 }`;
 
   try {
-    const res = await callAnthropicJson<{
+    const res = await callTextLlmJson<{
       sceneSummary?: string;
       presentCharacters?: string[];
       beats?: DirectorBeatSheet['beats'];

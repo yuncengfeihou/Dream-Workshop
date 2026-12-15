@@ -30,8 +30,10 @@ import type {
   SaveMeta,
   StorySpark,
   StoredDomainEvent,
+  TextLlmProtocol,
   TextTransformRule,
   TurnAftermathStatus,
+  TurnCacheDiffReport,
   TurnInspectSnapshot,
   TurnRecord,
   TurnSSEEvent,
@@ -61,6 +63,7 @@ export interface WorldPackListItem {
   createdAt: number;
   workKind: 'adaptation' | 'original';
   protagonistName: string;
+  defaultPresetId?: string;
   entityCount: number;
   relationCount: number;
   hasReferenceCanon: boolean;
@@ -168,7 +171,7 @@ export type CopilotSSEEvent =
   | { event: 'user'; data: { message: CopilotMessageRecord } }
   | {
       event: 'status';
-      data: { stage: 'waiting_aftermath' | 'building_context' | 'thinking' | 'streaming' };
+      data: { stage: 'waiting_aftermath' | 'building_context' | 'deep_probing' | 'thinking' | 'streaming' };
     }
   | { event: 'thinking_delta'; data: { text: string } }
   | { event: 'delta'; data: { text: string } }
@@ -221,8 +224,9 @@ export interface MaskedModelInfo {
   timeoutMs: number;
   effort?: ReasoningEffort;
   fastEffort?: ReasoningEffort;
-  protocol?: 'openai' | 'anthropic';
+  protocol?: TextLlmProtocol;
   disableThinking?: boolean;
+  contextWindowTokens?: number;
 }
 
 export type ModelEndpointKey = 'writer' | 'logic' | 'fastRewrite' | 'jev' | 'embedding' | 'rerank';
@@ -234,12 +238,14 @@ export interface ModelEndpointPatchPayload {
   timeoutMs?: number;
   effort?: ReasoningEffort;
   fastEffort?: ReasoningEffort;
-  protocol?: 'openai' | 'anthropic';
+  protocol?: TextLlmProtocol;
   disableThinking?: boolean;
   reuseSiliconFlowKey?: boolean;
   copyKeyFrom?: ModelEndpointKey;
   clearApiKey?: boolean;
   clearEffort?: boolean;
+  contextWindowTokens?: number;
+  clearContextWindowTokens?: boolean;
 }
 
 export interface EngineSettingsPayload {
@@ -249,13 +255,26 @@ export interface EngineSettingsPayload {
   globalTextRules: TextTransformRule[];
 }
 
-export interface ModelProbeResult {
-  key: ModelEndpointKey;
-  model: string;
+export interface ModelProbeCheck {
   ok: boolean;
   latencyMs: number;
   httpStatus?: number;
   message: string;
+}
+
+export interface ModelProbeResult {
+  key: ModelEndpointKey;
+  model: string;
+  protocol?: TextLlmProtocol;
+  ok: boolean;
+  latencyMs: number;
+  httpStatus?: number;
+  message: string;
+  checks?: {
+    basic: ModelProbeCheck;
+    stream?: ModelProbeCheck;
+    json?: ModelProbeCheck;
+  };
 }
 
 export type PresetPreviewAgent = 'writer' | 'director' | 'options' | 'critic';
@@ -264,6 +283,23 @@ export interface PresetLengthVars {
   targetMinChars: number;
   targetMaxChars?: number;
   lengthRangeText: string;
+}
+
+export interface PresetUsageInfo {
+  worldPackIds: string[];
+  worldPackTitles: string[];
+  saveCount: number;
+}
+
+export interface PresetSlotModulePreview {
+  id: string;
+  name: string;
+  group: string;
+  slot: PresetSlot;
+  enabled: boolean;
+  syncToDirector?: boolean;
+  estTokens: number;
+  content: string;
 }
 
 export interface PresetAgentPreview {
@@ -335,6 +371,7 @@ export class ApiHttpError extends Error {
   public readonly code?: string;
   public readonly currentRevision?: number;
   public readonly conflict?: PromoteEntityConflictInfo;
+  public readonly data?: Record<string, unknown>;
 
   constructor(
     message: string,
@@ -342,6 +379,7 @@ export class ApiHttpError extends Error {
     code?: string,
     currentRevision?: number,
     conflict?: PromoteEntityConflictInfo,
+    data?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'ApiHttpError';
@@ -349,6 +387,7 @@ export class ApiHttpError extends Error {
     this.code = code;
     this.currentRevision = currentRevision;
     this.conflict = conflict;
+    this.data = data;
   }
 }
 
@@ -387,8 +426,9 @@ async function req<T>(url: string, init?: RequestInit, options?: { signal?: Abor
       let code: string | undefined;
       let currentRevision: number | undefined;
       let conflict: PromoteEntityConflictInfo | undefined;
+      let extraData: Record<string, unknown> | undefined;
       try {
-        const parsed = JSON.parse(raw) as {
+        const parsed = JSON.parse(raw) as Record<string, unknown> & {
           error?: string;
           code?: string;
           currentRevision?: number;
@@ -398,10 +438,11 @@ async function req<T>(url: string, init?: RequestInit, options?: { signal?: Abor
         if (parsed?.code) code = parsed.code;
         if (typeof parsed?.currentRevision === 'number') currentRevision = parsed.currentRevision;
         if (parsed?.conflict) conflict = parsed.conflict;
+        extraData = parsed;
       } catch {
         // non-JSON error body
       }
-      throw new ApiHttpError(msg, res.status, code, currentRevision, conflict);
+      throw new ApiHttpError(msg, res.status, code, currentRevision, conflict, extraData);
     }
     return res.json() as Promise<T>;
   };
@@ -438,10 +479,21 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  testModels: (target: 'all' | ModelEndpointKey = 'all') =>
+  testModels: (
+    targetOrOptions:
+      | 'all'
+      | ModelEndpointKey
+      | {
+          target?: 'all' | ModelEndpointKey;
+          draftModels?: Partial<Record<ModelEndpointKey, ModelEndpointPatchPayload>>;
+          probeLevel?: 'basic' | 'full';
+        } = 'all',
+  ) =>
     req<{ results: ModelProbeResult[]; testedAt: number }>('/api/settings/test-models', {
       method: 'POST',
-      body: JSON.stringify({ target }),
+      body: JSON.stringify(
+        typeof targetOrOptions === 'string' ? { target: targetOrOptions } : targetOrOptions,
+      ),
     }),
   getRetrievalSettings: () => req<{ retrieval: RetrievalSettingsState }>('/api/settings/retrieval'),
   updateRetrievalSettings: (patch: Partial<RetrievalSettingsState>) =>
@@ -474,7 +526,7 @@ export const api = {
           body: JSON.stringify(draft),
         })
       : req<{ report: WorldPackLintReport }>(`/api/worldpacks/${encodeURIComponent(id)}/lint`),
-  updateWorldPackMeta: (id: string, patch: Partial<WorldPackMeta>) =>
+  updateWorldPackMeta: (id: string, patch: Partial<WorldPackMeta> & { defaultPresetId?: string | null }) =>
     req<{ meta: WorldPackMeta }>(`/api/worldpacks/${encodeURIComponent(id)}/meta`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -618,6 +670,7 @@ export const api = {
     req<{
       id: string;
       meta: WorldPackMeta;
+      bundledPresetId?: string;
       stats: { entities: number; openings: number; relations: number };
     }>('/api/worldpacks/import-json', {
       method: 'POST',
@@ -641,8 +694,8 @@ export const api = {
   },
 
   // ==================== Presets & Rules ====================
-  listPresets: () => req<{ presets: PresetDocument[] }>('/api/presets'),
-  createPreset: (body: { name?: string; description?: string; cloneFromId?: string }) =>
+  listPresets: () => req<{ presets: PresetDocument[]; usage?: Record<string, PresetUsageInfo> }>('/api/presets'),
+  createPreset: (body: { name?: string; description?: string; cloneFromId?: string; ownerWorldPackId?: string }) =>
     req<{ preset: PresetDocument }>('/api/presets', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -655,14 +708,25 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  deletePreset: (presetId: string) =>
-    req<{ ok: boolean }>(`/api/presets/${encodeURIComponent(presetId)}`, { method: 'DELETE' }),
+  deletePreset: (presetId: string, opts?: { force?: boolean }) =>
+    req<{ ok: boolean; clearedWorldPackIds?: string[] }>(
+      `/api/presets/${encodeURIComponent(presetId)}${opts?.force ? '?force=true' : ''}`,
+      { method: 'DELETE' },
+    ),
   syncPresetBuiltinModules: (presetId: string) =>
     req<{ preset: PresetDocument; addedModuleIds: string[] }>(
       `/api/presets/${encodeURIComponent(presetId)}/sync-builtin-modules`,
       { method: 'POST' },
     ),
-  patchPresetSpec: (presetId: string, spec: { targetMinChars?: number; targetMaxChars?: number | null }) =>
+  patchPresetSpec: (
+    presetId: string,
+    spec: {
+      targetMinChars?: number;
+      targetMaxChars?: number | null;
+      narrativeCadence?: 'auto' | 'novel' | 'dialogue' | null;
+      actionRepeatBlacklist?: string[];
+    },
+  ) =>
     req<{ preset: PresetDocument }>(`/api/presets/${encodeURIComponent(presetId)}/spec`, {
       method: 'PATCH',
       body: JSON.stringify(spec),
@@ -732,11 +796,13 @@ export const api = {
       presetId: string;
       vars: { protagonist: string };
       lengthVars: PresetLengthVars;
+      modulesBySlot?: Record<PresetSlot, PresetSlotModulePreview[]>;
       slots: Record<PresetSlot, string>;
       agents: Record<PresetPreviewAgent, PresetAgentPreview>;
       worldContextPreview?: {
         worldPackId: string;
         worldPackTitle: string;
+        protagonistName?: string;
         writerRulesText: string;
         writerRulesEstTokens: number;
         constantLoreText: string;
@@ -744,6 +810,24 @@ export const api = {
         constantLoreEstTokens: number;
         antiComplianceDefault: string;
         storyPhasesEnabled: boolean;
+        constantEntities?: Array<{
+          id: string;
+          comment: string;
+          category: string;
+          priority: number;
+          estTokens: number;
+          preview: string;
+        }>;
+        safetyNailsDefault?: string[];
+        backgroundRules?: {
+          headerFormatHint: string;
+          safetyNailsDefault: string[];
+          chroniclerExtraRules: string;
+          optionDimensions: string[];
+          guardrailEnabled: boolean;
+          guardrailRulesCount: number;
+          antiComplianceDefault: string;
+        };
       } | null;
     }>(`/api/presets/${encodeURIComponent(presetId)}/preview${suffix}`);
   },
@@ -837,7 +921,15 @@ export const api = {
       body: JSON.stringify({ presetId }),
     }),
   generateDirectorSparks: (saveId: string, focusHint?: string) =>
-    req<{ sparks: StorySpark[]; cadence: 'novel' | 'dialogue' }>(
+    req<{
+      sparks: StorySpark[];
+      cadence: 'novel' | 'dialogue';
+      presetFallback?: {
+        missingPresetId: string;
+        resolvedPresetId: string;
+        resolvedPresetName: string;
+      };
+    }>(
       `/api/saves/${encodeURIComponent(saveId)}/director-sparks`,
       { method: 'POST', body: JSON.stringify({ focusHint }) },
     ),
@@ -1003,7 +1095,12 @@ export const api = {
   listInspectableTurns: (saveId: string) =>
     req<{ turns: InspectableTurnItem[] }>(`/api/saves/${encodeURIComponent(saveId)}/inspect/list`),
   inspectTurn: (saveId: string, turnId: string) =>
-    req<{ available: boolean; snapshot: TurnInspectSnapshot | null }>(
+    req<{
+      available: boolean;
+      snapshot: TurnInspectSnapshot | null;
+      cacheDiff: TurnCacheDiffReport | null;
+      writerContextWindowTokens: number | null;
+    }>(
       `/api/saves/${encodeURIComponent(saveId)}/turns/${encodeURIComponent(turnId)}/inspect`,
     ),
   manualStateEvent: (saveId: string, instruction: string) =>

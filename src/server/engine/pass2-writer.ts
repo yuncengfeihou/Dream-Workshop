@@ -11,6 +11,7 @@ import type {
   DirectorBeatSheet,
   LiveWorldState,
   PresetDocument,
+  TextLlmProtocol,
   TurnInspectLayerSummary,
   TurnInspectPromptSegment,
   TurnRecord,
@@ -24,11 +25,11 @@ import { renderConstantLore, renderFullEntityCard } from './context/entity-rende
 import { buildWorldExtensionContextText } from './context/user-state-validation.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import {
-  streamAnthropicText,
-  type AnthropicUsage,
+  streamTextLlm,
   type ChatMessageParam,
   type SystemTextBlock,
-} from '../llm/anthropic.js';
+  type TextLlmUsage,
+} from '../llm/text-llm.js';
 import {
   escapeXmlAttr,
   estimateTokens,
@@ -132,7 +133,6 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
   } = params;
   const effectiveVolumes = filterL2VolumesBeforeWindow(l2Volumes, windowTurns);
   const charBounds = resolveTargetCharBounds({
-    meta,
     presetSpec: preset.spec,
     writerPresetMinChars: preset.spec?.targetMinChars ?? 1600,
     writerPresetMaxChars: preset.spec?.targetMaxChars,
@@ -541,17 +541,21 @@ export async function runPass2WriterStream(
       promptSegmentsCount: number;
       promptSegments: TurnInspectPromptSegment[];
       injectedMemories: AssembledPass2Prompt['injectedMemories'];
+      writerModel: string;
+      writerProtocol: TextLlmProtocol;
     }) => void;
-    onUsage?: (usage: AnthropicUsage, phase: 'start' | 'final') => void;
+    onUsage?: (usage: TextLlmUsage, phase: 'start' | 'final') => void;
     signal?: AbortSignal;
   },
 ): Promise<{
   proseText: string;
   thinkingText: string;
   thinkingMs: number;
-  usage: AnthropicUsage;
+  usage: TextLlmUsage;
   latencyMs: number;
   firstTextMs: number;
+  writerModel: string;
+  writerProtocol: TextLlmProtocol;
   stopReason?: string;
   truncatedByMaxTokens?: boolean;
   promptDiagnostics: {
@@ -561,6 +565,8 @@ export async function runPass2WriterStream(
   };
 }> {
   const cfg = getEngineConfig();
+  const writerModel = cfg.writer.model;
+  const writerProtocol = cfg.writer.protocol;
   const { systemBlocks, messages, layerSummary, promptSegments, mergedRules, injectedMemories } =
     assemblePass2WriterPrompt(params);
 
@@ -569,6 +575,8 @@ export async function runPass2WriterStream(
     promptSegmentsCount: promptSegments.length,
     promptSegments,
     injectedMemories,
+    writerModel,
+    writerProtocol,
   });
 
   const streamStartedAt = Date.now();
@@ -616,7 +624,7 @@ export async function runPass2WriterStream(
     onThinkingDelta: (delta) => emitThinkingChunk(delta, 'tag'),
   });
   // 默认统一 max_tokens=128000 不截断输出与内置思考；默认超时 300s 适配 200K+ 丰满上下文
-  const result = await streamAnthropicText({
+  const result = await streamTextLlm({
     endpoint: cfg.writer,
     system: systemBlocks,
     messages,
@@ -661,6 +669,8 @@ export async function runPass2WriterStream(
     usage: result.usage,
     latencyMs: result.latencyMs,
     firstTextMs: firstProseMs || result.firstTextMs,
+    writerModel,
+    writerProtocol,
     stopReason: result.stopReason ?? undefined,
     truncatedByMaxTokens: result.truncatedByMaxTokens,
     promptDiagnostics: {

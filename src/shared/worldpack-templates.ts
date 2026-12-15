@@ -115,7 +115,7 @@ function baseMeta(params: {
   capabilities: WorldPackCapabilities;
 }): WorldPackMeta {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     id: params.id,
     title: params.title,
     subtitle: params.subtitle,
@@ -142,9 +142,6 @@ function baseMeta(params: {
     phaseNames: { 1: '初始阶段' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: {
-      actionRepeatBlacklist: [],
-    },
     uiConfig: {
       themePreset: 'modern_neutral',
       defaultColorMode: 'dark',
@@ -736,7 +733,7 @@ export function buildWorldPackBundleFromTemplate(params: {
     ];
     meta.narrativeGuidance.optionDimensions = ['探索搜查', '交涉打探', '整备行动', '谨慎戒备'];
     meta.uiConfig = {
-      themePreset: 'parchment_fantasy',
+      themePreset: 'classic_ink',
       defaultColorMode: 'dark',
       terminology: { turnUnit: '幕', submitAction: '掷行', saveUnit: '冒险志', sandboxTitle: '冒险面板' },
       sidebarLayout: { showAgeClock: false },

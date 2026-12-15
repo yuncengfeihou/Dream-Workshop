@@ -15,6 +15,7 @@ import {
   withProtagonistName,
 } from '../engine/opening-state.js';
 import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
+import { DEFAULT_NATIVE_PRESET_ID, isPresetUsableByWorldPack } from '../preset/preset-engine.js';
 import type { SaveCoreRouteDeps } from './route-deps.js';
 
 export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
@@ -106,7 +107,21 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
       allEntities: wpEntities,
     });
 
-    const presetId = body.presetId || presetEngine.list()[0]?.id || 'default';
+    const explicitPresetId = body.presetId?.trim();
+    const wpDefaultPresetId = wpMeta.defaultPresetId?.trim();
+    const wpDefaultPreset = wpDefaultPresetId ? presetEngine.get(wpDefaultPresetId) : null;
+    const usableWpDefaultId =
+      wpDefaultPreset && isPresetUsableByWorldPack(wpDefaultPreset, wpId)
+        ? wpDefaultPreset.id
+        : undefined;
+    const presetId =
+      (explicitPresetId && presetEngine.get(explicitPresetId)?.id) ||
+      explicitPresetId ||
+      usableWpDefaultId ||
+      presetEngine.get(DEFAULT_NATIVE_PRESET_ID)?.id ||
+      presetEngine.list().find((p) => isPresetUsableByWorldPack(p, wpId))?.id ||
+      presetEngine.list()[0]?.id ||
+      'default';
     const saveId = `save_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
     const fp = path.join(savesDir, `${saveId}.sqlite`);
     const store = new SaveStore(fp);
@@ -250,7 +265,10 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const meta = store.getMeta();
     const wp = openWorldPack(meta.worldPackId);
     const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
-    const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+    const preset = presetEngine.resolveForSave(meta.presetId, {
+      worldPackId: meta.worldPackId,
+      worldPackDefaultPresetId: wpMeta.defaultPresetId,
+    })?.preset;
     const mergedRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
     const md = store.exportBookmarksMarkdown(wpMeta.title, meta.headTurnId, wpMeta, mergedRules);
     return c.text(md, 200, {
@@ -460,7 +478,10 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const meta = store.getMeta();
     const wp = openWorldPack(meta.worldPackId);
     const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
-    const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+    const preset = presetEngine.resolveForSave(meta.presetId, {
+      worldPackId: meta.worldPackId,
+      worldPackDefaultPresetId: wpMeta.defaultPresetId,
+    })?.preset;
     const mergedRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
     const md = store.exportLineageMarkdown(
       wpMeta.title,

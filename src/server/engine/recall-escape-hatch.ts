@@ -1,20 +1,312 @@
 import { z } from 'zod';
+import { extractContentBigrams } from '../../shared/calendar.js';
+import { extractTurnAnchorsFromVolume } from '../../shared/memory-partition.js';
 import type { FloorMemoryRecord } from '../../shared/types.js';
 import { getEngineConfig } from '../config.js';
 import type { MemoryL2Volume, SaveStore } from '../db/save-store.js';
-import { callAnthropicJson } from '../llm/anthropic.js';
+import { callTextLlm } from '../llm/text-llm.js';
 import { callJevBatch } from '../llm/jev.js';
 import { formatFloorMemoryForRerank } from '../llm/retrieval.js';
-import { loggedFetch } from '../logger.js';
 import {
   extractFocusedLineSnippets,
   selectTimeBucketDiverse,
+  stripEntitySpans,
   type AliasGroupIndex,
   detectPrecisionRecallCue,
 } from './recall-primitives.js';
 
 export function isHeavyThinkingModel(ep: { model: string; disableThinking?: boolean }): boolean {
   return !ep.disableThinking && /(?:step-5|r1|qwq|thinking|reasoner|o1|o3)/i.test(ep.model);
+}
+
+export interface ScoredL2Volume {
+  volume: MemoryL2Volume;
+  score: number;
+  strongHit: boolean;
+  matchedEntities: string[];
+  matchedContentTerms: string[];
+  anchors: number[];
+}
+
+export interface L2VolumeScoreResult {
+  hits: ScoredL2Volume[];
+  strongHit: boolean;
+  anchorsByVolumeId: Map<string, number[]>;
+}
+
+const EMPTY_ALIAS_GROUPS: AliasGroupIndex = {
+  termToGroup: new Map(),
+  entitySurfaceSpans: [],
+  canonicalByTerm: new Map(),
+};
+
+const CONTENT_TERM_SPLIT_RE =
+  /[\s\p{P}\p{S}]+|(?:的|了|在|与|和|将|把|给|向|对|从|被|让|叫|请|去|来|到|说|问|拿|看|找|查|那|这|什么|怎么|怎样|如何|是否|有关|关于|事情|东西|当年|当初|后来|现在|之前|以后|以前|当时|那个|这个|那位|这位|记得|一下|是不是|为什么|为何|有没有|还有|然后|但是|因为|所以|如果|就是|还是|可以|已经|自己|我们|你们|他们|她们)/u;
+
+const ANCHOR_LINE_RE = /(?:第\s*\d+\s*回|\bT\d+\b)/;
+
+function uniqueCleanTerms(terms: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const term of terms) {
+    const cleaned = term.trim();
+    if (cleaned.length < 2) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+function buildNonProtagonistEntityGroups(params: {
+  aliasGroups: AliasGroupIndex;
+  focusEntities: string[];
+  protagonistName?: string;
+}): string[][] {
+  const protagonist = (params.protagonistName || '').trim().toLowerCase();
+  const protagonistTerms = new Set<string>();
+  if (protagonist) {
+    protagonistTerms.add(protagonist);
+    for (const term of params.aliasGroups.termToGroup.get(protagonist) || []) {
+      protagonistTerms.add(term.toLowerCase());
+    }
+    for (const [term, canonical] of params.aliasGroups.canonicalByTerm.entries()) {
+      if (canonical.trim().toLowerCase() === protagonist) protagonistTerms.add(term.toLowerCase());
+    }
+  }
+  const groups: string[][] = [];
+  const seen = new Set<string>();
+  const register = (rawTerms: string[]) => {
+    const terms = uniqueCleanTerms(rawTerms);
+    if (terms.length === 0) return;
+    if (terms.some((term) => protagonistTerms.has(term.toLowerCase()))) return;
+    const key = terms.map((term) => term.toLowerCase()).sort().join('\u0001');
+    if (seen.has(key)) return;
+    seen.add(key);
+    groups.push(terms);
+  };
+  for (const [term, group] of params.aliasGroups.termToGroup.entries()) {
+    register([term, ...(group || [])]);
+  }
+  for (const focus of params.focusEntities) {
+    const cleaned = focus.trim();
+    if (!cleaned) continue;
+    register(params.aliasGroups.termToGroup.get(cleaned.toLowerCase()) || [cleaned]);
+  }
+  return groups;
+}
+
+function extractQueryContentTerms(text: string): string[] {
+  const cleaned = text.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]+/g, ' ').trim();
+  if (!cleaned) return [];
+  const terms = cleaned
+    .split(CONTENT_TERM_SPLIT_RE)
+    .map((term) => term.replace(/^[a-zA-Z0-9]+$/, (word) => word.toLowerCase()).trim())
+    .filter((term) => term.length >= 2 && !/^\d+$/.test(term));
+  return uniqueCleanTerms(terms).slice(0, 24);
+}
+
+/**
+ * 卷宗索引本地 0ms 相关性打分（Pass 0 逃生舱 / Copilot 多跳共用同源）：
+ * - 非主角实体/别名组精确命中 +4/组；
+ * - 去实体内容词组精确命中 +3/词；
+ * - 去实体内容 bigram 重叠 +1，最高 +6；
+ * - 主角名不参与任何打分，避免污染全部卷宗。
+ */
+export function scoreL2VolumesForQuery(params: {
+  volumes: MemoryL2Volume[];
+  userInput: string;
+  rewrittenQueries?: string[];
+  focusEntities?: string[];
+  aliasGroups: AliasGroupIndex;
+  protagonistName?: string;
+}): L2VolumeScoreResult {
+  const aliasGroups = params.aliasGroups || EMPTY_ALIAS_GROUPS;
+  const focusEntities = (params.focusEntities || []).map((item) => item.trim()).filter(Boolean);
+  const queryText = [params.userInput || '', ...(params.rewrittenQueries || [])].join('\n').trim();
+  const queryLower = queryText.toLowerCase();
+  const protagonist = (params.protagonistName || '').trim();
+  const entityGroups = buildNonProtagonistEntityGroups({
+    aliasGroups,
+    focusEntities,
+    protagonistName: protagonist,
+  });
+  const removedEntitySpans = [
+    ...new Set([
+      ...aliasGroups.entitySurfaceSpans,
+      ...focusEntities,
+      ...(protagonist ? [protagonist] : []),
+    ]),
+  ];
+  const contentQuery = stripEntitySpans(queryText, removedEntitySpans).trim();
+  const contentTerms = extractQueryContentTerms(contentQuery);
+  const queryBigrams = new Set(extractContentBigrams(contentQuery, 160));
+
+  const hits: ScoredL2Volume[] = [];
+  const anchorsByVolumeId = new Map<string, number[]>();
+  for (const volume of params.volumes) {
+    const anchors = extractTurnAnchorsFromVolume(
+      volume.summaryText,
+      volume.fromTurnIndex,
+      volume.toTurnIndex,
+    );
+    if (anchors.length > 0) anchorsByVolumeId.set(volume.id, anchors);
+    const volumeText = `${volume.title}\n${volume.summaryText}`;
+    const volumeLower = volumeText.toLowerCase();
+    let score = 0;
+    const matchedEntities: string[] = [];
+    for (const group of entityGroups) {
+      const queryTerm = group.find((term) => queryLower.includes(term.toLowerCase()));
+      if (!queryTerm) continue;
+      const volumeTerm = group.find((term) => volumeLower.includes(term.toLowerCase()));
+      if (!volumeTerm) continue;
+      score += 4;
+      matchedEntities.push(queryTerm);
+    }
+    const matchedContentTerms: string[] = [];
+    for (const term of contentTerms) {
+      if (volumeLower.includes(term.toLowerCase())) {
+        score += 3;
+        matchedContentTerms.push(term);
+      }
+    }
+    const volumeBigrams = new Set(extractContentBigrams(volumeText, 240));
+    let overlap = 0;
+    for (const bigram of queryBigrams) {
+      if (volumeBigrams.has(bigram)) overlap += 1;
+    }
+    score += Math.min(6, overlap);
+    if (score <= 0) continue;
+    const strongHit = matchedEntities.length > 0 || matchedContentTerms.length > 0;
+    hits.push({
+      volume,
+      score,
+      strongHit,
+      matchedEntities,
+      matchedContentTerms,
+      anchors,
+    });
+  }
+  hits.sort(
+    (a, b) =>
+      b.score - a.score ||
+      Number(b.strongHit) - Number(a.strongHit) ||
+      b.volume.fromTurnIndex - a.volume.fromTurnIndex,
+  );
+  return {
+    hits,
+    strongHit: hits.some((hit) => hit.strongHit),
+    anchorsByVolumeId,
+  };
+}
+
+function buildIndexedVolumeDigest(hit: ScoredL2Volume, maxChars = 480): string {
+  const volume = hit.volume;
+  const anchorLabel = hit.anchors.length > 0
+    ? `锚点：${hit.anchors.map((anchor) => `[第${anchor}回]`).join('')}`
+    : '';
+  const header = `[T${volume.fromTurnIndex}-T${volume.toTurnIndex}] ${volume.title}${anchorLabel ? ` · ${anchorLabel}` : ''}`;
+  const budget = Math.max(0, maxChars - header.length - 1);
+  const summary = volume.summaryText.trim();
+  if (!summary || budget <= 0) return header.slice(0, maxChars);
+  const lines = summary.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length === 0) return header;
+  const matchedTerms = uniqueCleanTerms([
+    ...hit.matchedEntities,
+    ...hit.matchedContentTerms,
+  ]).slice(0, 16);
+  const rankedLines = lines.map((line, index) => {
+    const lower = line.toLowerCase();
+    let priority = 0;
+    if (matchedTerms.some((term) => lower.includes(term.toLowerCase()))) priority += 3;
+    if (ANCHOR_LINE_RE.test(line)) priority += 2;
+    return { line, index, priority };
+  });
+  const ordered = [...rankedLines].sort((a, b) => b.priority - a.priority || a.index - b.index);
+  const selected = new Set<number>();
+  let usedChars = 0;
+  for (const item of ordered) {
+    if (item.priority <= 0)
+      continue;
+    const separator = selected.size > 0 ? 1 : 0;
+    if (usedChars + item.line.length + separator > budget) continue;
+    selected.add(item.index);
+    usedChars += item.line.length + separator;
+  }
+  if (selected.size === 0) {
+    for (let i = 0; i < lines.length; i += 1) {
+      const separator = selected.size > 0 ? 1 : 0;
+      if (usedChars + lines[i].length + separator > budget) break;
+      selected.add(i);
+      usedChars += lines[i].length + separator;
+    }
+  }
+  const body = [...selected]
+    .sort((a, b) => a - b)
+    .map((index) => lines[index])
+    .join('\n');
+  const trimmedBody = body.length > budget ? `${body.slice(0, Math.max(0, budget - 1))}…` : body;
+  return trimmedBody ? `${header}\n${trimmedBody}` : header;
+}
+
+/**
+ * 供逃生舱规划器读取的索引化卷宗时间轴：
+ * ① 命中卷宗索引（Top 6 完整标题 + 优先保留含命中词与 [第N回] 行的摘要正文，单卷 ≤ 480 字）；
+ * ② 全局卷宗目录（最多 32 卷：前 6 + 全部命中 + 尾 6）。
+ */
+export function buildIndexedTimeline(params: {
+  volumes: MemoryL2Volume[];
+  userInput: string;
+  rewrittenQueries?: string[];
+  focusEntities?: string[];
+  aliasGroups: AliasGroupIndex;
+  protagonistName?: string;
+}): {
+  text: string;
+  hitCount: number;
+  strongHitCount: number;
+  scoring: L2VolumeScoreResult;
+} {
+  const scoring = scoreL2VolumesForQuery({
+    volumes: params.volumes,
+    userInput: params.userInput,
+    rewrittenQueries: params.rewrittenQueries,
+    focusEntities: params.focusEntities,
+    aliasGroups: params.aliasGroups,
+    protagonistName: params.protagonistName,
+  });
+  const sortedVolumes = [...params.volumes].sort(
+    (a, b) => a.fromTurnIndex - b.fromTurnIndex || a.volumeIndex - b.volumeIndex,
+  );
+  const topHits = scoring.hits.slice(0, 6);
+  const hitIndexText = topHits.length > 0
+    ? topHits.map((hit) => buildIndexedVolumeDigest(hit, 480)).join('\n\n')
+    : '无命中卷宗';
+  const directory = new Map<string, MemoryL2Volume>();
+  const addDirectory = (volume: MemoryL2Volume) => {
+    if (directory.size < 32) directory.set(volume.id, volume);
+  };
+  sortedVolumes.slice(0, 6).forEach(addDirectory);
+  topHits.forEach((hit) => addDirectory(hit.volume));
+  scoring.hits.forEach((hit) => addDirectory(hit.volume));
+  sortedVolumes.slice(-6).forEach(addDirectory);
+  const directoryText = [...directory.values()]
+    .sort((a, b) => a.fromTurnIndex - b.fromTurnIndex || a.volumeIndex - b.volumeIndex)
+    .map((volume) => `[T${volume.fromTurnIndex}-T${volume.toTurnIndex}] ${volume.title}`)
+    .join('\n') || '无';
+  const text = [
+    '【命中卷宗索引（Top 6）】',
+    hitIndexText,
+    '【全局卷宗目录（最多 32 卷）】',
+    directoryText,
+  ].join('\n');
+  return {
+    text,
+    hitCount: scoring.hits.length,
+    strongHitCount: scoring.hits.filter((hit) => hit.strongHit).length,
+    scoring,
+  };
 }
 
 export function shouldTriggerEscapeHatch(params: {
@@ -28,14 +320,21 @@ export function shouldTriggerEscapeHatch(params: {
   maxJevScore: number;
   mode: 'turn' | 'copilot';
   actionText: string;
+  volumeIndexHitCount?: number;
+  hasLaterMatchedVolume?: boolean;
 }): boolean {
   if (!params.enableAgenticEscapeHatch || params.eligibleMemoryCount <= params.smallPoolDirectJevLimit ||
     !params.needsLongTermRecall || !params.fastRewriteConfig.apiKey ||
     isHeavyThinkingModel(params.fastRewriteConfig) || params.jevFailed) return false;
   const precise = detectPrecisionRecallCue(params.actionText);
-  const signalA = params.baseSelectedCount === 0 && (params.mode === 'copilot' || precise);
-  const signalB = (params.mode === 'copilot' && params.maxJevScore < 0.72) || (precise && params.maxJevScore < 0.68);
-  return signalA || signalB;
+  const signalA = params.baseSelectedCount === 0 &&
+    (params.mode === 'copilot' || precise || (params.volumeIndexHitCount ?? 0) > 0);
+  const signalB = (params.mode === 'copilot' && params.maxJevScore < 0.72) ||
+    (precise && params.maxJevScore < 0.68);
+  const signalC = params.baseSelectedCount > 0 &&
+    params.hasLaterMatchedVolume === true &&
+    (precise || params.maxJevScore < 0.86);
+  return signalA || signalB || signalC;
 }
 
 const turnRangeSchema = z.tuple([z.number().int().min(1), z.number().int().min(1)]).optional();
@@ -73,20 +372,10 @@ interface PlanParams {
   location: string;
   headTurnIndex: number;
   l2Volumes: MemoryL2Volume[];
+  rewrittenQueries?: string[];
+  protagonistName?: string;
   round1Top5Failed: Array<{ summary: string }>;
   signal?: AbortSignal;
-}
-
-function buildTimeline(volumes: MemoryL2Volume[], query: string): string[] {
-  const sorted = [...volumes].sort((a, b) => a.fromTurnIndex - b.fromTurnIndex);
-  let sampled = sorted;
-  if (sorted.length > 40) {
-    const lower = query.toLowerCase();
-    const relevant = sorted.filter((volume) => `${volume.title} ${volume.summaryText}`.toLowerCase().includes(lower)).slice(0, 24);
-    sampled = [...new Map([...sorted.slice(0, 8), ...relevant, ...sorted.slice(-8)].map((volume) => [volume.id, volume])).values()]
-      .sort((a, b) => a.fromTurnIndex - b.fromTurnIndex);
-  }
-  return sampled.slice(0, 40).map((volume) => `[T${volume.fromTurnIndex}-T${volume.toTurnIndex}] ${volume.title}`);
 }
 
 function parseProbes(raw: string) {
@@ -141,55 +430,40 @@ export async function planEscapeHatchProbes(params: PlanParams): Promise<{
       const group = params.aliasGroups.termToGroup.get(name.toLowerCase()) || [name];
       return `${name}(${group.slice(0, 6).join('/')})`;
     }).join('；');
+    const indexedTimeline = buildIndexedTimeline({
+      volumes: params.l2Volumes,
+      userInput: params.userInput,
+      rewrittenQueries: params.rewrittenQueries,
+      focusEntities: params.focusEntities,
+      aliasGroups: params.aliasGroups,
+      protagonistName: params.protagonistName,
+    });
     const prompt = [
       `玩家查询：${params.userInput.slice(0, 400)}`,
       `焦点别名：${aliases || '无'}`,
       `当前时空：${params.eraDate}｜地点：${params.location}｜当前回合：T${params.headTurnIndex}`,
-      `L2时间轴：\n${buildTimeline(params.l2Volumes, params.userInput).join('\n') || '无'}`,
+      `卷宗索引与时间轴：\n${indexedTimeline.text}`,
       `首轮未入选摘要：\n${params.round1Top5Failed.slice(0, 5).map((item, index) => `${index + 1}. ${item.summary.slice(0, 180)}`).join('\n') || '无'}`,
       '只输出严格JSON：{"probes":[...]}。可选工具为grep_prose、list_character_timeline、inspect_turn_range，1-3条。',
+      '优先根据【命中卷宗索引】中的 [第N回] 锚点直接调用 inspect_turn_range 核查原文；若同一约定/身份/数值存在多阶段改约，优先核查较晚回合。',
       'grep_prose：{"tool":"grep_prose","groups":[["同义词A1","同义词A2"],["词B"]],"turnRange":[1,100],"sortBy":"relevance"|"diversity"|"cameo","limit":8}',
       'list_character_timeline：{"tool":"list_character_timeline","character":"人物名或别名","turnRange":[1,100],"limit":8}',
       'inspect_turn_range：{"tool":"inspect_turn_range","fromTurn":1,"toTurn":20,"limit":8}',
       'grep_prose的groups组内为OR同义/别名词，组间为AND，0命中时自动退化OR；不要编造上下文之外的人名、地点或事实。',
     ].join('\n');
     const timeoutMs = Math.min(12_000, ep.timeoutMs || 12_000);
-    const signal = params.signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), params.signal]) : AbortSignal.timeout(timeoutMs);
-    let raw = '';
-    if (ep.protocol === 'openai') {
-      const response = await loggedFetch('escape_hatch', ep.baseUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${ep.apiKey}` },
-        body: JSON.stringify({
-          model: ep.model,
-          temperature: 0.1,
-          max_tokens: 420,
-          messages: [
-            { role: 'system', content: '你是历史记忆检索规划器，只输出严格JSON，不调用任何工具。' },
-            { role: 'user', content: prompt },
-          ],
-          ...(ep.disableThinking ? { enable_thinking: false } : {}),
-        }),
-        signal,
-      });
-      if (!response.ok) throw new Error(`escape_hatch HTTP ${response.status}`);
-      const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-      raw = body.choices?.[0]?.message?.content || '';
-    } else if (ep.protocol === 'anthropic') {
-      const response = await callAnthropicJson<unknown>({
-        endpoint: ep,
-        system: [{ text: '你是历史记忆检索规划器，只输出严格JSON，不调用任何工具。' }],
-        messages: [{ role: 'user', content: prompt }],
-        maxTokens: 420,
-        thinkingDisabled: ep.disableThinking,
-        timeoutMs,
-        signal,
-      });
-      raw = response.rawText;
-    } else {
-      return { probes: [], degraded: true, error: 'unsupported_fast_rewrite_protocol' };
-    }
-    const parsed = parseProbes(raw);
+    const response = await callTextLlm({
+      endpoint: ep,
+      system: [{ text: '你是历史记忆检索规划器，只输出严格JSON，不调用任何工具。' }],
+      messages: [{ role: 'user', content: prompt }],
+      maxTokens: 420,
+      temperature: 0.1,
+      thinkingDisabled: ep.disableThinking,
+      timeoutMs,
+      signal: params.signal,
+      logScope: 'escape_hatch',
+    });
+    const parsed = parseProbes(response.text);
     if (!parsed.success) return { probes: [], degraded: true, error: 'invalid_probe_plan' };
     return { probes: parsed.data.probes, degraded: false };
   } catch (error) {
@@ -218,16 +492,17 @@ function expandTerms(terms: string[], aliasGroups: AliasGroupIndex): string[] {
 export function executeEscapeHatchProbes(params: ExecuteParams): {
   candidates: FloorMemoryRecord[];
   snippetsByTurnId: Map<string, string[]>;
+  exactInspectTurnIds: Set<string>;
 } {
   const allowed = params.saveStore.getArchivedMemoriesForProbe(params.headTurnId, params.l1WindowTurnIds)
     .sort((a, b) => a.turnIndex - b.turnIndex);
-  const byTurnId = new Map(allowed.map((memory) => [memory.turnId, memory]));
   const selected = new Set(params.baseSelectedTurnIds || []);
   const lowScore = new Set(params.lowScoreTurnIds ||
     [...(params.round1JevScores || [])].filter(([, score]) => score < 0.35).map(([turnId]) => turnId));
   const seen = new Set<string>();
   const candidates: FloorMemoryRecord[] = [];
   const snippetsByTurnId = new Map<string, string[]>();
+  const exactInspectTurnIds = new Set<string>();
   const add = (memory: FloorMemoryRecord, snippets: string[], freshProse = false) => {
     if (selected.has(memory.turnId) || (lowScore.has(memory.turnId) && !freshProse)) return;
     if (seen.has(memory.turnId) || candidates.length >= 18) {
@@ -306,14 +581,24 @@ export function executeEscapeHatchProbes(params: ExecuteParams): {
       const prose = chosen.length > 0
         ? params.saveStore.getLineageProseForTurns(params.headTurnId, chosen.map((memory) => memory.turnId), params.l1WindowTurnIds)
         : new Map<string, { turnIndex: number; userInput: string; proseText: string }>();
+      const narrowRange = to - from <= 2;
       for (const memory of chosen) {
+        if (narrowRange) exactInspectTurnIds.add(memory.turnId);
         const text = params.sanitizeForPrompt(prose.get(memory.turnId)?.proseText || '');
-        const snippets = !text ? [] : text.length <= 700 ? [text] : [text.slice(0, 350), text.slice(-350)];
+        const snippets = !text
+          ? []
+          : narrowRange
+            ? text.length <= 1200
+              ? [text]
+              : [text.slice(0, 600), text.slice(-600)]
+            : text.length <= 700
+              ? [text]
+              : [text.slice(0, 350), text.slice(-350)];
         add(memory, snippets, snippets.length > 0);
       }
     }
   }
-  return { candidates, snippetsByTurnId };
+  return { candidates, snippetsByTurnId, exactInspectTurnIds };
 }
 
 export async function runAgenticEscapeHatch(params: PlanParams & Omit<ExecuteParams, 'probes'> & {
@@ -328,6 +613,7 @@ export async function runAgenticEscapeHatch(params: PlanParams & Omit<ExecutePar
   degraded: boolean;
   error?: string;
   latencyMs: number;
+  exactInspectTurnIds: Set<string>;
 }> {
   const startedAt = Date.now();
   const empty = (probeCount = 0, candidateCount = 0, degraded = true, error = 'escape_hatch_failed') => ({
@@ -339,6 +625,7 @@ export async function runAgenticEscapeHatch(params: PlanParams & Omit<ExecutePar
     degraded,
     error,
     latencyMs: Date.now() - startedAt,
+    exactInspectTurnIds: new Set<string>(),
   });
   try {
     const plan = await planEscapeHatchProbes(params);
@@ -369,6 +656,7 @@ export async function runAgenticEscapeHatch(params: PlanParams & Omit<ExecutePar
       candidateCount: executed.candidates.length,
       degraded: false,
       latencyMs: Date.now() - startedAt,
+      exactInspectTurnIds: executed.exactInspectTurnIds,
     };
   } catch (error) {
     // The escape hatch is supplemental; any failure leaves the Round-1 result untouched.

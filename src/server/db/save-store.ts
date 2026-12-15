@@ -2334,6 +2334,7 @@ export class SaveStore {
       source?: FloorMemorySource;
       embedding?: Float32Array | null;
     };
+    pass3Ms?: number;
   }): {
     committed: boolean;
     reason?: 'turn_deleted' | 'version_mismatch';
@@ -2374,6 +2375,24 @@ export class SaveStore {
         const isUserProtected = curMem?.source === 'user' || curMem?.source === 'user_deleted';
         if (!isUserProtected || params.forceOverwriteUserMemory === true) {
           this.upsertFloorMemoryNoTx(params.floorMemory);
+        }
+      }
+      if (typeof params.pass3Ms === 'number' && Number.isFinite(params.pass3Ms)) {
+        const snapRow = this.db
+          .prepare('SELECT snapshot_json FROM turn_inspect_snapshots WHERE turn_id = ?')
+          .get(params.turnId) as { snapshot_json: string } | undefined;
+        if (snapRow?.snapshot_json) {
+          try {
+            const parsedSnap = JSON.parse(snapRow.snapshot_json) as TurnInspectSnapshot;
+            if (parsedSnap && parsedSnap.timings) {
+              parsedSnap.timings.pass3Ms = Math.max(0, Math.round(params.pass3Ms));
+              this.db
+                .prepare('UPDATE turn_inspect_snapshots SET snapshot_json = ? WHERE turn_id = ?')
+                .run(JSON.stringify(parsedSnap), params.turnId);
+            }
+          } catch {
+            // ignore malformed historical snapshot
+          }
         }
       }
       this.bumpContentRevisionNoTx();

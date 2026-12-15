@@ -9,11 +9,12 @@ import type {
   PresetSlot,
   TextTransformRule,
 } from '../../shared/types.js';
+import { BundledPresetDocumentSchema } from '../../shared/worldpack-schemas.js';
 import { PRESETS_DIR } from '../config.js';
 import { escapeXmlAttr } from '../llm/retrieval.js';
 
 export const DEFAULT_NATIVE_PRESET_ID = 'dreamforge-native';
-export const PRESET_SCHEMA_VERSION = 4;
+export const PRESET_SCHEMA_VERSION = 5;
 
 export type PresetCompileAgent = 'writer' | 'director' | 'options' | 'critic';
 
@@ -92,6 +93,8 @@ const ImportedTextRuleSchema = z.object({
 const ImportedSpecSchema = z.object({
   targetMinChars: z.number().finite().min(50, 'targetMinChars 至少为 50').max(50000, 'targetMinChars 过高'),
   targetMaxChars: z.number().finite().min(50).max(100000).optional(),
+  narrativeCadence: z.enum(['novel', 'dialogue']).optional(),
+  actionRepeatBlacklist: z.array(z.string().trim().min(1)).optional(),
 }).refine((spec) => spec.targetMaxChars === undefined || spec.targetMaxChars >= spec.targetMinChars, 'targetMaxChars 不得小于 targetMinChars');
 
 const ImportedModuleSchema = z.object({
@@ -108,26 +111,8 @@ const ImportedModuleSchema = z.object({
   sourceIdentifier: z.string().optional(),
 });
 
-export const ImportedPresetDocumentSchema = z.object({
-  schemaVersion: z.literal(PRESET_SCHEMA_VERSION),
-  id: z.string().trim().min(1).optional(),
-  name: z.string().trim().min(1, '预设名称不能为空'),
-  description: z.string().default(''),
-  sourceFormat: z.literal('dreamforge').optional(),
-  updatedAt: z.number().finite().optional(),
-  spec: ImportedSpecSchema.optional(),
-  textRules: z.array(ImportedTextRuleSchema).optional(),
-  modules: z.array(ImportedModuleSchema).min(1, '预设至少需包含 1 条模块'),
-}).superRefine((doc, ctx) => {
-  const ids = new Set<string>();
-  for (const [index, item] of doc.modules.entries()) {
-    if (ids.has(item.id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modules', index, 'id'], message: '模块 id 不得重复' });
-    ids.add(item.id);
-    if (item.syncToDirector && !isMainPresetSlot(item.slot)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modules', index, 'syncToDirector'], message: '后台槽位不能同步给剧情规划' });
-    }
-  }
-});
+export const ImportedPresetDocumentSchema = BundledPresetDocumentSchema;
+export { ImportedSpecSchema, ImportedModuleSchema };
 
 function resolveLengthVars(spec: NarrativeSpec | undefined, vars?: PresetInterpolationVars): PresetLengthVars {
   const targetMinChars = Math.max(50, Math.round(vars?.targetMinCharsOverride ?? spec?.targetMinChars ?? 1600));
@@ -1006,7 +991,7 @@ export function buildDefaultNativePreset(): PresetDocument {
   return {
     schemaVersion: PRESET_SCHEMA_VERSION,
     id: DEFAULT_NATIVE_PRESET_ID,
-    name: '造梦工坊 · 旗舰通用写作预设 v4',
+    name: '造梦工坊 · 旗舰通用写作预设 v5',
     description:
       '以经典完整骨架融合高密度实战写作工艺：支持 7 槽位上下文流编排、主角/对手戏/抢话操控杆、蓝图化去照搬、去 AI 味具体纠偏与双模式自查。',
     sourceFormat: 'dreamforge',
@@ -1014,6 +999,19 @@ export function buildDefaultNativePreset(): PresetDocument {
     spec: { targetMinChars: 2200 },
     modules,
   };
+}
+
+function normalizeBlacklist(raw: string[] | undefined): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = typeof item === 'string' ? item.trim() : '';
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
 }
 
 export function normalizePresetDocument(raw: unknown): PresetDocument | null {
@@ -1047,29 +1045,53 @@ export function normalizePresetDocument(raw: unknown): PresetDocument | null {
       ...(item.sourceIdentifier ? { sourceIdentifier: item.sourceIdentifier } : {}),
     };
   });
+  const ownerWorldPackId = data.ownerWorldPackId?.trim() || undefined;
+  let normalizedSpec: NarrativeSpec | undefined;
+  if (data.spec) {
+    const blacklist = normalizeBlacklist(data.spec.actionRepeatBlacklist);
+    normalizedSpec = {
+      targetMinChars: Math.round(data.spec.targetMinChars),
+      ...(data.spec.targetMaxChars !== undefined ? { targetMaxChars: Math.round(data.spec.targetMaxChars) } : {}),
+      ...(data.spec.narrativeCadence ? { narrativeCadence: data.spec.narrativeCadence } : {}),
+      ...(blacklist !== undefined ? { actionRepeatBlacklist: blacklist } : {}),
+    };
+  }
   return {
     schemaVersion: PRESET_SCHEMA_VERSION,
     id: data.id,
     name: data.name,
     description: data.description || '',
     sourceFormat: 'dreamforge',
+    ...(ownerWorldPackId ? { ownerWorldPackId } : {}),
     updatedAt: Number.isFinite(data.updatedAt) ? Number(data.updatedAt) : Date.now(),
-    ...(data.spec ? { spec: { targetMinChars: Math.round(data.spec.targetMinChars), ...(data.spec.targetMaxChars !== undefined ? { targetMaxChars: Math.round(data.spec.targetMaxChars) } : {}) } } : {}),
-    ...(data.textRules ? { textRules: data.textRules as TextTransformRule[] } : {}),
+    ...(normalizedSpec ? { spec: normalizedSpec } : {}),
+    ...(data.textRules
+      ? {
+          textRules: data.textRules.map((rule) => ({
+            ...(rule as TextTransformRule),
+            order: typeof rule.order === 'number' && Number.isFinite(rule.order) ? rule.order : 100,
+          })),
+        }
+      : {}),
     modules,
   };
 }
 
-export function parseImportedNativePreset(rawJson: unknown, options?: { id?: string; name?: string }): PresetDocument {
+export function parseImportedNativePreset(
+  rawJson: unknown,
+  options?: { id?: string; name?: string; ownerWorldPackId?: string },
+): PresetDocument {
   if (!rawJson || typeof rawJson !== 'object' || Array.isArray(rawJson)) {
     throw new PresetImportValidationError('导入失败：JSON 根节点必须是对象');
   }
   const probe = rawJson as Record<string, unknown>;
   if (Array.isArray(probe.prompts) && !Array.isArray(probe.modules)) {
-    throw new PresetImportValidationError('检测到 SillyTavern 原生预设结构：主程序仅支持造梦工坊原生 PresetDocument v4 JSON 导入');
+    throw new PresetImportValidationError('检测到 SillyTavern 原生预设结构：主程序仅支持造梦工坊原生 PresetDocument v5 JSON 导入');
   }
   if (probe.schemaVersion !== PRESET_SCHEMA_VERSION) {
-    throw new PresetImportValidationError(`不支持直接导入 schemaVersion=${String(probe.schemaVersion)} 预设，请先离线升级为 schemaVersion=4 原生格式`);
+    throw new PresetImportValidationError(
+      `不支持直接导入 schemaVersion=${String(probe.schemaVersion)} 预设，请先离线升级为 schemaVersion=${PRESET_SCHEMA_VERSION} 原生格式`,
+    );
   }
   const candidate = { ...probe, ...(options?.name?.trim() ? { name: options.name.trim() } : {}) };
   const parsed = ImportedPresetDocumentSchema.safeParse(candidate);
@@ -1078,11 +1100,23 @@ export function parseImportedNativePreset(rawJson: unknown, options?: { id?: str
     const loc = first?.path?.length ? `${first.path.join('.')}: ` : '';
     throw new PresetImportValidationError(`预设 JSON 校验失败（${loc}${first?.message || '格式不符合规范'}）`);
   }
-  const normalized = normalizePresetDocument({ ...parsed.data, id: options?.id?.trim() || `preset_${crypto.randomBytes(4).toString('hex')}` });
+  const ownerWorldPackId = options?.ownerWorldPackId?.trim() || undefined;
+  const normalized = normalizePresetDocument({
+    ...parsed.data,
+    id: options?.id?.trim() || `preset_${crypto.randomBytes(4).toString('hex')}`,
+    ownerWorldPackId,
+  });
   if (!normalized) throw new PresetImportValidationError('预设 JSON 校验失败：归一化结果为空');
   normalized.name = options?.name?.trim() || parsed.data.name;
   normalized.updatedAt = Date.now();
   return normalized;
+}
+
+export function isPresetUsableByWorldPack(
+  preset: Pick<PresetDocument, 'ownerWorldPackId'>,
+  worldPackId?: string,
+): boolean {
+  return !preset.ownerWorldPackId || (Boolean(worldPackId) && preset.ownerWorldPackId === worldPackId);
 }
 
 export class PresetEngine {
@@ -1120,7 +1154,7 @@ export class PresetEngine {
       const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
       const normalized = normalizePresetDocument(parsed);
       if (!normalized) {
-        console.warn(`[PresetEngine] 预设不是有效 v4 格式，已跳过: ${fp}`);
+        console.warn(`[PresetEngine] 预设不是有效 v${PRESET_SCHEMA_VERSION} 格式，已跳过: ${fp}`);
         return null;
       }
       return normalized;
@@ -1144,6 +1178,30 @@ export class PresetEngine {
     });
   }
 
+  public resolveForSave(
+    savePresetId: string,
+    options?: { worldPackId?: string; worldPackDefaultPresetId?: string },
+  ): { preset: PresetDocument; fallbackFromPresetId?: string } | null {
+    const exact = savePresetId ? this.get(savePresetId) : null;
+    if (exact) return { preset: exact };
+
+    const wpId = options?.worldPackId;
+    const wpDefaultId = options?.worldPackDefaultPresetId?.trim();
+    const wpDefault = wpDefaultId ? this.get(wpDefaultId) : null;
+    if (wpDefault && isPresetUsableByWorldPack(wpDefault, wpId)) {
+      return { preset: wpDefault, fallbackFromPresetId: savePresetId || undefined };
+    }
+    const nativePreset = this.get(DEFAULT_NATIVE_PRESET_ID);
+    if (nativePreset && isPresetUsableByWorldPack(nativePreset, wpId)) {
+      return { preset: nativePreset, fallbackFromPresetId: savePresetId || undefined };
+    }
+    const allPresets = this.list();
+    const fallback =
+      allPresets.find((p) => isPresetUsableByWorldPack(p, wpId)) || allPresets[0] || null;
+    if (!fallback) return null;
+    return { preset: fallback, fallbackFromPresetId: savePresetId || undefined };
+  }
+
   public ensureDefaultPreset(): PresetDocument {
     return this.get(DEFAULT_NATIVE_PRESET_ID) || this.save(buildDefaultNativePreset());
   }
@@ -1165,6 +1223,14 @@ export class PresetEngine {
       preset: addedModuleIds.length > 0 ? this.save(preset) : preset,
       addedModuleIds,
     };
+  }
+
+  public clearOwnerWorldPackId(presetId: string): PresetDocument | null {
+    const doc = this.get(presetId);
+    if (!doc) return null;
+    if (!doc.ownerWorldPackId) return doc;
+    delete doc.ownerWorldPackId;
+    return this.save(doc);
   }
 
   public delete(id: string): boolean {
@@ -1264,7 +1330,7 @@ export class PresetEngine {
     return { preset: this.save(target), copiedIds };
   }
 
-  public importNativePreset(rawJson: unknown, options?: { id?: string; name?: string }): PresetDocument {
+  public importNativePreset(rawJson: unknown, options?: { id?: string; name?: string; ownerWorldPackId?: string }): PresetDocument {
     return this.save(parseImportedNativePreset(rawJson, options));
   }
 
@@ -1315,7 +1381,15 @@ export class PresetEngine {
     return this.save(doc);
   }
 
-  public patchSpec(presetId: string, patch: { targetMinChars?: number; targetMaxChars?: number | null }): PresetDocument {
+  public patchSpec(
+    presetId: string,
+    patch: {
+      targetMinChars?: number;
+      targetMaxChars?: number | null;
+      narrativeCadence?: 'auto' | 'novel' | 'dialogue' | null;
+      actionRepeatBlacklist?: string[];
+    },
+  ): PresetDocument {
     const doc = this.get(presetId);
     if (!doc) throw new Error(`Preset not found: ${presetId}`);
     const currentMin = doc.spec?.targetMinChars ?? 2200;
@@ -1325,11 +1399,30 @@ export class PresetEngine {
     let nextMax = doc.spec?.targetMaxChars;
     if ('targetMaxChars' in patch) {
       const raw = patch.targetMaxChars;
-      nextMax = raw === null || raw === undefined || !Number.isFinite(Number(raw)) || Number(raw) <= 0
-        ? undefined
-        : Math.max(nextMin, Math.round(Number(raw)));
-    } else if (nextMax !== undefined && nextMax < nextMin) nextMax = nextMin;
-    doc.spec = nextMax !== undefined ? { targetMinChars: nextMin, targetMaxChars: nextMax } : { targetMinChars: nextMin };
+      if (raw === null || raw === undefined || !Number.isFinite(Number(raw)) || Number(raw) <= 0) {
+        nextMax = undefined;
+      } else {
+        nextMax = Math.round(Number(raw));
+      }
+    }
+    if (nextMax !== undefined && nextMax < nextMin) {
+      throw new Error('targetMaxChars 不得小于 targetMinChars');
+    }
+    let nextCadence = doc.spec?.narrativeCadence;
+    if ('narrativeCadence' in patch) {
+      nextCadence = patch.narrativeCadence === 'novel' || patch.narrativeCadence === 'dialogue'
+        ? patch.narrativeCadence
+        : undefined;
+    }
+    const nextBlacklist = 'actionRepeatBlacklist' in patch
+      ? normalizeBlacklist(patch.actionRepeatBlacklist)
+      : doc.spec?.actionRepeatBlacklist;
+    doc.spec = {
+      targetMinChars: nextMin,
+      ...(nextMax !== undefined ? { targetMaxChars: nextMax } : {}),
+      ...(nextCadence ? { narrativeCadence: nextCadence } : {}),
+      ...(nextBlacklist !== undefined ? { actionRepeatBlacklist: nextBlacklist } : {}),
+    };
     return this.save(doc);
   }
 

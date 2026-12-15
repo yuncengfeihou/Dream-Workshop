@@ -78,7 +78,7 @@ import { registerSaveMemoryRoutes } from './routes/saves-memory.js';
 import { registerSaveTurnRoutes } from './routes/saves-turns.js';
 import { registerSavePromoteRoutes } from './routes/saves-promote.js';
 
-export const ENGINE_VERSION = 'v0.10.0';
+export const ENGINE_VERSION = 'v0.12.0';
 
 export interface CreateAppOptions {
   savesDir?: string;
@@ -605,6 +605,7 @@ registerWorldPackRoutes({
   closeWorldPackCaches,
   listAvailableWorldPackIds,
   lifecycle,
+  presetEngine,
   safeWorldPackKey,
   makeLocalId,
   sanitizeAssetScope,
@@ -630,7 +631,7 @@ registerWorldPackLintRoutes({
   isPlainObject,
 });
 
-registerWorldPackEditorRoutes({ app, openWorldPack, normalizeWorldPackEntityInput, formatZodIssues });
+registerWorldPackEditorRoutes({ app, openWorldPack, presetEngine, normalizeWorldPackEntityInput, formatZodIssues });
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
@@ -638,7 +639,16 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
 
 registerWorldPackSimulateRoutes({ app, openWorldPack, openSave, mergeDraftWorldPackMeta, isPlainObject });
 
-registerPresetRoutes({ app, presetEngine, openWorldPack, safeWorldPackKey, formatZodIssues });
+registerPresetRoutes({
+  app,
+  presetEngine,
+  savesDir,
+  openSave,
+  openWorldPack,
+  listAvailableWorldPackIds,
+  safeWorldPackKey,
+  formatZodIssues,
+});
 
 // ==================== Saves & Git-like Branches ====================
 
@@ -736,6 +746,7 @@ const closeAll = () => {
 return {
   app,
   lifecycle,
+  presetEngine,
   closeAll,
   listAvailableWorldPackIds,
 };

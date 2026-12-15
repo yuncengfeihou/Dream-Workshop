@@ -250,7 +250,10 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
       },
       run: async (store, meta) => {
         const wpMeta = openWorldPack(meta.worldPackId).getMeta();
-        const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+        const preset = presetEngine.resolveForSave(meta.presetId, {
+          worldPackId: meta.worldPackId,
+          worldPackDefaultPresetId: wpMeta.defaultPresetId,
+        })?.preset;
         const textRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
         const volume = await rebuildL2VolumeById({
           saveStore: store,

@@ -176,27 +176,6 @@ export function mergeWorldPackMetaPatch(
       ? raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
       : [];
 
-  let nextStyleFingerprint = cur.styleFingerprint;
-  if (patch.styleFingerprint) {
-    const rawStylePatch = patch.styleFingerprint as unknown as Record<string, unknown>;
-    const mergedStyle: Record<string, unknown> = {
-      ...(cur.styleFingerprint || {}),
-      ...rawStylePatch,
-    };
-    for (const key of ['targetMinChars', 'targetMaxChars'] as const) {
-      if (key in rawStylePatch) {
-        const rawVal = rawStylePatch[key];
-        const num = rawVal === null || rawVal === undefined || rawVal === '' ? NaN : Number(rawVal);
-        if (Number.isFinite(num) && num > 0) mergedStyle[key] = Math.round(num);
-        else delete mergedStyle[key];
-      }
-    }
-    if ('actionRepeatBlacklist' in rawStylePatch) {
-      mergedStyle.actionRepeatBlacklist = normalizeStringList(rawStylePatch.actionRepeatBlacklist);
-    }
-    nextStyleFingerprint = mergedStyle as unknown as WorldPackMeta['styleFingerprint'];
-  }
-
   let nextNarrativeGuidance = cur.narrativeGuidance;
   if (patch.narrativeGuidance) {
     const rawGuidancePatch = patch.narrativeGuidance as unknown as Record<string, unknown>;
@@ -210,11 +189,7 @@ export function mergeWorldPackMetaPatch(
     if ('optionDimensions' in rawGuidancePatch) {
       mergedGuidance.optionDimensions = normalizeStringList(rawGuidancePatch.optionDimensions);
     }
-    if ('narrativeCadence' in rawGuidancePatch) {
-      const cadence = rawGuidancePatch.narrativeCadence;
-      if (cadence === 'novel' || cadence === 'dialogue') mergedGuidance.narrativeCadence = cadence;
-      else delete mergedGuidance.narrativeCadence;
-    }
+    delete mergedGuidance.narrativeCadence;
     for (const key of [
       'antiComplianceDefault',
       'chroniclerExtraRules',
@@ -233,13 +208,21 @@ export function mergeWorldPackMetaPatch(
     nextNarrativeGuidance = mergedGuidance as unknown as WorldPackMeta['narrativeGuidance'];
   }
 
+  let nextDefaultPresetId = cur.defaultPresetId;
+  if ('defaultPresetId' in patch) {
+    const rawId = (patch as { defaultPresetId?: string | null }).defaultPresetId;
+    const cleanId = typeof rawId === 'string' ? rawId.trim() : '';
+    nextDefaultPresetId = cleanId || undefined;
+  }
+
   const merged: WorldPackMeta = {
     ...cur,
     ...patch,
     id: cur.id,
     createdAt: cur.createdAt ?? patch.createdAt,
     tags: sanitizedTags,
-    schemaVersion: Math.max(3, cur.schemaVersion || 3),
+    schemaVersion: Math.max(WORLDPACK_SCHEMA_VERSION, cur.schemaVersion || WORLDPACK_SCHEMA_VERSION),
+    ...(nextDefaultPresetId ? { defaultPresetId: nextDefaultPresetId } : {}),
     capabilities:
       patch.capabilities !== undefined
         ? {
@@ -265,7 +248,6 @@ export function mergeWorldPackMetaPatch(
         : cur.capabilities,
     calendarConfig: nextCalendarConfig,
     narrativeGuidance: nextNarrativeGuidance,
-    styleFingerprint: nextStyleFingerprint,
     uiConfig: nextUiConfig,
     meters: patch.meters !== undefined ? normalizeMeterTurnLimits(patch.meters) : cur.meters,
     characterMetrics:
@@ -277,6 +259,9 @@ export function mergeWorldPackMetaPatch(
         ? normalizeMeterTurnLimits(patch.factionMetrics)
         : cur.factionMetrics,
   };
+  if (!nextDefaultPresetId) {
+    delete merged.defaultPresetId;
+  }
 
   return merged;
 }

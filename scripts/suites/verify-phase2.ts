@@ -65,7 +65,7 @@ async function main() {
   const allEntities = wp.listEntities();
   const allRelations = wp.listRelations();
 
-  assert.equal(meta.schemaVersion, 3, 'WorldPack schemaVersion 应为 3');
+  assert.equal(meta.schemaVersion, 4, 'WorldPack schemaVersion 应为 4');
   assert.ok((meta.regions?.length || 0) >= 5, '应声明完整大区清单');
   assert.ok((meta.storyDirectives?.length || 0) >= 4, '应包含既定日程 storyDirectives');
   assert.ok(meta.capabilities?.regions === true && meta.capabilities?.worldEntities?.enabled === true, '应开启对应 WorldPack 能力开关');
@@ -215,7 +215,7 @@ async function main() {
   const presetEngine = new PresetEngine();
   const nativePreset = presetEngine.get(DEFAULT_NATIVE_PRESET_ID) || buildDefaultNativePreset();
   const mirrorPreset = presetEngine.get('mirror-daan');
-  assert.equal(nativePreset.schemaVersion, 4);
+  assert.equal(nativePreset.schemaVersion, 5);
   assert.ok(nativePreset.spec && nativePreset.spec.targetMinChars >= 50, '原生预设 v4 必须包含合法篇幅 spec');
 
   for (const pDoc of [nativePreset, ...(mirrorPreset ? [mirrorPreset] : [])]) {
@@ -262,7 +262,7 @@ async function main() {
     '必须拒绝直接导入 SillyTavern 原生预设格式',
   );
   const reimported = parseImportedNativePreset(nativePreset, { id: '_test_native_v4', name: 'Test Native v4' });
-  assert.equal(reimported.schemaVersion, 4);
+  assert.equal(reimported.schemaVersion, 5);
   assert.equal(reimported.modules.length, nativePreset.modules.length);
   console.log('✅ [3/6] PresetDocument v4 + 五槽归位 + 动态插值 + 原生 JSON 严格校验全部通过！\n');
 
@@ -451,11 +451,6 @@ async function main() {
     phaseNames: { 1: '自由探索' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: {
-      targetMinChars: 900,
-      targetMaxChars: 1600,
-      actionRepeatBlacklist: ['摸了摸义眼'],
-    },
   };
 
   const origEntities: WorldPackEntity[] = [

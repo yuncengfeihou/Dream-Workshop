@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { computeTurnCacheDiff } from '../../shared/cache-diff.js';
 import { DomainEventSchema, StorySparkSchema } from '../../shared/types.js';
 import type { DomainEventPayload, LiveWorldState, StorySpark } from '../../shared/types.js';
 import { selectActiveOpenLoops } from '../../shared/open-loops.js';
@@ -19,7 +20,7 @@ import { SaveBusyError } from '../engine/orchestrator.js';
 import { resolveStickyCurrentRegion } from '../engine/pass0-compiler.js';
 import { parseManualStateInstruction, resyncTurnAftermath } from '../engine/pass3-aftermath.js';
 import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
-import { callAnthropicJson } from '../llm/anthropic.js';
+import { callTextLlmJson } from '../llm/text-llm.js';
 import { log } from '../logger.js';
 import type { SaveTurnRouteDeps } from './route-deps.js';
 
@@ -75,13 +76,26 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
     const turn = store.getTurn(turnId);
     if (!turn) return c.json({ error: 'Turn not found' }, 404);
 
+    const writerContextWindowTokens = getEngineConfig().writer.contextWindowTokens ?? null;
     const saved = store.getTurnInspectSnapshot(turnId);
     if (saved) {
-      return c.json({ available: true, snapshot: saved });
+      const parentSnapshot = turn.parentId ? store.getTurnInspectSnapshot(turn.parentId) : null;
+      const cacheDiff = computeTurnCacheDiff(saved, parentSnapshot);
+      return c.json({
+        available: true,
+        snapshot: saved,
+        cacheDiff,
+        writerContextWindowTokens,
+      });
     }
 
     // 无完整快照（例如该回合在引擎出错时落库）则不伪造数据
-    return c.json({ available: false, snapshot: null });
+    return c.json({
+      available: false,
+      snapshot: null,
+      cacheDiff: null,
+      writerContextWindowTokens,
+    });
   });
 
   app.get('/api/saves/:id/aftermath-status', (c) => {
@@ -111,7 +125,10 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
           throw new SaveLifecycleHttpError('Turn not found', 404);
         }
         const wpMeta = openWorldPack(meta.worldPackId).getMeta();
-        const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+        const preset = presetEngine.resolveForSave(meta.presetId, {
+          worldPackId: meta.worldPackId,
+          worldPackDefaultPresetId: wpMeta.defaultPresetId,
+        })?.preset;
         const textRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
         const cleaned = applyTextRules(String(proseText || ''), textRules, 'on_store');
         if (!cleaned.trim()) {
@@ -162,7 +179,10 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
             throw new SaveLifecycleHttpError(`WorldPack not found: ${meta.worldPackId}`, 404);
           }
           const wp = openWorldPack(meta.worldPackId);
-          const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
+          const preset = presetEngine.resolveForSave(meta.presetId, {
+            worldPackId: meta.worldPackId,
+            worldPackDefaultPresetId: wp.getMeta().defaultPresetId,
+          })?.preset;
           if (!preset) {
             throw new SaveLifecycleHttpError('Preset not found', 404);
           }
@@ -321,8 +341,19 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
       store = openSave(c.req.param('id'));
       const saveMeta = store.getMeta();
       worldPack = openWorldPack(saveMeta.worldPackId);
-      const preset = presetEngine.get(saveMeta.presetId);
-      if (!preset) return c.json({ error: 'Preset not found' }, 404);
+      const resolvedPreset = presetEngine.resolveForSave(saveMeta.presetId, {
+        worldPackId: saveMeta.worldPackId,
+        worldPackDefaultPresetId: worldPack.getMeta().defaultPresetId,
+      });
+      if (!resolvedPreset) return c.json({ error: 'Preset not found' }, 404);
+      const preset = resolvedPreset.preset;
+      const presetFallback = resolvedPreset.fallbackFromPresetId
+        ? {
+            missingPresetId: resolvedPreset.fallbackFromPresetId,
+            resolvedPresetId: preset.id,
+            resolvedPresetName: preset.name,
+          }
+        : undefined;
       const frame = buildSharedContextFrame({ saveStore: store, worldPack, targetTurnId: saveMeta.headTurnId, presetTextRules: preset.textRules });
       const state = frame.state;
       const cadence = resolveEffectiveNarrativeCadence(frame.wpMeta, preset);
@@ -346,7 +377,7 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
       };
       const cfg = getEngineConfig();
       try {
-        const res = await callAnthropicJson<{ sparks?: unknown[] }>({
+        const res = await callTextLlmJson<{ sparks?: unknown[] }>({
           endpoint: cfg.logic,
           system: [{ text: `你是造梦工坊的即时局势策划师。只输出严格 JSON：{"sparks":[{"id":"spark_1","title":"4-12字标题","triggerSource":"open_loop|epistemic|npc_agenda|world","setup":"30-100字纯局势起因骨架（只写客观变故/异常，禁止代写后续对话或结局）","occupyTurns":1,"severity":"ordinary|major","reincorporates":["关联伏笔或线索"]}]}。生成 3 条差异化 StorySpark：一条牵动旧伏笔或认知误解，一条来自在场角色私心，一条来自当地合理变故。不得复述 recentHistory，不得代写正文。` }],
           messages: [{ role: 'user', content: `${cadence === 'dialogue' ? '短句对话态：只给短小锐利的轻量钩子，occupyTurns 必须为 1。' : '长篇小说态：可给多段因果延展，occupyTurns 为 1 或 2。'}\n${JSON.stringify(context)}` }],
@@ -399,7 +430,7 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
           sparks.push({ ...parsed.data, occupyTurns: cadence === 'dialogue' ? 1 : Math.min(2, Math.max(1, parsed.data.occupyTurns)) });
         }
         if (sparks.length === 0) return c.json({ error: '模型未返回有效的局势火花' }, 502);
-        return c.json({ sparks, cadence });
+        return c.json({ sparks, cadence, ...(presetFallback ? { presetFallback } : {}) });
       } catch (err) {
         return c.json({ error: `局势火花生成失败：${err instanceof Error ? err.message : String(err)}` }, 502);
       }

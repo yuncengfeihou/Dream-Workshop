@@ -2,10 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { ReasoningEffort, TextTransformRule } from '../../shared/types.js';
+import { TEXT_LLM_PROTOCOLS, type ReasoningEffort, type TextTransformRule } from '../../shared/types.js';
 import { ASSET_EXT_MIME, ASSET_MAX_BYTES, ASSET_MIME_EXT } from '../../shared/ui-state.js';
 import { TextTransformRuleSchema } from '../../shared/worldpack-schemas.js';
 import {
+  SettingsValidationError,
   getEngineConfig,
   getGlobalTextRules,
   getMaskedModelsSummary,
@@ -19,6 +20,31 @@ import {
 import { patchUiState, readUiState } from '../ui-state.js';
 import type { SystemRouteDeps } from './route-deps.js';
 
+const MODEL_ENDPOINT_KEY_SCHEMA = z.enum(['writer', 'logic', 'fastRewrite', 'jev', 'embedding', 'rerank']);
+const TEXT_PROTOCOL_SCHEMA = z.enum(['anthropic_messages', 'openai_chat', 'openai_responses']);
+const CONTEXT_WINDOW_TOKENS_SCHEMA = z.number().int().min(4096).max(10_000_000);
+const MODEL_PATCH_SCHEMA = z.object({
+  baseUrl: z.string().optional(),
+  apiKey: z.string().optional(),
+  model: z.string().optional(),
+  timeoutMs: z.number().finite().optional(),
+  effort: z.enum(['low', 'medium', 'high', 'max']).optional(),
+  fastEffort: z.enum(['low', 'medium', 'high', 'max']).optional(),
+  protocol: TEXT_PROTOCOL_SCHEMA.optional(),
+  disableThinking: z.boolean().optional(),
+  reuseSiliconFlowKey: z.boolean().optional(),
+  copyKeyFrom: MODEL_ENDPOINT_KEY_SCHEMA.optional(),
+  clearApiKey: z.boolean().optional(),
+  clearEffort: z.boolean().optional(),
+  contextWindowTokens: CONTEXT_WINDOW_TOKENS_SCHEMA.optional(),
+  clearContextWindowTokens: z.boolean().optional(),
+}).strict();
+
+const TEST_MODELS_SCHEMA = z.object({
+  target: z.union([z.literal('all'), MODEL_ENDPOINT_KEY_SCHEMA]).optional(),
+  probeLevel: z.enum(['basic', 'full']).optional(),
+  draftModels: z.record(MODEL_ENDPOINT_KEY_SCHEMA, MODEL_PATCH_SCHEMA).optional(),
+});
 function validateRetrievalPatch(raw: unknown): string | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return '检索配置必须是有效的 JSON 对象';
@@ -57,11 +83,25 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
       models: {
         writer: {
           model: cfg.writer.model,
+          protocol: cfg.writer.protocol,
           ...(cfg.writer.effort ? { effort: cfg.writer.effort } : {}),
+          ...(cfg.writer.contextWindowTokens !== undefined
+            ? { contextWindowTokens: cfg.writer.contextWindowTokens }
+            : {}),
           configured: Boolean(cfg.writer.apiKey),
         },
-        logic: { model: cfg.logic.model, effort: cfg.logic.effort, fastEffort: cfg.logic.fastEffort, configured: Boolean(cfg.logic.apiKey) },
-        fastRewrite: { model: cfg.fastRewrite.model, configured: Boolean(cfg.fastRewrite.apiKey) },
+        logic: {
+          model: cfg.logic.model,
+          protocol: cfg.logic.protocol,
+          effort: cfg.logic.effort,
+          fastEffort: cfg.logic.fastEffort,
+          configured: Boolean(cfg.logic.apiKey),
+        },
+        fastRewrite: {
+          model: cfg.fastRewrite.model,
+          protocol: cfg.fastRewrite.protocol,
+          configured: Boolean(cfg.fastRewrite.apiKey),
+        },
         jev: { model: cfg.jev.model, configured: Boolean(cfg.jev.apiKey) },
         embedding: { model: cfg.embedding.model, configured: Boolean(cfg.embedding.apiKey) },
         rerank: { model: cfg.rerank.model, configured: Boolean(cfg.rerank.apiKey) },
@@ -109,30 +149,95 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
       }
       validatedRules = parsedRules.data;
     }
-    const updated = updateEngineSettings(
-      {
-        retrieval: body.retrieval,
-        logicEffort: body.logicEffort,
-        logicFastEffort: body.logicFastEffort,
-        models: body.models,
-        globalTextRules: validatedRules,
-      },
-      true,
-    );
-    return c.json({
-      engine: `造梦工坊 DreamForge ${engineVersion}`,
-      retrieval: updated.retrieval,
-      models: getMaskedModelsSummary(),
-      globalTextRules: updated.globalTextRules,
-    });
+    if (body.models !== undefined) {
+      if (!body.models || typeof body.models !== 'object' || Array.isArray(body.models)) {
+        return c.json({ error: '模型配置格式不正确' }, 400);
+      }
+      for (const [key, val] of Object.entries(body.models)) {
+        if (!MODEL_ENDPOINT_KEY_SCHEMA.safeParse(key).success) {
+          return c.json({ error: `未知的模型通道：${key}` }, 400);
+        }
+        if (val && typeof val === 'object' && 'protocol' in val && val.protocol !== undefined) {
+          if (!TEXT_LLM_PROTOCOLS.includes(val.protocol)) {
+            return c.json({ error: `不支持的文本模型协议：${String(val.protocol)}` }, 400);
+          }
+        }
+        if (val && typeof val === 'object') {
+          const modelPatch = val as Record<string, unknown>;
+          const hasContextFields =
+            modelPatch.contextWindowTokens !== undefined || modelPatch.clearContextWindowTokens !== undefined;
+          if (hasContextFields && key !== 'writer') {
+            return c.json({ error: `上下文窗口上限仅支持 writer 主笔通道，收到非法通道：${key}` }, 400);
+          }
+          if (key === 'writer' && modelPatch.contextWindowTokens !== undefined) {
+            const parsedWindow = CONTEXT_WINDOW_TOKENS_SCHEMA.safeParse(modelPatch.contextWindowTokens);
+            if (!parsedWindow.success) {
+              return c.json(
+                {
+                  error: 'contextWindowTokens 必须是 4096–10,000,000 之间的整数',
+                  issues: formatZodIssues(parsedWindow.error),
+                },
+                400,
+              );
+            }
+          }
+          if (key === 'writer' && modelPatch.clearContextWindowTokens !== undefined &&
+            typeof modelPatch.clearContextWindowTokens !== 'boolean') {
+            return c.json({ error: 'clearContextWindowTokens 必须是 boolean' }, 400);
+          }
+        }
+      }
+    }
+    try {
+      const updated = updateEngineSettings(
+        {
+          retrieval: body.retrieval,
+          logicEffort: body.logicEffort,
+          logicFastEffort: body.logicFastEffort,
+          models: body.models,
+          globalTextRules: validatedRules,
+        },
+        true,
+      );
+      return c.json({
+        engine: `造梦工坊 DreamForge ${engineVersion}`,
+        retrieval: updated.retrieval,
+        models: getMaskedModelsSummary(),
+        globalTextRules: updated.globalTextRules,
+      });
+    } catch (err) {
+      if (err instanceof SettingsValidationError) {
+        return c.json({ error: err.message, code: err.code }, 400);
+      }
+      throw err;
+    }
   });
 
   app.post('/api/settings/test-models', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      target?: 'all' | ModelEndpointKey;
-    };
-    const results = await probeModelConnectivity(body.target || 'all');
-    return c.json({ results, testedAt: Date.now() });
+    const rawBody = await c.req.json().catch(() => ({}));
+    const parsed = TEST_MODELS_SCHEMA.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: '探测参数格式不正确',
+          issues: formatZodIssues(parsed.error),
+        },
+        400,
+      );
+    }
+    try {
+      const results = await probeModelConnectivity({
+        target: parsed.data.target || 'all',
+        draftModels: parsed.data.draftModels as Partial<Record<ModelEndpointKey, ModelEndpointPatch>> | undefined,
+        probeLevel: parsed.data.probeLevel || 'basic',
+      });
+      return c.json({ results, testedAt: Date.now() });
+    } catch (err) {
+      if (err instanceof SettingsValidationError) {
+        return c.json({ error: err.message, code: err.code }, 400);
+      }
+      throw err;
+    }
   });
 
   app.get('/api/settings/retrieval', (c) => {

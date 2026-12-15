@@ -12,7 +12,15 @@ import {
   ListChecks,
   Zap,
 } from 'lucide-react';
-import type { TurnInspectMemoryDetail, TurnInspectSnapshot, TurnTraceStep } from '../../shared/types.js';
+import type {
+  CacheBreakCategory,
+  CacheSlotStatus,
+  CacheZeroReadReason,
+  TurnCacheDiffReport,
+  TurnInspectMemoryDetail,
+  TurnInspectSnapshot,
+  TurnTraceStep,
+} from '../../shared/types.js';
 import { MEMORY_DELIVERY_LABELS, MEMORY_SOURCE_LABELS, UI_TECHNICAL_TERM_LABELS } from '../domainLabels.js';
 import { TurnStateDiagnosticsPanel } from './TurnStateDiagnosticsPanel.js';
 import { TurnTracePanel } from './TurnTracePanel.js';
@@ -105,6 +113,41 @@ interface Props {
   initialTab?: TurnInspectContentTab;
   turnUnit?: string;
   className?: string;
+  cacheDiff?: TurnCacheDiffReport | null;
+  writerContextWindowTokens?: number | null;
+}
+
+const CACHE_CATEGORY_LABELS: Record<CacheBreakCategory, string> = {
+  first_turn: '首回无父快照',
+  normal_append: '正常续写（前缀命中）',
+  l2_hot_only: '仅热区刷新',
+  normal_archive_roll: '预期归档滚动',
+  l0_cold_mutation: 'L0 极冷前缀变更',
+  l0_volume_mutation: '旧卷宗修改/删除',
+  l1_window_mutation: 'L1 既有正文变更',
+  model_or_protocol_change: '模型/协议切换',
+};
+
+const CACHE_ZERO_READ_LABELS: Record<CacheZeroReadReason, string> = {
+  first_turn: '首回无父快照',
+  model_changed: '模型或协议已切换',
+  prefix_too_short: '可缓存前缀不足 1024 tok',
+  prefix_broken: '本地前缀已断层',
+  ttl_or_provider: 'TTL 过期或供应商未复用缓存',
+  provider_no_stats: '供应商未返回缓存统计',
+  ok: '实报命中正常',
+};
+
+const CACHE_SLOT_META: Record<CacheSlotStatus, { label: string; color: string; background: string }> = {
+  hit: { label: '命中', color: 'var(--accent-secondary)', background: 'var(--accent-secondary-soft)' },
+  break: { label: '断层', color: 'var(--accent-danger)', background: 'var(--accent-danger-soft)' },
+  cascade: { label: '级联失效', color: '#d49d5b', background: 'rgba(212, 157, 91, 0.14)' },
+  appended: { label: '新增', color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' },
+};
+
+function formatHitRate(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) return '—';
+  return `${Math.round(rate * 100)}%`;
 }
 
 const LAYER_META: Record<
@@ -123,6 +166,17 @@ const ROLE_META: Record<'system' | 'user' | 'assistant', { bg: string; color: st
   assistant: { bg: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' },
 };
 
+const PROTOCOL_LABELS: Record<string, string> = {
+  anthropic_messages: 'Anthropic Messages',
+  openai_chat: 'OpenAI Chat',
+  openai_responses: 'OpenAI Responses',
+};
+
+function formatDurationCompact(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0ms';
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
+}
+
 export const TurnInspectContent: React.FC<Props> = ({
   snapshot,
   traceSteps,
@@ -130,6 +184,8 @@ export const TurnInspectContent: React.FC<Props> = ({
   initialTab = 'entities',
   turnUnit = '回',
   className = '',
+  cacheDiff = null,
+  writerContextWindowTokens = null,
 }) => {
   const [tab, setTab] = useState<TurnInspectContentTab>(initialTab);
   const [expandedSegments, setExpandedSegments] = useState<Record<number, boolean>>({});
@@ -167,6 +223,19 @@ export const TurnInspectContent: React.FC<Props> = ({
     ? Math.round((snapshot.tokenUsage.writerCacheReadTokens / totalInputAll) * 100)
     : null;
   const layerSummary = snapshot.layerSummary;
+  const windowLimitTokens = writerContextWindowTokens && writerContextWindowTokens > 0
+    ? writerContextWindowTokens
+    : null;
+  const windowUsagePct = windowLimitTokens
+    ? Math.max(0, (layerSummary.totalEstTokens / windowLimitTokens) * 100)
+    : null;
+  const windowTone = windowUsagePct === null
+    ? 'var(--accent-primary)'
+    : windowUsagePct >= 95
+      ? 'var(--accent-danger)'
+      : windowUsagePct >= 85
+        ? '#f59e0b'
+        : 'var(--accent-secondary)';
   const layerBars = useMemo(() => [
     { key: 'L0_cold' as const, tokens: layerSummary.l0ColdEstTokens },
     { key: 'L0_l2_volumes' as const, tokens: layerSummary.l0VolumesEstTokens },
@@ -195,6 +264,23 @@ export const TurnInspectContent: React.FC<Props> = ({
     { id: 'prompt' as const, label: `完整 Prompt (${snapshot.promptSegments.length} 段)`, icon: FileText },
   ];
 
+  const timingSegments = useMemo(() => {
+    const p0 = Math.max(0, snapshot.timings.pass0Ms || 0);
+    const p1 = Math.max(0, snapshot.timings.pass1Ms || 0);
+    const firstTok = Math.max(0, snapshot.timings.pass2FirstTokenMs || 0);
+    const p2Total = Math.max(0, snapshot.timings.pass2TotalMs || 0);
+    const p2Gen = Math.max(0, p2Total - firstTok);
+    const p3 = Math.max(0, snapshot.timings.pass3Ms || 0);
+    return [
+      { key: 'p0', label: 'P0 召回', ms: p0, color: 'var(--accent-secondary)' },
+      ...(p1 > 0 ? [{ key: 'p1', label: 'P1 导演', ms: p1, color: '#a78bfa' }] : []),
+      { key: 'p2first', label: 'P2 首字等待', ms: firstTok, color: '#d49d5b' },
+      { key: 'p2gen', label: 'P2 正文生成', ms: p2Gen, color: 'var(--accent-primary)' },
+      ...(snapshot.timings.pass3Ms !== undefined ? [{ key: 'p3', label: 'P3 后台场记', ms: p3, color: '#38bdf8' }] : []),
+    ];
+  }, [snapshot.timings]);
+  const totalStageMs = timingSegments.reduce((acc, s) => acc + s.ms, 0);
+
   return (
     <div className={`flex min-h-0 flex-1 flex-col text-xs ${className}`}>
       <div className="space-y-3 border-b px-3.5 py-3 sm:px-5" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -206,13 +292,60 @@ export const TurnInspectContent: React.FC<Props> = ({
           <span>· 路由：{snapshot.routingMode}</span>
           {snapshot.currentRegion && <span>· 大区：{snapshot.currentRegion}</span>}
           <span>· 记忆：{snapshot.memoryRerankMode}（{snapshot.memoryMethod}）</span>
+          {snapshot.presetName && (
+            <span className="df-badge h-5 px-1.5 text-[10px]" style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}>
+              预设：{snapshot.presetName}
+            </span>
+          )}
+          {snapshot.writerModel && (
+            <span className="df-badge h-5 px-1.5 font-mono text-[10px]" style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}>
+              {snapshot.writerModel}
+              {snapshot.writerProtocol ? ` · ${PROTOCOL_LABELS[snapshot.writerProtocol] || snapshot.writerProtocol}` : ''}
+            </span>
+          )}
         </div>
+
+        {totalStageMs > 0 && (
+          <div className="df-surface px-3 py-2">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+              <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>全阶段耗时分布</span>
+              <span className="df-tabular font-mono" style={{ color: 'var(--text-muted)' }}>
+                累计 {formatDurationCompact(totalStageMs)}
+                {isLive ? '（生成中）' : ''}
+              </span>
+            </div>
+            <div className="flex h-2 w-full overflow-hidden rounded-full" style={{ background: 'var(--bg-app)' }}>
+              {timingSegments.map((seg) => {
+                const pct = (seg.ms / Math.max(1, totalStageMs)) * 100;
+                if (pct <= 0) return null;
+                return (
+                  <div
+                    key={seg.key}
+                    style={{ width: `${pct}%`, background: seg.color }}
+                    title={`${seg.label}：${formatDurationCompact(seg.ms)} (${pct.toFixed(1)}%)`}
+                  />
+                );
+              })}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+              {timingSegments.map((seg) => (
+                <span key={seg.key} className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-2 w-2 rounded-full" style={{ background: seg.color }} />
+                  <span className="df-tabular">{seg.label} {formatDurationCompact(seg.ms)}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
           <div className="df-surface px-3 py-2.5">
             <div style={{ color: 'var(--text-muted)' }}>耗时拆解</div>
             <div className="df-tabular mt-1 font-mono font-medium">
-              P0 {snapshot.timings.pass0Ms}ms · 首字 {(snapshot.timings.pass2FirstTokenMs / 1000).toFixed(1)}s · 总 {(snapshot.timings.pass2TotalMs / 1000).toFixed(1)}s
+              P0 {formatDurationCompact(snapshot.timings.pass0Ms)}
+              {snapshot.timings.pass1Ms > 0 ? ` · P1 ${formatDurationCompact(snapshot.timings.pass1Ms)}` : ''}
+              {` · 首字 ${formatDurationCompact(snapshot.timings.pass2FirstTokenMs)} · 主笔 ${formatDurationCompact(snapshot.timings.pass2TotalMs)}`}
+              {snapshot.timings.pass3Ms !== undefined ? ` · 场记 ${formatDurationCompact(snapshot.timings.pass3Ms)}` : ''}
             </div>
           </div>
           <div className="df-surface px-3 py-2.5">
@@ -252,6 +385,166 @@ export const TurnInspectContent: React.FC<Props> = ({
               ))}
             </div>
           </div>
+        )}
+
+        {windowLimitTokens !== null && windowUsagePct !== null && (
+          <div className="df-surface min-w-0 px-3 py-2.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                主笔上下文窗口占用
+              </span>
+              <span className="df-tabular font-mono" style={{ color: windowTone }}>
+                {layerSummary.totalEstTokens.toLocaleString()} / {windowLimitTokens.toLocaleString()} tok · {windowUsagePct.toFixed(1)}%
+              </span>
+            </div>
+            <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full" style={{ background: 'var(--bg-app)' }}>
+              <div
+                className="h-full rounded-full transition-all"
+                style={{ width: `${Math.min(100, windowUsagePct)}%`, background: windowTone }}
+              />
+            </div>
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10.5px]" style={{ color: windowUsagePct >= 95 ? 'var(--accent-danger)' : 'var(--text-muted)' }}>
+              <span>
+                {windowUsagePct >= 95
+                  ? '已接近或超过设定窗口上限，请留意上下文体量'
+                  : windowUsagePct >= 85
+                    ? '已超过 85% 提醒线'
+                    : '窗口余量充足'}
+              </span>
+              <span>仅作只读观测，不影响历史注入</span>
+            </div>
+          </div>
+        )}
+
+        {cacheDiff && (
+          <details className="df-surface min-w-0 px-3 py-2.5 text-[11px]" open>
+            <summary className="flex cursor-pointer flex-wrap items-center gap-2 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <span>缓存前缀诊断</span>
+              <span
+                className="df-badge h-5 px-1.5 text-[10px] font-sans"
+                style={{
+                  background: cacheDiff.category === 'normal_archive_roll'
+                    ? 'rgba(96, 165, 250, 0.14)'
+                    : cacheDiff.breakPoint
+                      ? 'var(--accent-danger-soft)'
+                      : 'var(--accent-secondary-soft)',
+                  color: cacheDiff.category === 'normal_archive_roll'
+                    ? 'var(--accent-primary)'
+                    : cacheDiff.breakPoint
+                      ? 'var(--accent-danger)'
+                      : 'var(--accent-secondary)',
+                }}
+              >
+                {CACHE_CATEGORY_LABELS[cacheDiff.category]}
+              </span>
+              {cacheDiff.zeroReadReason && (
+                <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
+                  零读归因：{CACHE_ZERO_READ_LABELS[cacheDiff.zeroReadReason]}
+                </span>
+              )}
+            </summary>
+            <div className="mt-2.5 min-w-0 space-y-2.5">
+              <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                <div className="rounded-lg px-2.5 py-2" style={{ background: 'var(--bg-elevated)' }}>
+                  <div style={{ color: 'var(--text-muted)' }}>实报缓存命中率</div>
+                  <div className="df-tabular mt-0.5 font-mono font-semibold">
+                    {formatHitRate(cacheDiff.reportedHitRate)}
+                  </div>
+                </div>
+                <div className="rounded-lg px-2.5 py-2" style={{ background: 'var(--bg-elevated)' }}>
+                  <div style={{ color: 'var(--text-muted)' }}>本地估算命中率</div>
+                  <div className="df-tabular mt-0.5 font-mono font-semibold">
+                    {formatHitRate(cacheDiff.estimatedHitRate)}
+                  </div>
+                </div>
+                <div className="rounded-lg px-2.5 py-2" style={{ background: 'var(--bg-elevated)' }}>
+                  <div style={{ color: 'var(--text-muted)' }}>实报命中率较上回</div>
+                  <div className="df-tabular mt-0.5 font-mono font-semibold">
+                    {cacheDiff.hitRateDeltaPct === null
+                      ? '—'
+                      : `${cacheDiff.hitRateDeltaPct >= 0 ? '+' : ''}${cacheDiff.hitRateDeltaPct.toFixed(1)}%`}
+                  </div>
+                </div>
+                <div className="rounded-lg px-2.5 py-2" style={{ background: 'var(--bg-elevated)' }}>
+                  <div style={{ color: 'var(--text-muted)' }}>估算命中 / 断层 / 级联 / 新增</div>
+                  <div className="df-tabular mt-0.5 font-mono font-semibold">
+                    {cacheDiff.hitTokens.toLocaleString()} / {cacheDiff.breakTokens.toLocaleString()} /{' '}
+                    {cacheDiff.cascadeTokens.toLocaleString()} / {cacheDiff.appendedTokens.toLocaleString()} tok
+                  </div>
+                </div>
+              </div>
+
+              {cacheDiff.compareStatus === 'no_previous' && (
+                <div className="rounded-lg px-3 py-2" style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
+                  这是首回或无父快照的回合，没有可比较的上一回缓存前缀。
+                </div>
+              )}
+
+              {cacheDiff.protocolCacheNote && (
+                <div
+                  className="rounded-lg border px-3 py-2 leading-relaxed"
+                  style={{ borderColor: 'rgba(96, 165, 250, 0.35)', background: 'rgba(96, 165, 250, 0.08)', color: 'var(--text-secondary)' }}
+                >
+                  {cacheDiff.protocolCacheNote}
+                </div>
+              )}
+
+              {cacheDiff.breakPoint && (
+                <div
+                  className="min-w-0 rounded-lg border px-3 py-2"
+                  style={{
+                    borderColor: cacheDiff.category === 'normal_archive_roll' ? 'rgba(96, 165, 250, 0.4)' : 'var(--accent-danger)',
+                    background: cacheDiff.category === 'normal_archive_roll' ? 'rgba(96, 165, 250, 0.08)' : 'var(--accent-danger-soft)',
+                  }}
+                >
+                  <div className="break-words font-medium" style={{ color: cacheDiff.category === 'normal_archive_roll' ? 'var(--accent-primary)' : 'var(--accent-danger)' }}>
+                    首处断层：第 {cacheDiff.breakPoint.segmentIndex + 1} 段
+                    {cacheDiff.breakPoint.subSection ? ` · ${cacheDiff.breakPoint.subSection}` : ''} · {cacheDiff.breakPoint.label}
+                  </div>
+                  <div className="mt-1 break-words leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    {cacheDiff.breakPoint.reason}；断层约 {cacheDiff.breakPoint.breakTokens.toLocaleString()} tok，级联约{' '}
+                    {cacheDiff.breakPoint.cascadeTokens.toLocaleString()} tok。
+                  </div>
+                </div>
+              )}
+
+              {cacheDiff.diffLines.length > 0 && (
+                <details className="min-w-0 rounded-lg border px-2.5 py-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <summary className="cursor-pointer font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    首处断层紧凑行级 Diff（{cacheDiff.diffLines.length} 行）
+                  </summary>
+                  <div className="mt-2 max-h-64 min-w-0 overflow-auto rounded-md border" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-app)' }}>
+                    <div className="min-w-0 overflow-x-auto">
+                      {cacheDiff.diffLines.map((line, index) => (
+                        <div
+                          key={`${line.type}_${line.oldLine ?? 'x'}_${line.newLine ?? 'y'}_${index}`}
+                          className="flex min-w-0 items-start gap-2 px-2 py-0.5 font-mono text-[10.5px] leading-relaxed"
+                          style={{
+                            background: line.type === 'add'
+                              ? 'rgba(34, 197, 94, 0.09)'
+                              : line.type === 'remove'
+                                ? 'rgba(239, 68, 68, 0.09)'
+                                : 'transparent',
+                            color: line.type === 'add'
+                              ? 'var(--accent-secondary)'
+                              : line.type === 'remove'
+                                ? 'var(--accent-danger)'
+                                : 'var(--text-muted)',
+                          }}
+                        >
+                          <span className="shrink-0 select-none opacity-80">
+                            {line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}
+                            {line.oldLine ?? ''}{line.newLine !== undefined ? `/${line.newLine}` : ''}
+                          </span>
+                          <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{line.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </details>
+              )}
+            </div>
+          </details>
         )}
 
         {snapshot.rewrittenQueries && snapshot.rewrittenQueries.length > 0 && (
@@ -449,6 +742,17 @@ export const TurnInspectContent: React.FC<Props> = ({
                         <span className="df-badge h-5 shrink-0 px-1.5 font-mono text-[10px]" style={{ background: ROLE_META[segment.role].bg, color: ROLE_META[segment.role].color }}>{segment.role}</span>
                         <span className="truncate font-medium">{segment.label}</span>
                         {segment.cacheControl && <span className="df-badge h-5 shrink-0 px-1.5 text-[10px]" style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}>KV Cache</span>}
+                        {cacheDiff?.segmentStatuses[index] && (() => {
+                          const slot = CACHE_SLOT_META[cacheDiff.segmentStatuses[index]];
+                          return (
+                            <span
+                              className="df-badge h-5 shrink-0 px-1.5 text-[10px]"
+                              style={{ background: slot.background, color: slot.color }}
+                            >
+                              {slot.label}
+                            </span>
+                          );
+                        })()}
                       </button>
                       <div className="df-tabular flex shrink-0 items-center gap-2 font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                         <span>~{segment.estimatedTokens.toLocaleString()} tok</span>

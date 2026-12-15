@@ -21,17 +21,23 @@ import { RevisionConflictError, type SaveStore } from '../db/save-store.js';
 import type { WorldPackStore } from '../db/worldpack.js';
 import {
   DEFAULT_MAX_OUTPUT_TOKENS,
-  streamAnthropicText,
-  type AnthropicUsage,
-} from '../llm/anthropic.js';
+  streamTextLlm,
+  type TextLlmUsage,
+} from '../llm/text-llm.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
 import { aftermathQueue, type AftermathQueueManager } from './aftermath-queue.js';
 import { buildSharedContextFrame } from './context/context-frame.js';
 import { assembleCopilotPrompt } from './copilot-context.js';
+import { runCopilotMultiHopProbe } from './copilot-deep-probe.js';
 import { saveMutationCoordinator, type SaveMutationCoordinator } from './orchestrator.js';
 import { runPass0Compiler } from './pass0-compiler.js';
 
-export type CopilotStreamStage = 'waiting_aftermath' | 'building_context' | 'thinking' | 'streaming';
+export type CopilotStreamStage =
+  | 'waiting_aftermath'
+  | 'building_context'
+  | 'deep_probing'
+  | 'thinking'
+  | 'streaming';
 
 export interface CopilotTurnParams {
   saveStore: SaveStore;
@@ -49,7 +55,7 @@ export interface CopilotTurnParams {
   onStatus: (stage: CopilotStreamStage) => void;
   onThinkingDelta?: (delta: string) => void;
   onDelta: (delta: string) => void;
-  onUsage?: (usage: AnthropicUsage, phase: 'start' | 'final') => void;
+  onUsage?: (usage: TextLlmUsage, phase: 'start' | 'final') => void;
   coordinator?: SaveMutationCoordinator;
   aftermathQueue?: AftermathQueueManager;
 }
@@ -57,7 +63,7 @@ export interface CopilotTurnParams {
 export interface CopilotTurnResult {
   assistantMessage: CopilotMessageRecord;
   topic: CopilotTopicRecord;
-  usage: AnthropicUsage;
+  usage: TextLlmUsage;
   latencyMs: number;
   firstTextMs: number;
 }
@@ -116,7 +122,11 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
 
     params.onStatus('building_context');
     const cfg = getEngineConfig();
-    const preset = presetEngine.get(metaAfterWait.presetId) || presetEngine.list()[0] || null;
+    const preset =
+      presetEngine.resolveForSave(metaAfterWait.presetId, {
+        worldPackId: metaAfterWait.worldPackId,
+        worldPackDefaultPresetId: worldPack.getMeta().defaultPresetId,
+      })?.preset || null;
     const frame = buildSharedContextFrame({
       saveStore,
       worldPack,
@@ -151,6 +161,78 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
       signal,
     });
 
+    let deepProbeSummary: Partial<CopilotContextSummary> = {};
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (
+      params.deepPass0 === true &&
+      cfg.retrieval.enableAgenticEscapeHatch &&
+      saveStore.countEligibleLineageFloorMemories(metaAfterWait.headTurnId, partition.windowTurnIds) >
+        cfg.retrieval.smallPoolDirectJevLimit
+    ) {
+      params.onStatus('deep_probing');
+      const windowStartTurnIndex = partition.windowTurns.length > 0
+        ? Math.min(...partition.windowTurns.map((turn) => turn.turnIndex))
+        : undefined;
+      const focusEntities = [...new Set([
+        ...compiled.presentCharacterHints,
+        ...compiled.activatedEntities.slice(0, 12).map((entity) => entity.comment),
+      ])];
+      const probe = await runCopilotMultiHopProbe({
+        saveStore,
+        headTurnId: metaAfterWait.headTurnId,
+        l1WindowTurnIds: partition.windowTurnIds,
+        aliasGroups: compiled.aliasGroups ?? {
+          termToGroup: new Map(),
+          entitySurfaceSpans: [],
+          canonicalByTerm: new Map(),
+        },
+        protagonistName: state.protagonist.name.trim() || wpMeta.protagonistName,
+        sanitizeForPrompt: (text) => applyTextRules(text, textRules, 'for_prompt'),
+        windowStartTurnIndex,
+        question,
+        focusEntities,
+        signal,
+        jevCardMaxChars: cfg.retrieval.jevCardMaxChars,
+      });
+      const knownTurnIds = new Set(compiled.recalledMemories.map((memory) => memory.turnId));
+      for (const memory of probe.recovered) {
+        if (knownTurnIds.has(memory.turnId)) continue;
+        knownTurnIds.add(memory.turnId);
+        compiled.recalledMemories.push(memory);
+      }
+      for (const [turnId, payload] of probe.fullProseByTurnId.entries()) {
+        compiled.fullProseByTurnId.set(turnId, payload);
+      }
+      for (const [turnId, snippets] of probe.proseSnippetsByTurnId.entries()) {
+        const previous = compiled.proseSnippetsByTurnId.get(turnId) || [];
+        compiled.proseSnippetsByTurnId.set(turnId, [...new Set([...previous, ...snippets])]);
+      }
+      deepProbeSummary = {
+        deepProbeHops: probe.hops,
+        deepProbeRecovered: probe.recovered.length,
+        deepProbeMs: probe.latencyMs,
+        deepProbeDegraded: probe.degraded,
+      };
+    }
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const metaAfterProbe = saveStore.getMeta();
+    if (metaAfterProbe.timelineRevision !== baselineRevision) {
+      throw new RevisionConflictError(
+        `深度考据期间主线时间线已变更（期望 revision=${baselineRevision}，当前=${metaAfterProbe.timelineRevision}）`,
+        metaAfterProbe.timelineRevision,
+      );
+    }
+    if (metaAfterProbe.contentRevision !== baselineContentRevision) {
+      throw new RevisionConflictError(
+        `深度考据期间存档内容已变更（期望 contentRevision=${baselineContentRevision}，当前=${metaAfterProbe.contentRevision}），已取消过期回复落库`,
+        metaAfterProbe.timelineRevision,
+      );
+    }
+
     const prompt = assembleCopilotPrompt({
       meta: wpMeta,
       constantEntities,
@@ -179,6 +261,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
       memoryMethod: compiled.memoryMethod,
       queryRewriteMode: compiled.queryRewriteMode,
       pass0Ms: compiled.latencyMs,
+      ...deepProbeSummary,
     };
     const baseMeta: Omit<CopilotMessageMeta, 'usage' | 'layerSummary' | 'latencyMs' | 'firstTextMs'> = {
       persona: params.persona,
@@ -237,7 +320,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
     });
 
     try {
-      const result = await streamAnthropicText({
+      const result = await streamTextLlm({
         endpoint,
         system: prompt.systemBlocks,
         messages: prompt.messages,

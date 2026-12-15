@@ -11,8 +11,7 @@ import type {
   WorldPackEntity,
 } from '../../shared/types.js';
 import { getEngineConfig } from '../config.js';
-import { loggedFetch } from '../logger.js';
-import { callAnthropicJson } from './anthropic.js';
+import { callTextLlmJson } from './text-llm.js';
 
 export interface QueryRewriteResult {
   mode: QueryRewriteMode;
@@ -327,53 +326,17 @@ ${recentDigest || '无'}
   };
 
   try {
-    if (hasFastRewrite && cfg.fastRewrite.protocol === 'openai') {
-      const ep = cfg.fastRewrite;
-      const isThinkingModel = !ep.disableThinking && /(?:step-5|r1|qwq|thinking|reasoner)/i.test(ep.model);
-      const resolvedTimeout =
-        params.timeoutMs ?? (isThinkingModel ? Math.max(45_000, ep.timeoutMs) : ep.timeoutMs || 25_000);
-      const res = await loggedFetch('fast_rewrite', ep.baseUrl, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${ep.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: ep.model,
-          temperature: 0.1,
-          max_tokens: 560,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          ...(ep.disableThinking ? { enable_thinking: false } : {}),
-        }),
-        signal: params.signal
-          ? AbortSignal.any([AbortSignal.timeout(resolvedTimeout), params.signal])
-          : AbortSignal.timeout(resolvedTimeout),
-      });
-      if (!res.ok) {
-        throw new Error(`fast_rewrite HTTP ${res.status}`);
-      }
-      const body = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { completion_tokens?: number };
-      };
-      const raw = (body.choices?.[0]?.message?.content || '').trim();
-      const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-      const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
-      const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned) as {
-        needsLongTermRecall?: boolean;
-        rewrittenQueries?: string[];
-        focusEntities?: string[];
-      };
-      return buildOutput(parsed, ep.model, body.usage?.completion_tokens);
-    }
-
     const endpoint = hasFastRewrite ? cfg.fastRewrite : cfg.logic;
-    const baseTimeout = hasFastRewrite ? cfg.fastRewrite.timeoutMs : cfg.logic.timeoutMs;
-    const resolvedTimeout = params.timeoutMs ?? Math.max(45_000, baseTimeout || 45_000);
-    const res = await callAnthropicJson<{
+    const isUsingFastRewrite = hasFastRewrite;
+    const isThinkingModel =
+      isUsingFastRewrite &&
+      !cfg.fastRewrite.disableThinking &&
+      /(?:step-5|r1|qwq|thinking|reasoner)/i.test(endpoint.model);
+    const defaultTimeout = isUsingFastRewrite
+      ? (isThinkingModel ? Math.max(45_000, endpoint.timeoutMs) : endpoint.timeoutMs || 25_000)
+      : Math.max(45_000, endpoint.timeoutMs || 45_000);
+    const resolvedTimeout = params.timeoutMs ?? defaultTimeout;
+    const res = await callTextLlmJson<{
       needsLongTermRecall?: boolean;
       rewrittenQueries?: string[];
       focusEntities?: string[];
@@ -381,9 +344,13 @@ ${recentDigest || '无'}
       endpoint,
       system: [{ text: systemPrompt }],
       messages: [{ role: 'user', content: userPrompt }],
-      effort: cfg.logic.fastEffort,
+      maxTokens: isUsingFastRewrite ? 560 : undefined,
+      temperature: isUsingFastRewrite ? 0.1 : undefined,
+      thinkingDisabled: isUsingFastRewrite ? cfg.fastRewrite.disableThinking : undefined,
+      effort: isUsingFastRewrite ? undefined : cfg.logic.fastEffort,
       timeoutMs: resolvedTimeout,
       signal: params.signal,
+      logScope: 'fast_rewrite',
     });
     return buildOutput(res.data, endpoint.model, res.usage.outputTokens);
   } catch (err) {

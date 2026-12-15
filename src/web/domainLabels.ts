@@ -25,6 +25,8 @@ export const UI_DOMAIN_TERMS = {
   canon: '考据',
   age: '年龄标尺',
   interfaceDisplay: '界面与显示',
+  textRules: '文本规则',
+  guardrail: '成文复核与修正',
 } as const;
 
 /** 诊断界面保留协议标识，并提供稳定中文释义。 */
@@ -35,7 +37,7 @@ export const UI_TECHNICAL_TERM_LABELS: Record<string, string> = {
   L2_hot: 'L2_hot（动态热区）',
   RRF: 'RRF（多路排名融合）',
   FTS: 'FTS（全文检索）',
-  PPR: 'PPR（图谱扩散排序）',
+  PPR: 'PPR（人物/事件关联联想）',
   CSE: 'CSE（人物心理状态）',
 };
 

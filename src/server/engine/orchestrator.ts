@@ -75,6 +75,10 @@ export function buildTurnInspectSnapshot(params: {
   turnIndex: number;
   createdAt: number;
   directorMode: DirectorMode;
+  presetId?: string;
+  presetName?: string;
+  writerModel?: string;
+  writerProtocol?: import('../../shared/types.js').TextLlmProtocol;
   compiled: CompiledTurnContext;
   pass1Ms: number;
   pass2FirstTokenMs: number;
@@ -135,6 +139,10 @@ export function buildTurnInspectSnapshot(params: {
     turnIndex: params.turnIndex,
     createdAt: params.createdAt,
     directorMode: params.directorMode,
+    ...(params.presetId ? { presetId: params.presetId } : {}),
+    ...(params.presetName ? { presetName: params.presetName } : {}),
+    ...(params.writerModel ? { writerModel: params.writerModel } : {}),
+    ...(params.writerProtocol ? { writerProtocol: params.writerProtocol } : {}),
     routingMode: compiled.routingMode,
     routerProvider: compiled.routerProvider,
     currentRegion: compiled.currentRegion || undefined,
@@ -564,8 +572,21 @@ async function generateTurnFromParent(
   throwIfAborted();
 
   const saveMeta = saveStore.getMeta();
-  const preset = presetEngine.get(saveMeta.presetId) || presetEngine.list()[0];
+  const wpDefaultPresetId = worldPack.getMeta().defaultPresetId;
+  const resolvedPreset = presetEngine.resolveForSave(saveMeta.presetId, {
+    worldPackId: saveMeta.worldPackId,
+    worldPackDefaultPresetId: wpDefaultPresetId,
+  });
+  const preset = resolvedPreset?.preset;
   if (!preset) throw new Error('未找到可用叙事预设，请先导入或创建预设。');
+  if (resolvedPreset?.fallbackFromPresetId) {
+    trace.addNotice({
+      level: 'warn',
+      stage: '写作预设',
+      title: '存档原绑定预设已删除，已临时回退',
+      detail: `原预设 ${resolvedPreset.fallbackFromPresetId} 不存在，本轮按「${preset.name}」(${preset.id}) 运行，原存档记录保持不变。`,
+    });
+  }
 
   const frame = buildSharedContextFrame({
     saveStore,
@@ -601,6 +622,7 @@ async function generateTurnFromParent(
     l1WindowTurnIds: windowTurnIds,
     routerProviderOverride,
     textRules,
+    actionRepeatBlacklist: preset.spec?.actionRepeatBlacklist,
     signal,
     trace,
   });
@@ -750,7 +772,7 @@ async function generateTurnFromParent(
     actionIntent,
     worldExtensionContextText,
     signal,
-    onPromptReady: ({ layerSummary, promptSegmentsCount, promptSegments, injectedMemories }) => {
+    onPromptReady: ({ layerSummary, promptSegmentsCount, promptSegments, injectedMemories, writerModel, writerProtocol }) => {
       promptStep.done(`${promptSegmentsCount} 段 · 约 ${layerSummary.totalEstTokens.toLocaleString()} tokens`, [
         `L0 冷区：~${layerSummary.l0ColdEstTokens.toLocaleString()} tok`,
         `L0 卷宗：~${layerSummary.l0VolumesEstTokens.toLocaleString()} tok`,
@@ -763,6 +785,10 @@ async function generateTurnFromParent(
         turnIndex: (lineageTurns[lineageTurns.length - 1]?.turnIndex ?? 0) + 1,
         createdAt: Date.now(),
         directorMode,
+        presetId: preset.id,
+        presetName: preset.name,
+        writerModel,
+        writerProtocol,
         compiled: effectiveCompiled,
         pass1Ms,
         pass2FirstTokenMs: 0,
@@ -863,6 +889,10 @@ async function generateTurnFromParent(
     turnIndex: (lineageTurns[lineageTurns.length - 1]?.turnIndex ?? 0) + 1,
     createdAt: Date.now(),
     directorMode,
+    presetId: preset.id,
+    presetName: preset.name,
+    writerModel: writerRes.writerModel,
+    writerProtocol: writerRes.writerProtocol,
     compiled: effectiveCompiled,
     pass1Ms,
     pass2FirstTokenMs: writerRes.firstTextMs,

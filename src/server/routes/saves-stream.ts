@@ -178,9 +178,12 @@ export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
       validate: (store, meta) => {
         const turn = store.getTurn(turnId);
         if (!turn) throw new SaveLifecycleHttpError('Turn not found', 404);
-        const preset = presetEngine.get(meta.presetId) || presetEngine.list()[0];
-        if (!preset) throw new SaveLifecycleHttpError('Preset not found', 404);
         const wp = openWorldPack(meta.worldPackId);
+        const preset = presetEngine.resolveForSave(meta.presetId, {
+          worldPackId: meta.worldPackId,
+          worldPackDefaultPresetId: wp.getMeta().defaultPresetId,
+        })?.preset;
+        if (!preset) throw new SaveLifecycleHttpError('Preset not found', 404);
         const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), turn.id);
         return { turn, preset, wpMeta };
       },

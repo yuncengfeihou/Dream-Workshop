@@ -187,7 +187,7 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
         {filteredEntities.map((e) => {
           const pol = e.activationPolicy || (e.constant ? 'always' : 'semantic');
           const polMeta = POLICY_LABELS[pol];
-          const CategoryIcon = CATEGORY_ICONS[e.category];
+          const CategoryIcon = CATEGORY_ICONS[e.category] || CATEGORY_ICONS.culture;
           const selected = selectedEntityId === e.id && !isNewEntity;
           const hasLive =
             isActiveWorldPack &&
@@ -224,7 +224,7 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]" style={{ color: 'var(--text-muted)' }}>
                 <span className="inline-flex items-center gap-1">
                   <CategoryIcon className="h-3 w-3" />
-                  {CATEGORY_LABELS[e.category]}
+                  {CATEGORY_LABELS[e.category] || e.category}
                 </span>
                 {showRegions && e.region && <span>· {e.region}</span>}
                 {showStoryPhases && (

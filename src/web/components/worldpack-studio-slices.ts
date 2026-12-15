@@ -19,15 +19,6 @@ export function resolveVerifiedWorldPackId(params: {
     : null;
 }
 
-export function normalizeStyleFingerprintSlice(meta: WorldPackMeta) {
-  const sf = meta.styleFingerprint;
-  return {
-    ...sf,
-    targetMinChars: sf.targetMinChars ?? null,
-    targetMaxChars: sf.targetMaxChars ?? null,
-  };
-}
-
 export function normalizeCalendarConfigSlice(meta: WorldPackMeta) {
   const cal = meta.calendarConfig;
   const child = cal.childTracker;
@@ -51,7 +42,28 @@ export function normalizeCalendarConfigSlice(meta: WorldPackMeta) {
 }
 
 export function normalizeTerminologySlice(term?: Record<string, string | undefined>) {
-  const keys = ['turnUnit', 'submitAction', 'saveUnit', 'newSaveAction', 'exportAction', 'sandboxTitle', 'appName', 'prologueLabel', 'playLabel', 'libraryLabel', 'worldLabel', 'presetLabel', 'memoryLabel', 'inspectorLabel', 'actionPromptPrefix', 'streamingLabel', 'overviewTab', 'charactersTab', 'memoryTab', 'canonTab'] as const;
+  const keys = [
+    'turnUnit',
+    'submitAction',
+    'saveUnit',
+    'newSaveAction',
+    'exportAction',
+    'sandboxTitle',
+    'appName',
+    'prologueLabel',
+    'playLabel',
+    'libraryLabel',
+    'worldLabel',
+    'presetLabel',
+    'memoryLabel',
+    'inspectorLabel',
+    'actionPromptPrefix',
+    'streamingLabel',
+    'overviewTab',
+    'charactersTab',
+    'memoryTab',
+    'canonTab',
+  ] as const;
   const out: Record<string, string | null> = {};
   for (const k of keys) {
     const val = term?.[k]?.trim();
@@ -76,6 +88,9 @@ export function normalizeSidebarLayoutSlice(meta: WorldPackMeta): Record<string,
   };
 }
 
+/**
+ * 切片 1：Tab 1「作品档案」专属切片（基本信息 + 默认写作预设）
+ */
 export function extractConfigMetaSlice(meta: WorldPackMeta) {
   return {
     title: meta.title,
@@ -84,31 +99,28 @@ export function extractConfigMetaSlice(meta: WorldPackMeta) {
     genre: meta.genre,
     tags: meta.tags,
     protagonistName: meta.protagonistName,
-    headerFormatHint: meta.headerFormatHint,
-    narrativeGuidance: {
-      ...meta.narrativeGuidance,
-      narrativeCadence: meta.narrativeGuidance.narrativeCadence === 'novel' || meta.narrativeGuidance.narrativeCadence === 'dialogue'
-        ? meta.narrativeGuidance.narrativeCadence
-        : null,
-      antiComplianceDefault: meta.narrativeGuidance.antiComplianceDefault?.trim()
-        ? meta.narrativeGuidance.antiComplianceDefault.trim()
-        : null,
-    },
-    styleFingerprint: normalizeStyleFingerprintSlice(meta),
-    guardrailEnabled: meta.guardrailEnabled ?? meta.guardrailRules.length > 0,
-    guardrailRules: meta.guardrailRules,
-    uiConfig: {
-      themePreset: meta.uiConfig?.themePreset,
-      defaultColorMode: meta.uiConfig?.defaultColorMode,
-      fontPreset: meta.uiConfig?.fontPreset,
-      terminology: normalizeTerminologySlice(meta.uiConfig?.terminology as Record<string, string | undefined> | undefined),
-      sidebarLayout: normalizeSidebarLayoutSlice(meta),
-    },
+    defaultPresetId: meta.defaultPresetId?.trim() ? meta.defaultPresetId.trim() : null,
   };
 }
 
+export function replaceConfigMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
+  const saved = extractConfigMetaSlice(savedMeta);
+  const next: WorldPackMeta = {
+    ...meta,
+    title: saved.title,
+    subtitle: saved.subtitle,
+    author: saved.author,
+    genre: saved.genre,
+    tags: saved.tags,
+    protagonistName: saved.protagonistName,
+  };
+  if (saved.defaultPresetId) next.defaultPresetId = saved.defaultPresetId;
+  else delete next.defaultPresetId;
+  return next;
+}
+
 /**
- * Tab 5「机制与扩展」专属切片（不含任何界面与显示设置）
+ * 切片 2：Tab 4「玩法与规则」专属切片（7 项能力 + 触发器 + 模块/账本 + 技能 + 导演/场记/质检规则）
  */
 export function extractMechanicsMetaSlice(meta: WorldPackMeta) {
   return {
@@ -123,6 +135,18 @@ export function extractMechanicsMetaSlice(meta: WorldPackMeta) {
     phaseNames: meta.phaseNames,
     customModules: meta.customModules,
     storyDirectives: meta.storyDirectives,
+    headerFormatHint: meta.headerFormatHint,
+    narrativeGuidance: {
+      ...meta.narrativeGuidance,
+      antiComplianceDefault: meta.narrativeGuidance.antiComplianceDefault?.trim()
+        ? meta.narrativeGuidance.antiComplianceDefault.trim()
+        : null,
+      chroniclerExtraRules: meta.narrativeGuidance.chroniclerExtraRules?.trim()
+        ? meta.narrativeGuidance.chroniclerExtraRules.trim()
+        : null,
+    },
+    guardrailEnabled: meta.guardrailEnabled ?? meta.guardrailRules.length > 0,
+    guardrailRules: meta.guardrailRules,
   };
 }
 
@@ -132,16 +156,29 @@ export function replaceMechanicsMetaSlice(meta: WorldPackMeta, savedMeta: WorldP
     ...meta,
     ...saved,
     calendarConfig: saved.calendarConfig as unknown as WorldPackMeta['calendarConfig'],
+    narrativeGuidance: saved.narrativeGuidance as unknown as WorldPackMeta['narrativeGuidance'],
   };
 }
 
-export function replaceConfigMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
-  const saved = extractConfigMetaSlice(savedMeta);
+/**
+ * 切片 3：Tab 5「外观与界面」专属切片（主题/字体/术语/侧栏布局；绝不碰 coverAsset/ambientAsset/regionAssets）
+ */
+export function extractAppearanceMetaSlice(meta: WorldPackMeta) {
+  return {
+    uiConfig: {
+      themePreset: meta.uiConfig?.themePreset,
+      defaultColorMode: meta.uiConfig?.defaultColorMode,
+      fontPreset: meta.uiConfig?.fontPreset,
+      terminology: normalizeTerminologySlice(meta.uiConfig?.terminology as Record<string, string | undefined> | undefined),
+      sidebarLayout: normalizeSidebarLayoutSlice(meta),
+    },
+  };
+}
+
+export function replaceAppearanceMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
+  const saved = extractAppearanceMetaSlice(savedMeta);
   return {
     ...meta,
-    ...saved,
-    narrativeGuidance: saved.narrativeGuidance as unknown as WorldPackMeta['narrativeGuidance'],
-    styleFingerprint: saved.styleFingerprint as unknown as WorldPackMeta['styleFingerprint'],
     uiConfig: {
       ...(meta.uiConfig || {}),
       ...saved.uiConfig,
@@ -151,31 +188,22 @@ export function replaceConfigMetaSlice(meta: WorldPackMeta, savedMeta: WorldPack
 }
 
 /**
- * 仅提取「作品配置」与「机制与扩展」表单所拥有的字段切片，
- * 严格隔离 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets，
- * 杜绝整包覆写或局部保存反冲（根治 BUG-3 / BUG-4）。
+ * 汇总 3 组可编辑表单元数据切片（用于跨页签保存与 preLint），
+ * 严格排除 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets / paletteOverrides。
  */
 export function extractMetaFormSlice(meta: WorldPackMeta): Partial<WorldPackMeta> {
   const cfg = extractConfigMetaSlice(meta);
   const mech = extractMechanicsMetaSlice(meta);
+  const app = extractAppearanceMetaSlice(meta);
   return {
     ...cfg,
-    capabilities: mech.capabilities,
+    ...mech,
+    defaultPresetId: (cfg.defaultPresetId ?? null) as unknown as string | undefined,
     calendarConfig: mech.calendarConfig as unknown as WorldPackMeta['calendarConfig'],
-    meters: mech.meters,
-    characterMetrics: mech.characterMetrics,
-    factionMetrics: mech.factionMetrics,
-    buckets: mech.buckets,
-    explicitSkills: mech.explicitSkills,
-    regions: mech.regions,
-    phaseNames: mech.phaseNames,
-    customModules: mech.customModules,
-    storyDirectives: mech.storyDirectives,
-    styleFingerprint: cfg.styleFingerprint as unknown as WorldPackMeta['styleFingerprint'],
-    narrativeGuidance: cfg.narrativeGuidance as unknown as WorldPackMeta['narrativeGuidance'],
+    narrativeGuidance: mech.narrativeGuidance as unknown as WorldPackMeta['narrativeGuidance'],
     uiConfig: {
-      ...cfg.uiConfig,
-      sidebarLayout: cfg.uiConfig.sidebarLayout,
+      ...app.uiConfig,
+      sidebarLayout: app.uiConfig.sidebarLayout,
     } as unknown as WorldPackMeta['uiConfig'],
   };
 }
@@ -227,18 +255,21 @@ export function validateQuickEntityDraft(
     const names = entity.mvuNames.map((name) => name.trim()).filter(Boolean);
     if (names.length === 0) errors.mvuNames = '人物词条至少需要一个名称';
     else if (new Set(names).size !== names.length) errors.mvuNames = '同一人物词条内的名称不能重复';
-    else if (entities.some((candidate) =>
-      candidate.id !== entity.id &&
-      candidate.category === 'character' &&
-      candidate.mvuNames.some((name) => names.includes(name.trim())),
-    )) errors.mvuNames = '人物名称或别名与其他词条重复';
+    else if (
+      entities.some(
+        (candidate) =>
+          candidate.id !== entity.id &&
+          candidate.category === 'character' &&
+          candidate.mvuNames.some((name) => names.includes(name.trim())),
+      )
+    ) {
+      errors.mvuNames = '人物名称或别名与其他词条重复';
+    }
   }
   return errors;
 }
 
 export function resolveQuickEntityCard(entity: WorldPackEntity): string {
   const policy = entity.activationPolicy || (entity.constant ? 'always' : 'semantic');
-  return policy !== 'always' && !entity.card.trim()
-    ? deriveEntityCard(entity.content)
-    : entity.card;
+  return policy !== 'always' && !entity.card.trim() ? deriveEntityCard(entity.content) : entity.card;
 }

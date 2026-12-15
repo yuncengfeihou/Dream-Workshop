@@ -57,7 +57,7 @@ export const TurnTracePanel: React.FC<Props> = ({
       <div
         className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs"
         style={{
-          background: 'var(--bg-surface)',
+          background: 'var(--bg-elevated)',
           borderColor: degradedOrFailedCount > 0 ? '#f59e0b' : 'var(--border-subtle)',
         }}
       >
@@ -101,7 +101,7 @@ export const TurnTracePanel: React.FC<Props> = ({
   return (
     <div
       className="rounded-xl border p-3.5 text-xs"
-      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
     >
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">

@@ -24,6 +24,8 @@ import type {
   QueryRewriteMode,
   ReasoningEffort,
   RouterProviderKind,
+  TextLlmProtocol,
+  TurnCacheDiffReport,
   TurnInspectSnapshot,
 } from '../../shared/types.js';
 import {
@@ -74,13 +76,40 @@ interface ModelDraftItem {
   model: string;
   apiKey: string;
   timeoutSeconds: string;
+  contextWindowTokens: string;
   effort?: ReasoningEffort;
   fastEffort?: ReasoningEffort;
-  protocol?: 'openai' | 'anthropic';
+  protocol?: TextLlmProtocol;
   disableThinking?: boolean;
   copyKeyFrom?: ModelEndpointKey;
   clearApiKey?: boolean;
 }
+
+const TEXT_MODEL_KEYS = new Set<ModelEndpointKey>(['writer', 'logic', 'fastRewrite']);
+const TEXT_PROTOCOL_OPTIONS: Array<{ value: TextLlmProtocol; label: string; description: string }> = [
+  { value: 'anthropic_messages', label: 'Anthropic Messages', description: '/v1/messages' },
+  { value: 'openai_chat', label: 'OpenAI Chat Completions', description: '/v1/chat/completions' },
+  { value: 'openai_responses', label: 'OpenAI Responses', description: '/v1/responses' },
+];
+
+const RETRIEVAL_FIELD_LABELS: Array<{ key: keyof EngineSettingsPayload['retrieval']; label: string }> = [
+  { key: 'routerProvider', label: '设定路由方式' },
+  { key: 'memoryRerankMode', label: '记忆精排方式' },
+  { key: 'queryRewriteMode', label: '输入语义补全' },
+  { key: 'windowMinTurns', label: '保留轮数下限' },
+  { key: 'windowBatchSize', label: '归档步长' },
+  { key: 'smallPoolDirectJevLimit', label: '小池直投阈值' },
+  { key: 'wideRerankPoolThreshold', label: '深度精排开启阈值' },
+  { key: 'wideRerankCandidates', label: '粗筛候选池上限' },
+  { key: 'wideRerankTopN', label: '重排输出条数' },
+  { key: 'rerankDocMaxChars', label: 'Reranker 档案上限' },
+  { key: 'jevCardMaxChars', label: '终审单卡上限' },
+  { key: 'fullProseTopK', label: '无损原稿直出篇数' },
+  { key: 'proseDrillMode', label: '次相关原文粒度' },
+  { key: 'enableProseDrill', label: '远期原文补全' },
+  { key: 'enableGraphPpr', label: '人物/事件关联联想' },
+  { key: 'enableAgenticEscapeHatch', label: '精准原话补查' },
+];
 
 const MODEL_KEYS: ModelEndpointKey[] = ['writer', 'logic', 'fastRewrite', 'jev', 'embedding', 'rerank'];
 
@@ -173,6 +202,20 @@ function matchesRetrievalPreset(
   );
 }
 
+const WRITER_CONTEXT_WINDOW_MIN = 4096;
+const WRITER_CONTEXT_WINDOW_MAX = 10_000_000;
+
+function validateContextWindowDraft(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return '上下文窗口上限必须是正整数（tokens）';
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value < WRITER_CONTEXT_WINDOW_MIN || value > WRITER_CONTEXT_WINDOW_MAX) {
+    return `上下文窗口上限必须在 ${WRITER_CONTEXT_WINDOW_MIN.toLocaleString()}–${WRITER_CONTEXT_WINDOW_MAX.toLocaleString()} 之间`;
+  }
+  return null;
+}
+
 const RERANK_QUICK_PRESETS = [
   { label: 'Qwen3-Reranker-8B', model: 'Qwen/Qwen3-Reranker-8B', baseUrl: 'https://api.siliconflow.cn/v1/rerank' },
   { label: 'Qwen3-Reranker-4B', model: 'Qwen/Qwen3-Reranker-4B', baseUrl: 'https://api.siliconflow.cn/v1/rerank' },
@@ -182,7 +225,7 @@ const FAST_REWRITE_QUICK_PRESETS: Array<{
   label: string;
   model: string;
   baseUrl?: string;
-  protocol: 'openai' | 'anthropic';
+  protocol: TextLlmProtocol;
   disableThinking: boolean;
   reuseLogic?: boolean;
 }> = [
@@ -190,34 +233,40 @@ const FAST_REWRITE_QUICK_PRESETS: Array<{
     label: 'Qwen3-14B (关思考·推荐)',
     model: 'Qwen/Qwen3-14B',
     baseUrl: 'https://api.siliconflow.cn/v1/chat/completions',
-    protocol: 'openai',
+    protocol: 'openai_chat',
     disableThinking: true,
   },
   {
     label: 'Qwen3-30B-A3B-Inst',
     model: 'Qwen/Qwen3-30B-A3B-Instruct-2507',
     baseUrl: 'https://api.siliconflow.cn/v1/chat/completions',
-    protocol: 'openai',
+    protocol: 'openai_chat',
     disableThinking: false,
   },
   {
     label: 'Qwen2.5-32B-Inst',
     model: 'Qwen/Qwen2.5-32B-Instruct',
     baseUrl: 'https://api.siliconflow.cn/v1/chat/completions',
-    protocol: 'openai',
+    protocol: 'openai_chat',
     disableThinking: false,
   },
   {
     label: '复用 logic 模型',
     model: '__REUSE_LOGIC__',
-    protocol: 'anthropic',
+    protocol: 'anthropic_messages',
     disableThinking: false,
     reuseLogic: true,
   },
 ];
 
 function buildModelDrafts(settings: EngineSettingsPayload | null): Record<ModelEndpointKey, ModelDraftItem> {
-  const empty = (): ModelDraftItem => ({ baseUrl: '', model: '', apiKey: '', timeoutSeconds: '30' });
+  const empty = (): ModelDraftItem => ({
+    baseUrl: '',
+    model: '',
+    apiKey: '',
+    timeoutSeconds: '30',
+    contextWindowTokens: '',
+  });
   const out: Record<ModelEndpointKey, ModelDraftItem> = {
     writer: empty(),
     logic: empty(),
@@ -235,6 +284,7 @@ function buildModelDrafts(settings: EngineSettingsPayload | null): Record<ModelE
       model: info.model,
       apiKey: '',
       timeoutSeconds: String(Math.round((info.timeoutMs ?? 30000) / 1000)),
+      contextWindowTokens: info.contextWindowTokens !== undefined ? String(info.contextWindowTokens) : '',
       effort: info.effort,
       fastEffort: info.fastEffort,
       protocol: info.protocol,
@@ -301,10 +351,10 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   const [tab, setTab] = useState<SettingsTab>('engine');
   const [diagSubTab, setDiagSubTab] = useState<'inspect' | 'logs'>('inspect');
   const [mobileInspectView, setMobileInspectView] = useState<'list' | 'detail'>('list');
-  // 主力 2 路（writer / logic）默认展开，辅助检索 4 路默认折叠为状态摘要行
+  // 全部 6 路模型卡片统一默认折叠（未配置/测试失败自动高亮状态，点击即可展开编辑）
   const [expandedModels, setExpandedModels] = useState<Record<ModelEndpointKey, boolean>>({
-    writer: true,
-    logic: true,
+    writer: false,
+    logic: false,
     fastRewrite: false,
     jev: false,
     embedding: false,
@@ -323,6 +373,8 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   const [turnList, setTurnList] = useState<InspectableTurnItem[]>([]);
   const [selectedTurnId, setSelectedTurnId] = useState<string>('');
   const [snapshot, setSnapshot] = useState<TurnInspectSnapshot | null>(null);
+  const [cacheDiff, setCacheDiff] = useState<TurnCacheDiffReport | null>(null);
+  const [writerContextWindowTokens, setWriterContextWindowTokens] = useState<number | null>(null);
   const [snapLoading, setSnapLoading] = useState(false);
 
   // Settings & Model Health state
@@ -376,6 +428,8 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     if (!activeSave) {
       setTurnList([]);
       setSnapshot(null);
+      setCacheDiff(null);
+      setWriterContextWindowTokens(null);
       return;
     }
     let alive = true;
@@ -391,6 +445,8 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
         } else {
           setSelectedTurnId('');
           setSnapshot(null);
+          setCacheDiff(null);
+          setWriterContextWindowTokens(null);
         }
       })
       .catch((err) => {
@@ -410,14 +466,29 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   }, [activeSave?.meta.id, activeSave?.meta.headTurnId, onNotice]);
 
   useEffect(() => {
-    if (!activeSave || !selectedTurnId || tab !== 'diagnostics' || diagSubTab !== 'inspect') return;
+    if (!activeSave || !selectedTurnId || tab !== 'diagnostics' || diagSubTab !== 'inspect') {
+      setCacheDiff(null);
+      setWriterContextWindowTokens(null);
+      return;
+    }
     let mounted = true;
     setSnapLoading(true);
+    setCacheDiff(null);
+    setWriterContextWindowTokens(null);
     void api
       .inspectTurn(activeSave.meta.id, selectedTurnId)
       .then((res) => {
         if (!mounted) return;
         setSnapshot(res.snapshot);
+        setCacheDiff(res.cacheDiff);
+        setWriterContextWindowTokens(res.writerContextWindowTokens);
+      })
+      .catch((err) => {
+        if (!mounted) return;
+        setSnapshot(null);
+        setCacheDiff(null);
+        setWriterContextWindowTokens(null);
+        console.warn('[Inspector] 读取回合诊断快照失败', err);
       })
       .finally(() => {
         if (mounted) setSnapLoading(false);
@@ -441,10 +512,18 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     else if (d.apiKey.trim()) patch.apiKey = d.apiKey.trim();
     if (d.copyKeyFrom) patch.copyKeyFrom = d.copyKeyFrom;
     if (k === 'writer') {
+      if (d.protocol) patch.protocol = d.protocol;
       if (d.effort) patch.effort = d.effort;
       else if (settings?.models.writer.effort !== undefined) patch.clearEffort = true;
+      const contextWindowRaw = d.contextWindowTokens.trim();
+      if (!contextWindowRaw) {
+        patch.clearContextWindowTokens = true;
+      } else if (!validateContextWindowDraft(contextWindowRaw)) {
+        patch.contextWindowTokens = Number(contextWindowRaw);
+      }
     }
     if (k === 'logic') {
+      if (d.protocol) patch.protocol = d.protocol;
       if (d.effort) patch.effort = d.effort;
       if (d.fastEffort) patch.fastEffort = d.fastEffort;
     }
@@ -493,8 +572,9 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
         cur.baseUrl.trim() !== base.baseUrl.trim() ||
         cur.model.trim() !== base.model.trim() ||
         cur.timeoutSeconds !== base.timeoutSeconds ||
-        (k === 'writer' && cur.effort !== base.effort) ||
-        (k === 'logic' && (cur.effort !== base.effort || cur.fastEffort !== base.fastEffort)) ||
+        cur.contextWindowTokens !== base.contextWindowTokens ||
+        (k === 'writer' && (cur.effort !== base.effort || cur.protocol !== base.protocol)) ||
+        (k === 'logic' && (cur.effort !== base.effort || cur.fastEffort !== base.fastEffort || cur.protocol !== base.protocol)) ||
         (k === 'fastRewrite' &&
           (cur.protocol !== base.protocol || Boolean(cur.disableThinking) !== Boolean(base.disableThinking)));
     }
@@ -516,10 +596,43 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     [retrievalDraft],
   );
 
+  const balancedDeviations = useMemo(() => {
+    if (!retrievalDraft) return [] as Array<{ key: keyof RetrievalDraft; label: string; current: string; recommended: string }>;
+    const rec = RETRIEVAL_QUICK_PRESETS[0].patch;
+    const diffs: Array<{ key: keyof RetrievalDraft; label: string; current: string; recommended: string }> = [];
+    for (const item of RETRIEVAL_FIELD_LABELS) {
+      const recVal = rec[item.key];
+      const curVal = retrievalDraft[item.key];
+      if (recVal !== undefined && curVal !== recVal) {
+        diffs.push({
+          key: item.key,
+          label: item.label,
+          current: String(curVal),
+          recommended: String(recVal),
+        });
+      }
+    }
+    return diffs;
+  }, [retrievalDraft]);
+
+  const contextWindowValidationError = useMemo(
+    () => validateContextWindowDraft(modelDrafts.writer.contextWindowTokens),
+    [modelDrafts.writer.contextWindowTokens],
+  );
+
   const hasEngineDirty = modelsDirty || retrievalDirty;
 
   const handleSaveAllEngineSettings = async () => {
-    if (!settings || !retrievalDraft || !hasEngineDirty) return;
+    if (
+      !settings ||
+      !retrievalDraft ||
+      !hasEngineDirty ||
+      retrievalValidationError ||
+      contextWindowValidationError
+    ) {
+      if (contextWindowValidationError) showToast(contextWindowValidationError);
+      return;
+    }
     setSavingEngine(true);
     try {
       const payload: Parameters<typeof api.updateSettings>[0] = {};
@@ -551,48 +664,50 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     if (!settings) return;
     setModelDrafts(buildModelDrafts(settings));
     setRetrievalDraft(structuredClone(settings.retrieval));
+    setProbeResults((prev) => {
+      const next = { ...prev };
+      for (const k of MODEL_KEYS) {
+        if (dirtyModelMap[k]) delete next[k];
+      }
+      return next;
+    });
     showToast('已放弃未保存的系统设置改动');
   };
 
-  const handleProbeModels = async (target: 'all' | ModelEndpointKey) => {
-    setProbingKey(target);
+  const handleProbeModels = async (target: 'all' | ModelEndpointKey, probeLevel: 'basic' | 'full' = 'basic') => {
+    if ((target === 'all' || target === 'writer') && contextWindowValidationError) {
+      showToast(contextWindowValidationError);
+      return;
+    }
+    setProbingKey(`${target}:${probeLevel}`);
     try {
-      // 脏态先落盘再探测，杜绝探测旧配置的误导（UI-3.1）
+      // 方案 B：无副作用草稿探测，绝不主动写盘或清空脏态（直到用户主动点「保存全部设置」）
+      const draftModels: Partial<Record<ModelEndpointKey, ModelEndpointPatchPayload>> = {};
       if (target === 'all') {
-        if (modelsDirty) {
-          const modelsPatch: Partial<Record<ModelEndpointKey, ModelEndpointPatchPayload>> = {};
-          for (const k of MODEL_KEYS) {
-            if (dirtyModelMap[k]) modelsPatch[k] = buildPatchForModel(k);
-          }
-          const updated = await api.updateSettings({
-            models: modelsPatch,
-            ...(dirtyModelMap.logic
-              ? { logicEffort: modelDrafts.logic.effort, logicFastEffort: modelDrafts.logic.fastEffort }
-              : {}),
-          });
-          onSettingsUpdated(updated);
+        for (const k of MODEL_KEYS) {
+          draftModels[k] = buildPatchForModel(k);
         }
-      } else if (dirtyModelMap[target]) {
-        partialResetKeyRef.current = target;
-        const updated = await api.updateSettings({
-          models: { [target]: buildPatchForModel(target) },
-          ...(target === 'logic'
-            ? { logicEffort: modelDrafts.logic.effort, logicFastEffort: modelDrafts.logic.fastEffort }
-            : {}),
-        });
-        onSettingsUpdated(updated);
+      } else {
+        draftModels[target] = buildPatchForModel(target);
+        const source = modelDrafts[target]?.copyKeyFrom;
+        if (source) {
+          draftModels[source] = buildPatchForModel(source);
+        }
       }
-      const { results } = await api.testModels(target);
+      const { results } = await api.testModels({ target, draftModels, probeLevel });
       setProbeResults((prev) => {
         const next = { ...prev };
         for (const r of results) next[r.key] = r;
         return next;
       });
       const okCount = results.filter((r) => r.ok).length;
-      showToast(`连通体检完成：${okCount}/${results.length} 正常`);
+      showToast(
+        probeLevel === 'full'
+          ? `深度能力验证完成：${okCount}/${results.length} 正常`
+          : `草稿连通体检完成：${okCount}/${results.length} 正常（未落盘）`,
+      );
     } catch (err) {
-      partialResetKeyRef.current = null;
-      pushError('模型连通体检', '保存或探测模型连通失败', err);
+      pushError('模型连通体检', '探测模型连通失败', err);
     } finally {
       setProbingKey(null);
     }
@@ -923,7 +1038,13 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       请从左侧选择一个回合进行全透视诊断。
                     </div>
                   ) : (
-                    <TurnInspectContent snapshot={snapshot} initialTab="prompt" turnUnit={terminology.turnUnit} />
+                    <TurnInspectContent
+                      snapshot={snapshot}
+                      initialTab="prompt"
+                      turnUnit={terminology.turnUnit}
+                      cacheDiff={cacheDiff}
+                      writerContextWindowTokens={writerContextWindowTokens}
+                    />
                   )}
                 </div>
               )}
@@ -944,7 +1065,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex-1 overflow-y-auto p-3 sm:p-6">
             <div className="mx-auto max-w-5xl space-y-5 text-xs sm:space-y-6">
-              {/* 1. 模型接口配置与连通体检（主力 2 路展开，辅助检索 4 路默认折叠摘要） */}
+              {/* 1. 模型接口配置与连通体检（6 路统一默认折叠，支持先测草稿后保存） */}
               <section className="df-card space-y-4 p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -953,40 +1074,104 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       <span>模型接口配置与连通体检</span>
                     </div>
                     <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      日常只需调整主力双模型（主笔与逻辑），其余 4 路辅助检索模型可按需点开；密钥留空即保持现状
+                      6 路模型卡片统一默认折叠；支持卡片内直选三协议、复用槽位并直接探测未保存草稿（测通后再点底部保存）
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      onClick={() => {
+                        const anyClosed = MODEL_KEYS.some((k) => !expandedModels[k]);
+                        setExpandedModels({
+                          writer: anyClosed,
+                          logic: anyClosed,
+                          fastRewrite: anyClosed,
+                          jev: anyClosed,
+                          embedding: anyClosed,
+                          rerank: anyClosed,
+                        });
+                      }}
+                      className="df-btn h-8 px-3 text-xs"
+                    >
+                      {MODEL_KEYS.some((k) => !expandedModels[k]) ? '全部展开' : '全部折叠'}
+                    </button>
+                    <button
+                      type="button"
                       disabled={probingKey !== null || savingEngine}
-                      onClick={() => void handleProbeModels('all')}
+                      onClick={() => void handleProbeModels('all', 'basic')}
                       className="df-btn h-8 px-3.5 text-xs"
                     >
-                      <RefreshCw className={`h-3.5 w-3.5 ${probingKey === 'all' ? 'animate-spin' : ''}`} />
-                      <span>
-                        {probingKey === 'all'
-                          ? '全面体检中…'
-                          : modelsDirty
-                            ? '保存并全面体检'
-                            : '一键全部体检'}
-                      </span>
+                      <RefreshCw className={`h-3.5 w-3.5 ${probingKey?.startsWith('all:') ? 'animate-spin' : ''}`} />
+                      <span>{probingKey?.startsWith('all:') ? '探测中…' : '一键全部测连通'}</span>
                     </button>
                   </div>
                 </div>
 
                 {(() => {
-                  const renderModelCard = (k: ModelEndpointKey, compactCollapsible: boolean) => {
+                  const slotHasKey = (slotKey: ModelEndpointKey): boolean => {
+                    const slotInfo = settings.models[slotKey];
+                    const slotDraft = modelDrafts[slotKey];
+                    if (!slotInfo || !slotDraft) return false;
+                    return !slotDraft.clearApiKey && Boolean(slotDraft.apiKey.trim() || slotInfo.configured);
+                  };
+
+                  const renderModelCard = (k: ModelEndpointKey) => {
                     const info = settings.models[k];
                     const draft = modelDrafts[k];
                     if (!info || !draft) return null;
                     const probe = probeResults[k];
                     const isDirty = dirtyModelMap[k];
                     const expanded = expandedModels[k];
-                    const updateDraft = (patch: Partial<ModelDraftItem>) =>
+                    const copySourceHasKey = draft.copyKeyFrom ? slotHasKey(draft.copyKeyFrom) : false;
+                    const hasKey = Boolean(
+                      draft.apiKey.trim() ||
+                        (draft.copyKeyFrom ? copySourceHasKey : !draft.clearApiKey && info.configured),
+                    );
+                    const statusLabel = probe
+                      ? probe.ok
+                        ? '连通正常'
+                        : '测试失败'
+                      : hasKey
+                        ? '已配置（未测）'
+                        : '未配置';
+                    const statusStyle = probe
+                      ? probe.ok
+                        ? { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
+                        : { background: 'var(--accent-danger-soft)', color: 'var(--accent-danger)' }
+                      : hasKey
+                        ? { background: 'var(--bg-page)', color: 'var(--text-secondary)' }
+                        : { background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' };
+                    const updateDraft = (patch: Partial<ModelDraftItem>) => {
+                      const prevDraft = modelDrafts[k];
+                      const changedKeys = (Object.keys(patch) as Array<keyof ModelDraftItem>).filter(
+                        (field) => prevDraft[field] !== patch[field],
+                      );
                       setModelDrafts((prev) => ({ ...prev, [k]: { ...prev[k], ...patch } }));
+                      if (changedKeys.length > 0) {
+                        const affectsDependents = changedKeys.some(
+                          (f) => f === 'baseUrl' || f === 'apiKey' || f === 'clearApiKey' || f === 'protocol',
+                        );
+                        setProbeResults((prev) => {
+                          let changed = false;
+                          const next = { ...prev };
+                          if (next[k]) {
+                            delete next[k];
+                            changed = true;
+                          }
+                          if (affectsDependents) {
+                            for (const other of MODEL_KEYS) {
+                              if (other !== k && modelDrafts[other]?.copyKeyFrom === k && next[other]) {
+                                delete next[other];
+                                changed = true;
+                              }
+                            }
+                          }
+                          return changed ? next : prev;
+                        });
+                      }
+                    };
 
-                    if (compactCollapsible && !expanded) {
+                    if (!expanded) {
                       return (
                         <div
                           key={k}
@@ -998,29 +1183,26 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             type="button"
                             onClick={() => setExpandedModels((p) => ({ ...p, [k]: true }))}
                             aria-expanded={false}
-                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-left sm:flex-nowrap"
                           >
                             <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                            <span
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{
-                                background: info.configured ? 'var(--accent-secondary)' : 'var(--accent-danger)',
-                              }}
-                              title={info.configured ? `已配置 ${info.maskedKey}` : '未配置密钥'}
-                            />
-                            <span className="shrink-0 font-semibold">{info.role}</span>
+                            <span className="min-w-0 truncate font-semibold">{info.role}</span>
                             <span className="hidden shrink-0 font-mono text-[10px] sm:inline" style={{ color: 'var(--text-muted)' }}>
                               [{k}]
                             </span>
                             <span className="min-w-0 truncate font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
                               {draft.model || '未设置模型'}
+                              {TEXT_MODEL_KEYS.has(k) && draft.protocol ? ` · ${draft.protocol}` : ''}
+                            </span>
+                            <span className="df-pill h-4.5 shrink-0 whitespace-nowrap px-2 text-[10.5px] font-medium" style={statusStyle}>
+                              {statusLabel}
                             </span>
                             {isDirty && (
                               <span
-                                className="df-pill h-4.5 shrink-0 px-1.5 text-[11px] font-medium"
+                                className="df-pill h-4.5 shrink-0 whitespace-nowrap px-1.5 text-[10.5px] font-medium"
                                 style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
                               >
-                                已修改
+                                未保存
                               </span>
                             )}
                           </button>
@@ -1040,25 +1222,13 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                               disabled={probingKey !== null || savingEngine}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void handleProbeModels(k);
+                                void handleProbeModels(k, 'basic');
                               }}
                               data-probe-btn={k}
-                              className="df-btn h-7 px-2.5 text-[11px]"
-                              style={
-                                isDirty
-                                  ? {
-                                      background: 'var(--accent-primary-soft)',
-                                      color: 'var(--accent-primary)',
-                                      borderColor: 'var(--border-strong)',
-                                    }
-                                  : { background: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }
-                              }
+                              className="df-btn h-7 shrink-0 whitespace-nowrap px-2.5 text-[11px]"
+                              style={{ background: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
                             >
-                              {probingKey === k
-                                ? '探测中…'
-                                : isDirty
-                                  ? '保存并测连通'
-                                  : '测连通'}
+                              {probingKey === `${k}:basic` ? '探测中…' : '测连通'}
                             </button>
                           </div>
                         </div>
@@ -1076,51 +1246,49 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <button
                               type="button"
-                              onClick={() =>
-                                compactCollapsible && setExpandedModels((p) => ({ ...p, [k]: !p[k] }))
-                              }
-                              className={`flex min-w-0 items-center gap-1.5 text-left ${
-                                compactCollapsible ? 'cursor-pointer' : 'cursor-default'
-                              }`}
+                              onClick={() => setExpandedModels((p) => ({ ...p, [k]: false }))}
+                              aria-expanded={true}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                             >
-                              {compactCollapsible && (
-                                <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                              )}
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                               <span className="font-bold">{info.role}</span>
                               <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                                 [{k}]
                               </span>
                               {isDirty && (
                                 <span
-                                  className="df-pill h-4.5 px-1.5 text-[11px] font-medium"
+                                  className="df-pill h-4.5 px-1.5 text-[10.5px] font-medium"
                                   style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}
                                 >
-                                  已修改
+                                  未保存
                                 </span>
                               )}
                             </button>
-                            <span
-                              className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] font-medium"
-                              style={{
-                                background: info.configured
-                                  ? 'var(--accent-secondary-soft)'
-                                  : 'var(--accent-danger-soft)',
-                                color: info.configured ? 'var(--accent-secondary)' : 'var(--accent-danger)',
-                              }}
-                            >
-                              {info.configured ? `已配置 ${info.maskedKey}` : '未配置密钥'}
+                            <span className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium" style={statusStyle}>
+                              {statusLabel}{info.configured && !draft.clearApiKey ? ` · ${info.maskedKey}` : ''}
                             </span>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>复用配置：</span>
+                            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>复用槽位：</span>
                             <DfSelect
                               value={draft.copyKeyFrom || ''}
                               onChange={(value) => {
-                                if (!value) return;
+                                if (!value) {
+                                  updateDraft({ copyKeyFrom: undefined });
+                                  return;
+                                }
                                 const source = value as ModelEndpointKey;
+                                if (!slotHasKey(source)) {
+                                  showToast(`槽位 [${source}] 尚未配置 API Key，不可复用`);
+                                  return;
+                                }
+                                const srcDraft = modelDrafts[source];
                                 updateDraft({
-                                  baseUrl: modelDrafts[source].baseUrl,
+                                  baseUrl: srcDraft.baseUrl,
+                                  ...(TEXT_MODEL_KEYS.has(k) && TEXT_MODEL_KEYS.has(source) && srcDraft.protocol
+                                    ? { protocol: srcDraft.protocol }
+                                    : {}),
                                   apiKey: '',
                                   clearApiKey: false,
                                   copyKeyFrom: source,
@@ -1128,20 +1296,31 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                               }}
                               size="xs"
                               variant="subtle"
-                              className="w-44"
-                              title="复用其他槽位的当前地址与密钥草稿"
+                              className="w-48"
+                              title="同步复用目标槽位的协议、地址与密钥"
                               options={[
-                                { value: '', label: '选择其他槽位' },
-                                ...MODEL_KEYS.filter((key) => key !== k).map((key) => ({
-                                  value: key,
-                                  label: `${settings.models[key].role} [${key}]`,
-                                })),
+                                { value: '', label: '不复用（独立配置）' },
+                                ...MODEL_KEYS.filter((key) => key !== k).map((key) => {
+                                  const available = slotHasKey(key);
+                                  return {
+                                    value: key,
+                                    label: `${settings.models[key].role} [${key}]`,
+                                    disabled: !available,
+                                    description: available ? undefined : '未配置 API Key，不可复用',
+                                  };
+                                }),
                               ]}
                             />
                             {draft.copyKeyFrom && (
-                              <span className="text-[11px]" style={{ color: 'var(--accent-primary)' }}>
-                                保存时复用 {draft.copyKeyFrom} 的地址与密钥
-                              </span>
+                              copySourceHasKey ? (
+                                <span className="text-[11px]" style={{ color: 'var(--accent-primary)' }}>
+                                  将复用 {draft.copyKeyFrom} 的{TEXT_MODEL_KEYS.has(k) && TEXT_MODEL_KEYS.has(draft.copyKeyFrom) ? '协议、地址与密钥' : '地址与密钥'}
+                                </span>
+                              ) : (
+                                <span className="text-[11px]" style={{ color: 'var(--accent-danger)' }}>
+                                  来源槽位 {draft.copyKeyFrom} 当前未配置密钥，请先配置或取消复用
+                                </span>
+                              )
                             )}
                           </div>
 
@@ -1175,7 +1354,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                               <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>快捷切换：</span>
                               {FAST_REWRITE_QUICK_PRESETS.map((p) => {
                                 const active = p.reuseLogic
-                                  ? draft.model === modelDrafts.logic.model && draft.protocol === 'anthropic'
+                                  ? draft.model === modelDrafts.logic.model && draft.protocol === (modelDrafts.logic.protocol || 'anthropic_messages')
                                   : draft.model === p.model;
                                 return (
                                   <button
@@ -1183,14 +1362,18 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                                     type="button"
                                     onClick={() => {
                                       if (p.reuseLogic) {
+                                        const canReuseLogicKey = slotHasKey('logic');
                                         updateDraft({
                                           model: modelDrafts.logic.model,
                                           baseUrl: modelDrafts.logic.baseUrl,
-                                          protocol: 'anthropic',
+                                          protocol: modelDrafts.logic.protocol || 'anthropic_messages',
                                           disableThinking: false,
                                           timeoutSeconds: String(Math.max(45, Number(draft.timeoutSeconds) || 45)),
-                                          copyKeyFrom: 'logic',
+                                          copyKeyFrom: canReuseLogicKey ? 'logic' : undefined,
                                         });
+                                        if (!canReuseLogicKey) {
+                                          showToast('已填入 logic 模型与地址；因 logic 尚未配置密钥，未启用密钥复用');
+                                        }
                                       } else {
                                         updateDraft({
                                           model: p.model,
@@ -1300,6 +1483,19 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             )}
                           </div>
 
+                          {TEXT_MODEL_KEYS.has(k) && (
+                            <div className="flex flex-col gap-1 pt-0.5">
+                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>接口协议</span>
+                              <DfSelect
+                                value={draft.protocol || (k === 'fastRewrite' ? 'openai_chat' : 'anthropic_messages')}
+                                onChange={(val) => updateDraft({ protocol: val as TextLlmProtocol })}
+                                size="sm"
+                                className="w-full"
+                                options={TEXT_PROTOCOL_OPTIONS}
+                              />
+                            </div>
+                          )}
+
                           {k === 'writer' && (
                             <div className="flex flex-col gap-1 pt-0.5">
                               <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>推理强度 (effort)</span>
@@ -1317,6 +1513,44 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                                   { value: 'max', label: 'max' },
                                 ]}
                               />
+                            </div>
+                          )}
+
+                          {k === 'writer' && (
+                            <div className="flex flex-col gap-1 pt-0.5">
+                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                上下文窗口上限（tokens，可选）
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  value={draft.contextWindowTokens}
+                                  onChange={(event) => updateDraft({ contextWindowTokens: event.target.value })}
+                                  inputMode="numeric"
+                                  placeholder="留空表示不设上限"
+                                  aria-label="主笔上下文窗口上限（tokens）"
+                                  data-testid="writer-context-window-input"
+                                  className="df-input h-8 min-w-0 flex-1 px-2.5 font-mono text-[11px]"
+                                />
+                                {draft.contextWindowTokens && (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateDraft({ contextWindowTokens: '' })}
+                                    className="df-btn h-8 shrink-0 px-2.5 text-[11px]"
+                                    title="清空后将移除主笔窗口上限"
+                                  >
+                                    清空
+                                  </button>
+                                )}
+                              </div>
+                              {contextWindowValidationError ? (
+                                <span className="text-[10.5px]" style={{ color: 'var(--accent-danger)' }}>
+                                  {contextWindowValidationError}
+                                </span>
+                              ) : (
+                                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                  仅用于透视镜占比与临顶提醒，留空表示不设上限。
+                                </span>
+                              )}
                             </div>
                           )}
 
@@ -1357,26 +1591,13 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
 
                           {k === 'fastRewrite' && (
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                              <div className="flex items-center gap-2">
-                                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>接口协议：</span>
-                                <DfSelect
-                                  value={draft.protocol || 'openai'}
-                                  onChange={(val) => updateDraft({ protocol: val as 'openai' | 'anthropic' })}
-                                  size="sm"
-                                  className="w-36"
-                                  options={[
-                                    { value: 'openai', label: 'OpenAI 兼容' },
-                                    { value: 'anthropic', label: 'Anthropic 协议' },
-                                  ]}
-                                />
-                              </div>
                               <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
                                 <input
                                   type="checkbox"
                                   checked={Boolean(draft.disableThinking)}
                                   onChange={(e) => updateDraft({ disableThinking: e.target.checked })}
                                 />
-                                <span>关闭思考 (enable_thinking=false)</span>
+                                <span>关闭思考（推荐，提速且防超时）</span>
                               </label>
                             </div>
                           )}
@@ -1389,91 +1610,72 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                         </div>
 
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                          {probe ? (
-                            <span
-                              className="flex items-center gap-1 text-[11px] font-medium"
-                              style={{ color: probe.ok ? 'var(--accent-secondary)' : 'var(--accent-danger)' }}
-                            >
-                              {probe.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-                              <span>
-                                {probe.message} ({probe.latencyMs}ms)
+                          <div className="min-w-0 flex-1 space-y-1">
+                            {probe ? (
+                              <span
+                                className="flex items-center gap-1 text-[11px] font-medium"
+                                style={{ color: probe.ok ? 'var(--accent-secondary)' : 'var(--accent-danger)' }}
+                              >
+                                {probe.ok ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <XCircle className="h-3.5 w-3.5 shrink-0" />}
+                                <span className="truncate">
+                                  {probe.message} ({probe.latencyMs}ms)
+                                </span>
                               </span>
-                            </span>
-                          ) : (
-                            <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                              超时 {draft.timeoutSeconds || '30'}s · 尚未探测
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            disabled={probingKey !== null || savingEngine}
-                            onClick={() => void handleProbeModels(k)}
-                            data-probe-btn={k}
-                            className="df-btn h-7 px-2.5 text-[11px]"
-                            style={
-                              isDirty
-                                ? {
-                                    background: 'var(--accent-primary-soft)',
-                                    color: 'var(--accent-primary)',
-                                    borderColor: 'var(--border-strong)',
-                                  }
-                                : { background: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }
-                            }
-                          >
-                            {probingKey === k
-                              ? '探测中…'
-                              : isDirty
-                                ? '保存并测连通'
-                                : '测连通'}
-                          </button>
+                            ) : (
+                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                超时 {draft.timeoutSeconds || '30'}s · 尚未探测
+                              </span>
+                            )}
+                            {probe?.checks && (
+                              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                                <span className="df-badge px-1.5 py-0.5" style={{ background: 'var(--bg-page)', color: probe.checks.basic.ok ? 'var(--accent-secondary)' : 'var(--accent-danger)' }}>
+                                  基础：{probe.checks.basic.ok ? '通过' : '失败'}
+                                </span>
+                                {probe.checks.stream && (
+                                  <span className="df-badge px-1.5 py-0.5" style={{ background: 'var(--bg-page)', color: probe.checks.stream.ok ? 'var(--accent-secondary)' : 'var(--accent-danger)' }}>
+                                    流式：{probe.checks.stream.ok ? '通过' : '失败'}
+                                  </span>
+                                )}
+                                {probe.checks.json && (
+                                  <span className="df-badge px-1.5 py-0.5" style={{ background: 'var(--bg-page)', color: probe.checks.json.ok ? 'var(--accent-secondary)' : 'var(--accent-danger)' }}>
+                                    严格 JSON：{probe.checks.json.ok ? '通过' : '失败'}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={probingKey !== null || savingEngine}
+                              onClick={() => void handleProbeModels(k, 'basic')}
+                              data-probe-btn={k}
+                              className="df-btn h-7 px-2.5 text-[11px]"
+                              style={{ background: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                            >
+                              {probingKey === `${k}:basic` ? '探测中…' : '测连通'}
+                            </button>
+                            {TEXT_MODEL_KEYS.has(k) && (
+                              <button
+                                type="button"
+                                disabled={probingKey !== null || savingEngine}
+                                onClick={() => void handleProbeModels(k, 'full')}
+                                data-probe-full-btn={k}
+                                className="df-btn h-7 px-2.5 text-[11px]"
+                                style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                              >
+                                {probingKey === `${k}:full` ? '验证中…' : k === 'writer' ? '测流式' : '测 JSON'}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
                   };
 
                   return (
-                    <div className="space-y-4">
-                      <div>
-                        <div className="mb-2 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                          主力双模型（默认展开）
-                        </div>
-                        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
-                          {(['writer', 'logic'] as const).map((k) => renderModelCard(k, false))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-2 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                            辅助检索与记忆模型（4 路 · 点击展开编辑）
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const auxKeys: ModelEndpointKey[] = ['fastRewrite', 'jev', 'embedding', 'rerank'];
-                              const anyClosed = auxKeys.some((k) => !expandedModels[k]);
-                              setExpandedModels((prev) => ({
-                                ...prev,
-                                fastRewrite: anyClosed,
-                                jev: anyClosed,
-                                embedding: anyClosed,
-                                rerank: anyClosed,
-                              }));
-                            }}
-                            className="text-[11px] hover:underline"
-                            style={{ color: 'var(--accent-primary)' }}
-                          >
-                            {(['fastRewrite', 'jev', 'embedding', 'rerank'] as const).some((k) => !expandedModels[k])
-                              ? '全部展开'
-                              : '全部折叠'}
-                          </button>
-                        </div>
-                        <div className="space-y-2">
-                          {(['fastRewrite', 'jev', 'embedding', 'rerank'] as const).map((k) =>
-                            renderModelCard(k, true),
-                          )}
-                        </div>
-                      </div>
+                    <div className="space-y-2">
+                      {MODEL_KEYS.map((k) => renderModelCard(k))}
                     </div>
                   );
                 })()}
@@ -1523,6 +1725,42 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                   })}
                 </div>
 
+                {balancedDeviations.length > 0 && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[11px]"
+                    style={{ borderColor: 'rgba(245, 158, 11, 0.35)', background: 'rgba(245, 158, 11, 0.08)' }}
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="font-medium" style={{ color: 'var(--log-warn)' }}>
+                        当前配置与「均衡推荐」有 {balancedDeviations.length} 项差异：
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {balancedDeviations.map((diff) => (
+                          <span
+                            key={diff.key}
+                            className="df-badge px-1.5 py-0.5 font-mono text-[10px]"
+                            style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)' }}
+                          >
+                            {diff.label}: {diff.current}（推荐 {diff.recommended}）
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRetrievalDraft((current) =>
+                          current ? { ...current, ...RETRIEVAL_QUICK_PRESETS[0].patch } : current,
+                        )
+                      }
+                      className="df-btn h-7 shrink-0 px-2.5 text-[11px]"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>恢复推荐值</span>
+                    </button>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
                     <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -1555,9 +1793,9 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       size="md"
                       className="w-full"
                       options={[
-                        { value: 'tiered_auto', label: '三段自适应宽漏斗（默认推荐）', description: '随档案规模自动在直投、融合初筛与精排间切换' },
-                        { value: 'direct_jev_small_pool', label: '极速免重排', description: '跳过重排环节以降低延迟' },
-                        { value: 'hybrid_rerank_jev', label: '始终宽漏斗重排', description: '每轮均过重排模型精挑最相关回忆' },
+                        { value: 'tiered_auto', label: '大记忆库自适应精排（默认推荐）', description: '随档案规模自动在直投、融合初筛与精排间切换' },
+                        { value: 'direct_jev_small_pool', label: '极速免重排', description: '跳过精排环节以降低延迟' },
+                        { value: 'hybrid_rerank_jev', label: '始终深度精排', description: '每轮均过精排模型挑出最相关回忆' },
                         { value: 'rrf_jev', label: '始终四路融合初筛', description: '四路检索合并后直接筛选' },
                       ]}
                     />
@@ -1585,7 +1823,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
 
                   <div className="flex flex-col gap-1.5">
                     <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      近期正文保留窗口
+                      最近正文保留轮数
                     </span>
                     <div className="flex flex-wrap gap-2 pt-0.5">
                       {(
@@ -1593,6 +1831,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                           [4, 4, '4→8 轻快省流'],
                           [6, 6, '6→12 黄金默认'],
                           [8, 8, '8→16 超长连戏'],
+                          [12, 12, '12→24 长窗稳缓存'],
                         ] as const
                       ).map(([minT, batchT, lbl]) => {
                         const active =
@@ -1641,7 +1880,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       checked={retrievalDraft.enableGraphPpr}
                       onChange={(e) => setRetrievalDraft({ ...retrievalDraft, enableGraphPpr: e.target.checked })}
                     />
-                    <span>启用统计图谱扩散（PMI + 2步 PPR，增强跨事件弧隐性因果召回）</span>
+                    <span>启用人物/事件关联联想（增强跨剧情线隐性因果召回）</span>
                   </label>
                   <label className="flex cursor-pointer items-center gap-2">
                     <input
@@ -1649,11 +1888,11 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       checked={retrievalDraft.enableAgenticEscapeHatch}
                       onChange={(e) => setRetrievalDraft({ ...retrievalDraft, enableAgenticEscapeHatch: e.target.checked })}
                     />
-                    <span>启用疑难回溯逃生舱（常规回合 0ms 跳过，精确回溯漏召时 1-Shot 工具补查）</span>
+                    <span>启用精准原话补查（常规回合 0ms 跳过，漏召时单次工具补查）</span>
                   </label>
                 </div>
 
-                {/* 低频高级参数默认折叠，校验错误时自动展开 */}
+                {/* 高级参数折叠为 2 个抽屉：保留轮数与精排阈值 + 原文长度预算 */}
                 <details
                   className="border-t pt-3"
                   style={{ borderColor: 'var(--border-subtle)' }}
@@ -1661,15 +1900,15 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                   data-testid="advanced-retrieval-settings"
                 >
                   <summary className="cursor-pointer text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    高级检索参数（滑窗数值与宽漏斗阈值）
+                    高级抽屉 1：保留轮数与精排阈值
                   </summary>
                   {retrievalValidationError && (
                     <div className="mt-2 text-[11px]" style={{ color: 'var(--accent-danger)' }}>{retrievalValidationError}</div>
                   )}
-                    <div className="mt-3 space-y-4 rounded-xl p-3.5" style={{ background: 'var(--bg-elevated)' }}>
-                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                    <div className="mt-3 rounded-xl p-3.5" style={{ background: 'var(--bg-elevated)' }}>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                         <label className="flex flex-col gap-1.5">
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>滑窗下限 (Min)</span>
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>保留轮数下限 (Min)</span>
                           <RetrievalNumberInput
                               value={retrievalDraft.windowMinTurns}
                               onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, windowMinTurns: value })}
@@ -1699,7 +1938,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             />
                         </label>
                         <label className="flex flex-col gap-1.5">
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>宽漏斗开启池阈值</span>
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>深度精排开启阈值</span>
                           <RetrievalNumberInput
                               value={retrievalDraft.wideRerankPoolThreshold}
                               onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, wideRerankPoolThreshold: value })}
@@ -1709,7 +1948,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             />
                         </label>
                         <label className="flex flex-col gap-1.5">
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>宽漏斗粗搜池 (RRF)</span>
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>粗筛候选池上限</span>
                           <RetrievalNumberInput
                               value={retrievalDraft.wideRerankCandidates}
                               onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, wideRerankCandidates: value })}
@@ -1728,53 +1967,67 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                               step={1}
                             />
                         </label>
-                        <label className="flex flex-col gap-1.5">
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Reranker 档案上限(字)</span>
-                          <RetrievalNumberInput
-                              value={retrievalDraft.rerankDocMaxChars}
-                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, rerankDocMaxChars: value })}
-                              min={300}
-                              max={3000}
-                              step={100}
-                            />
-                        </label>
-                        <label className="flex flex-col gap-1.5">
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>终审单卡上限(字)</span>
-                          <RetrievalNumberInput
-                              value={retrievalDraft.jevCardMaxChars}
-                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, jevCardMaxChars: value })}
-                              min={300}
-                              max={2400}
-                              step={100}
-                            />
-                        </label>
-                        <label className="flex flex-col gap-1.5">
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>核心无损原稿直出篇数</span>
-                          <RetrievalNumberInput
-                              value={retrievalDraft.fullProseTopK}
-                              onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, fullProseTopK: value })}
-                              min={0}
-                              max={12}
-                              step={1}
-                            />
-                        </label>
-                        <div className="flex flex-col gap-1.5">
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>次相关原文钻取粒度</span>
-                          <DfSelect
-                            value={retrievalDraft.proseDrillMode || 'rich_900'}
-                            onChange={(val) =>
-                              setRetrievalDraft({ ...retrievalDraft, proseDrillMode: val as ProseDrillMode })
-                            }
-                            size="sm"
-                            className="w-full"
-                            options={[
-                              { value: 'rich_900', label: '丰满上下文 (900 字)' },
-                              { value: 'compact_320', label: '紧凑单段 (320 字)' },
-                            ]}
-                          />
-                        </div>
                       </div>
                     </div>
+                </details>
+
+                <details
+                  className="border-t pt-3"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                  data-testid="advanced-retrieval-budget"
+                >
+                  <summary className="cursor-pointer text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    高级抽屉 2：记忆卡片与原文注入长度预算
+                  </summary>
+                  <div className="mt-3 rounded-xl p-3.5" style={{ background: 'var(--bg-elevated)' }}>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <label className="flex flex-col gap-1.5">
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Reranker 档案上限(字)</span>
+                        <RetrievalNumberInput
+                          value={retrievalDraft.rerankDocMaxChars}
+                          onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, rerankDocMaxChars: value })}
+                          min={300}
+                          max={3000}
+                          step={100}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1.5">
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>终审单卡上限(字)</span>
+                        <RetrievalNumberInput
+                          value={retrievalDraft.jevCardMaxChars}
+                          onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, jevCardMaxChars: value })}
+                          min={300}
+                          max={2400}
+                          step={100}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1.5">
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>核心无损原稿直出篇数</span>
+                        <RetrievalNumberInput
+                          value={retrievalDraft.fullProseTopK}
+                          onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, fullProseTopK: value })}
+                          min={0}
+                          max={12}
+                          step={1}
+                        />
+                      </label>
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>次相关原文钻取粒度</span>
+                        <DfSelect
+                          value={retrievalDraft.proseDrillMode || 'rich_900'}
+                          onChange={(val) =>
+                            setRetrievalDraft({ ...retrievalDraft, proseDrillMode: val as ProseDrillMode })
+                          }
+                          size="sm"
+                          className="w-full"
+                          options={[
+                            { value: 'rich_900', label: '丰满上下文 (900 字)' },
+                            { value: 'compact_320', label: '紧凑单段 (320 字)' },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  </div>
                 </details>
               </section>
             </div>
@@ -1814,7 +2067,11 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            disabled={savingEngine}
+            disabled={
+              savingEngine ||
+              Boolean(retrievalValidationError) ||
+              Boolean(contextWindowValidationError)
+            }
             onClick={() => void handleSaveAllEngineSettings()}
             className="df-btn-primary h-8 px-4 text-xs"
           >

@@ -48,7 +48,10 @@ export interface SystemRouteDeps {
 export interface PresetRouteDeps {
   app: Hono;
   presetEngine: PresetEngine;
+  savesDir: string;
+  openSave: (rawId: string) => SaveStore;
   openWorldPack: (rawId: string) => WorldPackStore;
+  listAvailableWorldPackIds: () => string[];
   safeWorldPackKey: (id: string) => string;
   formatZodIssues: (error: z.ZodError) => Array<{ path: string; message: string }>;
 }
@@ -81,6 +84,7 @@ export interface WorldPackCrudRouteDeps {
   closeWorldPackCaches: (worldPackId: string) => void;
   listAvailableWorldPackIds: () => string[];
   lifecycle: SaveLifecycleService;
+  presetEngine: PresetEngine;
   safeWorldPackKey: (id: string) => string;
   makeLocalId: (prefix: string) => string;
   sanitizeAssetScope: (raw: string) => string;
@@ -94,6 +98,7 @@ export interface WorldPackCrudRouteDeps {
 export interface WorldPackEditorRouteDeps {
   app: Hono;
   openWorldPack: (rawId: string) => WorldPackStore;
+  presetEngine: PresetEngine;
   normalizeWorldPackEntityInput: <T extends WorldPackEntityInput>(raw: T) => T;
   formatZodIssues: (error: z.ZodError) => Array<{ path: string; message: string }>;
 }

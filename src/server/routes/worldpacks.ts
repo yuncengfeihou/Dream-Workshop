@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { WorldPackEntity, WorldPackMeta, WorldPackOpening } from '../../shared/types.js';
+import type { PresetDocument, WorldPackEntity, WorldPackMeta, WorldPackOpening } from '../../shared/types.js';
 import { ASSET_EXT_MIME, ASSET_FILE_RE } from '../../shared/ui-state.js';
 import { lintWorldPack } from '../../shared/worldpack-linter.js';
 import { WorldPackJsonImportSchema } from '../../shared/worldpack-schemas.js';
@@ -11,9 +11,10 @@ import {
   WORLDPACK_TEMPLATES,
   type WorldPackTemplateId,
 } from '../../shared/worldpack-templates.js';
-import { SchemaVersionError } from '../db/schema-version.js';
+import { SchemaVersionError, WORLDPACK_SCHEMA_VERSION } from '../db/schema-version.js';
 import { WorldPackStore } from '../db/worldpack.js';
 import { alignInitialStateWithMeta } from '../engine/opening-state.js';
+import { isPresetUsableByWorldPack } from '../preset/preset-engine.js';
 import { dropUiStateForWorldPack } from '../ui-state.js';
 import type { WorldPackCrudRouteDeps } from './route-deps.js';
 
@@ -83,6 +84,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     closeWorldPackCaches,
     listAvailableWorldPackIds,
     lifecycle,
+    presetEngine,
     safeWorldPackKey,
     makeLocalId,
     sanitizeAssetScope,
@@ -174,21 +176,63 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
       }
     }
     dropUiStateForWorldPack(id);
-    return c.json({ ok: true, deletedSaveIds });
+    const ownedPresets = presetEngine.list().filter((p) => p.ownerWorldPackId === id);
+    const deletedPresetIds: string[] = [];
+    const detachedPresetIds: string[] = [];
+    if (ownedPresets.length > 0) {
+      const referencedPresetIds = new Set<string>();
+      for (const otherWpId of listAvailableWorldPackIds()) {
+        if (otherWpId === id) continue;
+        try {
+          const refId = openWorldPack(otherWpId).getMeta().defaultPresetId;
+          if (refId) referencedPresetIds.add(refId);
+        } catch {
+          // ignore
+        }
+      }
+      if (fs.existsSync(savesDir)) {
+        for (const f of fs.readdirSync(savesDir).filter((x) => x.endsWith('.sqlite'))) {
+          try {
+            const refId = openSave(f.replace(/\.sqlite$/, '')).getMeta().presetId;
+            if (refId) referencedPresetIds.add(refId);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      for (const preset of ownedPresets) {
+        if (!referencedPresetIds.has(preset.id) && presetEngine.list().length > 1) {
+          if (presetEngine.delete(preset.id)) deletedPresetIds.push(preset.id);
+        } else {
+          presetEngine.clearOwnerWorldPackId(preset.id);
+          detachedPresetIds.push(preset.id);
+        }
+      }
+    }
+    return c.json({ ok: true, deletedSaveIds, deletedPresetIds, detachedPresetIds });
   });
 
   app.get('/api/worldpacks/:id/export-json', (c) => {
     const id = safeWorldPackKey(c.req.param('id'));
     const wp = openWorldPack(id);
+    const meta = wp.getMeta();
+    let bundledPreset: PresetDocument | undefined;
+    if (meta.defaultPresetId) {
+      const candidate = presetEngine.get(meta.defaultPresetId);
+      if (candidate && candidate.ownerWorldPackId === id) {
+        bundledPreset = candidate;
+      }
+    }
     const payload = {
       format: 'dreamforge-worldpack-json',
-      version: 2,
+      version: 3,
       exportedAt: Date.now(),
-      meta: wp.getMeta(),
+      meta,
       initialState: wp.getInitialState(),
       openings: wp.listOpenings(),
       entities: wp.listEntities(),
       relations: wp.listRelations(),
+      ...(bundledPreset ? { bundledPreset } : {}),
     };
     const safeAscii = id.replace(/[^a-zA-Z0-9_-]/g, '_') || 'worldpack';
     const utf8Name = encodeURIComponent(payload.meta.title || safeAscii);
@@ -243,10 +287,16 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     const meta: WorldPackMeta = {
       ...data.meta,
       id,
-      schemaVersion: 3,
+      schemaVersion: WORLDPACK_SCHEMA_VERSION,
       createdAt: Date.now(),
       ...(uiConfig ? { uiConfig } : {}),
     };
+    if (!data.bundledPreset && meta.defaultPresetId) {
+      const existingPreset = presetEngine.get(meta.defaultPresetId);
+      if (!existingPreset || !isPresetUsableByWorldPack(existingPreset, id)) {
+        delete meta.defaultPresetId;
+      }
+    }
     const initialState = alignInitialStateWithMeta(data.initialState, meta);
     const entities: WorldPackEntity[] = data.entities.map((entity) => ({
       ...entity,
@@ -301,6 +351,16 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
       }
     }
 
+    let createdBundledPresetId: string | null = null;
+    if (data.bundledPreset) {
+      const createdPreset = presetEngine.importNativePreset(data.bundledPreset, {
+        name: data.bundledPreset.name,
+        ownerWorldPackId: id,
+      });
+      createdBundledPresetId = createdPreset.id;
+      meta.defaultPresetId = createdPreset.id;
+    }
+
     const temp = path.join(tmpDir, `import-json-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.worldpack.sqlite`);
     try {
       const store = new WorldPackStore(temp);
@@ -320,6 +380,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
         fs.copyFileSync(temp, finalPath, fs.constants.COPYFILE_EXCL);
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          if (createdBundledPresetId) presetEngine.delete(createdBundledPresetId);
           return c.json({ error: '目标作品 ID 已存在，请修改 meta.id 后重试' }, 409);
         }
         throw err;
@@ -328,6 +389,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
         {
           id,
           meta,
+          ...(createdBundledPresetId ? { bundledPresetId: createdBundledPresetId } : {}),
           stats: {
             entities: entities.length,
             openings: openings.length,
@@ -337,6 +399,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
         201,
       );
     } catch (err) {
+      if (createdBundledPresetId) presetEngine.delete(createdBundledPresetId);
       return c.json({ error: `导入失败：${err instanceof Error ? err.message : String(err)}` }, 400);
     } finally {
       for (const suffix of ['', '-wal', '-shm']) {
@@ -397,8 +460,8 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
       probe = null;
       const base = safeWorldPackKey(meta.id) || makeLocalId('wp');
       let id = base;
-      if (fs.existsSync(path.join(worldPacksDir, `${id}.worldpack.sqlite`))) {
-        id = `${base}_import_${Date.now().toString(36)}`;
+      while (fs.existsSync(path.join(worldPacksDir, `${id}.worldpack.sqlite`))) {
+        id = `${base}_import_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
       }
       const final = path.join(worldPacksDir, `${id}.worldpack.sqlite`);
       vacuumInto(tmp, final);
@@ -456,6 +519,12 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
         ...(nextUiConfig ? { uiConfig: nextUiConfig } : {}),
         createdAt: Date.now(),
       };
+      if (finalMeta.defaultPresetId) {
+        const boundPreset = presetEngine.get(finalMeta.defaultPresetId);
+        if (!boundPreset || !isPresetUsableByWorldPack(boundPreset, id)) {
+          delete finalMeta.defaultPresetId;
+        }
+      }
       const wp = new WorldPackStore(final);
       try {
         wp.replaceMeta(finalMeta);
@@ -520,6 +589,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
             createdAt,
             workKind: meta.workKind,
             protagonistName: meta.protagonistName,
+            defaultPresetId: meta.defaultPresetId,
             entityCount: entities.length,
             relationCount: relations.length,
             hasReferenceCanon: openOptionalReferenceCanon(id) !== null,

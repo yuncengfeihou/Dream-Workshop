@@ -1,7 +1,7 @@
 import type { LiveWorldState, RouterProviderKind, WorldPackEntity, WorldPackMeta } from '../../shared/types.js';
 import { getEngineConfig } from '../config.js';
 import type { WorldPackStore } from '../db/worldpack.js';
-import { callAnthropicJson } from './anthropic.js';
+import { callTextLlmJson } from './text-llm.js';
 import { callJevBatch, type JevQuestion } from './jev.js';
 
 const CHARACTER_SCORE_CRITERIA = [
@@ -327,7 +327,7 @@ export class LlmFastRouterProvider implements RouterProvider {
     const stateSuffix = buildRouterStateSuffix(req.state, wpMeta);
 
     try {
-      const res = await callAnthropicJson<{
+      const res = await callTextLlmJson<{
         scene?: string;
         scores?: Record<string, number>;
       }>({

@@ -280,7 +280,14 @@ export const ActionDock: React.FC<Props> = ({
     setGeneratingSparks(true);
     try {
       const result = await api.generateDirectorSparks(saveId, directorNote.trim().slice(0, 200) || undefined);
-      if (saveIdRef.current === saveId) setSparkCandidates(result.sparks.slice(0, 3));
+      if (saveIdRef.current === saveId) {
+        setSparkCandidates(result.sparks.slice(0, 3));
+        if (result.presetFallback) {
+          setBridgeToast(
+            `原绑定预设已删除，本次灵感临时按「${result.presetFallback.resolvedPresetName}」生成（原存档记录未改）`,
+          );
+        }
+      }
     } catch (err) {
       if (saveIdRef.current === saveId) setBridgeToast(`现构火花失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -1402,8 +1409,8 @@ export const ActionDock: React.FC<Props> = ({
           </div>
 
           {/* 底部工具行 */}
-          <div className="flex items-center gap-1 px-2 pb-2 pt-0.5 sm:gap-2 sm:px-2.5 sm:pb-2.5 sm:pt-1">
-            <div className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1">
+          <div className="flex flex-wrap items-center gap-1 px-2 pb-2 pt-0.5 sm:gap-2 sm:px-2.5 sm:pb-2.5 sm:pt-1">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 sm:gap-1">
               {skills.length > 0 && (
                 <button
                   ref={skillBtnRef}

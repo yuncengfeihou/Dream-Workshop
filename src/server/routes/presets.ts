@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { z } from 'zod';
 import type { PresetModule, PresetSlot } from '../../shared/types.js';
 import { hasVolatileCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
@@ -8,6 +9,7 @@ import { buildPass2WriterRulesText } from '../engine/pass2-writer.js';
 import { estimateTokens } from '../llm/retrieval.js';
 import {
   buildDefaultNativePreset,
+  interpolatePresetText,
   isMainPresetSlot,
   PRESET_SCHEMA_VERSION,
   PresetImportValidationError,
@@ -39,6 +41,8 @@ const PresetMetaPatchSchema = z.object({
 const PresetSpecPatchSchema = z.object({
   targetMinChars: z.number().finite().min(50).max(50000).optional(),
   targetMaxChars: z.number().finite().min(50).max(100000).nullable().optional(),
+  narrativeCadence: z.enum(['auto', 'novel', 'dialogue']).nullable().optional(),
+  actionRepeatBlacklist: z.array(z.string()).optional(),
 });
 const PresetReorderSchema = z.object({ orderedModuleIds: z.array(z.string().min(1)) });
 const PresetCopySchema = z.object({
@@ -49,10 +53,55 @@ const PresetCopySchema = z.object({
 });
 
 export function registerPresetRoutes(deps: PresetRouteDeps): void {
-  const { app, presetEngine, openWorldPack, safeWorldPackKey, formatZodIssues } = deps;
+  const {
+    app,
+    presetEngine,
+    savesDir,
+    openSave,
+    openWorldPack,
+    listAvailableWorldPackIds,
+    safeWorldPackKey,
+    formatZodIssues,
+  } = deps;
+
+  const computePresetUsage = () => {
+    const usage: Record<string, { worldPackIds: string[]; worldPackTitles: string[]; saveCount: number }> = {};
+    const ensure = (id: string) => {
+      if (!usage[id]) usage[id] = { worldPackIds: [], worldPackTitles: [], saveCount: 0 };
+      return usage[id];
+    };
+    for (const preset of presetEngine.list()) ensure(preset.id);
+    for (const wpId of listAvailableWorldPackIds()) {
+      try {
+        const meta = openWorldPack(wpId).getMeta();
+        if (meta.defaultPresetId) {
+          const entry = ensure(meta.defaultPresetId);
+          entry.worldPackIds.push(meta.id);
+          entry.worldPackTitles.push(meta.title);
+        }
+      } catch {
+        // ignore unreadable worldpack
+      }
+    }
+    if (fs.existsSync(savesDir)) {
+      for (const file of fs.readdirSync(savesDir)) {
+        if (!file.endsWith('.sqlite')) continue;
+        const saveId = file.replace(/\.sqlite$/, '');
+        try {
+          const meta = openSave(saveId).getMeta();
+          if (meta.presetId) {
+            ensure(meta.presetId).saveCount += 1;
+          }
+        } catch {
+          // ignore unreadable or temp save
+        }
+      }
+    }
+    return usage;
+  };
 
   app.get('/api/presets', (c) => {
-    return c.json({ presets: presetEngine.list() });
+    return c.json({ presets: presetEngine.list(), usage: computePresetUsage() });
   });
 
   app.post('/api/presets', async (c) => {
@@ -60,9 +109,19 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       name: z.string().trim().min(1).optional(),
       description: z.string().optional(),
       cloneFromId: z.string().trim().min(1).optional(),
+      ownerWorldPackId: z.string().trim().min(1).optional(),
     }).safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: '预设格式不正确', issues: formatZodIssues(parsed.error) }, 400);
     const body = parsed.data;
+    let ownerWorldPackId: string | undefined;
+    if (body.ownerWorldPackId) {
+      const safeWpId = safeWorldPackKey(body.ownerWorldPackId);
+      const available = listAvailableWorldPackIds();
+      if (!available.includes(safeWpId)) {
+        return c.json({ error: `关联作品不存在: ${body.ownerWorldPackId}` }, 404);
+      }
+      ownerWorldPackId = safeWpId;
+    }
     const base =
       (body.cloneFromId ? presetEngine.get(body.cloneFromId) : null) || buildDefaultNativePreset();
     const cloned = structuredClone(base);
@@ -71,6 +130,8 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
     cloned.description = body.description !== undefined ? body.description : base.description;
     cloned.sourceFormat = 'dreamforge';
     cloned.schemaVersion = PRESET_SCHEMA_VERSION;
+    if (ownerWorldPackId) cloned.ownerWorldPackId = ownerWorldPackId;
+    else delete cloned.ownerWorldPackId;
     const saved = presetEngine.save(cloned);
     return c.json({ preset: saved }, 201);
   });
@@ -127,11 +188,35 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
   });
 
   app.delete('/api/presets/:id', (c) => {
+    const id = c.req.param('id');
+    const existing = presetEngine.get(id);
+    if (!existing) return c.json({ error: 'Preset not found' }, 404);
     const list = presetEngine.list();
     if (list.length <= 1) return c.json({ error: '至少保留一套预设，不可删除最后一套' }, 400);
-    const ok = presetEngine.delete(c.req.param('id'));
+    const usage = computePresetUsage()[id] ?? { worldPackIds: [], worldPackTitles: [], saveCount: 0 };
+    const force = c.req.query('force') === 'true';
+    if ((usage.worldPackIds.length > 0 || usage.saveCount > 0) && !force) {
+      return c.json(
+        {
+          code: 'PRESET_IN_USE',
+          error: '该写作预设正在被作品或存档引用，确认强制删除？',
+          usage,
+        },
+        409,
+      );
+    }
+    const ok = presetEngine.delete(id);
     if (!ok) return c.json({ error: 'Preset not found' }, 404);
-    return c.json({ ok: true });
+    const clearedWorldPackIds: string[] = [];
+    for (const wpId of usage.worldPackIds) {
+      try {
+        openWorldPack(safeWorldPackKey(wpId)).updateMeta({ defaultPresetId: null as unknown as string });
+        clearedWorldPackIds.push(wpId);
+      } catch {
+        // ignore missing worldpack
+      }
+    }
+    return c.json({ ok: true, clearedWorldPackIds });
   });
 
   app.get('/api/presets/:id/preview', (c) => {
@@ -158,6 +243,15 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
         preview: string;
       }>;
       safetyNailsDefault: string[];
+      backgroundRules: {
+        headerFormatHint: string;
+        safetyNailsDefault: string[];
+        chroniclerExtraRules: string;
+        optionDimensions: string[];
+        guardrailEnabled: boolean;
+        guardrailRulesCount: number;
+        antiComplianceDefault: string;
+      };
     } | undefined;
     let protagonist = c.req.query('protagonist') || '主角';
     if (worldPackId) {
@@ -171,6 +265,10 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
         protagonist = c.req.query('protagonist') || meta.protagonistName || '主角';
         const writerRulesText = buildPass2WriterRulesText(meta);
         const constantLoreText = renderConstantLore(constantList);
+        const safetyNailsDefault = meta.narrativeGuidance?.safetyNailsDefault || [];
+        const antiComplianceDefault = meta.narrativeGuidance?.antiComplianceDefault?.trim() || '';
+        const chroniclerExtraRules = meta.narrativeGuidance?.chroniclerExtraRules?.trim() || '';
+        const optionDimensions = meta.narrativeGuidance?.optionDimensions || [];
         worldContextPreview = {
           worldPackId: meta.id,
           worldPackTitle: meta.title,
@@ -180,7 +278,7 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
           constantLoreText,
           constantLoreCount: constantList.length,
           constantLoreEstTokens: estimateTokens(constantLoreText),
-          antiComplianceDefault: meta.narrativeGuidance?.antiComplianceDefault?.trim() || '',
+          antiComplianceDefault,
           storyPhasesEnabled: resolveWorldCapabilities(meta).storyPhases,
           constantEntities: constantList.map((e) => ({
             id: e.id,
@@ -190,13 +288,61 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
             estTokens: estimateTokens(`### ${e.comment}\n${e.content}`),
             preview: e.content.slice(0, 140),
           })),
-          safetyNailsDefault: meta.narrativeGuidance?.safetyNailsDefault || [],
+          safetyNailsDefault,
+          backgroundRules: {
+            headerFormatHint: meta.headerFormatHint?.trim() || '',
+            safetyNailsDefault,
+            chroniclerExtraRules,
+            optionDimensions,
+            guardrailEnabled: meta.guardrailEnabled !== false,
+            guardrailRulesCount: (meta.guardrailRules || []).length,
+            antiComplianceDefault,
+          },
         };
       } catch {
         // optional preview enhancement; ignore missing worldpack
       }
     }
     const compiled = presetEngine.compileAllAgentsPreview(doc, { protagonist });
+    const modulesBySlot: Record<
+      PresetSlot,
+      Array<{
+        id: string;
+        name: string;
+        group: string;
+        slot: PresetSlot;
+        enabled: boolean;
+        syncToDirector?: boolean;
+        estTokens: number;
+        content: string;
+      }>
+    > = {
+      system_top: [],
+      before_history: [],
+      after_history: [],
+      post_action: [],
+      director: [],
+      options: [],
+      critic: [],
+    };
+    const moduleInterpVars = {
+      protagonist,
+      targetMinCharsOverride: compiled.writer.lengthVars.targetMinChars,
+      targetMaxCharsOverride: compiled.writer.lengthVars.targetMaxChars,
+    };
+    for (const item of [...doc.modules].sort((a, b) => a.order - b.order)) {
+      const rendered = interpolatePresetText(item.content, moduleInterpVars);
+      modulesBySlot[item.slot].push({
+        id: item.id,
+        name: item.name,
+        group: item.group,
+        slot: item.slot,
+        enabled: item.enabled,
+        ...(item.syncToDirector ? { syncToDirector: true } : {}),
+        estTokens: estimateTokens(rendered),
+        content: rendered,
+      });
+    }
     const enrich = (item: (typeof compiled)['writer']) => ({
       ...item,
       systemTopEstTokens: estimateTokens(item.systemTopText),
@@ -209,6 +355,7 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       vars: { protagonist },
       lengthVars: compiled.writer.lengthVars,
       ...(worldContextPreview ? { worldContextPreview } : {}),
+      modulesBySlot,
       slots: {
         system_top: compiled.writer.slotTexts.system_top,
         before_history: compiled.writer.slotTexts.before_history,
@@ -289,9 +436,16 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
   });
 
   app.patch('/api/presets/:id/spec', async (c) => {
+    const id = c.req.param('id');
     const parsed = PresetSpecPatchSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: '篇幅规格格式不正确', issues: formatZodIssues(parsed.error) }, 400);
-    const updated = presetEngine.patchSpec(c.req.param('id'), parsed.data);
-    return c.json({ preset: updated });
+    try {
+      const updated = presetEngine.patchSpec(id, parsed.data);
+      return c.json({ preset: updated });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith('Preset not found:')) return c.json({ error: 'Preset not found' }, 404);
+      return c.json({ error: msg }, 400);
+    }
   });
 }

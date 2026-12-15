@@ -392,9 +392,27 @@ export const LibraryWorkspace: React.FC<Props> = ({
   const handleImportWorldPack = async (file: File) => {
     setBusy('import-wp');
     try {
-      const res = await api.importWorldPack(file);
-      await onRefresh();
-      pushSuccess(`已导入《${res.meta.title}》`);
+      const isJsonFile =
+        file.name.toLowerCase().endsWith('.json') || file.type === 'application/json';
+      if (isJsonFile) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(await file.text()) as unknown;
+        } catch {
+          throw new Error('所选 JSON 文件不是合法 JSON 格式');
+        }
+        const res = await api.importWorldPackJson(parsed);
+        await onRefresh();
+        pushSuccess(
+          res.bundledPresetId
+            ? `已导入作品《${res.meta.title}》及随包专属预设`
+            : `已导入作品《${res.meta.title}》`,
+        );
+      } else {
+        const res = await api.importWorldPack(file);
+        await onRefresh();
+        pushSuccess(`已导入《${res.meta.title}》`);
+      }
     } catch (err) {
       onError('导入作品', '导入作品包失败', err);
     } finally {
@@ -1308,6 +1326,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   disabled={busy === 'import-wp'}
                   onClick={() => wpImportRef.current?.click()}
                   className="df-btn h-8 gap-1.5 px-3 text-xs"
+                  title="导入作品包（支持 .worldpack.sqlite 与工坊导出的 .worldpack.json）"
                 >
                   <FileUp className="h-3.5 w-3.5" />
                   <span>{busy === 'import-wp' ? '导入中…' : '导入作品'}</span>
@@ -1340,7 +1359,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
             <input
               ref={wpImportRef}
               type="file"
-              accept=".sqlite"
+              accept=".sqlite,.json,application/json"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];

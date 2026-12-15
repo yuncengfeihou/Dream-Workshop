@@ -6,6 +6,8 @@ import type {
   EntityCategory,
   NarrativeSpec,
   WorldEntityKind,
+  WorldEntityLiveState,
+  WorldPackCapabilities,
   WorldPackEntity,
   WorldPackMeta,
 } from './types.js';
@@ -187,36 +189,92 @@ export function hasVolatileCondition(cond?: ConditionSpec): boolean {
 }
 
 /**
- * 统一篇幅解析：当 WorldPack 显式声明短句/上限风格（targetMaxChars > 0 或 0 < targetMinChars < 500）时，
- * 优先于默认长篇预设（如 2200 字），同时保留合法短句下限（最低 50 字）。
+ * 统一篇幅解析：唯一基于写作预设 NarrativeSpec（或调用方覆盖值）解析单轮目标字数上下限，最低下限为 50 字。
  */
 export function resolveTargetCharBounds(params: {
-  meta: Pick<WorldPackMeta, 'styleFingerprint'>;
   presetSpec?: Pick<NarrativeSpec, 'targetMinChars' | 'targetMaxChars'>;
   writerPresetMinChars: number;
   writerPresetMaxChars?: number;
 }): { minChars: number; maxChars?: number } {
-  const { meta, presetSpec, writerPresetMinChars, writerPresetMaxChars } = params;
-  const wpMin = Number(meta.styleFingerprint?.targetMinChars ?? 0);
-  const wpMax = meta.styleFingerprint?.targetMaxChars;
-  const wpDeclaresShortOrBounded =
-    (typeof wpMax === 'number' && wpMax > 0) || (Number.isFinite(wpMin) && wpMin > 0 && wpMin < 500);
-
-  if (wpDeclaresShortOrBounded) {
-    const minChars =
-      wpMin > 0
-        ? Math.max(50, Math.round(wpMin))
-        : Math.max(50, Math.min(120, typeof wpMax === 'number' && wpMax > 0 ? Math.round(wpMax) : 120));
-    const maxChars =
-      typeof wpMax === 'number' && wpMax > 0 ? Math.max(minChars, Math.round(wpMax)) : undefined;
-    return { minChars, maxChars };
-  }
-
+  const { presetSpec, writerPresetMinChars, writerPresetMaxChars } = params;
+  const rawMax = writerPresetMaxChars ?? presetSpec?.targetMaxChars;
+  const maxBounded = typeof rawMax === 'number' && rawMax > 0 ? Math.max(50, Math.round(rawMax)) : undefined;
   const presetMin = presetSpec?.targetMinChars;
+  const minFallback = Math.max(50, Math.round(writerPresetMinChars || 1200));
   const minChars = presetMin && presetMin > 0
     ? Math.max(50, Math.round(presetMin))
-    : Math.max(50, Math.round(wpMin > 0 ? wpMin : writerPresetMinChars || 1200));
-  const rawMax = writerPresetMaxChars ?? presetSpec?.targetMaxChars ?? wpMax;
-  const maxChars = typeof rawMax === 'number' && rawMax > 0 ? Math.max(minChars, Math.round(rawMax)) : undefined;
+    : maxBounded !== undefined
+      ? Math.min(minFallback, maxBounded)
+      : minFallback;
+  const maxChars = maxBounded !== undefined ? Math.max(minChars, maxBounded) : undefined;
   return { minChars, maxChars };
+}
+
+export function isMultiRegionWorldPack(
+  meta: WorldPackMeta,
+  _allEntities?: WorldPackEntity[],
+): boolean {
+  return resolveWorldCapabilities(meta).regions;
+}
+
+export function normalizeRegionName(rawRegion: string | undefined, meta?: Pick<WorldPackMeta, 'regions'>): string {
+  const clean = (rawRegion || '').trim();
+  if (!clean) return '';
+  if (clean === '通用') return '通用';
+  for (const r of meta?.regions || []) {
+    if (r.name && clean === r.name) return r.name;
+    if (r.aliases?.some((al) => al && clean === al)) return r.name;
+  }
+  for (const r of meta?.regions || []) {
+    if (r.name && clean.includes(r.name)) return r.name;
+    if (r.aliases?.some((al) => al && clean.includes(al))) return r.name;
+  }
+  return clean;
+}
+
+export function resolveCurrentRegion(
+  location: string,
+  meta: WorldPackMeta,
+  allEntities?: WorldPackEntity[],
+  worldEntities?: Record<string, WorldEntityLiveState>,
+): string {
+  if (!isMultiRegionWorldPack(meta, allEntities)) return '';
+  const loc = (location || '').trim();
+  if (!loc) return '';
+
+  const regionDefs = meta.regions || [];
+  for (const r of regionDefs) {
+    if (r.name && loc.includes(r.name)) return r.name;
+    if (r.aliases?.some((al) => al && loc.includes(al))) return r.name;
+  }
+
+  const dynamicRegions = new Set<string>();
+  if (worldEntities) {
+    for (const we of Object.values(worldEntities)) {
+      if (we.kind !== 'place' || we.status === 'destroyed' || we.status === 'archived') continue;
+      const reg = we.region?.trim();
+      if (reg && reg !== '通用') {
+        dynamicRegions.add(reg);
+        if (we.name && (loc === we.name || loc.includes(we.name) || we.name.includes(loc))) {
+          return reg;
+        }
+      }
+    }
+  }
+
+  const knownRegions = new Set<string>(dynamicRegions);
+  if (allEntities && allEntities.length > 0) {
+    for (const e of allEntities) {
+      const reg = e.region?.trim();
+      if (reg && reg !== '通用') knownRegions.add(reg);
+    }
+  }
+  if (knownRegions.size === 0) return '';
+  for (const kr of knownRegions) {
+    if (loc.includes(kr)) return kr;
+  }
+  const prefix = loc.split(/[·/\-—\s]/)[0]?.trim();
+  if (prefix && knownRegions.has(prefix)) return prefix;
+
+  return '';
 }

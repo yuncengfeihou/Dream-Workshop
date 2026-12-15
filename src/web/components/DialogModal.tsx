@@ -80,12 +80,10 @@ export const DialogModal: React.FC<DialogModalProps> = ({
     if (!open) return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = panelRef.current;
-    const focusable = panel?.querySelector<HTMLElement>(
+    const formField = panel?.querySelector<HTMLElement>(
       'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])',
-    ) ?? panel?.querySelector<HTMLElement>(
-      'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
     );
-    if (autoFocus) focusable?.focus();
+    if (autoFocus) (formField ?? panel)?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Tab' || !panel) return;
@@ -97,7 +95,7 @@ export const DialogModal: React.FC<DialogModalProps> = ({
       if (nodes.length === 0) return;
       const first = nodes[0];
       const last = nodes[nodes.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -125,11 +123,12 @@ export const DialogModal: React.FC<DialogModalProps> = ({
     >
       <div
         ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
-        className={`df-popover df-fade-in flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden ${SIZE_CLASSES[size]} ${className}`}
+        className={`df-popover df-fade-in flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden outline-none ${SIZE_CLASSES[size]} ${className}`}
         style={{ background: 'var(--bg-panel)' }}
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b px-4 py-3.5 sm:px-5" style={{ borderColor: 'var(--border-subtle)' }}>

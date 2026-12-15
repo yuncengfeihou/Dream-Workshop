@@ -74,8 +74,12 @@ import {
   WorldEntityCanonicalizer,
 } from './entity-canonicalizer.js';
 import { buildTimeLapseCatchupText } from './context/time-lapse-catchup.js';
-import { buildAliasGroups } from './recall-primitives.js';
-import { runAgenticEscapeHatch, shouldTriggerEscapeHatch } from './recall-escape-hatch.js';
+import { buildAliasGroups, type AliasGroupIndex } from './recall-primitives.js';
+import {
+  runAgenticEscapeHatch,
+  scoreL2VolumesForQuery,
+  shouldTriggerEscapeHatch,
+} from './recall-escape-hatch.js';
 import { TurnTrace } from './turn-trace.js';
 
 export {
@@ -142,6 +146,8 @@ export interface CompiledTurnContext {
   cseLinkedNames?: string[];
   stateRelevanceTerms?: StateRelevanceTerms;
   stateRelevanceDiagnostics?: StateRelevanceDiagnostics;
+  /** Pass 0 同源别名索引（Copilot 深度取证复用，不参与对外持久化） */
+  aliasGroups?: AliasGroupIndex;
   liveRosterText: string; // Layer 3：L2 单一真源分域活体目录
   liveEntitiesText: string; // Layer 4：三通道激活 + 高/中分二级展开档案
   relationsText: string;
@@ -767,6 +773,8 @@ export async function runPass0Compiler(params: {
   deepPass0?: boolean;
   /** 生效文本净化规则 */
   textRules?: TextTransformRule[];
+  /** 来自写作预设 NarrativeSpec 的高频动作防复读词表 */
+  actionRepeatBlacklist?: string[];
   /** 可选外部中止信号 */
   signal?: AbortSignal;
   /** 步骤追踪器（实时进度 / 日志 / 透视镜流程页）；脚本调用可省略 */
@@ -788,7 +796,7 @@ export async function runPass0Compiler(params: {
   const ageReport = computeAgeReport(state, meta.calendarConfig);
   const recentTurns = lineageTurns.slice(-4);
   const recentProses = recentTurns.map((t) => sanitizeForPrompt(t.proseText));
-  const overusedMotifs = detectOverusedMotifs(recentProses, meta.styleFingerprint.actionRepeatBlacklist);
+  const overusedMotifs = detectOverusedMotifs(recentProses, params.actionRepeatBlacklist);
 
   const {
     active: activeOpenLoops,
@@ -1144,6 +1152,7 @@ export async function runPass0Compiler(params: {
     let baseMethod = 'none_needed';
     let baseDiagnostics: TurnInspectMemoryDetail[] = [];
     const escapeHatchSnippetsByTurnId = new Map<string, string[]>();
+    const escapeFullProseTurnIds = new Set<string>();
 
     const isSmallPoolDirect = isSmallPoolDirectEligible && eligibleMemoriesAll.length > 0;
 
@@ -1385,6 +1394,24 @@ export async function runPass0Compiler(params: {
       }
       const maxJevScore = Math.max(0, ...reranked.diagnostics.map((diagnostic) => diagnostic.jevScore ?? 0));
       const round1JevScores = new Map(reranked.diagnostics.map((diagnostic) => [diagnostic.turnId, diagnostic.jevScore ?? 0]));
+      const l2VolumesForEscape = saveStore.getLineageL2Volumes(headTurnId);
+      const volumeScoring = scoreL2VolumesForQuery({
+        volumes: l2VolumesForEscape,
+        userInput: actionIntent.text,
+        rewrittenQueries,
+        focusEntities,
+        aliasGroups,
+        protagonistName,
+      });
+      const strongVolumeHits = volumeScoring.hits.filter((hit) => hit.strongHit);
+      const volumeIndexHitCount = strongVolumeHits.length;
+      const maxBaseTurnIndex = baseSelected.reduce(
+        (max, memory) => Math.max(max, memory.turnIndex),
+        -1,
+      );
+      const hasLaterMatchedVolume = strongVolumeHits.some(
+        (hit) => hit.volume.fromTurnIndex > maxBaseTurnIndex,
+      );
       if (shouldTriggerEscapeHatch({
         enableAgenticEscapeHatch: retrievalCfg.enableAgenticEscapeHatch,
         eligibleMemoryCount,
@@ -1396,6 +1423,8 @@ export async function runPass0Compiler(params: {
         maxJevScore,
         mode: copilotMode ? 'copilot' : 'turn',
         actionText: actionIntent.text,
+        volumeIndexHitCount,
+        hasLaterMatchedVolume,
       })) {
         const ehStep = trace.begin('p0.escape_hatch', 'pass0', '逃生舱补查', '快模型规划补查探测…');
         const escaped = await runAgenticEscapeHatch({
@@ -1403,12 +1432,14 @@ export async function runPass0Compiler(params: {
           headTurnId,
           l1WindowTurnIds,
           userInput: actionIntent.text,
+          rewrittenQueries,
           focusEntities,
           aliasGroups,
+          protagonistName,
           eraDate: state.world.eraDate,
           location: state.world.location,
           headTurnIndex: prevTurnRecord?.turnIndex ?? 0,
-          l2Volumes: saveStore.getLineageL2Volumes(headTurnId),
+          l2Volumes: l2VolumesForEscape,
           round1Top5Failed: reranked.diagnostics.filter((diagnostic) => !diagnostic.selected).slice(0, 5),
           queryContext: cleanMemoryQueryContext,
           baseSelectedTurnIds: new Set(baseSelected.map((memory) => memory.turnId)),
@@ -1428,6 +1459,9 @@ export async function runPass0Compiler(params: {
           const snippets = escaped.snippetsByTurnId.get(memory.turnId);
           if (snippets?.length) escapeHatchSnippetsByTurnId.set(memory.turnId, snippets);
           const score = escaped.jevScores.get(memory.turnId) ?? 0;
+          if (escaped.exactInspectTurnIds.has(memory.turnId) || score >= 0.65) {
+            escapeFullProseTurnIds.add(memory.turnId);
+          }
           const existing = baseDiagnostics.find((diagnostic) => diagnostic.turnId === memory.turnId);
           if (existing) {
             existing.selected = true;
@@ -1449,14 +1483,14 @@ export async function runPass0Compiler(params: {
             });
           }
         }
+        const traceLines = [
+          `探测 ${escaped.probeCount} 条 · 候选 ${escaped.candidateCount} 条 · 耗时 ${escaped.latencyMs}ms`,
+          `卷宗索引强命中 ${volumeIndexHitCount} 卷（全部命中 ${volumeScoring.hits.length} 卷）· 精确范围 ${escaped.exactInspectTurnIds.size} 回`,
+        ];
         if (escaped.degraded) {
-          ehStep.degraded(`补查降级：${escaped.error || 'unknown_error'}`, escaped.error, [
-            `探测 ${escaped.probeCount} 条 · 候选 ${escaped.candidateCount} 条 · 耗时 ${escaped.latencyMs}ms`,
-          ]);
+          ehStep.degraded(`补查降级：${escaped.error || 'unknown_error'}`, escaped.error, traceLines);
         } else {
-          ehStep.done(`补查复核恢复 ${escaped.recovered.length} 条记忆`, [
-            `探测 ${escaped.probeCount} 条 · 候选 ${escaped.candidateCount} 条 · 耗时 ${escaped.latencyMs}ms`,
-          ]);
+          ehStep.done(`补查复核恢复 ${escaped.recovered.length} 条记忆`, traceLines);
         }
       }
     }
@@ -1515,6 +1549,9 @@ export async function runPass0Compiler(params: {
 
     if (fullCap > 0 && finalSelected.length > 0) {
       const rankedForFull = [...baseSelected].sort((a, b) => {
+        const ea = escapeFullProseTurnIds.has(a.turnId) ? 1 : 0;
+        const eb = escapeFullProseTurnIds.has(b.turnId) ? 1 : 0;
+        if (eb !== ea) return eb - ea;
         const sa = diagByTurnId.get(a.turnId)?.jevScore ?? 0;
         const sb = diagByTurnId.get(b.turnId)?.jevScore ?? 0;
         if (sb !== sa) return sb - sa;
@@ -1522,7 +1559,9 @@ export async function runPass0Compiler(params: {
       });
       const highConfidence = rankedForFull.filter((m, idx) => {
         const sc = diagByTurnId.get(m.turnId)?.jevScore;
-        return (sc !== undefined ? sc >= 0.75 : true) || idx < Math.min(3, fullCap);
+        return escapeFullProseTurnIds.has(m.turnId) ||
+          (sc !== undefined ? sc >= 0.75 : true) ||
+          idx < Math.min(3, fullCap);
       });
       const fullTargets: FloorMemoryRecord[] = [];
       const fullTargetIds = new Set<string>();
@@ -2244,6 +2283,7 @@ export async function runPass0Compiler(params: {
     cseLinkedNames: [...cseLinkedNames],
     stateRelevanceTerms,
     stateRelevanceDiagnostics,
+    aliasGroups,
     liveRosterText,
     liveEntitiesText,
     relationsText,

@@ -695,7 +695,7 @@ export const SandboxDrawer: React.FC<Props> = ({
         {visibleTabs.length === 0 && (
           <div className="df-surface space-y-2 p-4 text-center text-[11.5px]" role="status">
             <div className="font-medium" style={{ color: 'var(--text-main)' }}>侧边沙盘的内建页签已全部隐藏</div>
-            <div style={{ color: 'var(--text-muted)' }}>可在「作品档案 → 界面与显示」重新勾选需要显示的页签或区块。</div>
+            <div style={{ color: 'var(--text-muted)' }}>可在「外观与界面」重新勾选需要显示的页签或区块。</div>
           </div>
         )}
 

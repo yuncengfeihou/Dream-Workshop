@@ -1,7 +1,10 @@
 import {
   cleanEntityDisplayName,
+  isMultiRegionWorldPack,
   makeWorldEntityKey,
   matchesTombstone,
+  normalizeRegionName,
+  resolveCurrentRegion,
   resolveWorldCapabilities,
   STATIC_TO_WORLD_ENTITY_KIND,
 } from '../../../shared/world-capabilities.js';
@@ -22,87 +25,7 @@ export interface EntityAccessResult {
   triggersInfo?: { hasTriggers: boolean; matched: boolean };
 }
 
-export { matchesTombstone };
-
-/**
- * 判断该 WorldPack 是否启用多区/多副本隔离：
- * 严格以 capabilities.regions === true 为唯一真源（未声明或 false 强制返回 false，保持全域可见）。
- */
-export function isMultiRegionWorldPack(
-  meta: WorldPackMeta,
-  _allEntities?: WorldPackEntity[],
-): boolean {
-  return resolveWorldCapabilities(meta).regions;
-}
-
-/**
- * 归一化大区名：优先命中 meta.regions[].name 或 aliases；未命中则原样保留（用于无限流动态副本名）
- */
-export function normalizeRegionName(rawRegion: string | undefined, meta?: Pick<WorldPackMeta, 'regions'>): string {
-  const clean = (rawRegion || '').trim();
-  if (!clean) return '';
-  if (clean === '通用') return '通用';
-  for (const r of meta?.regions || []) {
-    if (r.name && clean === r.name) return r.name;
-    if (r.aliases?.some((al) => al && clean === al)) return r.name;
-  }
-  for (const r of meta?.regions || []) {
-    if (r.name && clean.includes(r.name)) return r.name;
-    if (r.aliases?.some((al) => al && clean.includes(al))) return r.name;
-  }
-  return clean;
-}
-
-/**
- * 确定当前大区（纳入 meta.regions、静态实体 region 与动态 worldEntities(kind='place') 的 place.region）
- */
-export function resolveCurrentRegion(
-  location: string,
-  meta: WorldPackMeta,
-  allEntities?: WorldPackEntity[],
-  worldEntities?: Record<string, WorldEntityLiveState>,
-): string {
-  if (!isMultiRegionWorldPack(meta, allEntities)) return '';
-  const loc = (location || '').trim();
-  if (!loc) return '';
-
-  const regionDefs = meta.regions || [];
-  for (const r of regionDefs) {
-    if (r.name && loc.includes(r.name)) return r.name;
-    if (r.aliases?.some((al) => al && loc.includes(al))) return r.name;
-  }
-
-  // 动态 place 实体的 name -> region 反查（无限流/沙盒自建据点切图不弹回）
-  const dynamicRegions = new Set<string>();
-  if (worldEntities) {
-    for (const we of Object.values(worldEntities)) {
-      if (we.kind !== 'place' || we.status === 'destroyed' || we.status === 'archived') continue;
-      const reg = we.region?.trim();
-      if (reg && reg !== '通用') {
-        dynamicRegions.add(reg);
-        if (we.name && (loc === we.name || loc.includes(we.name) || we.name.includes(loc))) {
-          return reg;
-        }
-      }
-    }
-  }
-
-  const knownRegions = new Set<string>(dynamicRegions);
-  if (allEntities && allEntities.length > 0) {
-    for (const e of allEntities) {
-      const reg = e.region?.trim();
-      if (reg && reg !== '通用') knownRegions.add(reg);
-    }
-  }
-  if (knownRegions.size === 0) return '';
-  for (const kr of knownRegions) {
-    if (loc.includes(kr)) return kr;
-  }
-  const prefix = loc.split(/[·/\-—\s]/)[0]?.trim();
-  if (prefix && knownRegions.has(prefix)) return prefix;
-
-  return '';
-}
+export { matchesTombstone, isMultiRegionWorldPack, normalizeRegionName, resolveCurrentRegion };
 
 /**
  * 区域粘性回退（联合 state.world.region、动态 place.region 与血统 CLOCK_ADVANCED 历史）：

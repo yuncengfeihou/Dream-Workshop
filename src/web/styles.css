@@ -104,6 +104,52 @@ body,
   transition: background-color 200ms ease, color 160ms ease;
 }
 
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+[role="tab"]:not([aria-disabled="true"]),
+summary,
+label[for],
+a[href] {
+  cursor: pointer;
+}
+
+button:disabled,
+input:disabled,
+textarea:disabled,
+select:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+.df-cursor-grab {
+  cursor: grab;
+}
+
+.df-cursor-grab:active {
+  cursor: grabbing;
+}
+
+.df-resize-col {
+  cursor: col-resize;
+}
+
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+summary:focus-visible,
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible,
+.df-btn:focus-visible,
+.df-btn-ghost:focus-visible,
+.df-btn-primary:focus-visible,
+.df-segmented-item:focus-visible,
+.df-preset-choice-chip:focus-visible,
+.df-rule-row:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
 button,
 input,
 textarea {
@@ -140,13 +186,6 @@ textarea {
     var(--ambient-glow),
     radial-gradient(circle at 14% 88%, rgba(107, 168, 149, 0.028), transparent 46%),
     radial-gradient(circle at 86% 16%, rgba(201, 166, 107, 0.032), transparent 42%);
-}
-
-[data-surface-pattern="parchment_grain"] .df-canvas {
-  background-image:
-    var(--ambient-glow),
-    radial-gradient(circle at 82% 86%, rgba(212, 157, 91, 0.035), transparent 48%),
-    radial-gradient(circle at 15% 20%, rgba(157, 141, 241, 0.03), transparent 42%);
 }
 
 /* ==================== Minimalist Surfaces (Tonal Hierarchy, Zero Clutter) ==================== */
@@ -1510,11 +1549,16 @@ body {
   gap: 0.75rem;
   padding: 0.75rem 1rem;
   text-align: left;
+  cursor: pointer;
   transition: background-color 140ms ease;
 }
 
 .df-preset-group-header:hover {
   background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
+}
+
+.df-preset-group-header:active {
+  background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
 }
 
 .df-preset-group-body {

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, ArrowUpRight } from 'lucide-react';
-import type { TurnInspectSnapshot, TurnTraceStep } from '../../shared/types.js';
+import type { TurnCacheDiffReport, TurnInspectSnapshot, TurnTraceStep } from '../../shared/types.js';
 import { api } from '../api.js';
 import { DialogModal } from './DialogModal.js';
 import { TurnInspectContent, type TurnInspectContentTab } from './TurnInspectContent.js';
@@ -33,23 +33,36 @@ export const TurnInspectModal: React.FC<Props> = ({
   const [loading, setLoading] = useState(!isLive);
   const [error, setError] = useState<string | null>(null);
   const [fetchedSnapshot, setFetchedSnapshot] = useState<TurnInspectSnapshot | null>(null);
+  const [cacheDiff, setCacheDiff] = useState<TurnCacheDiffReport | null>(null);
+  const [writerContextWindowTokens, setWriterContextWindowTokens] = useState<number | null>(null);
   const snapshot = isLive ? liveSnapshot ?? null : fetchedSnapshot;
 
   useEffect(() => {
     if (isLive) {
       setLoading(false);
       setError(null);
+      setCacheDiff(null);
+      setWriterContextWindowTokens(null);
       return;
     }
     let active = true;
     setLoading(true);
     setError(null);
+    setCacheDiff(null);
+    setWriterContextWindowTokens(null);
     void api.inspectTurn(saveId, turnId)
       .then((response) => {
-        if (active) setFetchedSnapshot(response.snapshot);
+        if (!active) return;
+        setFetchedSnapshot(response.snapshot);
+        setCacheDiff(response.cacheDiff);
+        setWriterContextWindowTokens(response.writerContextWindowTokens);
       })
       .catch((cause) => {
-        if (active) setError(cause instanceof Error ? cause.message : String(cause));
+        if (!active) return;
+        setFetchedSnapshot(null);
+        setCacheDiff(null);
+        setWriterContextWindowTokens(null);
+        setError(cause instanceof Error ? cause.message : String(cause));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -104,6 +117,8 @@ export const TurnInspectModal: React.FC<Props> = ({
           traceSteps={isLive ? liveTraceSteps : undefined}
           isLive={isLive}
           initialTab={initialTab}
+          cacheDiff={cacheDiff}
+          writerContextWindowTokens={writerContextWindowTokens}
         />
       )}
     </DialogModal>

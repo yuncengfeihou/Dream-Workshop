@@ -1,20 +1,44 @@
 import React from 'react';
-import { AlertTriangle, ArrowLeft, Flag, Layers, Puzzle, Sliders, Zap, Plus } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ExternalLink,
+  Flag,
+  Layers,
+  Plus,
+  Puzzle,
+  ShieldCheck,
+  Sliders,
+  Trash2,
+  Zap,
+} from 'lucide-react';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
-import type { WorldPackMeta, WorldPackUiExtension } from '../../shared/types.js';
+import type {
+  GuardrailRule,
+  NarrativeGuidanceConfig,
+  WorldPackMeta,
+  WorldPackUiExtension,
+} from '../../shared/types.js';
 import type { WorldPackDetailPayload } from '../api.js';
+import { CsvTextInput } from './CsvTextInput.js';
 import { CustomModulesEditor } from './CustomModulesEditor.js';
+import { DfSelect } from './DfSelect.js';
+import { DfSwitch } from './DfSwitch.js';
 import { StoryDirectivesEditor } from './StoryDirectivesEditor.js';
 import { WorldPackBucketsEditor } from './WorldPackBucketsEditor.js';
 import { WorldPackCapabilitiesPanel } from './WorldPackCapabilitiesPanel.js';
 import { WorldPackExplicitSkillsEditor } from './WorldPackExplicitSkillsEditor.js';
 
-export type MechanicsPanelKey = 'caps' | 'modules' | 'directives' | 'skills' | 'widgets';
+export type MechanicsPanelKey = 'caps' | 'directives' | 'modules' | 'skills' | 'rules' | 'widgets';
 
 interface Props {
   detail: WorldPackDetailPayload;
   meta: WorldPackMeta;
+  savedRegionAssets?: Record<string, string>;
+  jevConfigured?: boolean | null;
   onChange: (next: WorldPackMeta) => void;
+  onVisualAssetsSaved?: (updatedMeta: WorldPackMeta) => Promise<void> | void;
+  onError?: (stage: string, title: string, err: unknown) => void;
   enabledCapsCount: number;
   activePanel: MechanicsPanelKey;
   onActivePanelChange: (key: MechanicsPanelKey) => void;
@@ -27,6 +51,7 @@ interface Props {
   onDiscard?: () => void;
   onOpenWidgetEditor: (extension?: WorldPackUiExtension) => void;
   onDeleteWidget: (id: string) => void;
+  onOpenTextRules?: () => void;
   onToast: (message: string) => void;
 }
 
@@ -35,13 +60,18 @@ const PANEL_META: Record<MechanicsPanelKey, { title: string; hint: string; icon:
   directives: { title: '剧情触发器与多结局', hint: '满足条件时自动触发事件、切换阶段或进入结局', icon: Flag },
   modules: { title: '自定义面板与宏观账本', hint: '题材专属小本子与跨回合重大记录', icon: Layers },
   skills: { title: '主动技能按钮', hint: '玩家可主动发起的付费或特殊能力', icon: Zap },
-  widgets: { title: '自定义界面微件', hint: '需编写前端代码，普通创作者可直接忽略', icon: Puzzle },
+  rules: { title: '导演 / 场记 / 质检规则', hint: '正文定场、安全红线、后台场记规则与事后质检护栏', icon: ShieldCheck },
+  widgets: { title: '自定义界面微件', hint: '进阶 · 需编写前端代码，普通创作者可直接忽略', icon: Puzzle },
 };
 
 export const WorldPackMechanicsPanel: React.FC<Props> = ({
   detail,
   meta,
+  savedRegionAssets,
+  jevConfigured = null,
   onChange,
+  onVisualAssetsSaved,
+  onError,
   enabledCapsCount,
   activePanel,
   onActivePanelChange,
@@ -54,6 +84,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
   onDiscard,
   onOpenWidgetEditor,
   onDeleteWidget,
+  onOpenTextRules,
   onToast,
 }) => {
   const caps = resolveWorldCapabilities(meta);
@@ -62,11 +93,19 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
     .filter((entity) => entity.category === 'character')
     .flatMap((entity) => entity.mvuNames);
 
+  const guardrailEnabled = meta.guardrailEnabled ?? meta.guardrailRules.length > 0;
+  const rulesCount =
+    (meta.guardrailRules?.length || 0) +
+    (meta.narrativeGuidance?.safetyNailsDefault?.length || 0) +
+    (meta.narrativeGuidance?.chroniclerExtraRules?.trim() ? 1 : 0) +
+    (meta.headerFormatHint?.trim() ? 1 : 0);
+
   const panelCounts: Record<MechanicsPanelKey, string> = {
     caps: `${enabledCapsCount}/7`,
     directives: `${(meta.storyDirectives || []).length} 条`,
     modules: `${(meta.customModules || []).length + (meta.buckets || []).length} 项`,
     skills: `${meta.explicitSkills.length} 个`,
+    rules: `${rulesCount} 项`,
     widgets: `${uiExtensions.length} 个`,
   };
 
@@ -75,7 +114,21 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
     directives: caps.directives || (meta.storyDirectives || []).length > 0,
     modules: (meta.customModules || []).length > 0 || (meta.buckets || []).length > 0,
     skills: meta.explicitSkills.length > 0,
+    rules: guardrailEnabled || rulesCount > 0,
     widgets: uiExtensions.some((extension) => extension.enabled !== false),
+  };
+
+  const patchNarrative = (patch: Partial<NarrativeGuidanceConfig>) => {
+    onChange({
+      ...meta,
+      narrativeGuidance: { ...meta.narrativeGuidance, ...patch },
+    });
+  };
+
+  const updateGuardrail = (index: number, patch: Partial<GuardrailRule>) => {
+    const next = [...meta.guardrailRules];
+    next[index] = { ...next[index], ...patch };
+    onChange({ ...meta, guardrailRules: next });
   };
 
   const selectPanel = (key: MechanicsPanelKey) => {
@@ -124,7 +177,16 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
 
   const renderPanel = () => {
     if (activePanel === 'caps') {
-      return <WorldPackCapabilitiesPanel meta={meta} onChange={onChange} onToast={onToast} />;
+      return (
+        <WorldPackCapabilitiesPanel
+          meta={meta}
+          savedRegionAssets={savedRegionAssets}
+          onChange={onChange}
+          onVisualAssetsSaved={onVisualAssetsSaved}
+          onError={onError}
+          onToast={onToast}
+        />
+      );
     }
     if (activePanel === 'directives') {
       return (
@@ -161,6 +223,206 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
     }
     if (activePanel === 'skills') {
       return <WorldPackExplicitSkillsEditor meta={meta} onChange={onChange} />;
+    }
+    if (activePanel === 'rules') {
+      return (
+        <div className="space-y-4">
+          {/* 定场格式 & 主笔/导演核心底线 */}
+          <section className="df-surface space-y-3.5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
+                正文定场与核心红线
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                <span className="df-pill h-5 px-2" style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}>
+                  作用对象：正文主笔 + 深谋导演
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1.5">
+                <span className="flex items-center justify-between gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span>每回开头定场格式</span>
+                  <span className="text-[10px] opacity-80">发给：正文主笔</span>
+                </span>
+                <input
+                  value={meta.headerFormatHint}
+                  onChange={(event) => onChange({ ...meta, headerFormatHint: event.target.value })}
+                  placeholder="例如：[纪年·时辰｜地点｜天气]（留空不限制）"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1.5">
+                <span className="flex items-center justify-between gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span>反顺从独立意志提醒</span>
+                  <span className="text-[10px] opacity-80">发给：正文主笔 + 导演</span>
+                </span>
+                <input
+                  value={meta.narrativeGuidance.antiComplianceDefault || ''}
+                  onChange={(event) => patchNarrative({ antiComplianceDefault: event.target.value })}
+                  placeholder="提醒角色保留立场与边界，不无条件迎合主角"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1.5">
+                <span className="flex items-center justify-between gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span>核心红线 / 禁区</span>
+                  <span className="text-[10px] opacity-80">发给：导演 + 主笔 + 精修</span>
+                </span>
+                <CsvTextInput
+                  values={meta.narrativeGuidance.safetyNailsDefault || []}
+                  onCommit={(values) => patchNarrative({ safetyNailsDefault: values || [] })}
+                  placeholder="用逗号分隔必须守住的设定禁区"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1.5">
+                <span className="flex items-center justify-between gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span>底部推荐选项维度</span>
+                  <span className="text-[10px] opacity-80">发给：Pass 3 行动建议</span>
+                </span>
+                <CsvTextInput
+                  values={meta.narrativeGuidance.optionDimensions || []}
+                  onCommit={(values) => patchNarrative({ optionDimensions: values || [] })}
+                  placeholder="如：试探, 交涉, 行动, 旁观"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+            </div>
+          </section>
+
+          {/* 后台场记专用规则 */}
+          <section className="df-surface space-y-2.5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
+                后台场记状态结算补充规则
+              </div>
+              <span className="df-pill h-5 px-2 text-[10px]" style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}>
+                作用对象：仅后台场记（不占主笔上下文）
+              </span>
+            </div>
+            <textarea
+              rows={3}
+              value={meta.narrativeGuidance.chroniclerExtraRules || ''}
+              onChange={(event) => patchNarrative({ chroniclerExtraRules: event.target.value })}
+              placeholder="例如：特殊资源扣减口径、人物状态结算注意事项（不会进入主笔正文提示词）"
+              className="df-input w-full p-2.5 text-xs"
+            />
+          </section>
+
+          {/* 事后质检护栏 */}
+          <section className="df-surface space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
+                  事后质检护栏（{meta.guardrailRules.length} 条）
+                </span>
+                <span className="df-pill h-5 px-2 text-[10px]" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
+                  作用对象：语义路由 Jev 复查 + 逻辑模型定向精修
+                </span>
+              </div>
+              <DfSwitch
+                checked={guardrailEnabled}
+                onChange={(checked) => onChange({ ...meta, guardrailEnabled: checked })}
+                ariaLabel="开启事后质检护栏"
+              />
+            </div>
+
+            {guardrailEnabled && jevConfigured === false && (
+              <div className="flex items-start gap-2 rounded-xl px-3 py-2 text-[11px]" style={{ background: 'rgba(245, 158, 11, 0.1)', color: 'var(--log-warn)' }}>
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                尚未在「系统设置 → 模型与记忆」中配置 Jev 密钥，当前无法执行事后自动复查。
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({
+                    ...meta,
+                    guardrailEnabled: true,
+                    guardrailRules: [
+                      ...meta.guardrailRules,
+                      {
+                        key: `rule_${Date.now().toString(36)}`,
+                        label: '新增护栏检测项',
+                        severity: 'warn',
+                        instructions: '描述需要自动检查的违禁或人物走形行为……',
+                      },
+                    ],
+                  })
+                }
+                className="df-btn h-7 px-2.5 text-[11px]"
+              >
+                <Plus className="h-3 w-3" />
+                <span>添加护栏</span>
+              </button>
+            </div>
+
+            {meta.guardrailRules.map((rule, index) => (
+              <div
+                key={`${rule.key}-${index}`}
+                className="space-y-2 rounded-xl border p-3"
+                style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', opacity: guardrailEnabled ? 1 : 0.6 }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={rule.label}
+                    onChange={(event) => updateGuardrail(index, { label: event.target.value })}
+                    className="df-input flex-1 px-2.5 py-1 text-xs font-medium"
+                  />
+                  <DfSelect
+                    value={rule.severity}
+                    onChange={(value) => updateGuardrail(index, { severity: value === 'error' ? 'error' : 'warn' })}
+                    size="sm"
+                    className="w-32"
+                    options={[
+                      { value: 'error', label: '严重拦截' },
+                      { value: 'warn', label: '温和提醒' },
+                    ]}
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        ...meta,
+                        guardrailRules: meta.guardrailRules.filter((_, itemIndex) => itemIndex !== index),
+                      })
+                    }
+                    className="df-btn-ghost df-btn-ghost-danger h-7 w-7 p-0"
+                    aria-label="删除护栏规则"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={rule.instructions}
+                  onChange={(event) => updateGuardrail(index, { instructions: event.target.value })}
+                  className="df-input w-full p-2 text-xs"
+                />
+              </div>
+            ))}
+          </section>
+
+          {onOpenTextRules && (
+            <div className="df-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[11px]">
+              <span style={{ color: 'var(--text-muted)' }}>作品专属的正则清洗与阅读排版规则位于工坊顶栏「文本规则」。</span>
+              <button type="button" onClick={onOpenTextRules} className="df-btn h-7 gap-1 px-2.5 text-[11px]">
+                <ExternalLink className="h-3 w-3" />
+                <span>前往文本规则</span>
+              </button>
+            </div>
+          )}
+        </div>
+      );
     }
     return (
       <div className="space-y-3">

@@ -30,7 +30,7 @@ import type {
   WorldPackOpening,
 } from '../../src/shared/types.js';
 import { createAppContext } from '../../src/server/index.js';
-import { invalidateEngineConfigCache } from '../../src/server/config.js';
+import { ENGINE_SETTINGS_PATH, invalidateEngineConfigCache, updateEngineSettings } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
@@ -140,7 +140,6 @@ function makeMeta(): WorldPackMeta {
     phaseNames: { 1: '阶段一', 2: '阶段二' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 1200, actionRepeatBlacklist: [] },
   };
 }
 
@@ -2236,12 +2235,32 @@ async function main() {
 
       // 后端 HTTP：clearDraft 缺省/true 清稿，false 保留双字段，错型 400，控制字段不落入 ActionIntent。
       __resetUiStateForTest();
+      const settingsBackup = fs.existsSync(ENGINE_SETTINGS_PATH)
+        ? fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')
+        : null;
       const envKeys = [
         'WRITER_API_KEY', 'WRITER_BASE_URL', 'WRITER_MODEL',
         'LOGIC_API_KEY', 'LOGIC_BASE_URL', 'LOGIC_MODEL',
         'ROUTER_PROVIDER', 'QUERY_REWRITE_MODE',
       ] as const;
       const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+      updateEngineSettings({
+        retrieval: { routerProvider: 'local_graph_fts', queryRewriteMode: 'off' },
+        models: {
+          writer: {
+            apiKey: 'test-writer-key',
+            baseUrl: 'https://writer.invalid/v1/messages',
+            model: 'test-writer',
+            protocol: 'anthropic_messages',
+          },
+          logic: {
+            apiKey: 'test-logic-key',
+            baseUrl: 'https://logic.invalid/v1/messages',
+            model: 'test-logic',
+            protocol: 'anthropic_messages',
+          },
+        },
+      }, true);
       Object.assign(process.env, {
         WRITER_API_KEY: 'test-writer-key',
         WRITER_BASE_URL: 'https://writer.invalid/v1/messages',
@@ -2331,6 +2350,11 @@ async function main() {
         }
       } finally {
         globalThis.fetch = originalFetch;
+        if (settingsBackup !== null) {
+          fs.writeFileSync(ENGINE_SETTINGS_PATH, settingsBackup, 'utf8');
+        } else if (fs.existsSync(ENGINE_SETTINGS_PATH)) {
+          fs.unlinkSync(ENGINE_SETTINGS_PATH);
+        }
         for (const key of envKeys) {
           const value = previousEnv.get(key);
           if (value === undefined) delete process.env[key];

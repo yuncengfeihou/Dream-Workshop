@@ -158,9 +158,9 @@ export const UiTerminologyPatchSchema = z.object({
 });
 
 export const WorldPackUiConfigSchema = z.object({
-  themePreset: z.enum(['modern_neutral', 'classic_ink', 'cyber_terminal', 'parchment_fantasy']).optional(),
+  themePreset: z.enum(['modern_neutral', 'classic_ink', 'cyber_terminal']).optional(),
   defaultColorMode: z.enum(['dark', 'light']).optional(),
-  fontPreset: z.enum(['editorial_sans', 'classic_serif', 'mono_terminal', 'fantasy_serif']).optional(),
+  fontPreset: z.enum(['editorial_sans', 'classic_serif', 'mono_terminal']).optional(),
   paletteOverrides: z.record(z.string(), z.string()).optional(),
   terminology: UiTerminologySchema.optional(),
   sidebarLayout: z.object({
@@ -336,7 +336,7 @@ export const StoryDirectiveSchema = z.object({
 });
 
 export const WorldPackMetaSchema = z.object({
-  schemaVersion: z.literal(3),
+  schemaVersion: z.literal(4),
   id: z.string().min(1),
   title: z.string().min(1),
   subtitle: z.string(),
@@ -346,6 +346,7 @@ export const WorldPackMetaSchema = z.object({
   createdAt: finiteNumber.optional(),
   workKind: z.enum(['adaptation', 'original']),
   capabilities: WorldPackCapabilitiesSchema.optional(),
+  defaultPresetId: z.string().trim().min(1).optional(),
   protagonistName: z.string().trim().min(1, 'protagonistName 不能为空'),
   headerFormatHint: z.string(),
   calendarConfig: CalendarConfigSchema,
@@ -384,7 +385,6 @@ export const WorldPackMetaSchema = z.object({
     actionPlaceholder: z.string().optional(),
     manualInstructionPlaceholder: z.string().optional(),
     systemNoteLabel: z.string().optional(),
-    narrativeCadence: z.enum(['auto', 'novel', 'dialogue']).optional(),
   }),
   phaseNames: z.record(z.string(), z.string()),
   sceneChoicesByPhase: z.record(z.string(), z.record(z.string(), z.object({
@@ -398,11 +398,6 @@ export const WorldPackMetaSchema = z.object({
     severity: z.enum(['error', 'warn']),
     instructions: z.string(),
   })),
-  styleFingerprint: z.object({
-    targetMinChars: finiteNumber.optional(),
-    targetMaxChars: finiteNumber.optional(),
-    actionRepeatBlacklist: stringArray.optional(),
-  }),
 });
 
 export const WorldPackEntitySchema = z.object({
@@ -555,15 +550,56 @@ export const LiveWorldStateSchema = z.object({
   }).optional(),
 });
 
+export const BundledPresetDocumentSchema = z.object({
+  schemaVersion: z.literal(5),
+  id: z.string().trim().min(1).optional(),
+  name: z.string().trim().min(1, '预设名称不能为空'),
+  description: z.string().default(''),
+  sourceFormat: z.literal('dreamforge').optional(),
+  ownerWorldPackId: z.string().trim().min(1).optional(),
+  updatedAt: finiteNumber.optional(),
+  spec: z.object({
+    targetMinChars: finiteNumber.min(50, 'targetMinChars 至少为 50').max(50000, 'targetMinChars 过高'),
+    targetMaxChars: finiteNumber.min(50).max(100000).optional(),
+    narrativeCadence: z.enum(['novel', 'dialogue']).optional(),
+    actionRepeatBlacklist: z.array(z.string().trim().min(1)).optional(),
+  }).refine((spec) => spec.targetMaxChars === undefined || spec.targetMaxChars >= spec.targetMinChars, 'targetMaxChars 不得小于 targetMinChars').optional(),
+  textRules: z.array(TextTransformRuleSchema).optional(),
+  modules: z.array(z.object({
+    id: z.string().trim().min(1, '模块 id 不能为空'),
+    name: z.string().trim().min(1, '模块名称不能为空'),
+    group: z.string().trim().min(1, '模块分组不能为空').default('自定义模块'),
+    kind: z.enum(['toggle', 'radio']),
+    radioGroup: z.string().trim().min(1).optional(),
+    enabled: z.boolean(),
+    slot: z.enum(['system_top', 'before_history', 'after_history', 'post_action', 'director', 'options', 'critic']),
+    syncToDirector: z.boolean().optional(),
+    order: finiteNumber,
+    content: z.string(),
+    sourceIdentifier: z.string().optional(),
+  })).min(1, '预设至少需包含 1 条模块'),
+}).superRefine((doc, ctx) => {
+  const ids = new Set<string>();
+  for (const [index, item] of doc.modules.entries()) {
+    if (ids.has(item.id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modules', index, 'id'], message: '模块 id 不得重复' });
+    ids.add(item.id);
+    const isMainSlot = item.slot === 'system_top' || item.slot === 'before_history' || item.slot === 'after_history' || item.slot === 'post_action';
+    if (item.syncToDirector && !isMainSlot) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modules', index, 'syncToDirector'], message: '后台槽位不能同步给剧情规划' });
+    }
+  }
+});
+
 export const WorldPackJsonImportSchema = z.object({
   format: z.literal('dreamforge-worldpack-json'),
-  version: z.literal(2),
+  version: z.literal(3),
   exportedAt: finiteNumber.optional(),
   meta: WorldPackMetaSchema.extend({ id: z.string().min(1).optional() }),
   initialState: LiveWorldStateSchema,
   openings: z.array(WorldPackOpeningSchema).min(1, '至少需要一条开场白'),
   entities: z.array(WorldPackEntitySchema),
   relations: z.array(WorldPackRelationSchema),
+  bundledPreset: BundledPresetDocumentSchema.optional(),
 });
 
 const MeterTurnLimitPatchSchema = z.union([nonNegativeNumber, z.literal(''), z.null()]).optional();
@@ -573,14 +609,10 @@ const CustomMeterDefPatchSchema = CustomMeterDefSchema.extend({
 });
 
 export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
+  defaultPresetId: z.string().trim().nullable().optional(),
   meters: z.array(CustomMeterDefPatchSchema).optional(),
   characterMetrics: z.array(CustomMeterDefPatchSchema).optional(),
   factionMetrics: z.array(CustomMeterDefPatchSchema).optional(),
-  styleFingerprint: z.object({
-    targetMinChars: z.union([finiteNumber, z.literal('')]).nullable().optional(),
-    targetMaxChars: z.union([finiteNumber, z.literal('')]).nullable().optional(),
-    actionRepeatBlacklist: stringArray.optional(),
-  }).optional(),
   calendarConfig: CalendarConfigSchema.partial().extend({
     protagonistAppearance: z.object({
       minAge: nonNegativeNumber,
@@ -599,7 +631,6 @@ export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
     actionPlaceholder: z.string().nullable().optional(),
     manualInstructionPlaceholder: z.string().nullable().optional(),
     systemNoteLabel: z.string().nullable().optional(),
-    narrativeCadence: z.enum(['auto', 'novel', 'dialogue']).nullable().or(z.literal('')).optional(),
   }).optional(),
   uiConfig: WorldPackUiConfigSchema.partial().extend({
     terminology: UiTerminologyPatchSchema.nullable().optional(),

@@ -6,12 +6,15 @@ import {
   GitBranch,
   History,
   Hourglass,
+  Image as ImageIcon,
   Layers,
   Plus,
   ShieldAlert,
   Sliders,
   Trash2,
+  Upload,
 } from 'lucide-react';
+import { api, assetUrl } from '../api.js';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { CsvTextInput } from './CsvTextInput.js';
 import { WorldPackCalendarConfigEditor } from './WorldPackCalendarConfigEditor.js';
@@ -25,7 +28,10 @@ import type {
 
 interface Props {
   meta: WorldPackMeta;
+  savedRegionAssets?: Record<string, string>;
   onChange: (next: WorldPackMeta) => void;
+  onVisualAssetsSaved?: (updatedMeta: WorldPackMeta) => Promise<void> | void;
+  onError?: (stage: string, title: string, err: unknown) => void;
   onToast?: (message: string) => void;
 }
 
@@ -251,7 +257,54 @@ function MeterListEditor(props: {
   );
 }
 
-export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, onToast }) => {
+export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
+  meta,
+  savedRegionAssets,
+  onChange,
+  onVisualAssetsSaved,
+  onError,
+  onToast,
+}) => {
+  const [regionBusyKey, setRegionBusyKey] = useState<string | null>(null);
+  const regionAssetsMap = savedRegionAssets ?? meta.uiConfig?.regionAssets ?? {};
+
+  const handleUploadRegionBackdrop = async (regionName: string, file: File) => {
+    const targetName = regionName.trim();
+    if (!targetName) {
+      onToast?.('请先填写大区名称后再上传背景');
+      return;
+    }
+    setRegionBusyKey(`upload:${targetName}`);
+    try {
+      const { asset } = await api.uploadAsset(meta.id, file);
+      const { meta: updated } = await api.updateWorldPackMeta(meta.id, {
+        uiConfig: { regionAssets: { ...regionAssetsMap, [targetName]: asset.id } },
+      });
+      await onVisualAssetsSaved?.(updated);
+      onToast?.(`大区「${targetName}」背景已上传并生效`);
+    } catch (err) {
+      onError?.('地理大区', '上传大区背景失败', err);
+    } finally {
+      setRegionBusyKey(null);
+    }
+  };
+
+  const handleRemoveRegionBackdrop = async (regionName: string) => {
+    setRegionBusyKey(`remove:${regionName}`);
+    try {
+      const next = { ...regionAssetsMap };
+      delete next[regionName];
+      const { meta: updated } = await api.updateWorldPackMeta(meta.id, {
+        uiConfig: { regionAssets: next },
+      });
+      await onVisualAssetsSaved?.(updated);
+      onToast?.(`已移除大区「${regionName}」背景`);
+    } catch (err) {
+      onError?.('地理大区', '移除大区背景失败', err);
+    } finally {
+      setRegionBusyKey(null);
+    }
+  };
   const caps = resolveWorldCapabilities(meta);
   const rawCaps: WorldPackCapabilities = meta.capabilities || {};
 
@@ -579,23 +632,75 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({ meta, onChange, on
                     />
                     <button
                       type="button"
-                      onClick={() => onChange({ ...meta, regions: regions.filter((_, i) => i !== idx) })}
+                      onClick={() => {
+                        const cleanName = r.name.trim();
+                        if (cleanName && regionAssetsMap[cleanName]) {
+                          onToast?.(`已移除大区「${cleanName}」（其原有背景图可在「外观与界面」清理）`);
+                        }
+                        onChange({ ...meta, regions: regions.filter((_, i) => i !== idx) });
+                      }}
                       className="df-btn-ghost h-7 w-7 shrink-0 p-0"
                       style={{ color: 'var(--accent-danger)' }}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <input
-                    value={r.description || ''}
-                    onChange={(e) => {
-                      const list = [...regions];
-                      list[idx] = { ...r, description: e.target.value || undefined };
-                      onChange({ ...meta, regions: list });
-                    }}
-                    placeholder="区域简介（可选）"
-                    className="df-input h-7 w-full px-2 text-[11px]"
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={r.description || ''}
+                      onChange={(e) => {
+                        const list = [...regions];
+                        list[idx] = { ...r, description: e.target.value || undefined };
+                        onChange({ ...meta, regions: list });
+                      }}
+                      placeholder="区域简介（可选）"
+                      className="df-input h-7 min-w-0 flex-1 px-2 text-[11px]"
+                    />
+                    {(() => {
+                      const cleanName = r.name.trim();
+                      const asset = cleanName ? regionAssetsMap[cleanName] : undefined;
+                      return (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <div
+                            className="flex h-7 w-11 items-center justify-center overflow-hidden rounded border"
+                            style={{ background: 'var(--bg-page)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                            title={asset ? `大区「${cleanName}」场景背景` : '暂无大区背景'}
+                          >
+                            {asset ? (
+                              <img src={assetUrl(asset)} alt={cleanName} className="h-full w-full object-cover" />
+                            ) : (
+                              <ImageIcon className="h-3 w-3 opacity-40" />
+                            )}
+                          </div>
+                          <label className="df-btn h-7 cursor-pointer gap-1 px-2 text-[10.5px]">
+                            <Upload className="h-3 w-3" />
+                            <span>{regionBusyKey === `upload:${cleanName}` ? '上传中' : asset ? '换背景' : '设背景'}</span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/avif,image/gif"
+                              disabled={Boolean(regionBusyKey) || !cleanName}
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file && cleanName) void handleUploadRegionBackdrop(cleanName, file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                          {asset && (
+                            <button
+                              type="button"
+                              disabled={Boolean(regionBusyKey)}
+                              onClick={() => void handleRemoveRegionBackdrop(cleanName)}
+                              className="df-btn-ghost h-7 px-1.5 text-[10.5px]"
+                            >
+                              清图
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
               ))}
             </div>

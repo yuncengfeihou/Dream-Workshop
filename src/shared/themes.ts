@@ -46,7 +46,7 @@ export interface ThemePresetDefinition {
   defaultFont: UiFontPreset;
   cardRadius: string;
   badgeStyle: 'pill' | 'sharp' | 'framed';
-  surfacePattern: 'none' | 'ink_wash' | 'cyber_grid' | 'parchment_grain';
+  surfacePattern: 'none' | 'ink_wash' | 'cyber_grid';
   swatches: [string, string, string];
   dark: ThemePalette;
   light: ThemePalette;
@@ -150,13 +150,6 @@ export const FONT_PRESET_STACKS: Record<
     mono: CLEAN_MONO,
     proseSize: '1.025rem',
     proseLineHeight: '1.94',
-  },
-  fantasy_serif: {
-    ui: CLEAN_UI_SANS,
-    prose: WENKAI_PROSE,
-    mono: CLEAN_MONO,
-    proseSize: '1.0625rem',
-    proseLineHeight: '2.02',
   },
 };
 
@@ -362,73 +355,6 @@ export const THEME_PRESETS: Record<ThemePresetId, ThemePresetDefinition> = {
       proseQuoteCorner: '#6432c4',
     },
   },
-  parchment_fantasy: {
-    id: 'parchment_fantasy',
-    name: '羊皮奇幻',
-    englishName: 'Parchment Fantasy',
-    description: '深暮秘典与轻盈羊皮纸卷，暖琥珀配星辉薰衣草，舒缓沉静的幻想阅读氛围',
-    defaultFont: 'fantasy_serif',
-    cardRadius: '14px',
-    badgeStyle: 'pill',
-    surfacePattern: 'parchment_grain',
-    swatches: ['#181520', '#d49d5b', '#9d8df1'],
-    dark: {
-      bgApp: '#121017',
-      bgPage: '#191622',
-      bgPanel: '#15131d',
-      bgElevated: '#221e2e',
-      bgHover: '#2b263a',
-      bgGlass: 'rgba(21, 19, 29, 0.88)',
-      bgPopover: '#1f1b2a',
-      bgInput: '#15131d',
-      borderSubtle: 'rgba(235, 224, 208, 0.075)',
-      borderStrong: 'rgba(212, 157, 91, 0.34)',
-      textMain: '#eee7da',
-      textSecondary: '#c1b7c4',
-      textMuted: '#887e91',
-      accentPrimary: '#d49d5b',
-      accentPrimarySoft: 'rgba(212, 157, 91, 0.13)',
-      accentPrimaryContrast: '#16110a',
-      accentSecondary: '#9d8df1',
-      accentSecondarySoft: 'rgba(157, 141, 241, 0.13)',
-      accentDanger: '#da6473',
-      accentDangerSoft: 'rgba(218, 100, 115, 0.14)',
-      ambientGlow: 'radial-gradient(ellipse 68% 36% at 50% 0%, rgba(157, 141, 241, 0.055), transparent 72%)',
-      pageShadow: '0 2px 14px rgba(0, 0, 0, 0.25)',
-      popoverShadow: '0 14px 36px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.25)',
-      proseBgAccent: 'rgba(212, 157, 91, 0.055)',
-      proseQuoteDouble: '#e8c18b',
-      proseQuoteCorner: '#b8acf7',
-    },
-    light: {
-      bgApp: '#f2ece1',
-      bgPage: '#fcfaf4',
-      bgPanel: '#f7f3ea',
-      bgElevated: '#eae2d4',
-      bgHover: '#e0d6c4',
-      bgGlass: 'rgba(247, 243, 234, 0.9)',
-      bgPopover: '#fdfbf6',
-      bgInput: '#fdfbf6',
-      borderSubtle: 'rgba(54, 38, 22, 0.085)',
-      borderStrong: 'rgba(158, 93, 33, 0.32)',
-      textMain: '#281e16',
-      textSecondary: '#544335',
-      textMuted: '#846f5c',
-      accentPrimary: '#9e5d21',
-      accentPrimarySoft: 'rgba(158, 93, 33, 0.1)',
-      accentPrimaryContrast: '#fffbf4',
-      accentSecondary: '#644bb3',
-      accentSecondarySoft: 'rgba(100, 75, 179, 0.1)',
-      accentDanger: '#ab3643',
-      accentDangerSoft: 'rgba(171, 54, 67, 0.1)',
-      ambientGlow: 'radial-gradient(ellipse 68% 36% at 50% 0%, rgba(158, 93, 33, 0.04), transparent 70%)',
-      pageShadow: '0 1px 6px rgba(54, 38, 22, 0.05), 0 6px 20px rgba(54, 38, 22, 0.03)',
-      popoverShadow: '0 12px 32px rgba(54, 38, 22, 0.12), 0 2px 6px rgba(54, 38, 22, 0.05)',
-      proseBgAccent: 'rgba(158, 93, 33, 0.045)',
-      proseQuoteDouble: '#854c19',
-      proseQuoteCorner: '#543c9e',
-    },
-  },
 };
 
 export interface ResolvedUiTheme {
@@ -452,15 +378,14 @@ export function resolveUiTheme(
     proseScale?: ProseScalePreset;
   },
 ): ResolvedUiTheme {
-  const presetId: ThemePresetId =
+  const rawPresetId =
     userOverride?.themePreset && userOverride.themePreset !== 'auto'
       ? userOverride.themePreset
-      : uiConfig?.themePreset && THEME_PRESETS[uiConfig.themePreset]
-        ? uiConfig.themePreset
-        : 'modern_neutral';
+      : uiConfig?.themePreset;
+  const preset = (rawPresetId && THEME_PRESETS[rawPresetId]) || THEME_PRESETS.modern_neutral;
+  const presetId: ThemePresetId = preset.id;
 
   const colorMode: UiColorMode = userOverride?.colorMode ?? uiConfig?.defaultColorMode ?? 'dark';
-  const preset = THEME_PRESETS[presetId] || THEME_PRESETS.modern_neutral;
   const basePalette = preset[colorMode];
   const ov = uiConfig?.paletteOverrides;
 

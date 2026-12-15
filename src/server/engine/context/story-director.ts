@@ -26,14 +26,13 @@ const emptyPacing = (): DirectorPacingState => ({
 });
 
 export function resolveEffectiveNarrativeCadence(
-  meta: Pick<WorldPackMeta, 'narrativeGuidance' | 'styleFingerprint'>,
+  _meta: Pick<WorldPackMeta, 'narrativeGuidance'> | null | undefined,
   preset?: Pick<PresetDocument, 'spec'> | null,
 ): 'novel' | 'dialogue' {
-  const explicit = meta.narrativeGuidance.narrativeCadence;
+  const explicit = preset?.spec?.narrativeCadence;
   if (explicit === 'dialogue') return 'dialogue';
   if (explicit === 'novel') return 'novel';
   const bounds = resolveTargetCharBounds({
-    meta,
     presetSpec: preset?.spec,
     writerPresetMinChars: preset?.spec?.targetMinChars ?? 1200,
     writerPresetMaxChars: preset?.spec?.targetMaxChars,

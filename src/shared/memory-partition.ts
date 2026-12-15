@@ -129,3 +129,30 @@ export function findUnarchivedGapTurns<T extends { turnIndex: number }>(
     .filter((t) => t.turnIndex < windowStartTurnIndex && !covered.has(t.turnIndex))
     .sort((a, b) => a.turnIndex - b.turnIndex);
 }
+
+/**
+ * 从卷宗摘要正文中提取可溯源回合锚点（`[第N回]` / `第N回` / `T{N}`），
+ * 仅保留落在 `[fromTurnIndex, toTurnIndex]` 范围内的唯一回合号并升序返回。
+ */
+export function extractTurnAnchorsFromVolume(
+  summaryText: string,
+  fromTurnIndex: number,
+  toTurnIndex: number,
+): number[] {
+  if (!summaryText || !Number.isFinite(fromTurnIndex) || !Number.isFinite(toTurnIndex)) return [];
+  const lower = Math.ceil(Math.min(fromTurnIndex, toTurnIndex));
+  const upper = Math.floor(Math.max(fromTurnIndex, toTurnIndex));
+  const anchors = new Set<number>();
+  const add = (raw: string): void => {
+    const turnIndex = Number(raw);
+    if (Number.isInteger(turnIndex) && turnIndex >= lower && turnIndex <= upper) {
+      anchors.add(turnIndex);
+    }
+  };
+  const turnRe = /第\s*(\d+)\s*回/g;
+  let match: RegExpExecArray | null;
+  while ((match = turnRe.exec(summaryText)) !== null) add(match[1]);
+  const shortRe = /\bT(\d+)\b/g;
+  while ((match = shortRe.exec(summaryText)) !== null) add(match[1]);
+  return [...anchors].sort((a, b) => a - b);
+}

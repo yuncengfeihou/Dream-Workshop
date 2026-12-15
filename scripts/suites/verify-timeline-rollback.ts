@@ -76,7 +76,6 @@ function makeMeta(): WorldPackMeta {
     phaseNames: { 1: '第一阶段', 2: '第二阶段' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 1200, actionRepeatBlacklist: [] },
   };
 }
 

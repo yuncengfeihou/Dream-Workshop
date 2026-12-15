@@ -114,7 +114,6 @@ export const THEME_PRESET_IDS: ThemePresetId[] = [
   'modern_neutral',
   'classic_ink',
   'cyber_terminal',
-  'parchment_fantasy',
 ];
 
 export const READING_FONT_IDS: ReadingFontOverride[] = ['auto', 'wenkai', 'noto_sans', 'noto_serif'];

@@ -250,6 +250,86 @@ export const TEXT_RULE_COMPONENT_TEMPLATES: TextTransformRule[] = [
 /**
  * Global / Preset / WorldPack 三级叠加（同 id 由更具体层级覆盖，按 order 排序）
  */
+export type MergedTextRuleTier = 'builtin' | 'global' | 'preset' | 'worldpack';
+
+export interface InspectedTextRuleEntry {
+  rule: TextTransformRule;
+  tier: MergedTextRuleTier;
+  status: 'active' | 'disabled' | 'overridden';
+  overriddenByTier?: MergedTextRuleTier;
+}
+
+export interface InspectedMergedTextRulesResult {
+  effectiveRules: TextTransformRule[];
+  effectiveEnabledCount: number;
+  tierEntries: InspectedTextRuleEntry[];
+}
+
+/**
+ * 透视合并后全部规则来源与覆盖关系，确保计数口径与运行时 mergeTextRules 100% 一致
+ */
+export function inspectMergedTextRules(
+  globalRules: TextTransformRule[] = DEFAULT_GLOBAL_TEXT_RULES,
+  presetRules?: TextTransformRule[],
+  worldPackRules?: TextTransformRule[],
+): InspectedMergedTextRulesResult {
+  const builtinIds = new Set(SYSTEM_BUILTIN_CLEANUP_RULES.map((rule) => rule.id));
+  const winnerTierById = new Map<string, MergedTextRuleTier>();
+  for (const r of globalRules || []) {
+    if (r?.id && !builtinIds.has(r.id)) winnerTierById.set(r.id, 'global');
+  }
+  for (const r of presetRules || []) {
+    if (r?.id && !builtinIds.has(r.id)) winnerTierById.set(r.id, 'preset');
+  }
+  for (const r of worldPackRules || []) {
+    if (r?.id && !builtinIds.has(r.id)) winnerTierById.set(r.id, 'worldpack');
+  }
+
+  const tierEntries: InspectedTextRuleEntry[] = [];
+  for (const rule of SYSTEM_BUILTIN_CLEANUP_RULES) {
+    tierEntries.push({
+      rule: { ...rule },
+      tier: 'builtin',
+      status: rule.enabled ? 'active' : 'disabled',
+    });
+  }
+  const collectTier = (list: TextTransformRule[] | undefined, tier: 'global' | 'preset' | 'worldpack') => {
+    for (const rule of list || []) {
+      if (!rule || !rule.id) continue;
+      if (builtinIds.has(rule.id)) {
+        tierEntries.push({ rule: { ...rule, source: tier }, tier, status: 'overridden', overriddenByTier: 'builtin' });
+        continue;
+      }
+      const winner = winnerTierById.get(rule.id);
+      if (winner && winner !== tier) {
+        tierEntries.push({ rule: { ...rule, source: tier }, tier, status: 'overridden', overriddenByTier: winner });
+      } else {
+        tierEntries.push({ rule: { ...rule, source: tier }, tier, status: rule.enabled ? 'active' : 'disabled' });
+      }
+    }
+  };
+  collectTier(globalRules, 'global');
+  collectTier(presetRules, 'preset');
+  collectTier(worldPackRules, 'worldpack');
+
+  const effectiveRules = mergeTextRules(globalRules, presetRules, worldPackRules);
+  const effectiveEnabledCount = effectiveRules.filter((rule) => rule.enabled).length;
+  return { effectiveRules, effectiveEnabledCount, tierEntries };
+}
+
+export function upsertTextRuleInPlace(
+  list: TextTransformRule[],
+  rule: TextTransformRule,
+): TextTransformRule[] {
+  let replaced = false;
+  const next = list.map((item) => {
+    if (item.id !== rule.id) return item;
+    replaced = true;
+    return rule;
+  });
+  return replaced ? next : [...next, rule];
+}
+
 export function mergeTextRules(
   globalRules: TextTransformRule[] = DEFAULT_GLOBAL_TEXT_RULES,
   presetRules?: TextTransformRule[],
@@ -311,16 +391,22 @@ function interpolateGroups(template: string | undefined, match: RegExpMatchArray
 }
 
 /**
- * 执行 on_store 或 for_prompt 作用域的文本清洗规则（纯函数，不篡改入参）
+ * 执行 on_store 或 for_prompt 作用域的文本清洗规则并记录实际命中规则（纯函数，不篡改入参）
  */
-export function applyTextRules(
+export function applyTextRulesDetailed(
   text: string,
   rules: TextTransformRule[],
   scope: 'on_store' | 'for_prompt',
-): string {
-  if (!text) return '';
+): {
+  text: string;
+  matchedRuleIds: string[];
+  matchedRuleNames: string[];
+} {
+  if (!text) return { text: '', matchedRuleIds: [], matchedRuleNames: [] };
   let out = text.replace(/\r\n/g, '\n');
   let firstClosedThinkIndex = -1;
+  const matchedRuleIds: string[] = [];
+  const matchedRuleNames: string[] = [];
   const active = mergeTextRules(rules).filter((r) => r.enabled && r.scope === scope);
   for (const r of active) {
     const re = compileRegexSafe(r.pattern, r.flags || 'gm');
@@ -339,10 +425,14 @@ export function applyTextRules(
         const strayCloseAfterClosedThink =
           firstClosedThinkIndex >= 0 && (!closeMatch || closeMatch.index >= firstClosedThinkIndex);
         const strippedHead = out.replace(re, r.replacement ?? '');
-        if (strayCloseAfterClosedThink || !strippedHead.trim()) {
-          out = out.replace(STREAM_STRAY_THINK_CLOSE_RE, '');
-        } else {
-          out = strippedHead.replace(STREAM_STRAY_THINK_CLOSE_RE, '');
+        const nextOut =
+          strayCloseAfterClosedThink || !strippedHead.trim()
+            ? out.replace(STREAM_STRAY_THINK_CLOSE_RE, '')
+            : strippedHead.replace(STREAM_STRAY_THINK_CLOSE_RE, '');
+        if (nextOut !== out) {
+          matchedRuleIds.push(r.id);
+          matchedRuleNames.push(r.name);
+          out = nextOut;
         }
       }
       continue;
@@ -359,13 +449,35 @@ export function applyTextRules(
       re.lastIndex = 0;
       matchedIdx = closedMatch ? closedMatch.index : -1;
     }
+    re.lastIndex = 0;
+    const didMatch = re.test(out);
+    re.lastIndex = 0;
     const next = out.replace(re, r.replacement ?? '');
+    if (didMatch || next !== out) {
+      matchedRuleIds.push(r.id);
+      matchedRuleNames.push(r.name);
+    }
     if (isClosedThinkRule && next !== out && matchedIdx >= 0 && firstClosedThinkIndex < 0) {
       firstClosedThinkIndex = matchedIdx;
     }
     out = next;
   }
-  return out.replace(/\n{3,}/g, '\n\n').trim();
+  return {
+    text: out.replace(/\n{3,}/g, '\n\n').trim(),
+    matchedRuleIds,
+    matchedRuleNames,
+  };
+}
+
+/**
+ * 执行 on_store 或 for_prompt 作用域的文本清洗规则（纯函数，不篡改入参）
+ */
+export function applyTextRules(
+  text: string,
+  rules: TextTransformRule[],
+  scope: 'on_store' | 'for_prompt',
+): string {
+  return applyTextRulesDetailed(text, rules, scope).text;
 }
 
 /**

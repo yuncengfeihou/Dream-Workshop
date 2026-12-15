@@ -56,6 +56,7 @@ import {
   streamRegenerateTurn,
   streamTurn,
   type EngineSettingsPayload,
+  type PresetUsageInfo,
   type PromoteEntityPayload,
   type SaveDetailPayload,
   type SaveListItem,
@@ -92,7 +93,6 @@ import {
 } from './aftermath-watcher.js';
 import {
   StudioWorkspace,
-  type PresetStudioTab,
   type StudioSection,
   type WorldPackStudioTab,
 } from './components/StudioWorkspace.js';
@@ -224,6 +224,7 @@ export const App: React.FC = () => {
 
   const [worldpacks, setWorldpacks] = useState<WorldPackListItem[]>([]);
   const [presets, setPresets] = useState<PresetDocument[]>([]);
+  const [presetUsage, setPresetUsage] = useState<Record<string, PresetUsageInfo>>({});
   const [saves, setSaves] = useState<SaveListItem[]>([]);
   const [activeSave, setActiveSave] = useState<SaveDetailPayload | null>(null);
   const dispatchActiveSave = useCallback((action: ActiveSaveMergeAction) => {
@@ -872,6 +873,7 @@ export const App: React.FC = () => {
     try {
       const prRes = await api.listPresets();
       setPresets(prRes.presets);
+      setPresetUsage(prRes.usage || {});
     } catch (err) {
       pushErrorNotice('预设列表', '刷新叙事预设失败', err);
     }
@@ -879,9 +881,15 @@ export const App: React.FC = () => {
 
   const refreshLibrary = useCallback(async () => {
     try {
-      const [wpRes, svRes] = await Promise.all([api.listWorldPacks(), api.listSaves()]);
+      const [wpRes, svRes, prRes] = await Promise.all([
+        api.listWorldPacks(),
+        api.listSaves(),
+        api.listPresets(),
+      ]);
       setWorldpacks(wpRes.worldpacks);
       setSaves(svRes.saves);
+      setPresets(prRes.presets);
+      setPresetUsage(prRes.usage || {});
       const validWpIds = new Set(wpRes.worldpacks.map((w) => w.id));
       setStudioWorldPackId((prev) =>
         prev && !validWpIds.has(prev) ? wpRes.worldpacks[0]?.id || null : prev,
@@ -1025,6 +1033,7 @@ export const App: React.FC = () => {
     }
     setWorldpacks(wpRes.worldpacks);
     setPresets(prRes.presets);
+    setPresetUsage(prRes.usage || {});
     setSaves(svRes.saves);
     if (setRes) {
       setSettings(setRes);
@@ -1967,17 +1976,38 @@ export const App: React.FC = () => {
     [dispatchActiveSave, pushNotice],
   );
 
+  const resolveDefaultPresetForWorldPack = useCallback(
+    (wpId: string | null | undefined, fallbackPresetId?: string) => {
+      const targetWp = wpId ? worldpacks.find((w) => w.id === wpId) : undefined;
+      const allowed = presets.filter((p) => !p.ownerWorldPackId || p.ownerWorldPackId === targetWp?.id);
+      if (targetWp?.defaultPresetId && allowed.some((p) => p.id === targetWp.defaultPresetId)) {
+        return targetWp.defaultPresetId;
+      }
+      if (fallbackPresetId && allowed.some((p) => p.id === fallbackPresetId)) {
+        return fallbackPresetId;
+      }
+      return (
+        allowed.find((p) => p.id === 'dreamforge-native')?.id ||
+        allowed[0]?.id ||
+        presets[0]?.id ||
+        ''
+      );
+    },
+    [presets, worldpacks],
+  );
+
   const openNewSaveModal = useCallback(
     (preferredWpId?: string) => {
       if (streamingRef.current) {
         notifyStreamingBlocked('新建会话', '推演期间暂不可新建会话');
         return;
       }
-      setNewSavePreferredWpId(
-        preferredWpId ?? activeSaveRef.current?.worldPackMeta.id ?? worldpacks[0]?.id ?? null,
-      );
+      const targetWpId = preferredWpId ?? activeSaveRef.current?.worldPackMeta.id ?? worldpacks[0]?.id ?? null;
+      setNewSavePreferredWpId(targetWpId);
       setNewSaveTitle('');
-      setNewSavePresetId(activeSaveRef.current?.meta.presetId || presets[0]?.id || '');
+      setNewSavePresetId(
+        resolveDefaultPresetForWorldPack(targetWpId, activeSaveRef.current?.meta.presetId),
+      );
       setNewSavePreviewKey(null);
       setCustomOpeningWpId(null);
       setCustomOpeningTitle('');
@@ -1986,7 +2016,7 @@ export const App: React.FC = () => {
       setCustomOpeningContent('');
       setNewSaveModalOpen(true);
     },
-    [notifyStreamingBlocked, presets, worldpacks],
+    [notifyStreamingBlocked, resolveDefaultPresetForWorldPack, worldpacks],
   );
 
   const handleCreateNewSave = useCallback(
@@ -2012,7 +2042,9 @@ export const App: React.FC = () => {
         const created = await api.createSave({
           worldPackId,
           openingId,
-          presetId: options?.presetId || activeSave?.meta.presetId || presets[0]?.id,
+          presetId:
+            options?.presetId ||
+            resolveDefaultPresetForWorldPack(worldPackId, activeSave?.meta.presetId),
           ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
           ...(options?.customOpening ? { customOpening: options.customOpening } : {}),
         });
@@ -2023,7 +2055,7 @@ export const App: React.FC = () => {
         pushErrorNotice('新建存档', '创建新存档失败', err);
       }
     },
-    [activeSave?.meta.presetId, notifyStreamingBlocked, presets, refreshActiveSave, pushErrorNotice],
+    [activeSave?.meta.presetId, notifyStreamingBlocked, resolveDefaultPresetForWorldPack, refreshActiveSave, pushErrorNotice],
   );
 
   const handleSwitchOpening = useCallback(
@@ -2123,7 +2155,6 @@ export const App: React.FC = () => {
   const [studioWorldPackNonce, setStudioWorldPackNonce] = useState(0);
   const [studioPresetId, setStudioPresetId] = useState<string | null>(null);
   const [studioWorldTab, setStudioWorldTab] = useState<WorldPackStudioTab>('config');
-  const [studioPresetTab, setStudioPresetTab] = useState<PresetStudioTab>('preset');
   const studioDirtyGuardRef = useRef<(() => string | null) | null>(null);
   const registerStudioDirtyGuard = useCallback((fn: (() => string | null) | null) => {
     studioDirtyGuardRef.current = fn;
@@ -2469,8 +2500,15 @@ export const App: React.FC = () => {
   );
 
   const presetSelectOptions = useMemo(
-    () => presets.map((p) => ({ value: p.id, label: p.name })),
-    [presets],
+    () =>
+      presets
+        .filter((p) => !p.ownerWorldPackId || p.ownerWorldPackId === selectedNewSaveWp?.id)
+        .map((p) => ({
+          value: p.id,
+          label: p.name,
+          ...(p.ownerWorldPackId ? { badge: '作品专属' } : {}),
+        })),
+    [presets, selectedNewSaveWp?.id],
   );
 
   const hasErrorNotice = useMemo(
@@ -3364,8 +3402,6 @@ export const App: React.FC = () => {
             onSectionChange={setStudioSection}
             worldTab={studioWorldTab}
             onWorldTabChange={setStudioWorldTab}
-            presetTab={studioPresetTab}
-            onPresetTabChange={setStudioPresetTab}
             registerDirtyGuard={registerStudioDirtyGuard}
             isMobile={isMobile}
             onMobileSubViewChange={setStudioMobileSubViewActive}
@@ -3382,6 +3418,7 @@ export const App: React.FC = () => {
             colorMode={resolvedTheme.colorMode}
             onWorldPackChanged={refreshWorldPacksAndActive}
             presets={presets}
+            presetUsage={presetUsage}
             preferredPresetId={studioPresetId}
             onSelectedPresetChange={setStudioPresetId}
             activePresetId={activeSave ? activeSave.meta.presetId || '' : ''}
@@ -3630,6 +3667,7 @@ export const App: React.FC = () => {
                     setNewSavePreferredWpId(val);
                     setNewSavePreviewKey(null);
                     setCustomOpeningWpId(null);
+                    setNewSavePresetId(resolveDefaultPresetForWorldPack(val));
                   }}
                   options={newSaveWorldPackOptions}
                   placeholder="选择作品"
@@ -3673,7 +3711,7 @@ export const App: React.FC = () => {
               ) : (
                 (() => {
                   const wp = selectedNewSaveWp;
-                  const tp = THEME_PRESETS[wp.uiConfig?.themePreset || 'modern_neutral'];
+                  const tp = THEME_PRESETS[wp.uiConfig?.themePreset || 'modern_neutral'] || THEME_PRESETS.modern_neutral;
                   const isCustomOpen = customOpeningWpId === wp.id;
                   return (
                     <div className="space-y-3.5">

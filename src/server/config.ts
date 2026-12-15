@@ -13,14 +13,21 @@ function stripBuiltinCleanupRules(rules: TextTransformRule[]): TextTransformRule
     .filter((r) => !BUILTIN_CLEANUP_RULE_IDS.has(r.id))
     .map((r) => ({ ...r, source: 'global' as const }));
 }
-import type {
-  MemoryRerankMode,
-  ProseDrillMode,
-  QueryRewriteMode,
-  ReasoningEffort,
-  RouterProviderKind,
-  TextTransformRule,
+import {
+  TEXT_LLM_PROTOCOLS,
+  type MemoryRerankMode,
+  type ProseDrillMode,
+  type QueryRewriteMode,
+  type ReasoningEffort,
+  type RouterProviderKind,
+  type TextLlmProtocol,
+  type TextTransformRule,
 } from '../shared/types.js';
+import {
+  normalizeTextLlmProtocol,
+  probeTextLlmEndpoint,
+  type TextLlmProbeCheck,
+} from './llm/text-llm.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -72,20 +79,50 @@ export type ModelEndpointKey = 'writer' | 'logic' | 'fastRewrite' | 'jev' | 'emb
 export interface PersistedModelOverride {
   baseUrl?: string;
   apiKey?: string;
+  clearApiKey?: boolean;
   model?: string;
   timeoutMs?: number;
   effort?: ReasoningEffort;
   fastEffort?: ReasoningEffort;
-  protocol?: 'openai' | 'anthropic';
+  protocol?: TextLlmProtocol;
   disableThinking?: boolean;
+  contextWindowTokens?: number;
+  clearContextWindowTokens?: boolean;
 }
 
 export interface ModelEndpointPatch extends PersistedModelOverride {
   /** 从指定通道（或默认硅基流动 embedding/rerank）服务端复制 API Key，前端永不暴露明文密钥 */
   reuseSiliconFlowKey?: boolean;
   copyKeyFrom?: ModelEndpointKey;
-  clearApiKey?: boolean;
   clearEffort?: boolean;
+  clearContextWindowTokens?: boolean;
+}
+
+function validateContextWindowTokens(value: unknown, source: string): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < 4096 ||
+    value > 10_000_000
+  ) {
+    throw new SettingsValidationError(
+      `${source} 必须是 4096–10,000,000 之间的整数（tokens）`,
+      'INVALID_CONTEXT_WINDOW_TOKENS',
+    );
+  }
+  return value;
+}
+
+function parseEnvContextWindowTokens(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!/^\d+$/.test(trimmed)) {
+    throw new SettingsValidationError(
+      'WRITER_CONTEXT_WINDOW_TOKENS 必须是 4096–10,000,000 之间的整数（tokens）',
+      'INVALID_CONTEXT_WINDOW_TOKENS',
+    );
+  }
+  return validateContextWindowTokens(Number(trimmed), 'WRITER_CONTEXT_WINDOW_TOKENS');
 }
 
 interface PersistedEngineSettings {
@@ -128,13 +165,16 @@ export interface EngineConfig {
     apiKey: string;
     model: string;
     timeoutMs: number;
+    protocol: TextLlmProtocol;
     effort?: ReasoningEffort;
+    contextWindowTokens?: number;
   };
   logic: {
     baseUrl: string;
     apiKey: string;
     model: string;
     timeoutMs: number;
+    protocol: TextLlmProtocol;
     effort: ReasoningEffort;
     fastEffort: ReasoningEffort;
   };
@@ -143,7 +183,7 @@ export interface EngineConfig {
     apiKey: string;
     model: string;
     timeoutMs: number;
-    protocol: 'openai' | 'anthropic';
+    protocol: TextLlmProtocol;
     disableThinking: boolean;
   };
   jev: {
@@ -237,6 +277,14 @@ export function getEngineConfig(): EngineConfig {
 
   const pick = (envKey: string, fallback = ''): string =>
     (process.env[envKey] || envFile[envKey] || fallback || '').trim();
+  const pickPersistedOrEnvKey = (
+    override: PersistedModelOverride | undefined,
+    envKey: string,
+    fallback = '',
+  ): string => {
+    if (override?.clearApiKey) return '';
+    return override?.apiKey?.trim() || pick(envKey, fallback);
+  };
 
   const parseEffort = (raw: string, fallback: ReasoningEffort): ReasoningEffort => {
     const v = raw.trim().toLowerCase();
@@ -291,37 +339,56 @@ export function getEngineConfig(): EngineConfig {
   };
 
   const writerBaseUrl = pm.writer?.baseUrl?.trim() || pick('WRITER_BASE_URL', 'https://maas-api.cn-huabei-1.xf-yun.com/anthropic/v1/messages');
-  const writerApiKey = pm.writer?.apiKey?.trim() || pick('WRITER_API_KEY', '');
+  const writerApiKey = pickPersistedOrEnvKey(pm.writer, 'WRITER_API_KEY', '');
   const writerModel = pm.writer?.model?.trim() || pick('WRITER_MODEL', 'spark-x2.6');
   const writerTimeoutMs = clampTimeout(pm.writer?.timeoutMs ?? pick('WRITER_TIMEOUT_MS', '300000'), 300_000, 15_000, 600_000);
+  const writerProtocol = normalizeTextLlmProtocol(
+    pm.writer?.protocol ?? pick('WRITER_PROTOCOL', ''),
+    'anthropic_messages',
+  );
   const writerEffort = pm.writer?.effort && ['low', 'medium', 'high', 'max'].includes(pm.writer.effort)
     ? pm.writer.effort
     : undefined;
+  const writerContextWindowTokens = pm.writer?.clearContextWindowTokens
+    ? undefined
+    : pm.writer?.contextWindowTokens !== undefined
+      ? validateContextWindowTokens(pm.writer.contextWindowTokens, 'models.writer.contextWindowTokens')
+      : parseEnvContextWindowTokens(pick('WRITER_CONTEXT_WINDOW_TOKENS', ''));
 
   const logicBaseUrl = pm.logic?.baseUrl?.trim() || pick('LOGIC_BASE_URL', 'https://api.stepfun.com/step_plan/v1/messages');
-  const logicApiKey = pm.logic?.apiKey?.trim() || pick('LOGIC_API_KEY', '');
+  const logicApiKey = pickPersistedOrEnvKey(pm.logic, 'LOGIC_API_KEY', '');
   const logicModel = pm.logic?.model?.trim() || pick('LOGIC_MODEL', 'step-5');
   const logicTimeoutMs = clampTimeout(pm.logic?.timeoutMs ?? pick('LOGIC_TIMEOUT_MS', '180000'), 180_000, 15_000, 600_000);
+  const logicProtocol = normalizeTextLlmProtocol(
+    pm.logic?.protocol ?? pick('LOGIC_PROTOCOL', ''),
+    'anthropic_messages',
+  );
   const logicEffort = pm.logic?.effort || persisted.logicEffort || parseEffort(pick('LOGIC_EFFORT', 'max'), 'max');
   const logicFastEffort = pm.logic?.fastEffort || persisted.logicFastEffort || parseEffort(pick('LOGIC_FAST_EFFORT', 'low'), 'low');
 
   const embBaseUrl = normalizeEmbeddingUrl(
     pm.embedding?.baseUrl?.trim() || pick('EMBEDDING_BASE_URL', 'https://api.siliconflow.cn/v1/embeddings'),
   );
-  const embApiKey = pm.embedding?.apiKey?.trim() || pick('EMBEDDING_API_KEY', '');
+  const embApiKey = pickPersistedOrEnvKey(pm.embedding, 'EMBEDDING_API_KEY', '');
   const embModel = pm.embedding?.model?.trim() || pick('EMBEDDING_MODEL', 'Qwen/Qwen3-Embedding-8B');
   const embTimeoutMs = clampTimeout(pm.embedding?.timeoutMs ?? pick('EMBEDDING_TIMEOUT_MS', '30000'), 30_000, 5_000, 120_000);
 
   const rerankBaseUrl = pm.rerank?.baseUrl?.trim() || pick('RERANK_BASE_URL', 'https://api.siliconflow.cn/v1/rerank');
-  const rerankApiKey = pm.rerank?.apiKey?.trim() || pick('RERANK_API_KEY', embApiKey);
+  const rerankApiKey = pickPersistedOrEnvKey(pm.rerank, 'RERANK_API_KEY', embApiKey);
   const rerankModel = pm.rerank?.model?.trim() || pick('RERANK_MODEL', 'Qwen/Qwen3-Reranker-8B');
   const rerankTimeoutMs = clampTimeout(pm.rerank?.timeoutMs ?? pick('RERANK_TIMEOUT_MS', '35000'), 35_000, 5_000, 120_000);
 
   const fastRewriteUrl = pm.fastRewrite?.baseUrl?.trim() || pick('FAST_REWRITE_BASE_URL', 'https://api.siliconflow.cn/v1/chat/completions');
   const fastRewriteModel = pm.fastRewrite?.model?.trim() || pick('FAST_REWRITE_MODEL', 'Qwen/Qwen3-14B');
-  const fastRewriteKey = pm.fastRewrite?.apiKey?.trim() || pick('FAST_REWRITE_API_KEY', embApiKey || rerankApiKey || '');
-  const fastRewriteProtocol: 'openai' | 'anthropic' =
-    pm.fastRewrite?.protocol || (fastRewriteUrl.includes('/messages') ? 'anthropic' : 'openai');
+  const fastRewriteKey = pickPersistedOrEnvKey(pm.fastRewrite, 'FAST_REWRITE_API_KEY', embApiKey || rerankApiKey || '');
+  const fastRewriteProtocol: TextLlmProtocol = normalizeTextLlmProtocol(
+    pm.fastRewrite?.protocol,
+    fastRewriteUrl.includes('/messages')
+      ? 'anthropic_messages'
+      : fastRewriteUrl.includes('/responses')
+        ? 'openai_responses'
+        : 'openai_chat',
+  );
   const fastRewriteDisableThinking =
     pm.fastRewrite?.disableThinking !== undefined
       ? Boolean(pm.fastRewrite.disableThinking)
@@ -330,7 +397,7 @@ export function getEngineConfig(): EngineConfig {
   const fastRewriteTimeoutMs = clampTimeout(pm.fastRewrite?.timeoutMs ?? pick('FAST_REWRITE_TIMEOUT_MS', '25000'), 25_000, 5_000, 120_000);
 
   const jevBaseUrl = pm.jev?.baseUrl?.trim() || pick('JEV_BASE_URL', 'https://api.typesafe.ai/v1/systemone');
-  const jevApiKey = pm.jev?.apiKey?.trim() || pick('JEV_API_KEY', '');
+  const jevApiKey = pickPersistedOrEnvKey(pm.jev, 'JEV_API_KEY', '');
   const jevModel = pm.jev?.model?.trim() || pick('JEV_MODEL', 'jev-1.14.0');
   const jevTimeoutMs = clampTimeout(pm.jev?.timeoutMs ?? pick('JEV_TIMEOUT_MS', '20000'), 20_000, 3_000, 120_000);
   const persistedRetrieval = persisted.retrieval || {};
@@ -342,13 +409,16 @@ export function getEngineConfig(): EngineConfig {
       apiKey: writerApiKey,
       model: writerModel,
       timeoutMs: writerTimeoutMs,
+      protocol: writerProtocol,
       effort: writerEffort,
+      ...(writerContextWindowTokens !== undefined ? { contextWindowTokens: writerContextWindowTokens } : {}),
     },
     logic: {
       baseUrl: logicBaseUrl,
       apiKey: logicApiKey,
       model: logicModel,
       timeoutMs: logicTimeoutMs,
+      protocol: logicProtocol,
       effort: logicEffort,
       fastEffort: logicFastEffort,
     },
@@ -476,6 +546,61 @@ export function updateRetrievalConfig(
   return { ...cfg.retrieval };
 }
 
+export class SettingsValidationError extends Error {
+  constructor(
+    message: string,
+    public readonly code = 'INVALID_SETTINGS',
+  ) {
+    super(message);
+    this.name = 'SettingsValidationError';
+  }
+}
+
+function resolveCopyKeySource(params: {
+  targetKey: ModelEndpointKey;
+  sourceKey: ModelEndpointKey;
+  targetPatch: ModelEndpointPatch;
+  modelsPatch?: Partial<Record<ModelEndpointKey, ModelEndpointPatch>>;
+  persistedModels?: Partial<Record<ModelEndpointKey, PersistedModelOverride>>;
+  baseCfg: EngineConfig;
+}): {
+  apiKey: string;
+  baseUrl?: string;
+  protocol?: TextLlmProtocol;
+} {
+  const { targetKey, sourceKey, targetPatch, modelsPatch, persistedModels, baseCfg } = params;
+  if (sourceKey === targetKey) {
+    throw new SettingsValidationError(`模型槽位 [${targetKey}] 不可复用自身`, 'COPY_KEY_SELF');
+  }
+  const sourcePatch = modelsPatch?.[sourceKey];
+  const sameBatchKey = sourcePatch?.apiKey?.trim();
+  const persistedSourceKey = persistedModels?.[sourceKey]?.apiKey?.trim();
+  const previousSourceKey = baseCfg[sourceKey]?.apiKey?.trim();
+  const sourceExplicitlyCleared = Boolean(
+    sourcePatch?.clearApiKey || (!sameBatchKey && persistedModels?.[sourceKey]?.clearApiKey),
+  );
+  const resolvedSourceKey =
+    sameBatchKey ||
+    (sourceExplicitlyCleared ? '' : persistedSourceKey || previousSourceKey || '');
+  if (!resolvedSourceKey) {
+    throw new SettingsValidationError(
+      `无法复用模型槽位 [${sourceKey}]：来源槽位未配置 API Key，已中止切换以防误发旧凭据`,
+      'COPY_KEY_SOURCE_EMPTY',
+    );
+  }
+  const baseUrl = targetPatch.baseUrl?.trim()
+    ? undefined
+    : sourcePatch?.baseUrl?.trim() || baseCfg[sourceKey]?.baseUrl;
+  const isTextEndpoint = (key: ModelEndpointKey): key is 'writer' | 'logic' | 'fastRewrite' =>
+    key === 'writer' || key === 'logic' || key === 'fastRewrite';
+  const rawProto =
+    isTextEndpoint(targetKey) && isTextEndpoint(sourceKey) && !targetPatch.protocol
+      ? sourcePatch?.protocol || baseCfg[sourceKey].protocol
+      : undefined;
+  const protocol = rawProto && TEXT_LLM_PROTOCOLS.includes(rawProto) ? rawProto : undefined;
+  return { apiKey: resolvedSourceKey, baseUrl, protocol };
+}
+
 export function updateEngineSettings(
   patch: {
     retrieval?: Partial<EngineRetrievalConfig>;
@@ -497,7 +622,10 @@ export function updateEngineSettings(
     curPersisted.models || {},
   );
 
-  // 先处理全 6 路模型补丁（留空 apiKey 不覆盖；支持一键复用硅基流动/指定通道 Key）
+  const isTextEndpoint = (key: ModelEndpointKey): key is 'writer' | 'logic' | 'fastRewrite' =>
+    key === 'writer' || key === 'logic' || key === 'fastRewrite';
+
+  // 先处理全 6 路模型补丁（留空 apiKey 不覆盖；支持一键复用指定通道 protocol + baseUrl + Key）
   if (patch.models && typeof patch.models === 'object') {
     const keys: ModelEndpointKey[] = ['writer', 'logic', 'fastRewrite', 'jev', 'embedding', 'rerank'];
     const siliconFlowKey = beforeCfg.embedding.apiKey || beforeCfg.rerank.apiKey || beforeCfg.fastRewrite.apiKey || '';
@@ -506,6 +634,27 @@ export function updateEngineSettings(
       const mp = patch.models[k];
       if (!mp || typeof mp !== 'object') continue;
       const existing: PersistedModelOverride = { ...(nextModels[k] || {}) };
+
+      const hasContextWindowPatch =
+        mp.contextWindowTokens !== undefined || mp.clearContextWindowTokens !== undefined;
+      if (hasContextWindowPatch && k !== 'writer') {
+        throw new SettingsValidationError(
+          `上下文窗口上限仅支持 writer 主笔通道，收到非法通道：${k}`,
+          'INVALID_CONTEXT_WINDOW_TOKENS',
+        );
+      }
+      if (k === 'writer') {
+        if (mp.clearContextWindowTokens === true) {
+          delete existing.contextWindowTokens;
+          existing.clearContextWindowTokens = true;
+        } else if (mp.contextWindowTokens !== undefined) {
+          existing.contextWindowTokens = validateContextWindowTokens(
+            mp.contextWindowTokens,
+            'models.writer.contextWindowTokens',
+          );
+          delete existing.clearContextWindowTokens;
+        }
+      }
 
       if (typeof mp.baseUrl === 'string' && mp.baseUrl.trim()) {
         existing.baseUrl = k === 'embedding' ? normalizeEmbeddingUrl(mp.baseUrl) : mp.baseUrl.trim();
@@ -518,18 +667,36 @@ export function updateEngineSettings(
       }
       if (mp.clearApiKey) {
         delete existing.apiKey;
+        existing.clearApiKey = true;
       } else if (typeof mp.apiKey === 'string' && mp.apiKey.trim()) {
+        delete existing.clearApiKey;
         existing.apiKey = mp.apiKey.trim();
       } else if (mp.reuseSiliconFlowKey && siliconFlowKey) {
+        delete existing.clearApiKey;
         existing.apiKey = siliconFlowKey;
       } else if (mp.copyKeyFrom) {
-        const sourcePatch = patch.models?.[mp.copyKeyFrom];
-        const sameBatchKey = sourcePatch?.apiKey?.trim();
-        const persistedSourceKey = nextModels[mp.copyKeyFrom]?.apiKey;
-        const previousSourceKey = beforeCfg[mp.copyKeyFrom]?.apiKey;
-        const resolvedSourceKey = sameBatchKey ||
-          (sourcePatch?.clearApiKey ? undefined : persistedSourceKey || previousSourceKey);
-        if (resolvedSourceKey) existing.apiKey = resolvedSourceKey;
+        const copied = resolveCopyKeySource({
+          targetKey: k,
+          sourceKey: mp.copyKeyFrom,
+          targetPatch: mp,
+          modelsPatch: patch.models,
+          persistedModels: nextModels,
+          baseCfg: beforeCfg,
+        });
+        delete existing.clearApiKey;
+        existing.apiKey = copied.apiKey;
+        if (copied.baseUrl) {
+          existing.baseUrl = k === 'embedding' ? normalizeEmbeddingUrl(copied.baseUrl) : copied.baseUrl;
+        }
+        if (copied.protocol && isTextEndpoint(k)) {
+          existing.protocol = copied.protocol;
+        }
+      }
+
+      if (isTextEndpoint(k) && mp.protocol) {
+        if (TEXT_LLM_PROTOCOLS.includes(mp.protocol)) {
+          existing.protocol = mp.protocol;
+        }
       }
 
       if (k === 'writer') {
@@ -541,11 +708,6 @@ export function updateEngineSettings(
         if (mp.fastEffort && ['low', 'medium', 'high', 'max'].includes(mp.fastEffort)) existing.fastEffort = mp.fastEffort;
       }
       if (k === 'fastRewrite') {
-        if (mp.protocol === 'openai' || mp.protocol === 'anthropic') {
-          existing.protocol = mp.protocol;
-        } else if (existing.baseUrl) {
-          existing.protocol = existing.baseUrl.includes('/messages') ? 'anthropic' : 'openai';
-        }
         if (typeof mp.disableThinking === 'boolean') {
           existing.disableThinking = mp.disableThinking;
         }
@@ -604,26 +766,31 @@ export function getMaskedModelsSummary() {
   const cfg = getEngineConfig();
   return {
     writer: {
-      role: '主笔流式模型（Pass 2）',
+      role: '正文主笔模型（流式写作）',
       model: cfg.writer.model,
       baseUrl: cfg.writer.baseUrl,
       timeoutMs: cfg.writer.timeoutMs,
+      protocol: cfg.writer.protocol,
       ...(cfg.writer.effort ? { effort: cfg.writer.effort } : {}),
+      ...(cfg.writer.contextWindowTokens !== undefined
+        ? { contextWindowTokens: cfg.writer.contextWindowTokens }
+        : {}),
       configured: Boolean(cfg.writer.apiKey),
       maskedKey: maskSecret(cfg.writer.apiKey),
     },
     logic: {
-      role: '深谋导演 / 场记与终审（Pass 1/3）',
+      role: '深谋导演 / 后台场记与精修',
       model: cfg.logic.model,
       baseUrl: cfg.logic.baseUrl,
       timeoutMs: cfg.logic.timeoutMs,
+      protocol: cfg.logic.protocol,
       effort: cfg.logic.effort,
       fastEffort: cfg.logic.fastEffort,
       configured: Boolean(cfg.logic.apiKey),
       maskedKey: maskSecret(cfg.logic.apiKey),
     },
     fastRewrite: {
-      role: '查询改写模型（Pass 0 自适应）',
+      role: '轻量检索改写模型（长档自动启用）',
       model: cfg.fastRewrite.model,
       baseUrl: cfg.fastRewrite.baseUrl,
       timeoutMs: cfg.fastRewrite.timeoutMs,
@@ -633,7 +800,7 @@ export function getMaskedModelsSummary() {
       maskedKey: maskSecret(cfg.fastRewrite.apiKey),
     },
     jev: {
-      role: '语义路由、记忆终审与事后质检（Jev）',
+      role: '语义筛选、记忆终审与成文复核（Jev）',
       model: cfg.jev.model,
       baseUrl: cfg.jev.baseUrl,
       timeoutMs: cfg.jev.timeoutMs,
@@ -641,7 +808,7 @@ export function getMaskedModelsSummary() {
       maskedKey: maskSecret(cfg.jev.apiKey),
     },
     embedding: {
-      role: '长程记忆向量嵌入（Pass 0/3）',
+      role: '长程记忆语义索引（向量）',
       model: cfg.embedding.model,
       baseUrl: cfg.embedding.baseUrl,
       timeoutMs: cfg.embedding.timeoutMs,
@@ -649,7 +816,7 @@ export function getMaskedModelsSummary() {
       maskedKey: maskSecret(cfg.embedding.apiKey),
     },
     rerank: {
-      role: '宽漏斗交叉重排模型（Reranker）',
+      role: '长程记忆候选精排（Reranker）',
       model: cfg.rerank.model,
       baseUrl: cfg.rerank.baseUrl,
       timeoutMs: cfg.rerank.timeoutMs,
@@ -662,101 +829,131 @@ export function getMaskedModelsSummary() {
 export interface ModelProbeResult {
   key: ModelEndpointKey;
   model: string;
+  protocol?: TextLlmProtocol;
   ok: boolean;
   latencyMs: number;
   httpStatus?: number;
   message: string;
+  checks?: {
+    basic: TextLlmProbeCheck;
+    stream?: TextLlmProbeCheck;
+    json?: TextLlmProbeCheck;
+  };
+}
+
+function resolveEffectiveModelsWithDrafts(
+  baseCfg: EngineConfig,
+  draftModels?: Partial<Record<ModelEndpointKey, ModelEndpointPatch>>,
+): Pick<EngineConfig, ModelEndpointKey> {
+  const effective: Pick<EngineConfig, ModelEndpointKey> = {
+    writer: { ...baseCfg.writer },
+    logic: { ...baseCfg.logic },
+    fastRewrite: { ...baseCfg.fastRewrite },
+    jev: { ...baseCfg.jev },
+    embedding: { ...baseCfg.embedding },
+    rerank: { ...baseCfg.rerank },
+  };
+  if (!draftModels) return effective;
+
+  const isTextKey = (key: ModelEndpointKey): key is 'writer' | 'logic' | 'fastRewrite' =>
+    key === 'writer' || key === 'logic' || key === 'fastRewrite';
+  const keys: ModelEndpointKey[] = ['writer', 'logic', 'fastRewrite', 'jev', 'embedding', 'rerank'];
+
+  for (const k of keys) {
+    const dp = draftModels[k];
+    if (!dp) continue;
+    if (typeof dp.baseUrl === 'string' && dp.baseUrl.trim()) {
+      effective[k].baseUrl = k === 'embedding' ? normalizeEmbeddingUrl(dp.baseUrl) : dp.baseUrl.trim();
+    }
+    if (typeof dp.model === 'string' && dp.model.trim()) {
+      effective[k].model = dp.model.trim();
+    }
+    if (typeof dp.timeoutMs === 'number' && Number.isFinite(dp.timeoutMs) && dp.timeoutMs >= 3000) {
+      effective[k].timeoutMs = clampTimeout(dp.timeoutMs, effective[k].timeoutMs);
+    }
+    if (dp.clearApiKey) {
+      effective[k].apiKey = '';
+    } else if (typeof dp.apiKey === 'string' && dp.apiKey.trim()) {
+      effective[k].apiKey = dp.apiKey.trim();
+    } else if (dp.copyKeyFrom) {
+      const copied = resolveCopyKeySource({
+        targetKey: k,
+        sourceKey: dp.copyKeyFrom,
+        targetPatch: dp,
+        modelsPatch: draftModels,
+        baseCfg,
+      });
+      effective[k].apiKey = copied.apiKey;
+      if (copied.baseUrl) {
+        effective[k].baseUrl = k === 'embedding' ? normalizeEmbeddingUrl(copied.baseUrl) : copied.baseUrl;
+      }
+      if (copied.protocol && isTextKey(k)) {
+        effective[k].protocol = copied.protocol;
+      }
+    }
+    if (isTextKey(k) && dp.protocol && TEXT_LLM_PROTOCOLS.includes(dp.protocol)) {
+      effective[k].protocol = dp.protocol;
+    }
+    if (k === 'fastRewrite' && typeof dp.disableThinking === 'boolean') {
+      effective.fastRewrite.disableThinking = dp.disableThinking;
+    }
+    if (k === 'writer') {
+      if (dp.clearContextWindowTokens) {
+        delete effective.writer.contextWindowTokens;
+      } else if (dp.contextWindowTokens !== undefined) {
+        effective.writer.contextWindowTokens = validateContextWindowTokens(
+          dp.contextWindowTokens,
+          'models.writer.contextWindowTokens',
+        );
+      }
+    }
+  }
+  return effective;
 }
 
 export async function probeModelConnectivity(
-  target: 'all' | ModelEndpointKey = 'all',
+  targetOrOptions:
+    | 'all'
+    | ModelEndpointKey
+    | {
+        target?: 'all' | ModelEndpointKey;
+        draftModels?: Partial<Record<ModelEndpointKey, ModelEndpointPatch>>;
+        probeLevel?: 'basic' | 'full';
+      } = 'all',
 ): Promise<ModelProbeResult[]> {
-  const cfg = getEngineConfig();
+  const opts =
+    typeof targetOrOptions === 'string'
+      ? { target: targetOrOptions, probeLevel: 'basic' as const }
+      : targetOrOptions;
+  const target = opts.target || 'all';
+  const probeLevel = opts.probeLevel || 'basic';
+  const baseCfg = getEngineConfig();
+  const cfg = resolveEffectiveModelsWithDrafts(baseCfg, opts.draftModels);
   const targets: ModelEndpointKey[] =
     target === 'all' ? ['writer', 'logic', 'fastRewrite', 'jev', 'embedding', 'rerank'] : [target];
 
   const probeOne = async (key: ModelEndpointKey): Promise<ModelProbeResult> => {
     const started = Date.now();
     try {
-      if (key === 'fastRewrite') {
-        const ep = cfg.fastRewrite;
-        if (!ep.apiKey) {
-          return { key, model: ep.model, ok: false, latencyMs: 0, message: '未配置 API Key' };
-        }
-        const isAnthropic = ep.protocol === 'anthropic';
-        const res = await fetch(ep.baseUrl, {
-          method: 'POST',
-          headers: isAnthropic
-            ? {
-                'content-type': 'application/json',
-                'x-api-key': ep.apiKey,
-                'anthropic-version': '2023-06-01',
-                connection: 'close',
-              }
-            : {
-                'content-type': 'application/json',
-                authorization: `Bearer ${ep.apiKey}`,
-              },
-          body: JSON.stringify(
-            isAnthropic
-              ? { model: ep.model, max_tokens: 16, messages: [{ role: 'user', content: 'Reply OK' }] }
-              : {
-                  model: ep.model,
-                  max_tokens: 16,
-                  temperature: 0.1,
-                  messages: [{ role: 'user', content: 'Reply OK' }],
-                  ...(ep.disableThinking ? { enable_thinking: false } : {}),
-                },
-          ),
-          signal: AbortSignal.timeout(Math.min(30_000, Math.max(12_000, ep.timeoutMs))),
-        });
-        const latencyMs = Date.now() - started;
-        if (!res.ok) {
-          const txt = await res.text().catch(() => '');
-          return {
-            key,
-            model: ep.model,
-            ok: false,
-            latencyMs,
-            httpStatus: res.status,
-            message: `HTTP ${res.status}: ${txt.slice(0, 120)}`,
-          };
-        }
-        return { key, model: ep.model, ok: true, latencyMs, httpStatus: res.status, message: '查询改写正常' };
-      }
-      if (key === 'writer' || key === 'logic') {
+      if (key === 'writer' || key === 'logic' || key === 'fastRewrite') {
         const ep = cfg[key];
         if (!ep.apiKey) {
-          return { key, model: ep.model, ok: false, latencyMs: 0, message: '未配置 API Key' };
+          return { key, model: ep.model, protocol: ep.protocol, ok: false, latencyMs: 0, message: '未配置 API Key' };
         }
-        const res = await fetch(ep.baseUrl, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-api-key': ep.apiKey,
-            'anthropic-version': '2023-06-01',
-            connection: 'close',
-          },
-          body: JSON.stringify({
-            model: ep.model,
-            max_tokens: 16,
-            messages: [{ role: 'user', content: 'Reply OK' }],
-          }),
-          signal: AbortSignal.timeout(Math.min(30_000, Math.max(15_000, ep.timeoutMs))),
+        const res = await probeTextLlmEndpoint({
+          endpoint: ep,
+          role: key,
+          probeLevel,
         });
-        const latencyMs = Date.now() - started;
-        if (!res.ok) {
-          const txt = await res.text().catch(() => '');
-          return {
-            key,
-            model: ep.model,
-            ok: false,
-            latencyMs,
-            httpStatus: res.status,
-            message: `HTTP ${res.status}: ${txt.slice(0, 120)}`,
-          };
-        }
-        return { key, model: ep.model, ok: true, latencyMs, httpStatus: res.status, message: '连通正常' };
+        return {
+          key,
+          model: ep.model,
+          protocol: ep.protocol,
+          ok: res.ok,
+          latencyMs: res.latencyMs,
+          message: res.message,
+          checks: res.checks,
+        };
       }
 
       if (key === 'jev') {
@@ -853,7 +1050,7 @@ export async function probeModelConnectivity(
     } catch (err) {
       return {
         key,
-        model: cfg[key].model,
+        model: cfg[key]?.model || '',
         ok: false,
         latencyMs: Date.now() - started,
         message: err instanceof Error ? err.message : String(err),

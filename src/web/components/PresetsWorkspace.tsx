@@ -1,0 +1,3344 @@
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  GitMerge,
+  Info,
+  LockKeyhole,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Sliders,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  PipelineNotice,
+  PresetDocument,
+  PresetModule,
+  PresetSlot,
+  PresetUiSectionKey,
+  WorldPackEntity,
+  WorldPackMeta,
+} from '../../shared/types.js';
+import { estimateTokens, formatTokens } from '../../shared/tokens.js';
+import {
+  api,
+  ApiHttpError,
+  type PresetAgentPreview,
+  type PresetPreviewAgent,
+  type PresetUsageInfo,
+  type WorldPackListItem,
+} from '../api.js';
+import { CsvTextInput } from './CsvTextInput.js';
+import { DfSelect } from './DfSelect.js';
+import { DfSwitch } from './DfSwitch.js';
+import { ConfirmDialog, PromptDialog, useConfirmDialog, useEscapeKey } from './DialogModal.js';
+import type { StudioJumpRequest } from './StudioWorkspace.js';
+
+type PipelineView = 'writer' | 'director' | 'backend';
+type CadenceOption = 'auto' | 'novel' | 'dialogue';
+
+interface ModuleEditDraft {
+  name: string;
+  group: string;
+  kind: 'toggle' | 'radio';
+  radioGroup: string;
+  slot: PresetSlot;
+  syncToDirector: boolean;
+  content: string;
+}
+
+interface WorldContextPreviewState {
+  worldPackId: string;
+  worldPackTitle: string;
+  writerRulesText: string;
+  writerRulesEstTokens: number;
+  constantLoreText: string;
+  constantLoreCount: number;
+  constantLoreEstTokens: number;
+  antiComplianceDefault: string;
+  storyPhasesEnabled: boolean;
+}
+
+function isMainPresetSlot(slot: PresetSlot): boolean {
+  return slot === 'system_top' || slot === 'before_history' || slot === 'after_history' || slot === 'post_action';
+}
+
+export interface PresetsWorkspaceJumpIntent {
+  presetId?: string;
+  moduleId?: string;
+  nonce: number;
+}
+
+interface Props {
+  headerLeading?: React.ReactNode;
+  headerTrailing?: React.ReactNode;
+  registerDirtyCheck?: (fn: (() => string | null) | null) => void;
+  registerJumpGuard?: (fn: ((req: StudioJumpRequest) => Promise<boolean>) | null) => void;
+  isMobile?: boolean;
+  onMobileSubViewChange?: (active: boolean) => void;
+  presets: PresetDocument[];
+  presetUsage?: Record<string, PresetUsageInfo>;
+  preferredPresetId?: string | null;
+  onSelectedPresetChange?: (presetId: string) => void;
+  activePresetId: string;
+  hasActiveSave: boolean;
+  activeSaveTitle?: string;
+  worldpacks: WorldPackListItem[];
+  preferredWorldPackId?: string | null;
+  jumpIntent?: PresetsWorkspaceJumpIntent | null;
+  onPresetsRefresh: () => Promise<void>;
+  onWorldPackChanged: () => Promise<void>;
+  onSelectSavePreset: (presetId: string) => Promise<boolean>;
+  onOpenContextOverview?: (worldPackId?: string, presetId?: string) => void;
+  onNotice?: (notice: PipelineNotice) => void;
+  onToast?: (msg: string) => void;
+}
+
+const SECTION_ORDER: Array<{
+  key: PresetUiSectionKey;
+  title: string;
+  shortTitle: string;
+  shortHint: string;
+  dotColor: string;
+  defaultSlot: PresetSlot;
+}> = [
+  {
+    key: 'systemTop',
+    title: '系统最顶（L0）',
+    shortTitle: '顶层 L0',
+    shortHint: '置于世界设定之前（L0 缓存），适合核心创作定位、总纲与人物塑造心法',
+    dotColor: 'var(--accent-secondary)',
+    defaultSlot: 'system_top',
+  },
+  {
+    key: 'beforeStatic',
+    title: '冷区规则（L0）',
+    shortTitle: '冷区 L0',
+    shortHint: '置于常驻设定之后、历史对话之前（L0 缓存），适合人称、文风与行为准则',
+    dotColor: 'var(--accent-secondary)',
+    defaultSlot: 'before_history',
+  },
+  {
+    key: 'afterContext',
+    title: '热区中段（L2）',
+    shortTitle: '中段 L2',
+    shortHint: '置于状态、档案与回忆之后、导演节拍之前（L2 动态，支持每轮随机微调）',
+    dotColor: 'var(--accent-primary)',
+    defaultSlot: 'after_history',
+  },
+  {
+    key: 'postAction',
+    title: '临笔尾部（L2）',
+    shortTitle: '尾部 L2',
+    shortHint: '紧贴玩家行动之后（L2 最高权重），适合篇幅、去套话与收尾约束',
+    dotColor: 'var(--accent-danger)',
+    defaultSlot: 'post_action',
+  },
+  {
+    key: 'backendGuidance',
+    title: '独立流水线（Pass 1 / Pass 3）',
+    shortTitle: '独立流水线',
+    shortHint: '分别发给 Pass 1 深谋导演、Pass 3 行动选项或成文校对模型，不占主笔上下文槽位',
+    dotColor: 'var(--text-muted)',
+    defaultSlot: 'options',
+  },
+];
+
+const GROUP_DISPLAY_TITLE_MAP: Record<string, string> = {
+  '人物逻辑与世界重力': '人物逻辑与现实边界',
+  '戏剧控场工艺': '场景调度与剧情控场',
+  '每轮动态扰动': '每轮随机微调与生活插曲',
+};
+
+const BACKEND_SLOT_GROUP_TITLE: Record<'director' | 'options' | 'critic', string> = {
+  director: '深谋导演分镜偏好',
+  options: '行动选项生成风格',
+  critic: '成文终审校对标准',
+};
+
+function deriveBucketDotColor(
+  sectionKey: PresetUiSectionKey,
+  modules: PresetModule[],
+  fallbackSlot: PresetSlot,
+): string {
+  const slot = modules[0]?.slot ?? fallbackSlot;
+  if (slot === 'system_top' || slot === 'before_history') return 'var(--accent-secondary)';
+  if (slot === 'after_history') return 'var(--accent-primary)';
+  if (slot === 'post_action') return 'var(--accent-danger)';
+  if (slot === 'director') return 'var(--accent-secondary)';
+  if (slot === 'options' || slot === 'critic') return 'var(--text-muted)';
+  return sectionKey === 'systemTop' || sectionKey === 'beforeStatic'
+    ? 'var(--accent-secondary)'
+    : 'var(--accent-primary)';
+}
+
+function formatGroupDisplayTitle(bucket: SemanticGroupBucket, fallbackSlot: PresetSlot): string {
+  const slot = bucket.modules[0]?.slot ?? fallbackSlot;
+  let base = GROUP_DISPLAY_TITLE_MAP[bucket.groupName] ?? bucket.groupName;
+  if (
+    bucket.groupName === '后台辅助指令' &&
+    (slot === 'director' || slot === 'options' || slot === 'critic')
+  ) {
+    base = BACKEND_SLOT_GROUP_TITLE[slot];
+  }
+  return base;
+}
+
+const SLOT_LABELS: Record<PresetSlot, string> = {
+  system_top: '系统最顶（世界设定之前 · L0）',
+  before_history: '冷区规则（常驻设定之后 · L0）',
+  after_history: '热区中段（状态记忆之后 · L2）',
+  post_action: '临笔尾部（行动之后 · L2 最高权重）',
+  director: '深谋导演专属（Pass 1）',
+  options: '行动选项生成（Pass 3）',
+  critic: '成文校对（Pass 3）',
+};
+
+const MAIN_SLOT_OPTIONS: Array<{ value: PresetSlot; label: string; description: string }> = [
+  { value: 'system_top', label: '系统最顶 · 世界设定之前（L0 缓存）', description: '最先进入主笔 System 前缀，可勾选「同步导演」' },
+  { value: 'before_history', label: '冷区规则 · 常驻设定之后（L0 缓存）', description: '放在常驻词条与历史对话之间，支持缓存加速' },
+  { value: 'after_history', label: '热区中段 · 状态记忆之后（L2 动态）', description: '放在状态/回忆与导演节拍之间，支持每轮随机变化' },
+  { value: 'post_action', label: '临笔尾部 · 玩家行动之后（L2 最高权重）', description: '紧贴动笔之前，权重最高且适合篇幅、去套话与收尾约束' },
+];
+
+const BACKEND_SLOT_OPTIONS: Array<{ value: PresetSlot; label: string; description: string }> = [
+  { value: 'director', label: '深谋导演专属（Pass 1）', description: '仅发给深谋导演模型，不占主笔正文上下文' },
+  { value: 'options', label: '行动选项生成（Pass 3）', description: '仅发给选项建议模型，不占主笔正文上下文' },
+  { value: 'critic', label: '成文校对（Pass 3）', description: '仅发给成文校对模型，不占主笔正文上下文' },
+];
+
+const SLOT_OPTIONS = [...MAIN_SLOT_OPTIONS, ...BACKEND_SLOT_OPTIONS];
+
+const SLOT_SHORT_LABELS: Record<PresetSlot, string> = {
+  system_top: '系统最顶',
+  before_history: '冷区规则',
+  after_history: '热区中段',
+  post_action: '临笔尾部',
+  director: '导演专属',
+  options: '行动选项',
+  critic: '成文校对',
+};
+
+function derivePresetUiSection(m: Pick<PresetModule, 'slot'>): PresetUiSectionKey {
+  if (m.slot === 'system_top') return 'systemTop';
+  if (m.slot === 'director' || m.slot === 'options' || m.slot === 'critic') return 'backendGuidance';
+  if (m.slot === 'post_action') return 'postAction';
+  if (m.slot === 'after_history') return 'afterContext';
+  return 'beforeStatic';
+}
+
+type LayerRenderItem =
+  | { kind: 'radio_group'; group: string; modules: PresetModule[] }
+  | { kind: 'module'; module: PresetModule };
+
+function groupLayerModules(list: PresetModule[]): LayerRenderItem[] {
+  const result: LayerRenderItem[] = [];
+  const radioMap = new Map<string, PresetModule[]>();
+  for (const m of list) {
+    if (m.kind === 'radio' && m.radioGroup) {
+      let bucket = radioMap.get(m.radioGroup);
+      if (!bucket) {
+        bucket = [];
+        radioMap.set(m.radioGroup, bucket);
+        result.push({ kind: 'radio_group', group: m.radioGroup, modules: bucket });
+      }
+      bucket.push(m);
+    } else {
+      result.push({ kind: 'module', module: m });
+    }
+  }
+  return result;
+}
+
+interface SemanticGroupBucket {
+  groupName: string;
+  modules: PresetModule[];
+  items: LayerRenderItem[];
+}
+
+function groupSectionBySemanticGroup(list: PresetModule[]): SemanticGroupBucket[] {
+  const order: string[] = [];
+  const byGroup = new Map<string, PresetModule[]>();
+  for (const m of list) {
+    const g = m.group?.trim() || '自定义模块';
+    let bucket = byGroup.get(g);
+    if (!bucket) {
+      bucket = [];
+      byGroup.set(g, bucket);
+      order.push(g);
+    }
+    bucket.push(m);
+  }
+  return order.map((groupName) => {
+    const mods = byGroup.get(groupName)!;
+    return {
+      groupName,
+      modules: mods,
+      items: groupLayerModules(mods),
+    };
+  });
+}
+
+function makeModuleDraft(m: PresetModule): ModuleEditDraft {
+  return {
+    name: m.name,
+    group: m.group || '自定义模块',
+    kind: m.kind,
+    radioGroup: m.radioGroup || '',
+    slot: m.slot,
+    syncToDirector: m.syncToDirector === true,
+    content: m.content,
+  };
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function formatRadioOptionLabel(rawName: string, radioGroup: string): { primary: string; note?: string } {
+  let cleaned = rawName.trim();
+  const groupTrim = radioGroup.trim();
+  if (groupTrim) {
+    const prefixRe = new RegExp(`^${escapeRegExp(groupTrim)}\\s*(?:[（(]单选[）)])?\\s*[：:]\\s*`);
+    const stripped = cleaned.replace(prefixRe, '').trim();
+    if (stripped) cleaned = stripped;
+  }
+  const parenMatch = cleaned.match(/^(.+?)\s*[（(]([^（）()]+)[）)]$/);
+  if (parenMatch && parenMatch[1].trim().length >= 2) {
+    return {
+      primary: parenMatch[1].trim(),
+      note: parenMatch[2].trim(),
+    };
+  }
+  return { primary: cleaned };
+}
+
+function buildGroupActiveSummary(bucket: SemanticGroupBucket): string {
+  const labels: string[] = [];
+  for (const item of bucket.items) {
+    if (item.kind === 'radio_group') {
+      const picked = item.modules.find((m) => m.enabled);
+      if (picked) {
+        labels.push(formatRadioOptionLabel(picked.name, item.group).primary);
+      }
+    } else if (item.module.enabled) {
+      labels.push(formatRadioOptionLabel(item.module.name, '').primary);
+    }
+  }
+  if (labels.length === 0) return '当前未启用';
+  if (labels.length <= 3) return labels.join(' · ');
+  return `${labels.slice(0, 3).join(' · ')} 等 ${labels.length} 项`;
+}
+
+function sameStringArray(a: string[] | undefined, b: string[] | undefined): boolean {
+  const left = a || [];
+  const right = b || [];
+  return left.length === right.length && left.every((val, idx) => val === right[idx]);
+}
+
+const PresetContextAnchor: React.FC<{
+  title: string;
+  detail: string;
+  layerTag?: 'L0 极冷缓存' | 'L0 卷宗缓存' | 'L1 滑窗' | 'L2 热区' | 'Pass 1';
+  tokens?: number;
+  expandContent?: string;
+  testId?: string;
+}> = ({ title, detail, layerTag, tokens, expandContent, testId }) => {
+  const [expanded, setExpanded] = useState(false);
+  const canExpand = Boolean(expandContent && expandContent.trim());
+  return (
+    <div
+      className="df-preset-context-anchor"
+      data-testid={testId}
+      title="系统上下文锚点由引擎按固定顺序注入，点击可展开透视内容"
+    >
+      <button
+        type="button"
+        disabled={!canExpand}
+        onClick={() => canExpand && setExpanded((prev) => !prev)}
+        aria-expanded={canExpand ? expanded : undefined}
+        className="df-preset-context-anchor-trigger disabled:cursor-default"
+      >
+        <span className="df-preset-context-anchor-icon">
+          <LockKeyhole className="h-3.5 w-3.5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            {layerTag && (
+              <span
+                className="df-preset-layer-pill"
+                style={{
+                  background: layerTag.startsWith('L0')
+                    ? 'var(--accent-secondary-soft)'
+                    : layerTag === 'L1 滑窗'
+                      ? 'var(--bg-elevated)'
+                      : 'var(--accent-primary-soft)',
+                  color: layerTag.startsWith('L0')
+                    ? 'var(--accent-secondary)'
+                    : layerTag === 'L1 滑窗'
+                      ? 'var(--text-secondary)'
+                      : 'var(--accent-primary)',
+                }}
+              >
+                {layerTag}
+              </span>
+            )}
+            <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              {title}
+            </span>
+            {tokens !== undefined && (
+              <span className="df-tabular font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                ~{formatTokens(tokens)} tok
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+            {detail}
+          </div>
+        </div>
+        <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
+          <span>引擎锁定</span>
+          {canExpand && (expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />)}
+        </span>
+      </button>
+      {canExpand && expanded && (
+        <pre className="df-preset-anchor-body">{expandContent}</pre>
+      )}
+    </div>
+  );
+};
+
+export const PresetsWorkspace: React.FC<Props> = ({
+  headerLeading,
+  headerTrailing,
+  registerDirtyCheck,
+  registerJumpGuard,
+  isMobile = false,
+  onMobileSubViewChange,
+  presets,
+  presetUsage = {},
+  preferredPresetId,
+  onSelectedPresetChange,
+  activePresetId,
+  hasActiveSave,
+  activeSaveTitle,
+  worldpacks,
+  preferredWorldPackId,
+  jumpIntent,
+  onPresetsRefresh,
+  onWorldPackChanged,
+  onSelectSavePreset,
+  onOpenContextOverview,
+  onNotice,
+  onToast,
+}) => {
+  const { confirm, confirmDialog, confirmOpen } = useConfirmDialog();
+  const pushError = useCallback(
+    (stage: string, title: string, err: unknown) => {
+      const detail = err instanceof Error ? err.message : String(err);
+      onNotice?.({
+        id: `ntc_pr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        level: 'error',
+        stage,
+        title,
+        detail,
+        createdAt: Date.now(),
+      });
+    },
+    [onNotice],
+  );
+  const showToast = useCallback((msg: string) => onToast?.(msg), [onToast]);
+
+  const [selectedPresetId, setSelectedPresetId] = useState(
+    preferredPresetId || activePresetId || presets[0]?.id || '',
+  );
+  const [selectedWpId, setSelectedWpId] = useState<string>(
+    preferredWorldPackId || worldpacks[0]?.id || '',
+  );
+  const [targetWpMeta, setTargetWpMeta] = useState<WorldPackMeta | null>(null);
+  const [targetWpEntities, setTargetWpEntities] = useState<WorldPackEntity[]>([]);
+
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [applyingPreset, setApplyingPreset] = useState(false);
+  const [syncingBuiltinModules, setSyncingBuiltinModules] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // NarrativeSpec editor state (using raw strings for numeric inputs so typing never jumps)
+  const [minCharsText, setMinCharsText] = useState('2200');
+  const [maxCharsText, setMaxCharsText] = useState('');
+  const [cadenceDraft, setCadenceDraft] = useState<CadenceOption>('auto');
+  const [blacklistDraft, setBlacklistDraft] = useState<string[]>([]);
+  const [savingSpec, setSavingSpec] = useState(false);
+
+  const [pipelineView, setPipelineView] = useState<PipelineView>('writer');
+  const [moduleSearch, setModuleSearch] = useState('');
+  const deferredModuleSearch = useDeferredValue(moduleSearch);
+  const [subGroupOpenMap, setSubGroupOpenMap] = useState<Record<string, boolean>>({});
+  const presetScrollRef = useRef<HTMLDivElement>(null);
+
+  // Slide-over module editor / creator drawer
+  const [editingModId, setEditingModId] = useState<string | null>(null);
+  const [modDraft, setModDraft] = useState<ModuleEditDraft | null>(null);
+  const [savingMod, setSavingMod] = useState(false);
+  const [addingModule, setAddingModule] = useState(false);
+  const [newMod, setNewMod] = useState<{
+    name: string;
+    group: string;
+    kind: 'toggle' | 'radio';
+    radioGroup: string;
+    slot: PresetSlot;
+    syncToDirector: boolean;
+    content: string;
+  }>({
+    name: '',
+    group: '自定义模块',
+    kind: 'toggle',
+    radioGroup: '',
+    slot: 'before_history',
+    syncToDirector: false,
+    content: '',
+  });
+  const newModBaselineRef = useRef(newMod);
+
+  // 跨预设缝合弹窗
+  const [stitchOpen, setStitchOpen] = useState(false);
+  const [stitchSourceId, setStitchSourceId] = useState('');
+  const [stitchSearch, setStitchSearch] = useState('');
+  const [stitchSelectedIds, setStitchSelectedIds] = useState<string[]>([]);
+  const [stitchTargetGroup, setStitchTargetGroup] = useState('');
+  const [stitchTargetSlot, setStitchTargetSlot] = useState<'' | PresetSlot>('');
+  const [stitching, setStitching] = useState(false);
+
+  // 提示词编译预览抽屉
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewAgent, setPreviewAgent] = useState<PresetPreviewAgent>('writer');
+  const [previewData, setPreviewData] = useState<Record<PresetPreviewAgent, PresetAgentPreview> | null>(null);
+  const [worldContextPreview, setWorldContextPreview] = useState<WorldContextPreviewState | null>(null);
+  const [previewHighlight, setPreviewHighlight] = useState<
+    'world_rules' | 'system_top' | 'constant_lore' | 'before' | 'after' | 'post' | null
+  >(null);
+  const previewWorldRulesRef = useRef<HTMLDivElement>(null);
+  const previewSystemTopRef = useRef<HTMLDivElement>(null);
+  const previewConstantLoreRef = useRef<HTMLDivElement>(null);
+  const previewBeforeRef = useRef<HTMLDivElement>(null);
+  const previewAfterRef = useRef<HTMLDivElement>(null);
+  const previewPostRef = useRef<HTMLDivElement>(null);
+
+  const [presetPrompt, setPresetPrompt] = useState<{ cloneFromId?: string; defaultName: string } | null>(null);
+  const [forceDeleteState, setForceDeleteState] = useState<{
+    presetId: string;
+    presetName: string;
+    usage: PresetUsageInfo;
+  } | null>(null);
+
+  const previewSeqRef = useRef(0);
+  const wpSeqRef = useRef(0);
+
+  const mobileSubViewActive = isMobile && (Boolean(editingModId) || addingModule);
+  const newModDirty = addingModule && JSON.stringify(newMod) !== JSON.stringify(newModBaselineRef.current);
+
+  useEffect(() => {
+    onMobileSubViewChange?.(mobileSubViewActive);
+  }, [mobileSubViewActive, onMobileSubViewChange]);
+
+  useEffect(() => () => onMobileSubViewChange?.(false), [onMobileSubViewChange]);
+
+  useEffect(() => {
+    if (!selectedPresetId && (preferredPresetId || activePresetId || presets[0]?.id)) {
+      const next = preferredPresetId || activePresetId || presets[0].id;
+      setSelectedPresetId(next);
+      onSelectedPresetChange?.(next);
+    }
+  }, [preferredPresetId, activePresetId, presets, selectedPresetId, onSelectedPresetChange]);
+
+  useEffect(() => {
+    if (preferredWorldPackId && worldpacks.some((w) => w.id === preferredWorldPackId)) {
+      setSelectedWpId(preferredWorldPackId);
+    } else if (!selectedWpId && worldpacks[0]?.id) {
+      setSelectedWpId(worldpacks[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preferredWorldPackId, worldpacks.length]);
+
+  useEffect(() => {
+    setTargetWpMeta(null);
+    setTargetWpEntities([]);
+    if (!selectedWpId) return;
+    const seq = ++wpSeqRef.current;
+    void api
+      .getWorldPack(selectedWpId)
+      .then((res) => {
+        if (seq !== wpSeqRef.current) return;
+        setTargetWpMeta(res.meta);
+        setTargetWpEntities(res.entities);
+      })
+      .catch(() => {
+        // ignore optional preview worldpack errors
+      });
+  }, [selectedWpId]);
+
+  const currentPreset = useMemo(
+    () => presets.find((p) => p.id === selectedPresetId) || presets[0] || null,
+    [presets, selectedPresetId],
+  );
+
+  const otherPresets = useMemo(
+    () => presets.filter((p) => p.id !== currentPreset?.id),
+    [presets, currentPreset?.id],
+  );
+
+  const workTitleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const w of worldpacks) map.set(w.id, w.title);
+    return map;
+  }, [worldpacks]);
+
+  const constantLoreTokens = useMemo(
+    () =>
+      targetWpEntities
+        .filter((entity) => entity.constant || entity.activationPolicy === 'always')
+        .reduce((total, entity) => total + estimateTokens(`### ${entity.comment}\n${entity.content}`), 0),
+    [targetWpEntities],
+  );
+
+  const lengthModule = useMemo(
+    () => currentPreset?.modules.find((module) => module.id === 'native_core_length' || module.name === '单回篇幅要求') || null,
+    [currentPreset?.modules],
+  );
+
+  const existingGroups = useMemo(() => {
+    if (!currentPreset) return ['基础写作设定', '文风与排版', '节奏、氛围与关系', '自定义模块'];
+    const set = new Set<string>(['基础写作设定', '文风与排版', '节奏、氛围与关系', '人物性格与剧情逻辑', '自定义模块']);
+    for (const m of currentPreset.modules) {
+      if (m.group?.trim()) set.add(m.group.trim());
+    }
+    return Array.from(set);
+  }, [currentPreset]);
+
+  const existingRadioGroups = useMemo(() => {
+    if (!currentPreset) return [];
+    const set = new Set<string>();
+    for (const m of currentPreset.modules) {
+      if (m.kind === 'radio' && m.radioGroup?.trim()) set.add(m.radioGroup.trim());
+    }
+    return Array.from(set);
+  }, [currentPreset]);
+
+  const savedSpecBaseline = useMemo(
+    () => ({
+      targetMinChars: currentPreset?.spec?.targetMinChars ?? 2200,
+      ...(currentPreset?.spec?.targetMaxChars !== undefined
+        ? { targetMaxChars: currentPreset.spec.targetMaxChars }
+        : {}),
+      ...(currentPreset?.spec?.narrativeCadence
+        ? { narrativeCadence: currentPreset.spec.narrativeCadence }
+        : {}),
+      ...(currentPreset?.spec?.actionRepeatBlacklist !== undefined
+        ? { actionRepeatBlacklist: currentPreset.spec.actionRepeatBlacklist }
+        : {}),
+    }),
+    [currentPreset?.spec],
+  );
+
+  const specValidationError = useMemo(() => {
+    const minVal = Number(minCharsText.trim());
+    if (!minCharsText.trim() || !Number.isFinite(minVal) || minVal < 50 || minVal > 50000) {
+      return '最小篇幅须在 50–50,000 之间';
+    }
+    if (maxCharsText.trim()) {
+      const maxVal = Number(maxCharsText.trim());
+      if (!Number.isFinite(maxVal) || maxVal < 50 || maxVal > 100000) {
+        return '最大篇幅须在 50–100,000 之间';
+      }
+      if (Math.round(maxVal) < Math.round(minVal)) {
+        return '最大篇幅不得小于最小篇幅';
+      }
+    }
+    return null;
+  }, [minCharsText, maxCharsText]);
+
+  const specDirty = useMemo(() => {
+    if (!currentPreset) return false;
+    const minNum = Number(minCharsText.trim());
+    const maxNum = maxCharsText.trim() ? Number(maxCharsText.trim()) : undefined;
+    const baseCadence: CadenceOption = savedSpecBaseline.narrativeCadence || 'auto';
+    return (
+      Math.round(minNum) !== savedSpecBaseline.targetMinChars ||
+      (maxNum !== undefined ? Math.round(maxNum) : undefined) !== savedSpecBaseline.targetMaxChars ||
+      cadenceDraft !== baseCadence ||
+      !sameStringArray(blacklistDraft, savedSpecBaseline.actionRepeatBlacklist)
+    );
+  }, [currentPreset, minCharsText, maxCharsText, cadenceDraft, blacklistDraft, savedSpecBaseline]);
+
+  const syncSpecDraftFromBaseline = useCallback(() => {
+    setMinCharsText(String(savedSpecBaseline.targetMinChars));
+    setMaxCharsText(
+      savedSpecBaseline.targetMaxChars !== undefined ? String(savedSpecBaseline.targetMaxChars) : '',
+    );
+    setCadenceDraft(savedSpecBaseline.narrativeCadence || 'auto');
+    setBlacklistDraft([...(savedSpecBaseline.actionRepeatBlacklist || [])]);
+  }, [savedSpecBaseline]);
+
+  const editingModule = useMemo(
+    () => (currentPreset && editingModId ? currentPreset.modules.find((m) => m.id === editingModId) || null : null),
+    [currentPreset, editingModId],
+  );
+
+  const editingRadioSiblings = useMemo(() => {
+    if (!currentPreset || !editingModule || editingModule.kind !== 'radio' || !editingModule.radioGroup) {
+      return [];
+    }
+    return [...currentPreset.modules]
+      .filter((m) => m.kind === 'radio' && m.radioGroup === editingModule.radioGroup)
+      .sort((a, b) => a.order - b.order);
+  }, [currentPreset, editingModule]);
+
+  const modDirty = useMemo(() => {
+    if (!editingModule || !modDraft) return false;
+    return (
+      editingModule.name !== modDraft.name ||
+      (editingModule.group || '自定义模块') !== modDraft.group ||
+      editingModule.kind !== modDraft.kind ||
+      (editingModule.radioGroup || '') !== (modDraft.kind === 'radio' ? modDraft.radioGroup : '') ||
+      editingModule.slot !== modDraft.slot ||
+      (editingModule.syncToDirector === true) !== modDraft.syncToDirector ||
+      editingModule.content !== modDraft.content
+    );
+  }, [editingModule, modDraft]);
+
+  useEffect(() => {
+    if (currentPreset) {
+      syncSpecDraftFromBaseline();
+      setEditingModId(null);
+      setModDraft(null);
+      setAddingModule(false);
+      setModuleSearch('');
+      setSubGroupOpenMap({});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPreset?.id]);
+
+  // One-shot jump intent consumption (from Context Overview / Quick Search / WorldPack)
+  const lastConsumedJumpRef = useRef(0);
+  useEffect(() => {
+    if (!jumpIntent || jumpIntent.nonce === 0 || jumpIntent.nonce === lastConsumedJumpRef.current) return;
+    lastConsumedJumpRef.current = jumpIntent.nonce;
+    const targetPreset =
+      (jumpIntent.presetId ? presets.find((p) => p.id === jumpIntent.presetId) : null) || currentPreset;
+    if (!targetPreset) return;
+    if (targetPreset.id !== selectedPresetId) {
+      setSelectedPresetId(targetPreset.id);
+      onSelectedPresetChange?.(targetPreset.id);
+    }
+    if (jumpIntent.moduleId) {
+      const targetMod = targetPreset.modules.find((m) => m.id === jumpIntent.moduleId);
+      if (targetMod) {
+        setModuleSearch('');
+        if (targetMod.slot === 'director' || targetMod.slot === 'options' || targetMod.slot === 'critic') {
+          setPipelineView('backend');
+        } else {
+          setPipelineView('writer');
+        }
+        setSubGroupOpenMap((prev) => ({
+          ...prev,
+          [`${derivePresetUiSection(targetMod)}::${targetMod.group || '自定义模块'}`]: true,
+        }));
+        const keepSameDirtyDraft =
+          targetPreset.id === selectedPresetId && editingModId === targetMod.id && modDirty;
+        if (!keepSameDirtyDraft) {
+          setAddingModule(false);
+          setEditingModId(targetMod.id);
+          setModDraft(makeModuleDraft(targetMod));
+        }
+      }
+    }
+  }, [jumpIntent, presets, currentPreset, selectedPresetId, onSelectedPresetChange, editingModId, modDirty]);
+
+  const jumpGuardRef = useRef<(req: StudioJumpRequest) => Promise<boolean>>(async () => true);
+  jumpGuardRef.current = async (req: StudioJumpRequest) => {
+    if (req.section !== 'presets') return true;
+    const switchingPreset = Boolean(req.presetId && req.presetId !== selectedPresetId);
+    if (switchingPreset && (specDirty || modDirty || newModDirty)) {
+      const confirmed = await confirm({
+        title: '放弃未保存修改？',
+        description: '当前写作预设存在未保存修改，确认放弃并切换预设？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+      syncSpecDraftFromBaseline();
+      setEditingModId(null);
+      setModDraft(null);
+      setAddingModule(false);
+      return true;
+    }
+    if ((modDirty || newModDirty) && req.moduleId && (addingModule || req.moduleId !== editingModId)) {
+      const confirmed = await confirm({
+        title: '放弃模块修改？',
+        description: '当前模块有未保存改动，确认放弃并跳转到目标模块？',
+        confirmText: '放弃并跳转',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+      setEditingModId(null);
+      setModDraft(null);
+      setAddingModule(false);
+    }
+    return true;
+  };
+  useEffect(() => {
+    registerJumpGuard?.((req) => jumpGuardRef.current(req));
+    return () => registerJumpGuard?.(null);
+  }, [registerJumpGuard]);
+
+  const closeModuleDrawer = useCallback(async () => {
+    if (modDirty || newModDirty) {
+      const confirmed = await confirm({
+        title: '放弃模块修改？',
+        description: '当前模块有未保存的编辑内容，确认放弃并关闭？',
+        confirmText: '放弃并关闭',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
+    setEditingModId(null);
+    setModDraft(null);
+    setAddingModule(false);
+  }, [modDirty, newModDirty, confirm]);
+
+  useEscapeKey(() => {
+    if (confirmOpen || forceDeleteState) return;
+    if (stitchOpen) setStitchOpen(false);
+    else if (moreMenuOpen) setMoreMenuOpen(false);
+    else if (editingModId || addingModule) void closeModuleDrawer();
+    else if (previewOpen) setPreviewOpen(false);
+  }, Boolean(previewOpen || moreMenuOpen || stitchOpen || editingModId || addingModule));
+
+  const refreshCompilePreview = useCallback(
+    async (presetId: string) => {
+      const seq = ++previewSeqRef.current;
+      try {
+        const res = await api.previewPresetCompile(presetId, {
+          protagonist: targetWpMeta?.protagonistName || '主角',
+          ...(selectedWpId ? { worldPackId: selectedWpId } : {}),
+        });
+        if (seq !== previewSeqRef.current) return;
+        setPreviewData(res.agents);
+        setWorldContextPreview(res.worldContextPreview ?? null);
+      } catch {
+        // ignore
+      }
+    },
+    [targetWpMeta?.protagonistName, selectedWpId],
+  );
+
+  useEffect(() => {
+    if (currentPreset) {
+      void refreshCompilePreview(currentPreset.id);
+    }
+  }, [currentPreset?.id, currentPreset?.updatedAt, selectedWpId, previewOpen, refreshCompilePreview]);
+
+  const handleSaveSpec = async () => {
+    if (!currentPreset || specValidationError) return;
+    setSavingSpec(true);
+    try {
+      if (!lengthModule) {
+        await api.addPresetModule(currentPreset.id, {
+          name: '单回篇幅要求',
+          group: '写前重点强调',
+          kind: 'toggle',
+          enabled: true,
+          slot: 'post_action',
+          content: '本轮正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。',
+        });
+      }
+      const nextMin = Math.round(Number(minCharsText.trim()));
+      const nextMax = maxCharsText.trim() ? Math.round(Number(maxCharsText.trim())) : null;
+      const { preset: updatedSpecPreset } = await api.patchPresetSpec(currentPreset.id, {
+        targetMinChars: nextMin,
+        targetMaxChars: nextMax,
+        narrativeCadence: cadenceDraft,
+        actionRepeatBlacklist: blacklistDraft,
+      });
+      await onPresetsRefresh();
+      const s = updatedSpecPreset.spec;
+      setMinCharsText(String(s?.targetMinChars ?? nextMin));
+      setMaxCharsText(s?.targetMaxChars !== undefined ? String(s.targetMaxChars) : '');
+      setCadenceDraft(s?.narrativeCadence || 'auto');
+      setBlacklistDraft([...(s?.actionRepeatBlacklist || [])]);
+      showToast('已保存篇幅与叙事规格');
+    } catch (err) {
+      pushError('写作预设', '保存篇幅与叙事规格失败', err);
+    } finally {
+      setSavingSpec(false);
+    }
+  };
+
+  const handleCreatePreset = (cloneFromId?: string) => {
+    setPresetPrompt({ cloneFromId, defaultName: cloneFromId ? `${currentPreset?.name || '预设'} 副本` : '新建写作预设' });
+  };
+
+  const confirmCreatePreset = async (name: string) => {
+    if (!presetPrompt || !name.trim()) return;
+    try {
+      const { preset } = await api.createPreset({ name: name.trim(), cloneFromId: presetPrompt.cloneFromId });
+      await onPresetsRefresh();
+      setSelectedPresetId(preset.id);
+      onSelectedPresetChange?.(preset.id);
+      showToast(`已创建预设「${preset.name}」`);
+      setPresetPrompt(null);
+    } catch (err) {
+      pushError('写作预设', '创建预设失败', err);
+    }
+  };
+
+  const handleDeletePreset = async () => {
+    if (!currentPreset) return;
+    const confirmed = await confirm({
+      title: '删除写作预设？',
+      description: `确认删除预设「${currentPreset.name}」？此操作不可撤销。`,
+      confirmText: '确认删除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    try {
+      await api.deletePreset(currentPreset.id);
+      await onPresetsRefresh();
+      const remaining = presets.find((p) => p.id !== currentPreset.id);
+      if (remaining) {
+        setSelectedPresetId(remaining.id);
+        onSelectedPresetChange?.(remaining.id);
+      }
+      showToast('已删除预设');
+    } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 409 && err.code === 'PRESET_IN_USE') {
+        const usageFromErr = (err.data?.usage as PresetUsageInfo | undefined) || presetUsage[currentPreset.id] || {
+          worldPackIds: [],
+          worldPackTitles: [],
+          saveCount: 0,
+        };
+        setForceDeleteState({
+          presetId: currentPreset.id,
+          presetName: currentPreset.name,
+          usage: usageFromErr,
+        });
+        return;
+      }
+      pushError('写作预设', '删除预设失败', err);
+    }
+  };
+
+  const confirmForceDeletePreset = async () => {
+    if (!forceDeleteState) return;
+    const targetId = forceDeleteState.presetId;
+    setForceDeleteState(null);
+    try {
+      await api.deletePreset(targetId, { force: true });
+      await Promise.all([onPresetsRefresh(), onWorldPackChanged()]);
+      const remaining = presets.find((p) => p.id !== targetId);
+      if (remaining) {
+        setSelectedPresetId(remaining.id);
+        onSelectedPresetChange?.(remaining.id);
+      }
+      showToast('已强制删除预设，并清除关联作品默认预设绑定');
+    } catch (err) {
+      pushError('写作预设', '强制删除预设失败', err);
+    }
+  };
+
+  const handleExportPreset = async () => {
+    if (!currentPreset) return;
+    setExporting(true);
+    try {
+      const exported = await api.exportPreset(currentPreset.id);
+      const blob = new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${currentPreset.id}.preset.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`已导出原生预设「${currentPreset.name}」`);
+    } catch (err) {
+      pushError('预设导出', '导出原生预设 JSON 失败', err);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleSyncBuiltinModules = async () => {
+    if (!currentPreset || syncingBuiltinModules) return;
+    setSyncingBuiltinModules(true);
+    try {
+      const { preset, addedModuleIds } = await api.syncPresetBuiltinModules(currentPreset.id);
+      await onPresetsRefresh();
+      const names = addedModuleIds.map((id) => preset.modules.find((item) => item.id === id)?.name || id);
+      showToast(names.length > 0 ? `已补齐 ${names.length} 个官方模块：${names.join('、')}` : '已是最新，无需补齐模块');
+    } catch (err) {
+      showToast(`补齐官方模块失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSyncingBuiltinModules(false);
+    }
+  };
+
+  const handleImportNativeJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImporting(true);
+    try {
+      const rawJson = JSON.parse(await file.text());
+      const { preset } = await api.importNativePreset(rawJson);
+      await onPresetsRefresh();
+      setSelectedPresetId(preset.id);
+      onSelectedPresetChange?.(preset.id);
+      showToast(`已导入造梦工坊原生预设「${preset.name}」`);
+    } catch (err) {
+      pushError('预设导入', '导入原生预设 JSON 失败', err);
+    } finally {
+      setImporting(false);
+      e.target.value = '';
+    }
+  };
+
+  const openAddModuleDrawer = async (
+    preferredSlot?: PresetSlot,
+    defaults?: { group?: string; kind?: 'toggle' | 'radio'; radioGroup?: string },
+  ): Promise<boolean> => {
+    if (modDirty) {
+      const confirmed = await confirm({
+        title: '放弃模块修改？',
+        description: '当前模块有未保存改动，确认放弃并新建模块？',
+        confirmText: '放弃并新建',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+    }
+    setEditingModId(null);
+    setModDraft(null);
+    const draft = {
+      name: '',
+      group: defaults?.group || '自定义模块',
+      kind: defaults?.kind || ('toggle' as const),
+      radioGroup: defaults?.radioGroup || '',
+      slot: preferredSlot || 'before_history',
+      syncToDirector: false,
+      content: '',
+    };
+    newModBaselineRef.current = draft;
+    setNewMod(draft);
+    setAddingModule(true);
+    return true;
+  };
+
+  const handleAddModule = async () => {
+    if (!currentPreset || !newMod.name.trim()) return;
+    const targetGroup = newMod.group.trim() || '自定义模块';
+    const targetSection = derivePresetUiSection({ slot: newMod.slot });
+    const allowMain = isMainPresetSlot(newMod.slot);
+    try {
+      await api.addPresetModule(currentPreset.id, {
+        name: newMod.name.trim(),
+        group: targetGroup,
+        kind: newMod.kind,
+        ...(newMod.kind === 'radio' && newMod.radioGroup.trim() ? { radioGroup: newMod.radioGroup.trim() } : {}),
+        enabled: true,
+        slot: newMod.slot,
+        ...(newMod.syncToDirector && allowMain ? { syncToDirector: true } : {}),
+        content: newMod.content,
+      });
+      await onPresetsRefresh();
+      setModuleSearch('');
+      setSubGroupOpenMap((prev) => ({ ...prev, [`${targetSection}::${targetGroup}`]: true }));
+      setAddingModule(false);
+      showToast('已新增预设模块');
+    } catch (err) {
+      pushError('预设模块', '新增预设模块失败', err);
+    }
+  };
+
+  const handleMoveModule = async (moduleId: string, direction: 'up' | 'down', siblingIds: string[]) => {
+    if (!currentPreset) return;
+    const idx = siblingIds.indexOf(moduleId);
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= siblingIds.length) return;
+    const targetSiblingId = siblingIds[swapIdx];
+    const allSorted = [...currentPreset.modules].sort((a, b) => a.order - b.order).map((m) => m.id);
+    const posA = allSorted.indexOf(moduleId);
+    const posB = allSorted.indexOf(targetSiblingId);
+    if (posA < 0 || posB < 0) return;
+    [allSorted[posA], allSorted[posB]] = [allSorted[posB], allSorted[posA]];
+    try {
+      await api.reorderPresetModules(currentPreset.id, allSorted);
+      await onPresetsRefresh();
+      showToast('已更新模块顺序');
+    } catch (err) {
+      pushError('预设模块', '调整模块顺序失败', err);
+    }
+  };
+
+  const handleRadioGroupChange = async (modules: PresetModule[], nextId: string) => {
+    if (!currentPreset) return;
+    const active = modules.find((module) => module.enabled) || null;
+    if ((nextId || null) === (active?.id || null)) return;
+    try {
+      if (!nextId && active) {
+        await api.patchPresetModule(currentPreset.id, active.id, { enabled: false });
+      } else if (nextId) {
+        const target = modules.find((module) => module.id === nextId);
+        if (!target || target.enabled) return;
+        await api.patchPresetModule(currentPreset.id, target.id, { enabled: true });
+      }
+      await onPresetsRefresh();
+      showToast(nextId ? '已切换预设选项' : '已关闭单选组，交由作品决定');
+    } catch (err) {
+      pushError('预设模块', '切换单选模块失败', err);
+    }
+  };
+
+  const openStitchModal = () => {
+    const defaultSrc = otherPresets[0]?.id || currentPreset?.id || '';
+    setStitchSourceId(defaultSrc);
+    setStitchSearch('');
+    setStitchSelectedIds([]);
+    setStitchTargetGroup('');
+    setStitchTargetSlot('');
+    setStitchOpen(true);
+  };
+
+  const handleConfirmStitch = async () => {
+    if (!currentPreset || !stitchSourceId || stitchSelectedIds.length === 0) return;
+    setStitching(true);
+    try {
+      const res = await api.copyPresetModulesFrom(currentPreset.id, {
+        sourcePresetId: stitchSourceId,
+        moduleIds: stitchSelectedIds,
+        ...(stitchTargetGroup.trim() ? { targetGroup: stitchTargetGroup.trim() } : {}),
+        ...(stitchTargetSlot ? { targetSlot: stitchTargetSlot } : {}),
+      });
+      await onPresetsRefresh();
+      const copiedSet = new Set(res.copiedIds);
+      const copiedMods = res.preset.modules.filter((m) => copiedSet.has(m.id));
+      if (copiedMods.length > 0) {
+        setModuleSearch('');
+        setSubGroupOpenMap((prev) => {
+          const next = { ...prev };
+          for (const cm of copiedMods) {
+            next[`${derivePresetUiSection(cm)}::${cm.group || '自定义模块'}`] = true;
+          }
+          return next;
+        });
+      }
+      setStitchOpen(false);
+      showToast(`已从其他预设导入 ${res.copiedIds.length} 条模块`);
+    } catch (err) {
+      pushError('从其他预设导入', '复制模块失败', err);
+    } finally {
+      setStitching(false);
+    }
+  };
+
+  const hasAnyDirtyDraft = specDirty || modDirty;
+  const dirtyLabel = specDirty ? '篇幅与叙事规格' : modDirty ? '预设模块' : null;
+  const dirtyRef = useRef<string | null>(dirtyLabel);
+  dirtyRef.current = dirtyLabel;
+
+  useEffect(() => {
+    registerDirtyCheck?.(() => dirtyRef.current);
+    return () => registerDirtyCheck?.(null);
+  }, [registerDirtyCheck]);
+
+  const handleSwitchPreset = async (nextId: string) => {
+    if (nextId === selectedPresetId) return;
+    if (specDirty || modDirty) {
+      const confirmed = await confirm({
+        title: '放弃预设修改？',
+        description: '当前预设有未保存的篇幅规格或模块修改，确认放弃并切换预设？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
+    setSelectedPresetId(nextId);
+    onSelectedPresetChange?.(nextId);
+  };
+
+  const modulesBySection = useMemo(() => {
+    const map = new Map<PresetUiSectionKey, PresetModule[]>();
+    for (const s of SECTION_ORDER) map.set(s.key, []);
+    if (!currentPreset) return map;
+    for (const m of [...currentPreset.modules].sort((a, b) => a.order - b.order)) {
+      map.get(derivePresetUiSection(m))!.push(m);
+    }
+    return map;
+  }, [currentPreset]);
+
+  const groupsBySection = useMemo(() => {
+    const map = new Map<PresetUiSectionKey, SemanticGroupBucket[]>();
+    for (const s of SECTION_ORDER) {
+      map.set(s.key, groupSectionBySemanticGroup(modulesBySection.get(s.key) || []));
+    }
+    return map;
+  }, [modulesBySection]);
+
+  const coldHotTokenStats = useMemo(() => {
+    if (!currentPreset) {
+      return { topTok: 0, beforeTok: 0, coldTok: 0, afterTok: 0, postTok: 0, hotTok: 0, hasThoughtchain: false, hasActiveLengthMacro: false };
+    }
+    let topTok = 0;
+    let beforeTok = 0;
+    let afterTok = 0;
+    let postTok = 0;
+    let hasThoughtchain = false;
+    let hasActiveLengthMacro = false;
+    for (const m of currentPreset.modules) {
+      if (!m.enabled) continue;
+      if (!isMainPresetSlot(m.slot)) continue;
+      const tok = estimateTokens(m.name) + estimateTokens(m.content) + 8;
+      if (m.slot === 'system_top') topTok += tok;
+      else if (m.slot === 'before_history') beforeTok += tok;
+      else if (m.slot === 'after_history') afterTok += tok;
+      else postTok += tok;
+      if (/<Thoughtchain\b/i.test(m.content)) hasThoughtchain = true;
+      if (/\{\{(?:length_range_text|target_min_chars)\}\}/i.test(m.content)) hasActiveLengthMacro = true;
+    }
+    return {
+      topTok,
+      beforeTok,
+      coldTok: topTok + beforeTok,
+      afterTok,
+      postTok,
+      hotTok: afterTok + postTok,
+      hasThoughtchain,
+      hasActiveLengthMacro,
+    };
+  }, [currentPreset]);
+
+  const handleRepairLengthMacro = async () => {
+    if (!currentPreset) return;
+    try {
+      if (lengthModule) {
+        const hasMacro = /\{\{(?:length_range_text|target_min_chars)\}\}/i.test(lengthModule.content);
+        await api.patchPresetModule(currentPreset.id, lengthModule.id, {
+          enabled: true,
+          ...(!hasMacro
+            ? {
+                content: `${lengthModule.content.trim()}${lengthModule.content.trim() ? '\n' : ''}本轮正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。`,
+              }
+            : {}),
+        });
+      } else {
+        await api.addPresetModule(currentPreset.id, {
+          id: 'native_core_length',
+          name: '单回篇幅要求',
+          group: '写前重点强调',
+          kind: 'toggle',
+          enabled: true,
+          slot: 'post_action',
+          order: 900,
+          content: '本轮正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。',
+        });
+      }
+      await onPresetsRefresh();
+      showToast('已启用并恢复篇幅约束宏 {{length_range_text}}');
+    } catch (err) {
+      pushError('写作预设', '修复篇幅要求模块失败', err);
+    }
+  };
+
+  const presetOverview = useMemo(() => {
+    const totalModules = currentPreset?.modules.length || 0;
+    const enabledModules = currentPreset?.modules.filter((m) => m.enabled).length || 0;
+    const totalTokens = coldHotTokenStats.coldTok + coldHotTokenStats.hotTok;
+    return { totalModules, enabledModules, totalTokens };
+  }, [currentPreset, coldHotTokenStats]);
+
+  const normalizedQuery = deferredModuleSearch.trim().toLowerCase();
+  const isFocusedFilter = normalizedQuery.length > 0;
+
+  const visibleSections = useMemo(() => {
+    return SECTION_ORDER.map((sectionDef) => {
+      const rawBuckets = groupsBySection.get(sectionDef.key) || [];
+      const filteredBuckets: SemanticGroupBucket[] = [];
+      for (const bucket of rawBuckets) {
+        const matchedMods = bucket.modules.filter((m) => {
+          if (!normalizedQuery) return true;
+          return (
+            m.name.toLowerCase().includes(normalizedQuery) ||
+            (m.group || '').toLowerCase().includes(normalizedQuery) ||
+            (m.radioGroup || '').toLowerCase().includes(normalizedQuery) ||
+            m.content.toLowerCase().includes(normalizedQuery)
+          );
+        });
+        if (matchedMods.length > 0) {
+          filteredBuckets.push({
+            groupName: bucket.groupName,
+            modules: matchedMods,
+            items: groupLayerModules(matchedMods),
+          });
+        }
+      }
+      if (filteredBuckets.length === 0) return null;
+      const allStageMods = modulesBySection.get(sectionDef.key) || [];
+      return {
+        sectionDef,
+        buckets: filteredBuckets,
+        stageTotal: allStageMods.length,
+        stageEnabled: allStageMods.filter((m) => m.enabled).length,
+      };
+    }).filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [groupsBySection, modulesBySection, normalizedQuery]);
+
+  const isGroupOpen = useCallback(
+    (sectionKey: PresetUiSectionKey, groupName: string, _bucketIndex: number, mods: PresetModule[]): boolean => {
+      if (isFocusedFilter) return true;
+      if (editingModId && mods.some((m) => m.id === editingModId)) return true;
+      const key = `${sectionKey}::${groupName}`;
+      if (subGroupOpenMap[key] !== undefined) return subGroupOpenMap[key];
+      return true;
+    },
+    [isFocusedFilter, editingModId, subGroupOpenMap],
+  );
+
+  const toggleGroupOpen = (sectionKey: PresetUiSectionKey, groupName: string, currentOpen: boolean) => {
+    const key = `${sectionKey}::${groupName}`;
+    setSubGroupOpenMap((prev) => ({ ...prev, [key]: !currentOpen }));
+  };
+
+  const handleExpandCollapseAll = (open: boolean) => {
+    const next: Record<string, boolean> = {};
+    for (const s of SECTION_ORDER) {
+      for (const b of groupsBySection.get(s.key) || []) {
+        next[`${s.key}::${b.groupName}`] = open;
+      }
+    }
+    setSubGroupOpenMap(next);
+  };
+
+  const anyGroupCollapsedInAllView = useMemo(() => {
+    if (isFocusedFilter) return false;
+    for (const entry of visibleSections) {
+      for (let i = 0; i < entry.buckets.length; i++) {
+        const b = entry.buckets[i];
+        if (!isGroupOpen(entry.sectionDef.key, b.groupName, i, b.modules)) return true;
+      }
+    }
+    return false;
+  }, [isFocusedFilter, visibleSections, isGroupOpen]);
+
+  const isCurrentPresetActive = Boolean(hasActiveSave && currentPreset && currentPreset.id === activePresetId);
+
+  const openModuleEditor = async (m: PresetModule) => {
+    if (editingModId !== m.id && modDirty) {
+      const confirmed = await confirm({
+        title: '放弃模块修改？',
+        description: '当前模块有未保存改动，确认放弃并切换编辑另一条模块？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
+    setAddingModule(false);
+    setEditingModId(m.id);
+    setModDraft(makeModuleDraft(m));
+  };
+
+  const handleSaveModuleDraft = async () => {
+    if (!currentPreset || !editingModule || !modDraft || !modDraft.name.trim()) return;
+    if (modDraft.kind === 'radio' && !modDraft.radioGroup.trim()) {
+      pushError('预设模块', '单选组名不能为空', new Error('切换到单选组项时请填写所属单选组名'));
+      return;
+    }
+    setSavingMod(true);
+    const allowMain = isMainPresetSlot(modDraft.slot);
+    try {
+      await api.patchPresetModule(currentPreset.id, editingModule.id, {
+        name: modDraft.name.trim(),
+        group: modDraft.group.trim() || '自定义模块',
+        kind: modDraft.kind,
+        radioGroup: modDraft.kind === 'radio' ? modDraft.radioGroup.trim() : '',
+        slot: modDraft.slot,
+        syncToDirector: modDraft.syncToDirector && allowMain,
+        content: modDraft.content,
+      });
+      await onPresetsRefresh();
+      setEditingModId(null);
+      setModDraft(null);
+      showToast('已保存模块改动');
+    } catch (err) {
+      pushError('预设模块', '保存模块改动失败', err);
+    } finally {
+      setSavingMod(false);
+    }
+  };
+
+  const handleDeleteEditingModule = async () => {
+    if (!currentPreset || !editingModule) return;
+    const confirmed = await confirm({
+      title: '删除预设模块？',
+      description: `确认删除模块「${editingModule.name}」？此操作不可撤销。`,
+      confirmText: '确认删除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    try {
+      await api.deletePresetModule(currentPreset.id, editingModule.id);
+      await onPresetsRefresh();
+      setEditingModId(null);
+      setModDraft(null);
+      showToast('已删除模块');
+    } catch (err) {
+      pushError('预设模块', '删除模块失败', err);
+    }
+  };
+
+  const renderBucketList = (
+    sectionKey: PresetUiSectionKey,
+    buckets: SemanticGroupBucket[],
+    defaultAddSlot: PresetSlot,
+    emptySlotLabel?: string,
+  ) => {
+    if (!currentPreset) return null;
+    if (buckets.length === 0) {
+      return (
+        <div
+          className="df-preset-group-card flex flex-wrap items-center justify-between gap-2 px-4 py-4 text-[11.5px]"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          <span>
+            {emptySlotLabel
+              ? `此位置（${emptySlotLabel}）当前暂无模块，可根据需要在此补充写作规则。`
+              : '此位置当前暂无模块，可根据需要在此补充写作规则。'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void openAddModuleDrawer(defaultAddSlot)}
+            className="df-btn h-7 gap-1 px-2.5 text-[11px]"
+          >
+            <Plus className="h-3 w-3" />
+            <span>添加到此位置</span>
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-3">
+        {buckets.map((bucket, bucketIndex) => {
+          const open = isGroupOpen(sectionKey, bucket.groupName, bucketIndex, bucket.modules);
+          const subEnabled = bucket.modules.filter((m) => m.enabled).length;
+          const hasDirector = bucket.modules.some((m) => m.syncToDirector);
+          const activeSummary = !open ? buildGroupActiveSummary(bucket) : '';
+          const toggleSiblingIds = bucket.items
+            .filter((it): it is { kind: 'module'; module: PresetModule } => it.kind === 'module')
+            .map((it) => it.module.id);
+          const dotColor = deriveBucketDotColor(sectionKey, bucket.modules, defaultAddSlot);
+          const displayTitle = formatGroupDisplayTitle(bucket, defaultAddSlot);
+
+          return (
+            <div
+              key={`${sectionKey}__${bucket.groupName}`}
+              className="df-preset-group-card"
+              data-preset-subgroup={bucket.groupName}
+            >
+              <div className="flex items-center justify-between gap-1.5 pr-2">
+                <button
+                  type="button"
+                  onClick={() => toggleGroupOpen(sectionKey, bucket.groupName, open)}
+                  aria-expanded={open}
+                  className="df-preset-group-header flex-1"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-x-2">
+                    {open ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    )}
+                    <span className="df-preset-stage-dot shrink-0" style={{ background: dotColor }} />
+                    <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--text-main)' }}>
+                      {displayTitle}
+                    </span>
+                    {hasDirector && (
+                      <span className="hidden shrink-0 text-[10.5px] sm:inline" style={{ color: 'var(--accent-secondary)' }}>
+                        · 含同步导演
+                      </span>
+                    )}
+                    {!open && activeSummary && (
+                      <span className="hidden min-w-0 flex-1 truncate text-[11px] font-normal md:inline" style={{ color: 'var(--text-muted)' }}>
+                        — {activeSummary}
+                      </span>
+                    )}
+                  </div>
+                  <span className="df-tabular shrink-0 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {subEnabled}/{bucket.modules.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openAddModuleDrawer(defaultAddSlot, { group: bucket.groupName })}
+                  className="df-btn-ghost h-7 shrink-0 gap-1 px-2 text-[11px]"
+                  style={{ color: 'var(--accent-primary)' }}
+                  title="在此分组新增模块"
+                  aria-label={`在「${displayTitle}」新增模块`}
+                >
+                  <Plus className="h-3 w-3" />
+                  <span className="hidden sm:inline">添加</span>
+                </button>
+              </div>
+
+              {open && (
+                <div className="df-preset-group-body">
+                  {bucket.items.map((entry) => {
+                    if (entry.kind === 'radio_group') {
+                      const activeRadio = entry.modules.find((m) => m.enabled) || null;
+                      const defaultEditTarget = activeRadio || entry.modules[0];
+
+                      return (
+                        <div key={`rg_${entry.group}`} className="border-t first:border-t-0" style={{ borderColor: 'var(--border-subtle)' }}>
+                          <div className="df-preset-radio-row" data-radio-group={entry.group}>
+                            <span className="w-[84px] shrink-0 text-xs font-medium sm:w-[92px]" style={{ color: 'var(--text-secondary)' }}>
+                              {entry.group}
+                            </span>
+                            <DfSelect
+                              value={activeRadio?.id || ''}
+                              onChange={(val) => void handleRadioGroupChange(entry.modules, val)}
+                              size="sm"
+                              className="min-w-0 flex-1"
+                              minMenuWidth={260}
+                              options={[
+                                { value: '', label: '未指定（交由作品决定）' },
+                                ...entry.modules.map((module) => ({
+                                  value: module.id,
+                                  label: formatRadioOptionLabel(module.name, entry.group).primary,
+                                })),
+                              ]}
+                            />
+                            {activeRadio && (
+                              <span className="df-tabular hidden shrink-0 font-mono text-[10.5px] sm:inline" style={{ color: 'var(--text-muted)' }}>
+                                ~{formatTokens(estimateTokens(activeRadio.content))} tok
+                              </span>
+                            )}
+                            {defaultEditTarget && (
+                              <button
+                                type="button"
+                                onClick={() => openModuleEditor(defaultEditTarget)}
+                                className="df-btn-ghost h-7 w-7 shrink-0 p-0"
+                                style={{ color: 'var(--text-muted)' }}
+                                title={`编辑「${entry.group}」文案`}
+                                aria-label={`编辑「${entry.group}」文案`}
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const m = entry.module;
+                    const isEditingThis = editingModId === m.id;
+                    const sibIdx = toggleSiblingIds.indexOf(m.id);
+                    const supportsSync = isMainPresetSlot(m.slot);
+                    return (
+                      <div
+                        key={m.id}
+                        className="df-preset-toggle-row flex-wrap sm:flex-nowrap"
+                        data-editing={isEditingThis ? 'true' : 'false'}
+                        data-preset-module={m.id}
+                      >
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+                          <DfSwitch
+                            checked={m.enabled}
+                            ariaLabel={`启用模块 ${m.name}`}
+                            onChange={async (checked) => {
+                              try {
+                                await api.patchPresetModule(currentPreset.id, m.id, { enabled: checked });
+                                await onPresetsRefresh();
+                                showToast('已自动保存');
+                              } catch (err) {
+                                pushError('预设模块', '切换模块启用状态失败', err);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => openModuleEditor(m)}
+                            className="flex min-w-0 items-center gap-2 text-left"
+                            style={{ opacity: m.enabled || isEditingThis ? 1 : 0.56 }}
+                          >
+                            <span className="truncate text-[12.5px] font-medium" style={{ color: 'var(--text-main)' }}>
+                              {m.name}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {supportsSync && (
+                            <button
+                              type="button"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                try {
+                                  await api.patchPresetModule(currentPreset.id, m.id, { syncToDirector: !m.syncToDirector });
+                                  await onPresetsRefresh();
+                                  showToast(m.syncToDirector ? '已取消同步给剧情导演' : '已设为同步给剧情导演');
+                                } catch (err) {
+                                  pushError('预设模块', '切换导演同步失败', err);
+                                }
+                              }}
+                              className="hidden shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors sm:inline-flex"
+                              style={{
+                                background: m.syncToDirector ? 'var(--accent-secondary-soft)' : 'transparent',
+                                color: m.syncToDirector ? 'var(--accent-secondary)' : 'var(--text-muted)',
+                                opacity: m.syncToDirector ? 1 : 0.55,
+                              }}
+                              title="开启后，剧情导演在策划分镜时也会参考这条规则"
+                            >
+                              同步导演
+                            </button>
+                          )}
+                          <span className="df-tabular mr-1 hidden font-mono text-[10.5px] sm:inline" style={{ color: 'var(--text-muted)' }}>
+                            ~{formatTokens(estimateTokens(m.content))}
+                          </span>
+                          {toggleSiblingIds.length > 1 && (
+                            <div className="df-preset-row-reorder">
+                              <button
+                                type="button"
+                                disabled={sibIdx <= 0}
+                                onClick={() => void handleMoveModule(m.id, 'up', toggleSiblingIds)}
+                                className="df-btn-ghost h-6 w-6 p-0 disabled:opacity-25"
+                                title="上移排序"
+                                aria-label={`上移 ${m.name}`}
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={sibIdx < 0 || sibIdx >= toggleSiblingIds.length - 1}
+                                onClick={() => void handleMoveModule(m.id, 'down', toggleSiblingIds)}
+                                className="df-btn-ghost h-6 w-6 p-0 disabled:opacity-25"
+                                title="下移排序"
+                                aria-label={`下移 ${m.name}`}
+                              >
+                                <ArrowDown className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openModuleEditor(m)}
+                            className="df-btn-ghost h-7 gap-1 px-2 text-[11px]"
+                            style={{ color: isEditingThis ? 'var(--accent-primary)' : 'var(--text-muted)' }}
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span className="hidden sm:inline">编辑</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderStageSection = (sectionDef: (typeof SECTION_ORDER)[number], buckets: SemanticGroupBucket[]) => (
+    <section key={sectionDef.key} className="df-preset-stage" data-preset-section={sectionDef.key}>
+      {renderBucketList(sectionDef.key, buckets, sectionDef.defaultSlot, sectionDef.title)}
+    </section>
+  );
+
+  const currentUsage = currentPreset ? presetUsage[currentPreset.id] : undefined;
+  const currentOwnerTitle = currentPreset?.ownerWorldPackId
+    ? workTitleById.get(currentPreset.ownerWorldPackId) || currentPreset.ownerWorldPackId
+    : undefined;
+
+  const presetSelectorNode = currentPreset ? (
+    <div className="relative flex min-w-0 flex-1 items-center gap-2 sm:max-w-[360px]">
+      <DfSelect
+        value={currentPreset.id}
+        onChange={handleSwitchPreset}
+        variant="subtle"
+        size="sm"
+        prefixIcon={<Sliders className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />}
+        className="min-w-0 flex-1 font-medium"
+        minMenuWidth={280}
+        options={presets.map((p) => {
+          const ownerTitle = p.ownerWorldPackId ? workTitleById.get(p.ownerWorldPackId) || p.ownerWorldPackId : undefined;
+          return {
+            value: p.id,
+            label: p.name,
+            badge: ownerTitle ? '作品专属' : `${p.modules.filter((m) => m.enabled).length}/${p.modules.length}`,
+            description: ownerTitle
+              ? `专属于「${ownerTitle}」${hasActiveSave && p.id === activePresetId ? ' · 当前会话生效中' : ''}`
+              : hasActiveSave && p.id === activePresetId
+                ? '当前会话生效中'
+                : undefined,
+          };
+        })}
+      />
+      {currentOwnerTitle && (
+        <span
+          className="hidden h-6 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-[10.5px] font-medium 2xl:inline-flex"
+          style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
+          title={`专属预设：${currentOwnerTitle}`}
+        >
+          作品专属 · {currentOwnerTitle.slice(0, 8)}
+        </span>
+      )}
+      {hasAnyDirtyDraft && (
+        <span
+          className="pointer-events-none absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-panel)]"
+          style={{ background: 'var(--log-warn)' }}
+          title="当前预设存在未保存改动"
+        />
+      )}
+    </div>
+  ) : null;
+
+  const presetApplyNode = currentPreset ? (
+    !hasActiveSave ? (
+      <button
+        type="button"
+        disabled
+        data-testid="preset-apply-disabled"
+        className="df-btn h-8 shrink-0 px-2.5 text-xs opacity-50"
+        title="暂无活动会话，请先在书架或聊天页加载一个会话后再应用预设"
+      >
+        <span>{isMobile ? '无会话' : '无活动会话'}</span>
+      </button>
+    ) : isCurrentPresetActive ? (
+      <span
+        data-testid="preset-active-badge"
+        className="df-pill h-7 shrink-0 px-2.5 text-[11px] font-medium"
+        style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
+        title={activeSaveTitle ? `生效于会话：${activeSaveTitle}` : '当前会话生效中'}
+      >
+        {isMobile ? '生效中' : '当前会话生效中'}
+      </span>
+    ) : (
+      <button
+        type="button"
+        disabled={applyingPreset}
+        data-testid="preset-apply-btn"
+        onClick={async () => {
+          setApplyingPreset(true);
+          try {
+            const ok = await onSelectSavePreset(currentPreset.id);
+            if (ok) showToast(`当前会话已切换至「${currentPreset.name}」`);
+          } finally {
+            setApplyingPreset(false);
+          }
+        }}
+        className="df-btn-primary h-8 shrink-0 px-2.5 text-xs sm:px-3"
+      >
+        <Sparkles className="h-3.5 w-3.5" />
+        <span>{applyingPreset ? '应用中…' : isMobile ? '应用' : '应用到当前会话'}</span>
+      </button>
+    )
+  ) : null;
+
+  const presetPreviewButtonNode = currentPreset ? (
+    <button
+      type="button"
+      onClick={() => setPreviewOpen((v) => !v)}
+      data-testid="preset-preview-btn"
+      className={`df-btn h-8 text-xs ${isMobile ? 'w-8 shrink-0 p-0' : 'px-2.5'}`}
+      style={
+        previewOpen
+          ? { background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }
+          : undefined
+      }
+      title="查看实际发给 AI 的完整提示词内容"
+      aria-label="预览提示词"
+    >
+      <Eye className="h-3.5 w-3.5" />
+      <span className="hidden sm:inline">预览提示词</span>
+    </button>
+  ) : null;
+
+  const presetMoreMenuNode = (
+    <>
+      <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportNativeJson} />
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          onClick={() => setMoreMenuOpen((v) => !v)}
+          className="df-btn h-8 w-8 p-0 text-xs"
+          title="预设管理（新建、复制、导出/导入、删除）"
+          aria-label="更多预设操作"
+          aria-expanded={moreMenuOpen}
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+        {moreMenuOpen && (
+          <>
+            <div className="fixed inset-0 z-30" onClick={() => setMoreMenuOpen(false)} />
+            <div
+              role="menu"
+              className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-52 space-y-0.5 p-1.5 text-xs"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  handleCreatePreset();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                style={{ color: 'var(--text-main)' }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建写作预设</span>
+              </button>
+              {currentPreset && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    handleCreatePreset(currentPreset.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--text-main)' }}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>复制当前预设</span>
+                </button>
+              )}
+              {currentPreset && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={exporting}
+                  data-testid="preset-export-btn"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void handleExportPreset();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  style={{ color: 'var(--text-main)' }}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{exporting ? '导出中…' : '导出预设文件 (JSON)'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                disabled={importing}
+                data-testid="preset-import-btn"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  fileInputRef.current?.click();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{importing ? '导入中…' : '导入预设文件 (JSON)'}</span>
+              </button>
+              {currentPreset && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={syncingBuiltinModules}
+                  data-testid="preset-sync-builtin-btn"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void handleSyncBuiltinModules();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  style={{ color: 'var(--text-main)' }}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>{syncingBuiltinModules ? '补齐中…' : '补齐官方新增模块'}</span>
+                </button>
+              )}
+              {currentPreset && presets.length > 1 && (
+                <>
+                  <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="preset-delete-btn"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleDeletePreset();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--accent-danger-soft)]"
+                    style={{ color: 'var(--accent-danger)' }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>删除当前预设</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </>
+  );
+
+  const pipelineSwitcherBar = (
+    <div
+      className={
+        isMobile
+          ? 'w-full'
+          : 'flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2'
+      }
+      style={!isMobile ? { background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' } : undefined}
+    >
+      <div
+        className={`df-segmented text-[11px] ${isMobile ? 'grid w-full grid-cols-3' : ''}`}
+        role="tablist"
+        aria-label="上下文流水线视角"
+      >
+        {(
+          [
+            ['writer', isMobile ? 'Pass 2 主笔' : 'Pass 2 主笔上下文'],
+            ['director', isMobile ? 'Pass 1 导演' : 'Pass 1 导演上下文'],
+            ['backend', isMobile ? 'Pass 3 后台' : 'Pass 3 后台辅助'],
+          ] as const
+        ).map(([viewKey, label]) => (
+          <button
+            key={viewKey}
+            type="button"
+            role="tab"
+            aria-selected={pipelineView === viewKey}
+            data-active={pipelineView === viewKey ? 'true' : 'false'}
+            onClick={() => setPipelineView(viewKey)}
+            className="df-segmented-item h-7 px-2 font-medium sm:px-2.5"
+            style={{
+              color: pipelineView === viewKey ? 'var(--accent-primary)' : 'var(--text-muted)',
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+        {!isMobile && worldpacks.length > 0 && (
+          <div className="flex items-center gap-1.5">
+            <span style={{ color: 'var(--text-muted)' }}>透视作品：</span>
+            <DfSelect
+              value={selectedWpId}
+              onChange={setSelectedWpId}
+              options={worldpacks.map((w) => ({
+                value: w.id,
+                label: w.title,
+                badge: `${w.entityCount}词条`,
+              }))}
+              placeholder="选择透视作品"
+              size="sm"
+              className="w-[190px]"
+            />
+          </div>
+        )}
+        {onOpenContextOverview && currentPreset && (
+          <button
+            type="button"
+            onClick={() => onOpenContextOverview(selectedWpId || undefined, currentPreset.id)}
+            className="df-btn-ghost hidden h-7 gap-1 px-2 text-[11px] sm:inline-flex"
+            style={{ color: 'var(--accent-primary)' }}
+          >
+            <ExternalLink className="h-3 w-3" />
+            <span>上下文总览</span>
+          </button>
+        )}
+        {currentPreset && (
+          <div className="hidden items-center gap-2 text-[11px] xl:flex" style={{ color: 'var(--text-muted)' }}>
+            <span>
+              启用 <strong className="df-tabular font-mono font-medium" style={{ color: 'var(--text-secondary)' }}>{presetOverview.enabledModules}/{presetOverview.totalModules}</strong>
+            </span>
+            <span className="opacity-35">·</span>
+            <span className="df-tabular font-mono">~{formatTokens(presetOverview.totalTokens)} tok</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* 行 1：统一工坊页头 */}
+      {isMobile ? (
+        <div
+          className="df-glass shrink-0 space-y-2 border-b px-3 py-2"
+          style={{ borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex-1 overflow-x-auto">{headerLeading}</div>
+            <div className="flex shrink-0 items-center gap-1">
+              {headerTrailing}
+              {presetMoreMenuNode}
+            </div>
+          </div>
+          {currentPreset && (
+            <div className="flex items-center gap-1.5">
+              {presetSelectorNode}
+              {presetApplyNode}
+              {presetPreviewButtonNode}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div
+          className="df-glass flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {headerLeading}
+            {presetSelectorNode}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {headerTrailing}
+            {presetApplyNode}
+            {presetPreviewButtonNode}
+            {presetMoreMenuNode}
+          </div>
+        </div>
+      )}
+
+      {currentPreset && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <datalist id="df-preset-groups-list">
+            {existingGroups.map((g) => (
+              <option key={g} value={g} />
+            ))}
+          </datalist>
+          <datalist id="df-preset-radiogroups-list">
+            {existingRadioGroups.map((rg) => (
+              <option key={rg} value={rg} />
+            ))}
+          </datalist>
+
+          {!isMobile && pipelineSwitcherBar}
+
+          <div
+            ref={presetScrollRef}
+            className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-5"
+          >
+            <div className="mx-auto max-w-[880px] space-y-3.5 text-xs sm:space-y-4">
+              {isMobile && pipelineSwitcherBar}
+
+              {/* 共享预设影响范围横幅 */}
+              {!currentPreset.ownerWorldPackId &&
+                currentUsage &&
+                (currentUsage.worldPackIds.length > 0 || currentUsage.saveCount > 0) && (
+                  <div
+                    data-testid="shared-preset-impact-banner"
+                    className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[11.5px]"
+                    style={{
+                      background: 'var(--accent-secondary-soft)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
+                    <div className="min-w-0 flex-1 leading-relaxed">
+                      <span className="font-medium" style={{ color: 'var(--text-main)' }}>
+                        共享预设影响范围：
+                      </span>
+                      当前被{' '}
+                      <strong>{currentUsage.worldPackIds.length}</strong> 部作品默认使用
+                      {currentUsage.worldPackTitles.length > 0 ? `（${currentUsage.worldPackTitles.join('、')}）` : ''}
+                      、<strong>{currentUsage.saveCount}</strong> 条存档使用中。修改保存后将作用于上述后续回合；如需仅为某部作品独立微调，可在「作品档案」点击「复制为本作品专属预设」。
+                    </div>
+                  </div>
+                )}
+
+              {/* 单一真源：单回篇幅与叙事规格卡片 */}
+              <section
+                className="df-card space-y-3 p-4"
+                data-testid="preset-spec-bar"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
+                      单回篇幅与叙事规格（唯一生效来源）
+                    </div>
+                    <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      统一控制主笔与终审精修的字数区间、叙事形态与动作防复读词表，不再由作品配置重复覆盖
+                    </p>
+                  </div>
+                  {specDirty && (
+                    <span
+                      className="df-pill h-5 px-2 text-[10px] font-medium"
+                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
+                    >
+                      未保存
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <span className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      单回目标字数范围
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={50}
+                        max={50000}
+                        step={100}
+                        data-testid="preset-min-chars"
+                        aria-label="目标最小字数"
+                        value={minCharsText}
+                        onChange={(e) => setMinCharsText(e.target.value)}
+                        className="df-input df-tabular h-8 w-[92px] px-2 text-center font-mono text-xs"
+                      />
+                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>–</span>
+                      <input
+                        type="number"
+                        min={50}
+                        max={100000}
+                        step={100}
+                        data-testid="preset-max-chars"
+                        aria-label="目标上限字数"
+                        value={maxCharsText}
+                        onChange={(e) => setMaxCharsText(e.target.value)}
+                        placeholder="不封顶"
+                        className="df-input df-tabular h-8 w-[92px] px-2 text-center font-mono text-xs"
+                      />
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>汉字</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <span className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      叙事形态偏置
+                    </span>
+                    <div className="df-segmented grid w-full grid-cols-3 text-[11px]" role="radiogroup" aria-label="叙事形态偏置">
+                      {(
+                        [
+                          ['auto', '自动判断'],
+                          ['novel', '小说叙事'],
+                          ['dialogue', '对话节奏'],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          role="radio"
+                          aria-checked={cadenceDraft === mode}
+                          data-active={cadenceDraft === mode ? 'true' : 'false'}
+                          onClick={() => setCadenceDraft(mode)}
+                          className="df-segmented-item h-7 px-2 font-medium"
+                          style={{
+                            color: cadenceDraft === mode ? 'var(--accent-primary)' : 'var(--text-muted)',
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    高频动作防复读词表（逗号或换行分隔，留空则不额外约束）
+                  </span>
+                  <CsvTextInput
+                    values={blacklistDraft}
+                    onCommit={(next) => setBlacklistDraft(next || [])}
+                    placeholder="例如：指尖微蜷, 喉结滚动, 垂眸, 轻笑一声"
+                    className="df-input h-8 w-full px-3 text-xs"
+                  />
+                </div>
+
+                {specValidationError && (
+                  <div className="text-[11px]" style={{ color: 'var(--accent-danger)' }}>
+                    {specValidationError}
+                  </div>
+                )}
+              </section>
+
+              {/* 按需轻量告警条 */}
+              {pipelineView === 'writer' &&
+                (!coldHotTokenStats.hasActiveLengthMacro || coldHotTokenStats.hotTok > 2500 || coldHotTokenStats.hasThoughtchain) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!coldHotTokenStats.hasActiveLengthMacro && (
+                      <div
+                        className="inline-flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px]"
+                        style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        <span>「单回篇幅要求」模块当前未启用或缺少字数占位符，字数设置暂未注入主笔</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleRepairLengthMacro()}
+                          className="rounded px-1.5 py-0.5 font-semibold underline"
+                          style={{ color: 'var(--accent-primary)' }}
+                        >
+                          一键启用/修复
+                        </button>
+                      </div>
+                    )}
+                    {coldHotTokenStats.hotTok > 2500 && (
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px]"
+                        style={{ background: 'rgba(245, 158, 11, 0.11)', color: 'var(--log-warn)' }}
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        热区中段与临笔尾部合计超过 2,500 tok，建议将固定规则移至「冷区规则（L0）」以吃前缀缓存
+                      </span>
+                    )}
+                    {coldHotTokenStats.hasThoughtchain && (
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px]"
+                        style={{ background: 'rgba(245, 158, 11, 0.11)', color: 'var(--log-warn)' }}
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        已开启显示思考框自查（思考过程会自动收纳进折叠框，不混入正文）
+                      </span>
+                    )}
+                  </div>
+                )}
+
+              {/* 操作工具栏 */}
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <div className="relative min-w-0 flex-1 sm:max-w-[280px]">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
+                      style={{ color: 'var(--text-muted)' }}
+                    />
+                    <input
+                      type="text"
+                      value={moduleSearch}
+                      onChange={(e) => setModuleSearch(e.target.value)}
+                      placeholder="搜索模块名称、分组或关键词…"
+                      className="df-input h-8 w-full pl-8 pr-7 text-xs"
+                    />
+                    {moduleSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setModuleSearch('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 opacity-60 hover:opacity-100"
+                        aria-label="清空搜索"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-1.5 sm:shrink-0 sm:justify-end">
+                  {isMobile && worldpacks.length > 0 && (
+                    <DfSelect
+                      value={selectedWpId}
+                      onChange={setSelectedWpId}
+                      options={worldpacks.map((w) => ({
+                        value: w.id,
+                        label: w.title,
+                        badge: `${w.entityCount}词条`,
+                      }))}
+                      placeholder="选择透视作品"
+                      size="sm"
+                      variant="subtle"
+                      className="min-w-0 flex-1"
+                      minMenuWidth={240}
+                    />
+                  )}
+                  {!isMobile && !isFocusedFilter && visibleSections.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleExpandCollapseAll(anyGroupCollapsedInAllView)}
+                      className="df-btn-ghost h-8 px-2.5 text-[11px]"
+                    >
+                      {anyGroupCollapsedInAllView ? '全部展开' : '全部收起'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="preset-stitch-btn"
+                    onClick={openStitchModal}
+                    className="df-btn h-8 shrink-0 px-2.5 text-xs"
+                    title="从其他预设挑选模块复制到当前预设"
+                  >
+                    <GitMerge className="h-3.5 w-3.5" />
+                    <span>{isMobile ? '导入' : '从其他预设导入'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="preset-add-module-btn"
+                    onClick={() =>
+                      void openAddModuleDrawer(
+                        pipelineView === 'director'
+                          ? 'director'
+                          : pipelineView === 'backend'
+                            ? 'options'
+                            : undefined,
+                      )
+                    }
+                    className="df-btn-primary h-8 shrink-0 px-2.5 text-xs sm:px-3"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{isMobile ? '新增' : '新增模块'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 上下文编排顺序画布 */}
+              {pipelineView === 'writer' ? (
+                isFocusedFilter ? (
+                  visibleSections.filter((x) => x.sectionDef.key !== 'backendGuidance').length === 0 ? (
+                    <div
+                      className="df-card flex flex-col items-center gap-2 py-12 text-center"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        {`未找到匹配「${moduleSearch.trim()}」的主笔上下文模块`}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setModuleSearch('')}
+                        className="df-btn h-7 px-3 text-[11px]"
+                      >
+                        返回全流程顺序视图
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-5">
+                      {visibleSections
+                        .filter((x) => x.sectionDef.key !== 'backendGuidance')
+                        .map(({ sectionDef, buckets }) => renderStageSection(sectionDef, buckets))}
+                    </div>
+                  )
+                ) : (
+                  <div className="space-y-4">
+                    <PresetContextAnchor
+                      layerTag="L0 极冷缓存"
+                      title="引擎写作规则"
+                      detail="由引擎与当前作品配置锁定注入（世界公理、叙事与信息差底线）"
+                      tokens={worldContextPreview?.writerRulesEstTokens}
+                      expandContent={worldContextPreview?.writerRulesText || '请选择「透视作品」以查看实际拼装的引擎写作规则全文。'}
+                      testId="preset-anchor-writer-rules"
+                    />
+
+                    {(() => {
+                      const sec = SECTION_ORDER.find((s) => s.key === 'systemTop')!;
+                      return renderStageSection(sec, groupsBySection.get('systemTop') || []);
+                    })()}
+
+                    <PresetContextAnchor
+                      layerTag="L0 极冷缓存"
+                      title="作品常驻底卡"
+                      detail={
+                        targetWpMeta
+                          ? `作品「${targetWpMeta.title}」的 ${worldContextPreview?.constantLoreCount ?? targetWpEntities.filter((e) => e.constant || e.activationPolicy === 'always').length} 条常驻词条`
+                          : '选择透视作品后可展开查看实际常驻底卡全文'
+                      }
+                      tokens={worldContextPreview?.constantLoreEstTokens ?? constantLoreTokens}
+                      expandContent={
+                        worldContextPreview?.constantLoreText ||
+                        '当前所选作品未配置常驻底卡，或尚无已加载的作品预览。'
+                      }
+                      testId="preset-anchor-constant-lore"
+                    />
+
+                    {(() => {
+                      const sec = SECTION_ORDER.find((s) => s.key === 'beforeStatic')!;
+                      return renderStageSection(sec, groupsBySection.get('beforeStatic') || []);
+                    })()}
+
+                    <PresetContextAnchor
+                      layerTag="L0 卷宗缓存"
+                      title="阶段剧情总卷"
+                      detail="由引擎根据前情自动归卷追加（仅尾部追加，不破坏上方 L0 缓存）"
+                      expandContent={'第 1 卷（1–20 回）：已定型阶段剧情摘要...\n注：随章节推进仅在尾部追加，不破坏上方 L0 极冷前缀缓存。'}
+                      testId="preset-anchor-volumes"
+                    />
+
+                    <PresetContextAnchor
+                      layerTag="L1 滑窗"
+                      title="近期对话窗口"
+                      detail="最近 K 轮的玩家行动与纯净正文原稿（末尾附缓存锚点）"
+                      expandContent={'User：第 N-1 回玩家行动输入\nAssistant：经隐藏规则过滤后的上轮纯净正文，末轮带缓存锚点'}
+                      testId="preset-anchor-history"
+                    />
+
+                    <PresetContextAnchor
+                      layerTag="L2 热区"
+                      title="态势目录 · 人物档案 · 记忆召回"
+                      detail="含实时状态、信息差防火墙、本轮触发词条、相关回忆与幕后纸条"
+                      expandContent={'实时态势：时间 / 地点 / 天气 / 人物位置姿态\n信息差约束：当前隐秘信息差\n人物与词条画像：本轮命中词条与关系画像\n记忆召回：全文检索 + 向量语义回忆\n到期线索与玩家幕后纸条'}
+                      testId="preset-anchor-turn-context"
+                    />
+
+                    {(() => {
+                      const sec = SECTION_ORDER.find((s) => s.key === 'afterContext')!;
+                      return renderStageSection(sec, groupsBySection.get('afterContext') || []);
+                    })()}
+
+                    <PresetContextAnchor
+                      layerTag="L2 热区"
+                      title="导演节拍与玩家行动"
+                      detail="Pass 1 分镜策划、安全红线与本轮玩家行动输入"
+                      expandContent={`本轮导演节拍：本轮总纲与递进小幕节拍\n${
+                        worldContextPreview?.antiComplianceDefault
+                          ? `反顺从独立意志提醒：${worldContextPreview.antiComplianceDefault}\n`
+                          : ''
+                      }核心红线：必须严守的设定禁区\n\n本轮玩家行动（${targetWpMeta?.protagonistName || '主角'}）：玩家输入内容...`}
+                      testId="preset-anchor-director"
+                    />
+
+                    {(() => {
+                      const sec = SECTION_ORDER.find((s) => s.key === 'postAction')!;
+                      return renderStageSection(sec, groupsBySection.get('postAction') || []);
+                    })()}
+                  </div>
+                )
+              ) : pipelineView === 'director' ? (
+                <div className="space-y-4">
+                  <PresetContextAnchor
+                    layerTag="Pass 1"
+                    title="导演裁决铁律"
+                    detail="引擎注入的技能配额裁决规则与核心红线"
+                    expandContent={
+                      worldContextPreview?.antiComplianceDefault
+                        ? `当前作品补充提醒：${worldContextPreview.antiComplianceDefault}`
+                        : '当前严格以作品常驻底卡与核心红线为准。'
+                    }
+                  />
+                  {(() => {
+                    const syncedMods = [...currentPreset.modules]
+                      .filter((m) => {
+                        const matchQ =
+                          !normalizedQuery ||
+                          m.name.toLowerCase().includes(normalizedQuery) ||
+                          (m.group || '').toLowerCase().includes(normalizedQuery) ||
+                          m.content.toLowerCase().includes(normalizedQuery);
+                        return matchQ && (m.slot === 'director' || (isMainPresetSlot(m.slot) && m.syncToDirector === true));
+                      })
+                      .sort((a, b) => a.order - b.order);
+                    const buckets = groupSectionBySemanticGroup(syncedMods);
+                    return (
+                      <section className="df-preset-stage">
+                        {renderBucketList('backendGuidance', buckets, 'director', 'Pass 1 导演专属')}
+                      </section>
+                    );
+                  })()}
+                  <PresetContextAnchor
+                    layerTag="L0 极冷缓存"
+                    title="作品常驻底卡"
+                    detail="Pass 1 同样携带作品常驻设定作为裁决依据"
+                    tokens={worldContextPreview?.constantLoreEstTokens ?? constantLoreTokens}
+                    expandContent={worldContextPreview?.constantLoreText || '暂无常驻底卡预览。'}
+                  />
+                  <PresetContextAnchor
+                    layerTag="L2 热区"
+                    title="最近两回尾声 + 态势目录 + 信息差 + 到期线索 + 玩家行动"
+                    detail="与本轮导演同步模块合并后要求导演输出分镜策划"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {(
+                    [
+                      ['director', 'Pass 1 导演专属'],
+                      ['options', 'Pass 3 行动选项'],
+                      ['critic', 'Pass 3 成文校对'],
+                    ] as const
+                  ).map(([slotKey, emptyLabel]) => {
+                    const slotMods = [...currentPreset.modules]
+                      .filter((m) => m.slot === slotKey)
+                      .sort((a, b) => a.order - b.order);
+                    const filteredSlotMods = normalizedQuery
+                      ? slotMods.filter(
+                          (m) =>
+                            m.name.toLowerCase().includes(normalizedQuery) ||
+                            (m.group || '').toLowerCase().includes(normalizedQuery) ||
+                            m.content.toLowerCase().includes(normalizedQuery),
+                        )
+                      : slotMods;
+                    const buckets = groupSectionBySemanticGroup(filteredSlotMods);
+                    return (
+                      <section key={slotKey} className="df-preset-stage" data-preset-slot={slotKey}>
+                        {renderBucketList('backendGuidance', buckets, slotKey, emptyLabel)}
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {specDirty && (
+            <div
+              data-testid="preset-spec-savebar"
+              className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-xs sm:px-6"
+              style={{ borderColor: 'var(--border-strong)' }}
+            >
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full" style={{ background: 'var(--log-warn)' }} />
+                <span className="font-medium">篇幅与叙事规格有未保存修改</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingSpec}
+                  onClick={syncSpecDraftFromBaseline}
+                  className="df-btn h-7 px-3 text-xs"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>放弃更改</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingSpec || Boolean(specValidationError)}
+                  onClick={() => void handleSaveSpec()}
+                  className="df-btn-primary h-7 px-3.5 text-xs"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{savingSpec ? '保存中…' : '保存规格'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 右侧滑出抽屉：编辑 / 新建模块 */}
+      {currentPreset &&
+        ((editingModule && modDraft) || addingModule) &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[74] flex justify-end bg-black/45 backdrop-blur-[1px]"
+            onClick={closeModuleDrawer}
+          >
+            <aside
+              data-testid={addingModule ? 'preset-add-module-form' : 'preset-module-editor-drawer'}
+              className="df-popover df-fade-in flex h-full w-full flex-col overflow-hidden rounded-none border-l sm:w-[min(540px,48vw)]"
+              style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {isMobile && (
+                <div
+                  className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 py-2"
+                  style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                  data-testid="mobile-module-editor-bar"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void closeModuleDrawer()}
+                    className="df-btn-ghost h-8 min-w-[64px] gap-1 px-2 text-xs"
+                    style={{ color: modDirty || newModDirty ? 'var(--accent-danger)' : 'var(--accent-primary)' }}
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>{modDirty || newModDirty ? '放弃' : '返回'}</span>
+                  </button>
+                  <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
+                    {addingModule ? '新建模块' : editingModule?.name}
+                  </span>
+                  {addingModule ? (
+                    <button
+                      type="button"
+                      disabled={!newMod.name.trim() || (newMod.kind === 'radio' && !newMod.radioGroup.trim())}
+                      onClick={() => void handleAddModule()}
+                      className="df-btn-primary h-8 min-w-[64px] px-3 text-xs disabled:opacity-45"
+                    >
+                      保存
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={savingMod || !modDraft?.name.trim()}
+                      onClick={() => void handleSaveModuleDraft()}
+                      className="df-btn-primary h-8 min-w-[64px] px-3 text-xs disabled:opacity-45"
+                    >
+                      {savingMod ? '保存中' : '保存'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {addingModule ? (
+                <>
+                  <div
+                    className="flex shrink-0 items-center justify-between gap-2 border-b px-5 py-3.5"
+                    style={{ borderColor: 'var(--border-subtle)', display: isMobile ? 'none' : undefined }}
+                  >
+                    <div>
+                      <div className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
+                        新建自定义预设模块
+                      </div>
+                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        归属预设：{currentPreset.name}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={closeModuleDrawer}
+                      className="df-btn-ghost h-8 w-8 p-0"
+                      aria-label="关闭新建模块抽屉"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-5 text-xs">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>模块名称</span>
+                        <input
+                          value={newMod.name}
+                          onChange={(e) => setNewMod({ ...newMod, name: e.target.value })}
+                          placeholder="如：冷冽短句强化 / 特定叙事视角"
+                          className="df-input h-8.5 px-3 text-xs"
+                          autoFocus
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>所属分组</span>
+                        <input
+                          list="df-preset-groups-list"
+                          value={newMod.group}
+                          onChange={(e) => setNewMod({ ...newMod, group: e.target.value })}
+                          placeholder="自定义模块"
+                          className="df-input h-8.5 px-3 text-xs"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>模块类型</span>
+                        <DfSelect
+                          value={newMod.kind}
+                          onChange={(val) => setNewMod({ ...newMod, kind: val as 'toggle' | 'radio' })}
+                          size="sm"
+                          className="w-full"
+                          options={[
+                            { value: 'toggle', label: '独立开关' },
+                            { value: 'radio', label: '单选组项' },
+                          ]}
+                        />
+                      </div>
+                      {newMod.kind === 'radio' ? (
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>所属单选组名</span>
+                          <input
+                            list="df-preset-radiogroups-list"
+                            value={newMod.radioGroup}
+                            onChange={(e) => setNewMod({ ...newMod, radioGroup: e.target.value })}
+                            placeholder="例如：主文风 / 叙事节奏"
+                            className="df-input h-8.5 px-3 text-xs"
+                          />
+                        </label>
+                      ) : (
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>上下文槽位</span>
+                          <DfSelect
+                            value={newMod.slot}
+                            onChange={(val) => {
+                              const nextSlot = val as PresetSlot;
+                              const keepSync = isMainPresetSlot(nextSlot);
+                              setNewMod({ ...newMod, slot: nextSlot, syncToDirector: keepSync ? newMod.syncToDirector : false });
+                            }}
+                            size="sm"
+                            className="w-full"
+                            options={SLOT_OPTIONS}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {newMod.kind === 'radio' && (
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>上下文槽位</span>
+                          <DfSelect
+                            value={newMod.slot}
+                            onChange={(val) => {
+                              const nextSlot = val as PresetSlot;
+                              const keepSync = isMainPresetSlot(nextSlot);
+                              setNewMod({ ...newMod, slot: nextSlot, syncToDirector: keepSync ? newMod.syncToDirector : false });
+                            }}
+                            size="sm"
+                            className="w-full"
+                            options={SLOT_OPTIONS}
+                          />
+                        </div>
+                      )}
+                      {isMainPresetSlot(newMod.slot) && (
+                        <label className="flex items-center gap-2 self-end pb-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          <input
+                            type="checkbox"
+                            checked={newMod.syncToDirector}
+                            onChange={(e) => setNewMod({ ...newMod, syncToDirector: e.target.checked })}
+                          />
+                          同步给 Pass 1 深谋导演
+                        </label>
+                      )}
+                    </div>
+
+                    <label className="flex min-h-[220px] flex-1 flex-col gap-1">
+                      <span className="flex items-center justify-between text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        <span>模块提示词正文</span>
+                        <span className="df-tabular font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                          ~{formatTokens(estimateTokens(newMod.content))} tok
+                        </span>
+                      </span>
+                      <textarea
+                        value={newMod.content}
+                        onChange={(e) => setNewMod({ ...newMod, content: e.target.value })}
+                        placeholder="支持 {{protagonist}}（主角名）、{{length_range_text}}（篇幅）；{{random::A::B}} 仅在热区中段与临笔尾部生效"
+                        className="df-input min-h-[200px] w-full flex-1 resize-y p-3 font-mono text-xs leading-relaxed"
+                      />
+                    </label>
+                  </div>
+
+                  <div
+                    className="flex shrink-0 items-center justify-end gap-2 border-t px-5 py-3 text-xs"
+                    style={{ borderColor: 'var(--border-subtle)', display: isMobile ? 'none' : undefined }}
+                  >
+                    <button type="button" onClick={closeModuleDrawer} className="df-btn h-8 px-3.5">取消</button>
+                    <button
+                      type="button"
+                      disabled={!newMod.name.trim() || (newMod.kind === 'radio' && !newMod.radioGroup.trim())}
+                      onClick={() => void handleAddModule()}
+                      className="df-btn-primary h-8 px-4 disabled:opacity-45"
+                    >
+                      添加模块
+                    </button>
+                  </div>
+                </>
+              ) : editingModule && modDraft ? (
+                <>
+                  <div className="shrink-0 border-b px-5 py-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <DfSwitch
+                          checked={editingModule.enabled}
+                          ariaLabel={`启用模块 ${editingModule.name}`}
+                          onChange={async (checked) => {
+                            try {
+                              await api.patchPresetModule(currentPreset.id, editingModule.id, { enabled: checked });
+                              await onPresetsRefresh();
+                              showToast('已自动保存');
+                            } catch (err) {
+                              pushError('预设模块', '切换模块状态失败', err);
+                            }
+                          }}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
+                              {isMobile ? (editingModule.enabled ? '模块已启用' : '模块已停用') : editingModule.name}
+                            </span>
+                            {!isMobile && modDirty && (
+                              <span
+                                className="df-pill h-4.5 px-1.5 text-[11px] font-medium"
+                                style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
+                              >
+                                未保存
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                            {modDraft.group || '自定义模块'} ·{' '}
+                            {modDraft.kind === 'radio' && modDraft.radioGroup
+                              ? `单选组：${modDraft.radioGroup}`
+                              : SLOT_LABELS[modDraft.slot]}
+                          </div>
+                        </div>
+                      </div>
+                      {!isMobile && (
+                        <button
+                          type="button"
+                          onClick={closeModuleDrawer}
+                          className="df-btn-ghost h-8 w-8 shrink-0 p-0"
+                          aria-label="关闭模块编辑抽屉"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    {editingRadioSiblings.length > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                        {editingRadioSiblings.map((opt) => {
+                          const active = opt.id === editingModule.id;
+                          const { primary } = formatRadioOptionLabel(opt.name, opt.radioGroup || '');
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => openModuleEditor(opt)}
+                              className="df-preset-choice-chip !min-h-[26px] !px-2.5 !py-1 !text-[11px]"
+                              data-selected={active ? 'true' : 'false'}
+                            >
+                              {opt.enabled && (
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ background: 'var(--accent-secondary)' }}
+                                  title="当前生效选项"
+                                />
+                              )}
+                              <span className="truncate">{primary}</span>
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void openAddModuleDrawer(editingModule.slot, {
+                              group: editingModule.group || '自定义模块',
+                              kind: 'radio',
+                              radioGroup: editingModule.radioGroup || '',
+                            })
+                          }
+                          className="df-btn-ghost h-[26px] gap-1 px-2 text-[11px]"
+                          style={{ color: 'var(--accent-primary)' }}
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>新增同组选项</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-5 text-xs">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>模块名称</span>
+                        <input
+                          value={modDraft.name}
+                          onChange={(e) => setModDraft({ ...modDraft, name: e.target.value })}
+                          className="df-input h-8.5 px-3 text-xs"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>所属分组</span>
+                        <input
+                          list="df-preset-groups-list"
+                          value={modDraft.group}
+                          onChange={(e) => setModDraft({ ...modDraft, group: e.target.value })}
+                          className="df-input h-8.5 px-3 text-xs"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>模块类型</span>
+                        <DfSelect
+                          value={modDraft.kind}
+                          onChange={(val) => setModDraft({ ...modDraft, kind: val as 'toggle' | 'radio' })}
+                          size="sm"
+                          className="w-full"
+                          options={[
+                            { value: 'toggle', label: '独立开关' },
+                            { value: 'radio', label: '单选组项' },
+                          ]}
+                        />
+                      </div>
+                      {modDraft.kind === 'radio' ? (
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>所属单选组名</span>
+                          <input
+                            list="df-preset-radiogroups-list"
+                            value={modDraft.radioGroup}
+                            onChange={(e) => setModDraft({ ...modDraft, radioGroup: e.target.value })}
+                            placeholder="例如：人称视角 / 主文风"
+                            className="df-input h-8.5 px-3 text-xs"
+                          />
+                        </label>
+                      ) : (
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>上下文槽位</span>
+                          <DfSelect
+                            value={modDraft.slot}
+                            onChange={(val) => {
+                              const nextSlot = val as PresetSlot;
+                              const keepSync = isMainPresetSlot(nextSlot);
+                              setModDraft({ ...modDraft, slot: nextSlot, syncToDirector: keepSync ? modDraft.syncToDirector : false });
+                            }}
+                            size="sm"
+                            className="w-full"
+                            options={SLOT_OPTIONS}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {modDraft.kind === 'radio' && (
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>上下文槽位</span>
+                          <DfSelect
+                            value={modDraft.slot}
+                            onChange={(val) => {
+                              const nextSlot = val as PresetSlot;
+                              const keepSync = isMainPresetSlot(nextSlot);
+                              setModDraft({ ...modDraft, slot: nextSlot, syncToDirector: keepSync ? modDraft.syncToDirector : false });
+                            }}
+                            size="sm"
+                            className="w-full"
+                            options={SLOT_OPTIONS}
+                          />
+                        </div>
+                      )}
+                      {isMainPresetSlot(modDraft.slot) && (
+                        <label className="flex items-center gap-2 self-end pb-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          <input
+                            type="checkbox"
+                            checked={modDraft.syncToDirector}
+                            onChange={(e) => setModDraft({ ...modDraft, syncToDirector: e.target.checked })}
+                          />
+                          同步给 Pass 1 深谋导演
+                        </label>
+                      )}
+                    </div>
+
+                    <label className="flex min-h-[240px] flex-1 flex-col gap-1">
+                      <span
+                        className="flex items-center justify-between text-[11px] font-medium"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <span>提示词正文</span>
+                        <span className="df-tabular font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                          ~{formatTokens(estimateTokens(modDraft.content))} tok
+                        </span>
+                      </span>
+                      <textarea
+                        value={modDraft.content}
+                        onChange={(e) => setModDraft({ ...modDraft, content: e.target.value })}
+                        placeholder="支持 {{protagonist}}（主角名）、{{length_range_text}}（篇幅）；{{random::A::B}} 仅在热区中段与临笔尾部生效"
+                        className="df-input min-h-[220px] w-full flex-1 resize-y p-3 font-mono text-xs leading-relaxed"
+                      />
+                    </label>
+                  </div>
+
+                  <div
+                    className="flex shrink-0 items-center justify-between gap-2 border-t px-5 py-3 text-xs"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteEditingModule()}
+                      className="df-btn-ghost df-btn-ghost-danger h-8 gap-1 px-2.5 text-xs"
+                      style={{ color: 'var(--accent-danger)' }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>删除模块</span>
+                    </button>
+                    {!isMobile && (
+                      <div className="flex items-center gap-2">
+                        <button type="button" onClick={closeModuleDrawer} className="df-btn h-8 px-3.5">取消</button>
+                        <button
+                          type="button"
+                          disabled={savingMod || !modDraft.name.trim()}
+                          onClick={() => void handleSaveModuleDraft()}
+                          className="df-btn-primary h-8 px-4 disabled:opacity-45"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          <span>{savingMod ? '保存中…' : '保存模块'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : null}
+            </aside>
+          </div>,
+          document.body,
+        )}
+
+      {/* 按需抽屉：Prompt 编译预览 */}
+      {previewOpen &&
+        currentPreset &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[75] flex justify-end bg-black/50 backdrop-blur-[1px]"
+            onClick={() => setPreviewOpen(false)}
+          >
+            <aside
+              data-testid="preset-preview-drawer"
+              className="df-popover df-fade-in flex h-full w-full flex-col overflow-hidden rounded-none border-l sm:w-[min(560px,50vw)]"
+              style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="border-b px-4 py-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
+                    完整提示词预览 · {currentPreset.name}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOpen(false)}
+                    className="df-btn-ghost h-7 w-7 p-0"
+                    aria-label="关闭提示词预览"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-0.5 flex items-center justify-between gap-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  <span>代入角色：{targetWpMeta?.protagonistName || '主角'}</span>
+                  {onOpenContextOverview && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewOpen(false);
+                        onOpenContextOverview(selectedWpId || undefined, currentPreset.id);
+                      }}
+                      className="underline"
+                      style={{ color: 'var(--accent-primary)' }}
+                    >
+                      打开 1.5 层上下文总览 ↗
+                    </button>
+                  )}
+                </div>
+                <div className="df-segmented mt-2.5 w-full">
+                  {(['writer', 'director', 'options', 'critic'] as const).map((ag) => (
+                    <button
+                      key={ag}
+                      type="button"
+                      data-active={previewAgent === ag ? 'true' : 'false'}
+                      onClick={() => setPreviewAgent(ag)}
+                      className="df-segmented-item h-7 flex-1 text-[11px] font-medium"
+                      style={{
+                        color: previewAgent === ag ? 'var(--accent-primary)' : 'var(--text-muted)',
+                      }}
+                    >
+                      {ag === 'writer' ? '写作' : ag === 'director' ? '剧情规划' : ag === 'options' ? '行动选项' : '成文校对'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+                {previewData && previewData[previewAgent] && (
+                  <>
+                    {previewAgent === 'writer' && worldContextPreview && (
+                      <div ref={previewWorldRulesRef} className="df-surface space-y-1.5 p-3">
+                        <div className="flex items-center justify-between text-[11px] font-semibold">
+                          <span>引擎写作规则（{worldContextPreview.worldPackTitle}）</span>
+                          <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                            ~{formatTokens(worldContextPreview.writerRulesEstTokens)} tok
+                          </span>
+                        </div>
+                        <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                          {worldContextPreview.writerRulesText || '（空）'}
+                        </pre>
+                      </div>
+                    )}
+                    {previewAgent === 'writer' && (
+                      <div ref={previewSystemTopRef} className="df-surface space-y-1.5 p-3">
+                        <div className="flex items-center justify-between text-[11px] font-semibold">
+                          <span>系统最顶（system_top）</span>
+                          <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                            ~{formatTokens(previewData.writer.systemTopEstTokens)} tok
+                          </span>
+                        </div>
+                        <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                          {previewData.writer.systemTopText || '（未启用模块）'}
+                        </pre>
+                      </div>
+                    )}
+                    {previewAgent === 'writer' && worldContextPreview && (
+                      <div ref={previewConstantLoreRef} className="df-surface space-y-1.5 p-3">
+                        <div className="flex items-center justify-between text-[11px] font-semibold">
+                          <span>作品常驻底卡（{worldContextPreview.constantLoreCount} 条）</span>
+                          <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                            ~{formatTokens(worldContextPreview.constantLoreEstTokens)} tok
+                          </span>
+                        </div>
+                        <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                          {worldContextPreview.constantLoreText || '（空）'}
+                        </pre>
+                      </div>
+                    )}
+                    <div ref={previewBeforeRef} className="df-surface space-y-1.5 p-3">
+                      <div className="flex items-center justify-between text-[11px] font-semibold">
+                        <span>{previewAgent === 'writer' ? '冷区规则（before_history）' : `${previewAgent} 主提示`}</span>
+                        <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                          ~{formatTokens(previewData[previewAgent].beforeHistoryEstTokens)} tok
+                        </span>
+                      </div>
+                      <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        {previewData[previewAgent].beforeHistoryText || '（未启用模块）'}
+                      </pre>
+                    </div>
+                    {previewAgent === 'writer' && (
+                      <>
+                        <div ref={previewAfterRef} className="df-surface space-y-1.5 p-3">
+                          <div className="flex items-center justify-between text-[11px] font-semibold">
+                            <span>热区中段（after_history）</span>
+                            <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                              ~{formatTokens(previewData.writer.afterHistoryEstTokens)} tok
+                            </span>
+                          </div>
+                          <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                            {previewData.writer.afterHistoryText || '（未启用模块）'}
+                          </pre>
+                        </div>
+                        <div ref={previewPostRef} className="df-surface space-y-1.5 p-3">
+                          <div className="flex items-center justify-between text-[11px] font-semibold">
+                            <span>临笔尾部（post_action）</span>
+                            <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                              ~{formatTokens(previewData.writer.postActionEstTokens)} tok
+                            </span>
+                          </div>
+                          <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                            {previewData.writer.postActionText || '（未启用模块）'}
+                          </pre>
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            </aside>
+          </div>,
+          document.body,
+        )}
+
+      {/* 跨预设单/多模块缝合弹窗 */}
+      {stitchOpen &&
+        currentPreset &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-3 backdrop-blur-xs"
+            onClick={() => setStitchOpen(false)}
+          >
+            <div
+              data-testid="preset-stitch-modal"
+              className="df-popover df-fade-in flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden"
+              style={{ background: 'var(--bg-panel)' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="flex items-center justify-between border-b px-4 py-3"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
+                  <GitMerge className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
+                  <span>从其他预设导入模块 → {currentPreset.name}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStitchOpen(false)}
+                  className="df-btn-ghost h-7 w-7 p-0"
+                  aria-label="关闭导入模块弹窗"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3 border-b p-4 text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>来源预设</span>
+                    <DfSelect
+                      value={stitchSourceId}
+                      onChange={(val) => {
+                        setStitchSourceId(val);
+                        setStitchSelectedIds([]);
+                      }}
+                      size="sm"
+                      className="w-full"
+                      options={(otherPresets.length > 0 ? otherPresets : presets).map((p) => ({
+                        value: p.id,
+                        label: p.name,
+                        badge: `${p.modules.length} 条`,
+                      }))}
+                    />
+                  </div>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>放入分组（留空沿用原分组）</span>
+                    <input
+                      list="df-preset-groups-list"
+                      value={stitchTargetGroup}
+                      onChange={(e) => setStitchTargetGroup(e.target.value)}
+                      placeholder="沿用来源分组"
+                      className="df-input h-8 px-2.5 text-xs"
+                    />
+                  </label>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>生效时机（留空沿用原设置）</span>
+                    <DfSelect
+                      value={stitchTargetSlot}
+                      onChange={(val) => setStitchTargetSlot(val as '' | PresetSlot)}
+                      size="sm"
+                      className="w-full"
+                      options={[{ value: '', label: '沿用原生效时机' }, ...SLOT_OPTIONS]}
+                    />
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+                  <input
+                    type="text"
+                    value={stitchSearch}
+                    onChange={(e) => setStitchSearch(e.target.value)}
+                    placeholder="按名称或分组筛选来源预设模块…"
+                    className="df-input h-8 w-full pl-8 pr-7 text-xs"
+                  />
+                  {stitchSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setStitchSearch('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 opacity-60 hover:opacity-100"
+                      aria-label="清空搜索"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+                {(() => {
+                  const sourceDoc = presets.find((p) => p.id === stitchSourceId);
+                  if (!sourceDoc) {
+                    return <div className="py-8 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>暂无可选来源预设，请先新建或导入其他预设。</div>;
+                  }
+                  const q = stitchSearch.trim().toLowerCase();
+                  const filteredSourceMods = [...sourceDoc.modules]
+                    .sort((a, b) => a.order - b.order)
+                    .filter((m) => !q || m.name.toLowerCase().includes(q) || (m.group || '').toLowerCase().includes(q));
+                  const groups = groupSectionBySemanticGroup(filteredSourceMods);
+                  if (groups.length === 0) {
+                    return <div className="py-8 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>没有匹配的来源模块。</div>;
+                  }
+                  return groups.map((g) => {
+                    const groupIds = g.modules.map((m) => m.id);
+                    const allSelected = groupIds.every((id) => stitchSelectedIds.includes(id));
+                    return (
+                      <div key={g.groupName} className="df-surface space-y-1.5 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                            {g.groupName}（{g.modules.length}）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setStitchSelectedIds((prev) =>
+                                allSelected
+                                  ? prev.filter((id) => !groupIds.includes(id))
+                                  : Array.from(new Set([...prev, ...groupIds])),
+                              )
+                            }
+                            className="df-btn-ghost h-6 px-2 text-[10.5px]"
+                          >
+                            {allSelected ? '取消全选' : '全选本组'}
+                          </button>
+                        </div>
+                        <div className="space-y-0.5">
+                          {g.modules.map((m) => {
+                            const checked = stitchSelectedIds.includes(m.id);
+                            return (
+                              <label
+                                key={m.id}
+                                className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setStitchSelectedIds((prev) =>
+                                        e.target.checked ? [...prev, m.id] : prev.filter((id) => id !== m.id),
+                                      )
+                                    }
+                                  />
+                                  <span className="truncate font-medium">{m.name}</span>
+                                  {m.kind === 'radio' && m.radioGroup && (
+                                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[11px]" style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}>
+                                      单选·{m.radioGroup}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="shrink-0 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                  {SLOT_SHORT_LABELS[m.slot]}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+
+              <div className="flex items-center justify-between border-t px-4 py-3 text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
+                <span style={{ color: 'var(--text-muted)' }}>已选 {stitchSelectedIds.length} 条模块</span>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => setStitchOpen(false)} className="df-btn h-8 px-3">取消</button>
+                  <button
+                    type="button"
+                    data-testid="preset-stitch-confirm-btn"
+                    disabled={stitching || stitchSelectedIds.length === 0}
+                    onClick={() => void handleConfirmStitch()}
+                    className="df-btn-primary h-8 px-4 disabled:opacity-45"
+                  >
+                    {stitching ? '导入中…' : `导入到当前预设 (${stitchSelectedIds.length})`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* 409 PRESET_IN_USE 强制删除二次确认 */}
+      <ConfirmDialog
+        open={Boolean(forceDeleteState)}
+        title="预设正在被引用 · 确认强制删除？"
+        description={
+          forceDeleteState
+            ? `预设「${forceDeleteState.presetName}」正被 ${forceDeleteState.usage.worldPackIds.length} 部作品（${forceDeleteState.usage.worldPackTitles.join('、') || '无'}）设为默认预设，并被 ${forceDeleteState.usage.saveCount} 条存档使用。强制删除将自动清空受影响作品的默认预设绑定（旧存档不受影响），确定继续？`
+            : ''
+        }
+        confirmText="确认强制删除"
+        tone="danger"
+        onClose={() => setForceDeleteState(null)}
+        onConfirm={() => void confirmForceDeletePreset()}
+      />
+
+      {confirmDialog}
+
+      <PromptDialog
+        open={Boolean(presetPrompt)}
+        title={presetPrompt?.cloneFromId ? '复制写作预设' : '新建写作预设'}
+        label="预设名称"
+        defaultValue={presetPrompt?.defaultName}
+        onClose={() => setPresetPrompt(null)}
+        onConfirm={(value) => void confirmCreatePreset(value)}
+      />
+    </main>
+  );
+};

@@ -14,7 +14,19 @@ import { alignInitialStateRename } from '../engine/opening-state.js';
 import type { WorldPackEditorRouteDeps } from './route-deps.js';
 
 export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): void {
-  const { app, openWorldPack, normalizeWorldPackEntityInput, formatZodIssues } = deps;
+  const { app, openWorldPack, presetEngine, normalizeWorldPackEntityInput, formatZodIssues } = deps;
+
+  const validateDefaultPresetPatch = (wpId: string, patch: { defaultPresetId?: string | null }): string | null => {
+    if (!('defaultPresetId' in patch)) return null;
+    const clean = typeof patch.defaultPresetId === 'string' ? patch.defaultPresetId.trim() : '';
+    if (!clean) return null;
+    const preset = presetEngine.get(clean);
+    if (!preset) return `默认写作预设不存在: ${clean}`;
+    if (preset.ownerWorldPackId && preset.ownerWorldPackId !== wpId) {
+      return `预设「${preset.name}」归属其他作品（${preset.ownerWorldPackId}），不可绑定给当前作品`;
+    }
+    return null;
+  };
 
   app.get('/api/worldpacks/:id/meta', (c) => {
     const wp = openWorldPack(c.req.param('id'));
@@ -22,21 +34,27 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
   });
 
   app.put('/api/worldpacks/:id/meta', async (c) => {
-    const wp = openWorldPack(c.req.param('id'));
+    const wpId = c.req.param('id');
+    const wp = openWorldPack(wpId);
     const parsed = WorldPackMetaPatchSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: '作品配置格式不正确', issues: formatZodIssues(parsed.error) }, 400);
     }
+    const presetErr = validateDefaultPresetPatch(wpId, parsed.data as { defaultPresetId?: string | null });
+    if (presetErr) return c.json({ error: presetErr }, 400);
     const meta = wp.updateMeta(parsed.data as unknown as Partial<WorldPackMeta>);
     return c.json({ meta });
   });
 
   app.patch('/api/worldpacks/:id/meta', async (c) => {
-    const wp = openWorldPack(c.req.param('id'));
+    const wpId = c.req.param('id');
+    const wp = openWorldPack(wpId);
     const parsed = WorldPackMetaPatchSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: '作品配置格式不正确', issues: formatZodIssues(parsed.error) }, 400);
     }
+    const presetErr = validateDefaultPresetPatch(wpId, parsed.data as { defaultPresetId?: string | null });
+    if (presetErr) return c.json({ error: presetErr }, 400);
     const meta = wp.updateMeta(parsed.data as unknown as Partial<WorldPackMeta>);
     return c.json({ meta });
   });

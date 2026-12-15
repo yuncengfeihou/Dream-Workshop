@@ -1,6 +1,6 @@
 /**
- * DreamForge v0.4.9–v0.7 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T55：上下文生命周期、WorldPack 契约、状态记忆、召回升维与剧情推进/演绎全链路回归。
+ * DreamForge 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
+ * 覆盖 T1–T68：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断与 Copilot 有界多跳回归。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,9 +11,16 @@ import type { z } from 'zod';
 import { computeAgeReport } from '../../src/shared/calendar.js';
 import {
   computeMemoryPartition,
+  extractTurnAnchorsFromVolume,
   filterL2VolumesBeforeWindow,
   findUnarchivedGapTurns,
 } from '../../src/shared/memory-partition.js';
+import {
+  computeCompactLineDiff,
+  computeTurnCacheDiff,
+  parseStoryVolumeEntries,
+  parseTopLevelXmlBlocks,
+} from '../../src/shared/cache-diff.js';
 import {
   applyTextRules,
   createStreamingControlTagFilter,
@@ -34,11 +41,14 @@ import type {
   FloorMemoryRecord,
   LiveWorldState,
   OpenLoopItem,
+  PresetDocument,
   SaveMeta,
   StoredDomainEvent,
   StoryArcCompass,
   StoryDirective,
   StorySpark,
+  TurnInspectPromptSegment,
+  TurnInspectSnapshot,
   TurnRecord,
   TurnTraceStep,
   WorldPackEntity,
@@ -67,7 +77,7 @@ import {
   WORLDPACKS_DIR,
 } from '../../src/server/config.js';
 import { createAppContext } from '../../src/server/index.js';
-import { RevisionConflictError, SaveStore } from '../../src/server/db/save-store.js';
+import { RevisionConflictError, SaveStore, type MemoryL2Volume } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
 import {
@@ -130,6 +140,7 @@ import { assemblePass2WriterPrompt } from '../../src/server/engine/pass2-writer.
 import {
   buildChroniclerPromptInputs,
   buildL2SliceDigest,
+  L2_VOLUME_COMPILER_SYSTEM_PROMPT,
   parseManualStateInstruction,
   pass3BundledCueProvider,
   runChroniclerAndOptions,
@@ -142,13 +153,25 @@ import { mergeWorldPackMetaPatch } from '../../src/server/db/worldpack.js';
 import { WorldPackMetaPatchSchema } from '../../src/shared/worldpack-schemas.js';
 import { createDefaultSaveUiState, createDefaultUiState, mergeUiStatePatch } from '../../src/shared/ui-state.js';
 import { TurnTrace } from '../../src/server/engine/turn-trace.js';
-import { buildAliasGroups, stripEntitySpans, toFtsPhrase } from '../../src/server/engine/recall-primitives.js';
+import {
+  buildAliasGroups,
+  stripEntitySpans,
+  toFtsPhrase,
+  type AliasGroupIndex,
+} from '../../src/server/engine/recall-primitives.js';
 import { applySafeTailDiversity, buildStatisticalPmiGraph, runTwoStepHeteroPpr } from '../../src/server/engine/recall-graph.js';
 import {
+  buildIndexedTimeline,
   executeEscapeHatchProbes,
   planEscapeHatchProbes,
+  scoreL2VolumesForQuery,
   shouldTriggerEscapeHatch,
 } from '../../src/server/engine/recall-escape-hatch.js';
+import {
+  CopilotProbeStepSchema,
+  MAX_HOPS,
+  runCopilotMultiHopProbe,
+} from '../../src/server/engine/copilot-deep-probe.js';
 import { cosineSimilarity } from '../../src/server/llm/embedding.js';
 import { extractJsonFromText } from '../../src/server/llm/anthropic.js';
 import { rewriteMemoryQueryWithFastLlm, shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
@@ -214,7 +237,6 @@ function makeGenericMeta(withRegions = true): WorldPackMeta {
     phaseNames: { 1: '第一阶段', 2: '第二阶段' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 1200, actionRepeatBlacklist: [] },
   };
 }
 
@@ -320,6 +342,86 @@ function makeMinimalCompiled(): CompiledTurnContext {
   };
 }
 
+function makeInspectSegment(
+  layer: TurnInspectPromptSegment['layer'],
+  label: string,
+  content: string,
+  options: {
+    role?: TurnInspectPromptSegment['role'];
+    cacheControl?: boolean;
+    turnIndex?: number;
+  } = {},
+): TurnInspectPromptSegment {
+  return {
+    layer,
+    label,
+    chars: content.length,
+    estimatedTokens: estimateTokens(content),
+    cacheControl: options.cacheControl ?? false,
+    role: options.role ?? 'system',
+    ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
+    content,
+  };
+}
+
+function makeInspectSnapshot(params: {
+  turnId: string;
+  turnIndex: number;
+  segments: TurnInspectPromptSegment[];
+  inputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreateTokens?: number;
+  outputTokens?: number;
+  writerModel?: string;
+  writerProtocol?: TurnInspectSnapshot['writerProtocol'];
+}): TurnInspectSnapshot {
+  return {
+    turnId: params.turnId,
+    turnIndex: params.turnIndex,
+    createdAt: Date.now(),
+    directorMode: 'turbo',
+    writerModel: params.writerModel ?? 'writer-test',
+    writerProtocol: params.writerProtocol ?? 'anthropic_messages',
+    routingMode: 'local_graph_fts',
+    memoryRerankMode: 'tiered_auto',
+    memoryMethod: 'none',
+    queryRewriteMode: 'off',
+    presentCharacterHints: [],
+    timings: {
+      pass0Ms: 0,
+      pass1Ms: 0,
+      pass2FirstTokenMs: 0,
+      pass2TotalMs: 0,
+    },
+    tokenUsage: {
+      writerInputTokens: params.inputTokens ?? 0,
+      writerCacheReadTokens: params.cacheReadTokens ?? 0,
+      writerCacheCreateTokens: params.cacheCreateTokens ?? 0,
+      writerOutputTokens: params.outputTokens ?? 0,
+    },
+    layerSummary: {
+      l0ColdChars: 0,
+      l0ColdEstTokens: 0,
+      l0VolumesChars: 0,
+      l0VolumesEstTokens: 0,
+      l1WindowTurns: 0,
+      l1WindowChars: 0,
+      l1WindowEstTokens: 0,
+      l2HotChars: 0,
+      l2HotEstTokens: 0,
+      totalChars: params.segments.reduce((sum, segment) => sum + segment.chars, 0),
+      totalEstTokens: params.segments.reduce((sum, segment) => sum + segment.estimatedTokens, 0),
+    },
+    activatedEntities: [],
+    candidateEntities: [],
+    recalledMemories: [],
+    candidateMemories: [],
+    activeOpenLoopsCount: 0,
+    relationsCount: 0,
+    promptSegments: params.segments,
+  };
+}
+
 function seedWorldPack(fp: string, meta: WorldPackMeta, initState: LiveWorldState, entities: WorldPackEntity[], relations: WorldPackRelation[], openings: WorldPackOpening[]): WorldPackStore {
   const wp = new WorldPackStore(fp);
   wp.writeBundle({ meta, initialState: initState, entities, relations, openings });
@@ -351,7 +453,6 @@ function makeMinimalKernelMeta(): WorldPackMeta {
     phaseNames: {},
     sceneChoicesByPhase: {},
     guardrailRules: [],
-    styleFingerprint: { targetMinChars: 120, targetMaxChars: 300, actionRepeatBlacklist: [] },
   };
 }
 
@@ -488,7 +589,7 @@ function moduleItemsOf(state: LiveWorldState, moduleId: string): Array<{ name: s
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.4.9–v0.10.1 不变量与资产契约对抗测试（T1–T55）...\n');
+    console.log('🛡️ 启动 DreamForge v0.12.0 不变量与资产契约对抗测试（T1–T68）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -1921,9 +2022,13 @@ async function runTests() {
           assert.equal(dirText.includes(banned), false, `T21: 最小内核活体目录严禁出现「${banned}」`);
         }
 
-        // 3. Pass 2 主笔 Prompt：短句区间优先 + 无伴侣去偏置 + 空技能 0 字
+        // 3. Pass 2 主笔 Prompt：短句预设区间 + 无伴侣去偏置 + 空技能 0 字
+        const shortPreset21: PresetDocument = {
+          ...preset,
+          spec: { targetMinChars: 120, targetMaxChars: 300, actionRepeatBlacklist: [] },
+        };
         const assembled = assemblePass2WriterPrompt({
-          meta: minMeta, constantEntities: [], preset, presetEngine, state: minState,
+          meta: minMeta, constantEntities: [], preset: shortPreset21, presetEngine, state: minState,
           l2Volumes: [], windowTurns: [rootTurn], compiled,
           directorSheet: {
             generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['阿禾'],
@@ -5036,7 +5141,7 @@ async function runTests() {
       const pe36 = new PresetEngine(path.join(tmpDir, 'presets_t36'));
       const base36 = pe36.ensureDefaultPreset();
       assert.equal(base36.id, DEFAULT_NATIVE_PRESET_ID);
-      assert.equal(base36.schemaVersion, 4);
+      assert.equal(base36.schemaVersion, 5);
       assert.equal(SYSTEM_BUILTIN_CLEANUP_RULES.length, 12);
       assert.equal(DEFAULT_GLOBAL_TEXT_RULES.length, 0);
       assert.equal(TEXT_RULE_COMPONENT_TEMPLATES.length, 6);
@@ -5175,7 +5280,7 @@ async function runTests() {
       assert.equal(clampedSpecCompiled36.lengthVars.targetMaxChars, 2400, 'T36: targetMaxChars 不得小于 targetMinChars');
       assert.equal(clampedSpecCompiled36.lengthVars.lengthRangeText, '约 2400–2400 汉字', 'T36: 钳位后的 length_range_text 必须一致');
       const negativeMinBounds36 = resolveTargetCharBounds({
-        meta: { styleFingerprint: { targetMinChars: -50 } },
+        presetSpec: { targetMinChars: -50 },
         writerPresetMinChars: 1600,
       });
       assert.equal(negativeMinBounds36.minChars, 1600, 'T36: 负数 targetMinChars 必须回退到 preset 默认值');
@@ -5249,7 +5354,7 @@ async function runTests() {
       // 1. 原生 JSON 严格 Zod 校验
       const imported = pe38.importNativePreset(nativeDoc, { id: 'imported_v4', name: '导入测试预设' });
       assert.equal(imported.id, 'imported_v4');
-      assert.equal(imported.schemaVersion, 4);
+      assert.equal(imported.schemaVersion, 5);
       assert.equal(imported.modules.length, nativeDoc.modules.length);
 
       assert.throws(
@@ -6430,7 +6535,7 @@ async function runTests() {
       const pe43 = new PresetEngine(path.join(tmpDir, 't43_presets'));
       const base43 = pe43.ensureDefaultPreset();
       const imported43 = parseImportedNativePreset({
-        schemaVersion: 4,
+        schemaVersion: 5,
         name: 'T43 导入测试',
         modules: base43.modules,
         textRules: [
@@ -6448,40 +6553,37 @@ async function runTests() {
       assert.equal(imported43.textRules?.[0].componentConfig?.speakerTemplate, '$1', 'T43: 导入必须保留 speakerTemplate');
       assert.equal(imported43.textRules?.[0].order, 100, 'T43: 缺省 order 应自动补默认 100');
 
-      const shortUnboundedMeta = makeGenericMeta(false);
-      shortUnboundedMeta.styleFingerprint = {
+      const unboundedSpec43 = pe43.patchSpec(base43.id, {
         targetMinChars: 80,
-        actionRepeatBlacklist: [],
-      };
+        targetMaxChars: null,
+        actionRepeatBlacklist: ['摸了摸义眼'],
+      });
+      assert.deepEqual(unboundedSpec43.spec?.actionRepeatBlacklist, ['摸了摸义眼'], 'T43: NarrativeSpec 必须唯一保留 actionRepeatBlacklist');
       const boundsUnbounded = resolveTargetCharBounds({
-        meta: shortUnboundedMeta,
-        presetSpec: { targetMinChars: 1800, targetMaxChars: 2200 },
+        presetSpec: unboundedSpec43.spec,
         writerPresetMinChars: 1800,
-        writerPresetMaxChars: 2200,
       });
       assert.equal(boundsUnbounded.minChars, 80);
-      assert.equal(boundsUnbounded.maxChars, undefined, 'T43: 世界包无上限短句不得回退预设上限');
+      assert.equal(boundsUnbounded.maxChars, undefined, 'T43: 无上限短句预设不得擅自补回上限');
+      const pass3Source43 = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'src', 'server', 'engine', 'pass3-aftermath.ts'), 'utf8');
+      assert.ok(
+        pass3Source43.includes('presetSpec: preset.spec') && !pass3Source43.includes('styleFingerprint'),
+        'T43: Pass 3 精修字数口径必须统一读 PresetDocument.spec',
+      );
 
-      const compiledShort43 = pe43.compileForAgent(base43, 'writer', {
+      const compiledShort43 = pe43.compileForAgent(unboundedSpec43, 'writer', {
         targetMinCharsOverride: boundsUnbounded.minChars,
         targetMaxCharsOverride: boundsUnbounded.maxChars,
       });
       assert.ok(
         compiledShort43.postActionText.includes('不少于 80 汉字') &&
           !compiledShort43.postActionText.includes('2200'),
-        'T43: 可编辑篇幅条目不得被预设 targetMaxChars 反向污染',
+        'T43: 可编辑篇幅条目必须严格按 PresetDocument.spec 渲染且不被旧上限污染',
       );
 
-      const max80Meta = makeGenericMeta(false);
-      max80Meta.styleFingerprint = {
-        targetMinChars: 0,
-        targetMaxChars: 80,
-        actionRepeatBlacklist: [],
-      };
       const boundsMax80 = resolveTargetCharBounds({
-        meta: max80Meta,
+        presetSpec: { targetMinChars: 0, targetMaxChars: 80 },
         writerPresetMinChars: 1800,
-        writerPresetMaxChars: 2200,
       });
       assert.deepEqual(boundsMax80, { minChars: 80, maxChars: 80 }, 'T43: targetMaxChars=80 不得被抬高至 120');
 
@@ -6657,7 +6759,7 @@ async function runTests() {
         relations: WorldPackRelation[];
       };
       assert.equal(export44.format, 'dreamforge-worldpack-json');
-      assert.equal(export44.version, 2);
+      assert.equal(export44.version, 3);
       const jsonImportRes = await t44Ctx.app.request('/api/worldpacks/import-json', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -7052,7 +7154,7 @@ async function runTests() {
     // ==================== T45: 7 槽位原生预设、L0 缓存红线、回归字段恢复与内置规则模板 ====================
     {
       const nativeDoc = buildDefaultNativePreset();
-      assert.equal(nativeDoc.schemaVersion, 4, 'T45: 默认原生预设 schemaVersion 必须为 4');
+      assert.equal(nativeDoc.schemaVersion, 5, 'T45: 默认原生预设 schemaVersion 必须为 5');
       assert.ok(nativeDoc.modules.some((m) => m.slot === 'system_top' && m.enabled), 'T45: 默认预设必须包含启用的 system_top 模块');
       assert.ok(nativeDoc.modules.some((m) => m.slot === 'director' && m.enabled), 'T45: 默认预设必须包含启用的 director 专属模块');
       const craftIds = ['native_craft_scene_framing', 'native_craft_committed_action', 'native_craft_improv_gm'];
@@ -7507,7 +7609,7 @@ async function runTests() {
       updateEngineSettings({
         retrieval: { enableGraphPpr: false, enableAgenticEscapeHatch: true, smallPoolDirectJevLimit: 36, memoryRerankMode: 'rrf_jev', queryRewriteMode: 'rule_0ms' },
         models: {
-          fastRewrite: { apiKey: 'test-key', baseUrl: 'https://fast.invalid/v1/chat/completions', model: 'fast-model', protocol: 'openai', disableThinking: true },
+          fastRewrite: { apiKey: 'test-key', baseUrl: 'https://fast.invalid/v1/chat/completions', model: 'fast-model', protocol: 'openai_chat', disableThinking: true },
           jev: { apiKey: 'test-key', baseUrl: 'https://jev.invalid/v1/systemone', model: 'jev-test' },
           logic: { apiKey: 'test-key', baseUrl: 'https://logic.invalid/v1/messages', model: 'step-5' },
         },
@@ -7870,12 +7972,24 @@ async function runTests() {
       const meta54 = makeGenericMeta();
       const preset54 = buildDefaultNativePreset();
       assert.equal(resolveEffectiveNarrativeCadence(meta54, preset54), 'novel', 'T54: auto 长篇必须推导为 novel');
-      assert.equal(resolveEffectiveNarrativeCadence({ ...meta54, narrativeGuidance: { ...meta54.narrativeGuidance, narrativeCadence: 'dialogue' } }, preset54), 'dialogue', 'T54: 显式 dialogue 必须优先');
-      assert.equal(resolveEffectiveNarrativeCadence({ ...meta54, styleFingerprint: { targetMinChars: 120, targetMaxChars: 300, actionRepeatBlacklist: [] } }, preset54), 'dialogue', 'T54: 短句上限必须推导为 dialogue');
-      for (const cadence of ['auto', null, ''] as const) {
-        const patch = WorldPackMetaPatchSchema.parse({ narrativeGuidance: { narrativeCadence: cadence } });
-        assert.equal(mergeWorldPackMetaPatch(meta54, patch as unknown as Partial<WorldPackMeta>).narrativeGuidance.narrativeCadence, undefined, 'T54: auto/null/空串必须归一为缺省自动');
-      }
+      assert.equal(
+        resolveEffectiveNarrativeCadence(meta54, {
+          spec: { targetMinChars: 1200, narrativeCadence: 'dialogue' },
+        }),
+        'dialogue',
+        'T54: Preset.spec.narrativeCadence=dialogue 必须优先',
+      );
+      assert.equal(
+        resolveEffectiveNarrativeCadence(meta54, {
+          spec: { targetMinChars: 120, targetMaxChars: 300 },
+        }),
+        'dialogue',
+        'T54: Preset.spec 短句上限必须推导为 dialogue',
+      );
+      const dialoguePreset54: PresetDocument = {
+        ...preset54,
+        spec: { targetMinChars: 160, targetMaxChars: 320, narrativeCadence: 'dialogue', actionRepeatBlacklist: [] },
+      };
       const state54 = makeGenericState();
       const compiled54 = { ...makeMinimalCompiled(), presentCharacterHints: ['沈砚', '陆青'], triggeredOnceDirectiveIds: [] };
       const runStep = (state: LiveWorldState, actionIntent: ActionIntent, parentTurnEvents: StoredDomainEvent[] = [], parentTurnId = 'parent') => stepDirectorOnTurn({
@@ -7894,8 +8008,7 @@ async function runTests() {
       const single = runStep(state54, { text: '继续', manualSpark: { ...spark, occupyTurns: 1 } });
       assert.equal(single.directorPacket.pacing.activeSpark?.turnsLeft, 1, 'T54: 单拍火花首回合不得扣拍');
       assert.ok(single.directorPacket.guidance.includes('单拍推进'), 'T54: 单拍火花必须使用独立引导');
-      const dialogueMeta = { ...meta54, narrativeGuidance: { ...meta54.narrativeGuidance, narrativeCadence: 'dialogue' as const } };
-      const dialogueStep = stepDirectorOnTurn({ stateBefore: state54, parentTurnEvents: [], actionIntent: { text: '继续', manualSpark: { ...spark, setup: '门口传来轻响' } }, compiled: compiled54, meta: dialogueMeta, preset: preset54, recentTurns: [], parentTurnId: 'p' });
+      const dialogueStep = stepDirectorOnTurn({ stateBefore: state54, parentTurnEvents: [], actionIntent: { text: '继续', manualSpark: { ...spark, setup: '门口传来轻响' } }, compiled: compiled54, meta: meta54, preset: dialoguePreset54, recentTurns: [], parentTurnId: 'p' });
       assert.ok(dialogueStep.directorPacket.guidance.length <= 80, 'T54: dialogue 核心指引不得超过 80 字');
       assert.ok(renderDirectorBeatsSection(makeTestDirectorSheet(), dialogueStep.directorPacket, 'turbo').includes('微节拍'), 'T54: dialogue 必须输出单句微节拍');
 
@@ -9080,7 +9193,1039 @@ async function runTests() {
       console.log('✅ T63 45 回合默认窗口 / 窗口外重抽 / L1 与 contentRevision 更新 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.4.9–v0.10.1 全站缺陷修复与上下文契约对抗套件（T1–T63）全部通过！');
+    // ==================== T64: 缓存前缀诊断精确分类 ====================
+    {
+      const longCold = '冷区规则'.repeat(500);
+      const l1u1 = makeInspectSegment(
+        'L1_window',
+        'L1 第1回 · 玩家行动',
+        '<player_action turn="1">调查旧港</player_action>',
+        { role: 'user', turnIndex: 1 },
+      );
+      const l1a1 = makeInspectSegment(
+        'L1_window',
+        'L1 第1回 · 正文',
+        '旧港账本正文。',
+        { role: 'assistant', turnIndex: 1 },
+      );
+      const l1u2 = makeInspectSegment(
+        'L1_window',
+        'L1 第2回 · 玩家行动',
+        '<player_action turn="2">追问旧约</player_action>',
+        { role: 'user', turnIndex: 2 },
+      );
+      const l1a2 = makeInspectSegment(
+        'L1_window',
+        'L1 第2回 · 正文',
+        '旧约条款被逐条核对。',
+        { role: 'assistant', turnIndex: 2 },
+      );
+      const l2Old = makeInspectSegment(
+        'L2_hot',
+        'L2 第1回 · 本轮热区',
+        '<turn_context>上一轮热区</turn_context>',
+        { role: 'user', turnIndex: 1 },
+      );
+      const l2New = makeInspectSegment(
+        'L2_hot',
+        'L2 第2回 · 本轮热区',
+        '<turn_context>新一轮热区</turn_context>',
+        { role: 'user', turnIndex: 2 },
+      );
+      const buildAppendPair = (coldText: string, usage: {
+        input?: number; read?: number; create?: number; output?: number;
+      } = {}) => {
+        const cold = makeInspectSegment('L0_cold', 'L0 极冷前缀', coldText, { cacheControl: true });
+        const prev = makeInspectSnapshot({
+          turnId: 't64_prev',
+          turnIndex: 1,
+          segments: [cold, l1u1, l1a1, l2Old],
+          inputTokens: usage.input ?? 1200,
+          cacheReadTokens: usage.read ?? 800,
+          cacheCreateTokens: usage.create ?? 0,
+          outputTokens: usage.output ?? 40,
+        });
+        const cur = makeInspectSnapshot({
+          turnId: 't64_cur',
+          turnIndex: 2,
+          segments: [cold, l1u1, l1a1, l1u2, l1a2, l2New],
+          inputTokens: usage.input ?? 1200,
+          cacheReadTokens: usage.read ?? 800,
+          cacheCreateTokens: usage.create ?? 0,
+          outputTokens: usage.output ?? 40,
+        });
+        return { prev, cur, cold };
+      };
+
+      const first = computeTurnCacheDiff(buildAppendPair(longCold).cur, null);
+      assert.equal(first.compareStatus, 'no_previous', 'T64: 无父快照必须标记 no_previous');
+      assert.equal(first.category, 'first_turn', 'T64: 首回分类必须为 first_turn');
+      assert.equal(first.zeroReadReason, 'first_turn', 'T64: 首回零读归因必须为 first_turn');
+      assert.equal(first.breakPoint, null, 'T64: 首回不得伪造断层');
+      assert.ok(first.segmentStatuses.every((status) => status === 'appended'), 'T64: 首回所有分段均为新增');
+
+      const normalPair = buildAppendPair(longCold);
+      const normal = computeTurnCacheDiff(normalPair.cur, normalPair.prev);
+      assert.equal(normal.category, 'normal_append', 'T64: 旧 L2_hot 被新 L1 接替必须判 normal_append');
+      assert.equal(normal.breakTokens, 0, 'T64: 正常续写不得产生断层 token');
+      assert.equal(normal.cascadeTokens, 0, 'T64: 正常续写不得产生级联 token');
+      assert.equal(normal.breakPoint, null, 'T64: 正常续写不得产出 breakPoint');
+      const normalHit = normalPair.prev.promptSegments.slice(0, 3)
+        .reduce((sum, segment) => sum + segment.estimatedTokens, 0);
+      assert.equal(normal.hitTokens, normalHit, 'T64: 正常续写必须命中全部 L0+L1 前缀');
+      assert.deepEqual(
+        normal.segmentStatuses,
+        ['hit', 'hit', 'hit', 'appended', 'appended', 'appended'],
+        'T64: 正常续写分段徽章必须为 L0+L1 命中、新增尾部 appended',
+      );
+      assert.equal(normal.zeroReadReason, null, 'T64: 实报有缓存读取且无断层时零读归因必须显式返回 null');
+
+      const hotOnly = computeTurnCacheDiff(
+        makeInspectSnapshot({
+          turnId: 't64_hot_only',
+          turnIndex: 2,
+          segments: [normalPair.cold, l1u1, l1a1, l2New],
+          inputTokens: 1200,
+          cacheReadTokens: 800,
+          outputTokens: 40,
+        }),
+        normalPair.prev,
+      );
+      assert.equal(hotOnly.category, 'l2_hot_only', 'T64: 仅同位热区变化必须判 l2_hot_only');
+      assert.equal(hotOnly.breakTokens, 0, 'T64: 仅热区刷新不得计为缓存断层');
+      assert.equal(hotOnly.breakPoint, null, 'T64: 仅热区刷新不得产出 breakPoint');
+      assert.equal(hotOnly.hitTokens, normalHit, 'T64: 仅热区刷新仍命中 L0+L1 全部前缀');
+
+      const l0Before = '<writer_rules>保持冷峻。</writer_rules>\n<constant_lore>旧设定：北境无雪。</constant_lore>\n<narrative_spec_and_style>克制。</narrative_spec_and_style>';
+      const l0After = '<writer_rules>保持冷峻。</writer_rules>\n<constant_lore>新设定：北境常年落雪。</constant_lore>\n<narrative_spec_and_style>克制。</narrative_spec_and_style>';
+      assert.deepEqual(
+        parseTopLevelXmlBlocks(l0Before).map((block) => block.tag),
+        ['writer_rules', 'constant_lore', 'narrative_spec_and_style'],
+        'T64: L0 顶层 XML 子段必须可拆分',
+      );
+      const l0Prev = makeInspectSnapshot({
+        turnId: 't64_l0_prev',
+        turnIndex: 1,
+        segments: [
+          makeInspectSegment('L0_cold', 'L0 极冷前缀', l0Before, { cacheControl: true }),
+          l1u1,
+          l1a1,
+          l2Old,
+        ],
+        inputTokens: 500,
+        cacheReadTokens: 200,
+        outputTokens: 20,
+      });
+      const l0Cur = makeInspectSnapshot({
+        turnId: 't64_l0_cur',
+        turnIndex: 2,
+        segments: [
+          makeInspectSegment('L0_cold', 'L0 极冷前缀', l0After, { cacheControl: true }),
+          l1u1,
+          l1a1,
+          l2Old,
+        ],
+        inputTokens: 500,
+        cacheReadTokens: 200,
+        outputTokens: 20,
+      });
+      const l0Mutation = computeTurnCacheDiff(l0Cur, l0Prev);
+      assert.equal(l0Mutation.category, 'l0_cold_mutation', 'T64: L0 极冷前缀变动必须判 l0_cold_mutation');
+      assert.equal(l0Mutation.breakPoint?.subSection, '<constant_lore>', 'T64: 必须精准定位 <constant_lore> 子段');
+      assert.ok(l0Mutation.breakPoint && l0Mutation.breakPoint.breakTokens > 0, 'T64: L0 变动必须报告断层 token');
+      assert.ok(l0Mutation.diffLines.some((line) => line.type === 'remove' && line.text.includes('旧设定')), 'T64: 紧凑 diff 必须含旧行');
+      assert.ok(l0Mutation.diffLines.some((line) => line.type === 'add' && line.text.includes('新设定')), 'T64: 紧凑 diff 必须含新行');
+
+      const oldVolumeEntry = '<volume index="1" turns="0-5" title="旧卷甲">[第2回] 甲旧约。</volume>';
+      const newVolumeEntry = '<volume index="2" turns="6-11" title="新卷乙">[第8回] 乙新约。</volume>';
+      const oldVolumes = `<story_volumes>\n${oldVolumeEntry}\n</story_volumes>`;
+      const newVolumes = `<story_volumes>\n${oldVolumeEntry}\n${newVolumeEntry}\n</story_volumes>`;
+      assert.equal(parseStoryVolumeEntries(oldVolumes).length, 1, 'T64: 旧卷宗块必须解析出 1 卷');
+      const parsedNewVolumes = parseStoryVolumeEntries(newVolumes);
+      assert.equal(parsedNewVolumes.length, 2, 'T64: 新卷宗块必须解析出 2 卷');
+      assert.equal(parsedNewVolumes[1].index, 2, 'T64: 卷宗 index 属性必须解析正确');
+      assert.equal(parsedNewVolumes[1].title, '新卷乙', 'T64: 卷宗 title 属性必须解析正确');
+      const buildVolumePair = (protocol: TurnInspectSnapshot['writerProtocol']) => {
+        const prevVolumeSeg = makeInspectSegment('L0_l2_volumes', 'L0 卷宗（1 卷）', oldVolumes, { cacheControl: true });
+        const curVolumeSeg = makeInspectSegment('L0_l2_volumes', 'L0 卷宗（2 卷）', newVolumes, { cacheControl: true });
+        const coldSeg = makeInspectSegment('L0_cold', 'L0 极冷前缀', longCold, { cacheControl: true });
+        return {
+          prev: makeInspectSnapshot({
+            turnId: `t64_vol_prev_${protocol}`,
+            turnIndex: 5,
+            segments: [coldSeg, prevVolumeSeg, l1u1, l1a1, l2Old],
+            writerProtocol: protocol,
+            inputTokens: 1200,
+            cacheReadTokens: 600,
+            outputTokens: 40,
+          }),
+          cur: makeInspectSnapshot({
+            turnId: `t64_vol_cur_${protocol}`,
+            turnIndex: 6,
+            segments: [coldSeg, curVolumeSeg, l1u1, l1a1, l2Old],
+            writerProtocol: protocol,
+            inputTokens: 1200,
+            cacheReadTokens: 600,
+            outputTokens: 40,
+          }),
+        };
+      };
+      const openaiPair = buildVolumePair('openai_chat');
+      const openaiArchive = computeTurnCacheDiff(openaiPair.cur, openaiPair.prev);
+      assert.equal(openaiArchive.category, 'normal_archive_roll', 'T64: 末尾追加卷宗必须判 normal_archive_roll');
+      assert.equal(openaiArchive.breakPoint !== null, true, 'T64: 归档滚动仍需给出蓝色断层定位');
+      assert.ok(!openaiArchive.protocolCacheNote, 'T64: OpenAI 前缀协议不得附带 Anthropic 断点说明');
+      assert.equal(openaiArchive.segmentStatuses[1], 'appended', 'T64: OpenAI 卷宗块增量追加应标记 appended');
+      const oldVolumeTokens = parseStoryVolumeEntries(oldVolumes).reduce((sum, entry) => sum + estimateTokens(entry.raw), 0);
+      const currentVolumeTokens = estimateTokens(newVolumes);
+      assert.equal(
+        openaiArchive.hitTokens,
+        estimateTokens(longCold) + Math.min(oldVolumeTokens, currentVolumeTokens),
+        'T64: OpenAI 归档必须保留旧卷宗前缀命中',
+      );
+      const anthropicPair = buildVolumePair('anthropic_messages');
+      const anthropicArchive = computeTurnCacheDiff(anthropicPair.cur, anthropicPair.prev);
+      assert.equal(anthropicArchive.category, 'normal_archive_roll', 'T64: Anthropic 归档同样判 normal_archive_roll');
+      assert.ok(
+        anthropicArchive.protocolCacheNote?.includes('</story_volumes>'),
+        'T64: Anthropic 归档必须附带显式断点说明',
+      );
+      assert.equal(anthropicArchive.segmentStatuses[1], 'break', 'T64: Anthropic 卷宗块应整体断块重算');
+      assert.equal(anthropicArchive.hitTokens, estimateTokens(longCold), 'T64: Anthropic 归档仅冷区前缀命中');
+      assert.equal(anthropicArchive.breakTokens, currentVolumeTokens, 'T64: Anthropic 卷宗块整块计入断层');
+
+      const changedOldVolumes = `<story_volumes>\n<volume index="1" turns="0-5" title="旧卷甲">[第2回] 旧约被改写。</volume>\n</story_volumes>`;
+      const volumeMutation = computeTurnCacheDiff(
+        makeInspectSnapshot({
+          turnId: 't64_vol_mut',
+          turnIndex: 6,
+          segments: [
+            makeInspectSegment('L0_cold', 'L0 极冷前缀', longCold, { cacheControl: true }),
+            makeInspectSegment('L0_l2_volumes', 'L0 卷宗（1 卷）', changedOldVolumes, { cacheControl: true }),
+            l1u1,
+            l1a1,
+            l2Old,
+          ],
+          writerProtocol: 'openai_chat',
+          inputTokens: 1200,
+          cacheReadTokens: 600,
+          outputTokens: 40,
+        }),
+        openaiPair.prev,
+      );
+      assert.equal(volumeMutation.category, 'l0_volume_mutation', 'T64: 旧卷被改写必须判 l0_volume_mutation');
+      assert.ok(volumeMutation.breakPoint, 'T64: 旧卷改写必须产出断层定位');
+
+      const modelSwitch = computeTurnCacheDiff(
+        makeInspectSnapshot({
+          turnId: 't64_model_switch',
+          turnIndex: 2,
+          segments: [normalPair.cold, l1u1, l1a1, l1u2, l1a2, l2New],
+          writerModel: 'writer-other',
+          inputTokens: 1200,
+          cacheReadTokens: 0,
+          outputTokens: 40,
+        }),
+        normalPair.prev,
+      );
+      assert.equal(modelSwitch.category, 'model_or_protocol_change', 'T64: 模型切换必须判 model_or_protocol_change');
+      assert.equal(modelSwitch.zeroReadReason, 'model_changed', 'T64: 模型切换零读归因必须为 model_changed');
+      assert.equal(modelSwitch.hitTokens, 0, 'T64: 模型切换不得计入旧缓存命中');
+
+      const ttlPair = buildAppendPair(longCold, { input: 1000, read: 0, output: 20 });
+      const ttlReport = computeTurnCacheDiff(ttlPair.cur, ttlPair.prev);
+      assert.equal(ttlReport.category, 'normal_append', 'T64: TTL 归因测试仍应是健康续写');
+      assert.equal(ttlReport.zeroReadReason, 'ttl_or_provider', 'T64: 长前缀一致但实报 0 缓存读必须归因 ttl_or_provider');
+      const shortPair = buildAppendPair('短规则', { input: 1000, read: 0, output: 20 });
+      const shortReport = computeTurnCacheDiff(shortPair.cur, shortPair.prev);
+      assert.ok(shortReport.hitTokens < 1024, 'T64: 短前缀夹具必须低于 1024 tok');
+      assert.equal(shortReport.zeroReadReason, 'prefix_too_short', 'T64: 短前缀必须归因 prefix_too_short');
+      const noStatsPair = buildAppendPair(longCold, { input: 0, read: 0, create: 0, output: 0 });
+      const noStatsReport = computeTurnCacheDiff(noStatsPair.cur, noStatsPair.prev);
+      assert.equal(noStatsReport.zeroReadReason, 'provider_no_stats', 'T64: 全零 usage 必须归因 provider_no_stats');
+
+      const bigBefore = Array.from({ length: 600 }, (_, index) => `旧行 ${index}`).join('\n');
+      const bigAfter = Array.from({ length: 600 }, (_, index) => `新行 ${index}`).join('\n');
+      const bigDiff = computeCompactLineDiff(bigBefore, bigAfter, 10);
+      assert.ok(bigDiff.length <= 10, 'T64: 大改紧凑 diff 必须受 maxLines 限制');
+      assert.ok(bigDiff.some((line) => line.text.includes('省略')), 'T64: 大改必须头尾预览并明确省略中段');
+      const longLineDiff = computeCompactLineDiff('x'.repeat(300), 'y'.repeat(300), 10);
+      assert.ok(longLineDiff.every((line) => line.text.length <= 240), 'T64: 单行 diff 必须封顶 240 字');
+      console.log('✅ T64 缓存前缀分类 / 首处断层 / 紧凑 diff / 零读归因 PASSED');
+    }
+
+    // ==================== T65: L2 卷宗编修提示词真源与 [第N回] 锚点 ====================
+    {
+      const pass3Source = fs.readFileSync(path.join(process.cwd(), 'src/server/engine/pass3-aftermath.ts'), 'utf8');
+      const promptUses = pass3Source.match(/text: L2_VOLUME_COMPILER_SYSTEM_PROMPT/g)?.length ?? 0;
+      assert.ok(promptUses >= 2, 'T65: maybeCompressL2Volume 与 rebuildL2VolumeById 必须共用同一提示词常量');
+      for (const phrase of ['[第N回]', '演变轨迹', '【剧情与转折】', '450–700']) {
+        assert.ok(L2_VOLUME_COMPILER_SYSTEM_PROMPT.includes(phrase), `T65: 卷宗编修提示词必须包含「${phrase}」`);
+      }
+      const makeTurn = (turnIndex: number, proseText: string): TurnRecord => ({
+        id: `t65_${turnIndex}`,
+        parentId: turnIndex > 1 ? `t65_${turnIndex - 1}` : null,
+        turnIndex,
+        proseVersion: 1,
+        userInput: `第${turnIndex}回行动`,
+        actionIntent: null,
+        proseText,
+        directorSheet: null,
+        options: [],
+        guardrailAlerts: [],
+        activatedLoreIds: [],
+        metrics: {},
+        aftermathStatus: 'complete',
+        createdAt: turnIndex,
+      });
+      const makeFloor = (
+        turnIndex: number,
+        source: FloorMemoryRecord['source'],
+        extra: Partial<FloorMemoryRecord> = {},
+      ): FloorMemoryRecord => ({
+        id: `fm65_${turnIndex}`,
+        turnId: `t65_${turnIndex}`,
+        turnIndex,
+        eraDate: '元年',
+        elapsedDays: 0,
+        location: '雪原驿',
+        summary: `第${turnIndex}回状态摘要`,
+        source,
+        presentEntities: [],
+        mentionedEntities: [],
+        locations: [],
+        keyActions: [],
+        exactQuotes: [],
+        commitments: [],
+        infoTransfers: [],
+        createdAt: turnIndex,
+        ...extra,
+      });
+      const floor = new Map<string, FloorMemoryRecord>([
+        [
+          't65_1',
+          makeFloor(1, 'ai', {
+            infoTransfers: [{ from: '甲', to: '乙', content: '密约内容' }],
+            keyActions: [{ actor: '甲', target: '乙', action: '立约', outcome: '成立' }],
+          }),
+        ],
+        [
+          't65_2',
+          makeFloor(2, 'user_deleted', {
+            infoTransfers: [{ from: '甲', to: '乙', content: '已抹除密约' }],
+            keyActions: [{ actor: '甲', action: '抹除旧约', outcome: '成功' }],
+          }),
+        ],
+      ]);
+      const digest = buildL2SliceDigest(
+        [makeTurn(1, '第一回正文：公开约定。'), makeTurn(2, '第二回正文：被抹除的墓碑正文不得回退。')],
+        floor,
+        [],
+      );
+      assert.ok(digest.includes('信息传递：甲→乙：密约内容'), 'T65: L2 摘要必须拼接 infoTransfers');
+      assert.ok(digest.includes('关键行动：甲→乙·立约（成立）'), 'T65: L2 摘要必须拼接 keyActions');
+      assert.ok(!digest.includes('被抹除的墓碑正文') && !digest.includes('已抹除密约'), 'T65: user_deleted 必须严格禁止回退正文或信息传递');
+      const anchors = extractTurnAnchorsFromVolume(
+        '[第0回] 序幕；第3回 旧约；T7 中途；第99回 越界；重复第3回。',
+        0,
+        10,
+      );
+      assert.deepEqual(anchors, [0, 3, 7], 'T65: 锚点必须解析 [第N回]/T{N} 并过滤越界与重复');
+      console.log('✅ T65 卷宗提示词真源 / 信息传递与关键行动 / [第N回] 锚点 PASSED');
+    }
+
+    // ==================== T66 / T67: 逃生舱卷宗索引与 Copilot 多跳深度取证 ====================
+    {
+      const probeAliasGroups: AliasGroupIndex = {
+        termToGroup: new Map<string, string[]>([
+          ['沈砚', ['沈砚', '阿砚']],
+          ['陆青', ['陆青', '陆协理']],
+        ]),
+        entitySurfaceSpans: ['沈砚', '阿砚', '陆青', '陆协理'],
+        canonicalByTerm: new Map<string, string>([
+          ['沈砚', '沈砚'],
+          ['阿砚', '沈砚'],
+          ['陆青', '陆青'],
+          ['陆协理', '陆青'],
+        ]),
+      };
+
+      // T66: 50+ 卷长档索引打分
+      const probeVolumes: MemoryL2Volume[] = Array.from({ length: 52 }, (_, index) => {
+        const fromTurnIndex = index * 5;
+        const targetA = index === 45;
+        const targetB = index === 50;
+        const title = targetA
+          ? '紫晶密约改约卷45'
+          : targetB
+            ? '紫晶密约改约卷50'
+            : `沈砚旧事卷${index}`;
+        const summaryText = targetA
+          ? '[第227回] 沈砚当年签下紫晶密约，约定百年不改。'
+          : targetB
+            ? '[第252回] 沈砚确认紫晶密约已被改约，条款变更。'
+            : `[第${fromTurnIndex + 2}回] 沈砚的一段寻常旧事。`;
+        return {
+          id: `t66_vol_${index}`,
+          toTurnId: `t66_turn_${index}`,
+          volumeIndex: index + 1,
+          fromTurnIndex,
+          toTurnIndex: fromTurnIndex + 4,
+          title,
+          summaryText,
+          createdAt: index,
+        };
+      });
+      const colloquialQuery = '沈砚当年签的紫晶密约后来到底怎么改了？';
+      const volumeScores = scoreL2VolumesForQuery({
+        volumes: probeVolumes,
+        userInput: colloquialQuery,
+        rewrittenQueries: [],
+        focusEntities: [],
+        aliasGroups: probeAliasGroups,
+        protagonistName: '沈砚',
+      });
+      assert.ok(
+        volumeScores.hits.slice(0, 6).some((hit) => hit.volume.volumeIndex === 46),
+        'T66: 口语长句不逐字出现时仍须把目标卷排入 Top 6',
+      );
+      const topTarget = volumeScores.hits.find((hit) => hit.volume.volumeIndex === 46);
+      assert.equal(topTarget?.strongHit, true, 'T66: 目标卷必须形成强命中');
+      assert.ok(topTarget?.anchors.includes(227), 'T66: 目标卷必须带出 [第227回] 锚点');
+      const protagonistScores = scoreL2VolumesForQuery({
+        volumes: probeVolumes,
+        userInput: '沈砚',
+        focusEntities: [],
+        aliasGroups: probeAliasGroups,
+        protagonistName: '沈砚',
+      });
+      assert.equal(protagonistScores.hits.length, 0, 'T66: 主角名不得污染全部卷宗得分');
+      const indexed = buildIndexedTimeline({
+        volumes: probeVolumes,
+        userInput: colloquialQuery,
+        aliasGroups: probeAliasGroups,
+        protagonistName: '沈砚',
+      });
+      const hitSection = indexed.text.split('【全局卷宗目录')[0];
+      assert.ok(hitSection.includes('紫晶密约改约卷45'), 'T66: 命中索引必须保留完整卷宗标题');
+      assert.ok(hitSection.includes('[第227回]'), 'T66: 命中索引摘要必须保留 [第N回] 正文');
+      const directorySection = indexed.text.split('【全局卷宗目录（最多 32 卷）】')[1] || '';
+      const directoryLines = directorySection.split('\n').filter((line) => line.startsWith('[T'));
+      assert.ok(directoryLines.length > 0 && directoryLines.length <= 32, 'T66: 全局卷宗目录最多 32 卷');
+      const gateBase66 = {
+        enableAgenticEscapeHatch: true,
+        eligibleMemoryCount: 40,
+        smallPoolDirectJevLimit: 36,
+        needsLongTermRecall: true,
+        fastRewriteConfig: { apiKey: 'k', model: 'fast-model' },
+        jevFailed: false,
+        baseSelectedCount: 0,
+        maxJevScore: 0.2,
+        mode: 'turn' as const,
+        actionText: '帮我看看紫晶密约',
+      };
+      assert.equal(
+        shouldTriggerEscapeHatch(gateBase66),
+        false,
+        'T66: 无精确措辞且无卷宗命中信号时不得盲触发',
+      );
+      assert.equal(
+        shouldTriggerEscapeHatch({ ...gateBase66, volumeIndexHitCount: indexed.strongHitCount }),
+        true,
+        'T66: 首轮 0 召回但卷宗索引强命中时必须触发补查',
+      );
+      assert.equal(
+        shouldTriggerEscapeHatch({
+          ...gateBase66,
+          baseSelectedCount: 1,
+          maxJevScore: 0.8,
+          hasLaterMatchedVolume: true,
+        }),
+        true,
+        'T66: 早期旧约已召回但更晚卷宗命中改约线索时必须触发补查',
+      );
+      assert.equal(
+        shouldTriggerEscapeHatch({
+          ...gateBase66,
+          baseSelectedCount: 1,
+          maxJevScore: 0.8,
+          actionText: '日常闲聊',
+        }),
+        false,
+        'T66: 日常闲聊必须严格返回 false',
+      );
+
+      // 共享血统探针夹具：14 回合、软删第 6 回、L1 滑窗为第 11–12 回、读取 HEAD 第 12 回
+      const probeStore = new SaveStore(path.join(tmpDir, 't66_probe.sqlite'));
+      openStores.push(probeStore);
+      const { rootTurn: probeRoot } = probeStore.initNewSave({
+        id: 't66_probe_save',
+        title: 'T66/T67 探针血统',
+        worldPackId: meta.id,
+        presetId: DEFAULT_NATIVE_PRESET_ID,
+        openingId: 'op_1',
+        openingProse: '序幕正文。',
+        initialState: initState,
+      });
+      const probeTurns: TurnRecord[] = [probeRoot];
+      const probeMemories = new Map<number, FloorMemoryRecord>();
+      const probeProseFor = (turnIndex: number): string => {
+        if (turnIndex === 5) {
+          return `紫晶密约第5回原话：此约永不更改。${'雪夜长谈。'.repeat(260)}`;
+        }
+        if (turnIndex === 6) return '紫晶密约墓碑正文不得读取。';
+        if (turnIndex === 11) return '紫晶密约滑窗正文不得读取。';
+        if (turnIndex === 13) return '紫晶密约未来正文不得读取。';
+        if (turnIndex === 3) return '第3回立下霜月盟誓，不可违背。';
+        if (turnIndex === 4) return '第4回霜月盟誓另有副本，藏于旧柜。';
+        return `第${turnIndex}回普通旧事正文。`;
+      };
+      for (let turnIndex = 1; turnIndex <= 14; turnIndex += 1) {
+        const proseText = probeProseFor(turnIndex);
+        const appended = probeStore.appendTurn({
+          parentId: probeTurns[probeTurns.length - 1].id,
+          userInput: `第${turnIndex}回行动`,
+          actionIntent: null,
+          proseText,
+          directorSheet: null,
+          activatedLoreIds: [],
+          metrics: { proseChars: proseText.length },
+        });
+        probeTurns.push(appended);
+        const memory = probeStore.upsertFloorMemory({
+          turnId: appended.id,
+          turnIndex,
+          eraDate: '新历元年',
+          location: '雪原驿',
+          summary: turnIndex === 5
+            ? '第5回紫晶密约原话'
+            : turnIndex === 3 || turnIndex === 4
+              ? '霜月盟誓记录'
+              : `第${turnIndex}回旧事`,
+          source: 'ai',
+          presentEntities: ['沈砚', '陆青'],
+          mentionedEntities: [],
+          locations: [],
+          keyActions: [],
+          exactQuotes: [],
+          commitments: [],
+          infoTransfers: [],
+        });
+        probeMemories.set(turnIndex, memory);
+      }
+      probeStore.deleteFloorMemory(probeMemories.get(6)!.id, 'suppress');
+      probeStore.appendL2Volume({
+        volumeIndex: 1,
+        fromTurnIndex: 1,
+        toTurnIndex: 5,
+        toTurnId: probeTurns[5].id,
+        title: '紫晶密约旧卷',
+        summaryText: '[第3回] 霜月盟誓；[第5回] 紫晶密约原话。',
+      });
+      const probeHeadTurnId = probeTurns[12].id;
+      const probeWindowIds = new Set([probeTurns[11].id, probeTurns[12].id]);
+      const probeDeletion = probeTurns[6].id;
+      const probeWindowReading = probeTurns[11].id;
+      const probeFutureReading = probeTurns[13].id;
+
+      const narrowDeleted = executeEscapeHatchProbes({
+        saveStore: probeStore,
+        headTurnId: probeHeadTurnId,
+        l1WindowTurnIds: probeWindowIds,
+        probes: [{ tool: 'inspect_turn_range', fromTurn: 5, toTurn: 6, limit: 8 }],
+        aliasGroups: probeAliasGroups,
+        sanitizeForPrompt: (text) => text,
+      });
+      assert.ok(
+        narrowDeleted.exactInspectTurnIds.has(probeTurns[5].id),
+        'T66: 窄范围 inspect_turn_range 必须返回 exactInspectTurnIds',
+      );
+      assert.equal(
+        narrowDeleted.exactInspectTurnIds.has(probeDeletion),
+        false,
+        'T66: user_deleted 回合不得进入 exactInspectTurnIds',
+      );
+      const narrowSnippets = narrowDeleted.snippetsByTurnId.get(probeTurns[5].id) || [];
+      const narrowText = narrowSnippets.join('');
+      assert.ok(narrowText.length > 700 && narrowText.length <= 1200, 'T66: 窄范围摘录必须放宽至 1200 字且不超上限');
+      const narrowWindow = executeEscapeHatchProbes({
+        saveStore: probeStore,
+        headTurnId: probeHeadTurnId,
+        l1WindowTurnIds: probeWindowIds,
+        probes: [{ tool: 'inspect_turn_range', fromTurn: 10, toTurn: 12, limit: 8 }],
+        aliasGroups: probeAliasGroups,
+        sanitizeForPrompt: (text) => text,
+      });
+      assert.equal(
+        narrowWindow.exactInspectTurnIds.has(probeTurns[10].id),
+        true,
+        'T66: 滑窗前最近归档回必须可精确读取',
+      );
+      assert.equal(
+        narrowWindow.exactInspectTurnIds.has(probeWindowReading),
+        false,
+        'T66: L1 滑窗回合不得进入 exactInspectTurnIds',
+      );
+      const narrowFuture = executeEscapeHatchProbes({
+        saveStore: probeStore,
+        headTurnId: probeHeadTurnId,
+        l1WindowTurnIds: probeWindowIds,
+        probes: [{ tool: 'inspect_turn_range', fromTurn: 13, toTurn: 13, limit: 8 }],
+        aliasGroups: probeAliasGroups,
+        sanitizeForPrompt: (text) => text,
+      });
+      assert.equal(
+        narrowFuture.exactInspectTurnIds.has(probeFutureReading),
+        false,
+        'T66: 未来回合不得进入 exactInspectTurnIds',
+      );
+      console.log('✅ T66 卷宗索引 Top 6 / 主角隔离 / 触发盲区修复 / 窄范围原稿直取 PASSED');
+
+      // T67: Copilot 有界多跳闭环与中断安全
+      const settingsExisted67 = fs.existsSync(ENGINE_SETTINGS_PATH);
+      const previousSettings67 = settingsExisted67 ? fs.readFileSync(ENGINE_SETTINGS_PATH) : null;
+      const previousFetch67 = globalThis.fetch;
+      let plannerCalls67 = 0;
+      let jevCalls67 = 0;
+      let logicCalls67 = 0;
+      let plannerQueue67: string[] = [];
+      let jevScores67: number[] = [];
+      let abortController67: AbortController | null = null;
+      const stepSearch = JSON.stringify({ tool: 'search_volumes', query: '紫晶密约', limit: 4 });
+      const stepRead5 = JSON.stringify({ tool: 'read_turn_prose', turnIndex: 5, radius: 0 });
+      const stepDone = JSON.stringify({ done: true });
+      try {
+        updateEngineSettings({
+          models: {
+            fastRewrite: {
+              apiKey: 'test-key',
+              baseUrl: 'https://fast.invalid/v1/chat/completions',
+              model: 'fast-model',
+              protocol: 'openai_chat',
+              disableThinking: true,
+            },
+            jev: {
+              apiKey: 'test-key',
+              baseUrl: 'https://jev.invalid/v1/systemone',
+              model: 'jev-test',
+            },
+          },
+        }, true);
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('fast.invalid')) {
+            plannerCalls67 += 1;
+            const raw = plannerQueue67.shift();
+            if (raw === '__ABORT__') {
+              return await new Promise<Response>((_resolve, reject) => {
+                const signal = init?.signal;
+                if (signal?.aborted) {
+                  reject(new Error('aborted'));
+                  return;
+                }
+                signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+                setTimeout(() => abortController67?.abort(), 20);
+              });
+            }
+            if (raw === undefined) throw new Error('unexpected planner call');
+            return new Response(JSON.stringify({
+              choices: [{ message: { content: raw } }],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            }), { status: 200 });
+          }
+          if (url.includes('jev.invalid')) {
+            jevCalls67 += 1;
+            const body = JSON.parse(String(init?.body || '{}')) as {
+              questions?: Record<string, unknown>;
+            };
+            const keys = Object.keys(body.questions || {});
+            const answers = Object.fromEntries(
+              keys.map((key, index) => [key, { noul: jevScores67[index] ?? 0.2 }]),
+            );
+            return new Response(JSON.stringify({ answers }), { status: 200 });
+          }
+          if (url.includes('logic.invalid')) logicCalls67 += 1;
+          return new Response(JSON.stringify({}), { status: 200 });
+        }) as typeof fetch;
+
+        const runProbeForTest = async (options: {
+          planner: string[];
+          jevScores?: number[];
+          question?: string;
+          headTurnId?: string;
+          deepPass0?: boolean;
+          signal?: AbortSignal;
+        }) => {
+          plannerQueue67 = [...options.planner];
+          jevScores67 = options.jevScores || [0.9];
+          const before = plannerCalls67;
+          const result = await runCopilotMultiHopProbe({
+            saveStore: probeStore,
+            headTurnId: options.headTurnId ?? probeHeadTurnId,
+            l1WindowTurnIds: probeWindowIds,
+            aliasGroups: probeAliasGroups,
+            protagonistName: '沈砚',
+            sanitizeForPrompt: (text) => text,
+            windowStartTurnIndex: 11,
+            question: options.question ?? '第5回的紫晶密约原话是什么？',
+            focusEntities: ['陆青'],
+            signal: options.signal ?? new AbortController().signal,
+            deepPass0: options.deepPass0,
+          });
+          return { result, plannerDelta: plannerCalls67 - before };
+        };
+
+        assert.equal(MAX_HOPS, 3, 'T67: MAX_HOPS 必须固定为 3');
+        assert.equal(CopilotProbeStepSchema.safeParse({ tool: 'read_turn_prose', turnIndex: 1 }).success, true, 'T67: 合法工具步骤必须通过 Schema');
+        assert.equal(CopilotProbeStepSchema.safeParse({ tool: 'read_turn_prose', turnIndex: 0 }).success, false, 'T67: 第 0 回读取步骤必须被 Schema 拒绝');
+
+        const directFlow = await runProbeForTest({ planner: [stepSearch, stepRead5, stepDone] });
+        assert.equal(directFlow.result.hops, 2, 'T67: search_volumes → read_turn_prose 应在 2 跳后 done 终止');
+        assert.equal(directFlow.result.degraded, false, 'T67: 正常多跳不得降级');
+        assert.equal(directFlow.plannerDelta, 3, 'T67: 2 跳 + 提前 done 共调用规划器 3 次');
+        assert.ok(directFlow.result.recovered.some((memory) => memory.turnId === probeTurns[5].id), 'T67: read_turn_prose 必须直提目标记忆');
+        assert.ok(
+          directFlow.result.fullProseByTurnId.get(probeTurns[5].id)?.proseText.includes('紫晶密约第5回原话'),
+          'T67: 必须携带无损原稿证据',
+        );
+        assert.ok(
+          (directFlow.result.fullProseByTurnId.get(probeTurns[5].id)?.proseText.length ?? 0) <= 6000,
+          'T67: 单回原稿不得超过 6000 字',
+        );
+
+        const baseCompiled67 = makeMinimalCompiled();
+        const mergedCompiled67 = {
+          ...baseCompiled67,
+          recalledMemories: directFlow.result.recovered,
+          fullProseByTurnId: directFlow.result.fullProseByTurnId,
+          proseSnippetsByTurnId: directFlow.result.proseSnippetsByTurnId,
+        };
+        const basePrompt67 = assembleCopilotPrompt({
+          meta,
+          constantEntities: [],
+          preset,
+          state: initState,
+          l2Volumes: probeStore.getLineageL2Volumes(probeHeadTurnId),
+          windowTurns: [probeTurns[11], probeTurns[12]],
+          compiled: baseCompiled67,
+          history: [],
+          question: '第5回的紫晶密约原话是什么？',
+        });
+        const mergedPrompt67 = assembleCopilotPrompt({
+          meta,
+          constantEntities: [],
+          preset,
+          state: initState,
+          l2Volumes: probeStore.getLineageL2Volumes(probeHeadTurnId),
+          windowTurns: [probeTurns[11], probeTurns[12]],
+          compiled: mergedCompiled67,
+          history: [],
+          question: '第5回的紫晶密约原话是什么？',
+        });
+        assert.ok(mergedPrompt67.systemBlocks.length >= 3, 'T67: Copilot 必须保持前三个系统块');
+        assert.deepEqual(
+          mergedPrompt67.systemBlocks.slice(0, 3),
+          basePrompt67.systemBlocks.slice(0, 3),
+          'T67: 多跳取证不得污染 systemBlocks[0..2]',
+        );
+        const mergedMessageText = JSON.stringify(mergedPrompt67.messages);
+        assert.ok(
+          mergedMessageText.includes('<recalled_history>') && mergedMessageText.includes('紫晶密约第5回原话'),
+          'T67: 原稿必须进入动态 <recalled_history>',
+        );
+        assert.equal(
+          JSON.stringify(basePrompt67.messages).includes('紫晶密约第5回原话'),
+          false,
+          'T67: 未注入前不得凭空出现原稿',
+        );
+
+        const maxRun = await runProbeForTest({
+          planner: [
+            JSON.stringify({ tool: 'read_turn_prose', turnIndex: 1 }),
+            JSON.stringify({ tool: 'read_turn_prose', turnIndex: 2 }),
+            JSON.stringify({ tool: 'read_turn_prose', turnIndex: 3 }),
+          ],
+        });
+        assert.equal(maxRun.result.hops, MAX_HOPS, 'T67: 必须达到 MAX_HOPS=3 后强制止步');
+        assert.equal(maxRun.plannerDelta, 3, 'T67: 3 跳上限内不得发起第 4 次规划调用');
+        assert.equal(maxRun.result.recovered.length, 3, 'T67: 3 跳直读必须聚合 3 个回合');
+
+        const deduped = await runProbeForTest({ planner: [stepRead5, stepRead5, stepDone] });
+        assert.equal(deduped.result.hops, 1, 'T67: 同轮重复探针必须自动去重');
+        assert.equal(deduped.plannerDelta, 3, 'T67: 去重不得吞掉提前 done 的规划回合');
+        assert.equal(deduped.result.recovered.length, 1, 'T67: 重复读取同一回合只能恢复一次');
+
+        const cross1 = await runProbeForTest({ planner: [stepRead5, stepDone], question: '第一次提问' });
+        const cross2 = await runProbeForTest({ planner: [stepRead5, stepDone], question: '第二次提问' });
+        assert.equal(cross1.result.recovered.length, 1, 'T67: 第一次提问必须可读目标回合');
+        assert.equal(cross2.result.recovered.length, 1, 'T67: 跨提问同一回合不得有冷却限制');
+
+        const jevCandidate = await runProbeForTest({
+          planner: [
+            JSON.stringify({ tool: 'grep_prose', groups: [['霜月盟誓']], turnRange: [1, 5], limit: 6 }),
+            stepDone,
+          ],
+          jevScores: [0.9, 0.2],
+        });
+        assert.equal(jevCalls67 >= 1, true, 'T67: 非直读候选必须走单批 Jev 终审');
+        assert.deepEqual(
+          jevCandidate.result.recovered.map((memory) => memory.turnId),
+          [probeTurns[3].id],
+          'T67: Jev 只允许 >=0.55 的候选进入上下文',
+        );
+        assert.equal(jevCandidate.result.fullProseByTurnId.size, 0, 'T67: Jev 恢复必须保留片段模式');
+        assert.ok(
+          (jevCandidate.result.proseSnippetsByTurnId.get(probeTurns[3].id) || []).length > 0,
+          'T67: Jev 恢复必须携带聚焦片段',
+        );
+
+        for (const forbiddenTurn of [
+          { label: 'user_deleted', turnIndex: 6 },
+          { label: 'L1 滑窗', turnIndex: 11 },
+          { label: '未来回合', turnIndex: 13 },
+        ]) {
+          const denied = await runProbeForTest({
+            planner: [
+              JSON.stringify({ tool: 'read_turn_prose', turnIndex: forbiddenTurn.turnIndex }),
+              stepDone,
+            ],
+          });
+          assert.equal(denied.result.recovered.length, 0, `T67: ${forbiddenTurn.label}必须零泄露`);
+          assert.equal(denied.result.fullProseByTurnId.size, 0, `T67: ${forbiddenTurn.label}不得产生原稿`);
+        }
+
+        const skipped = await runProbeForTest({ planner: [stepRead5], deepPass0: false });
+        assert.equal(skipped.plannerDelta, 0, 'T67: deepPass0=false 时不得发起任何规划调用');
+        assert.equal(skipped.result.hops, 0, 'T67: deepPass0=false 时必须 0 跳');
+        assert.equal(skipped.result.degraded, false, 'T67: deepPass0=false 是未触发而非降级');
+
+        updateEngineSettings({
+          models: { fastRewrite: { apiKey: 'test-key', model: 'step-5', disableThinking: false } },
+        }, true);
+        const heavy = await runProbeForTest({ planner: [stepRead5] });
+        assert.equal(heavy.plannerDelta, 0, 'T67: 思考模型 fastRewrite 时不得发起规划调用');
+        assert.equal(heavy.result.degraded, true, 'T67: 思考模型 fastRewrite 必须优雅降级');
+        assert.equal(heavy.result.error, 'fast_rewrite_unavailable', 'T67: 思考模型不得回退 logic');
+        updateEngineSettings({
+          models: { fastRewrite: { apiKey: 'test-key', model: 'fast-model', disableThinking: true } },
+        }, true);
+
+        const badPlan = await runProbeForTest({ planner: ['not-json'] });
+        assert.equal(badPlan.result.degraded, true, 'T67: 规划器解析异常必须优雅降级');
+        assert.equal(badPlan.result.error, 'invalid_probe_plan', 'T67: 非法 JSON 必须挂上解析失败标记');
+        assert.equal(badPlan.result.hops, 0, 'T67: 解析异常不得执行伪工具');
+
+        const abortController = new AbortController();
+        abortController67 = abortController;
+        const aborted = await runProbeForTest({ planner: ['__ABORT__'], signal: abortController.signal });
+        assert.equal(aborted.result.degraded, true, 'T67: 中途 AbortSignal 必须优雅降级');
+        assert.equal(aborted.result.hops, 0, 'T67: 中止时不得记录伪完成跳数');
+        abortController67 = null;
+        assert.equal(logicCalls67, 0, 'T67: Copilot 深度考据全程不得回退 logic');
+        console.log('✅ T67 Copilot 多跳 / 原稿注入 / MAX_HOPS / 去重 / 冷却 / 中断降级 PASSED');
+      } finally {
+        globalThis.fetch = previousFetch67;
+        if (previousSettings67) fs.writeFileSync(ENGINE_SETTINGS_PATH, previousSettings67);
+        else fs.rmSync(ENGINE_SETTINGS_PATH, { force: true });
+        invalidateEngineConfigCache();
+      }
+    }
+
+    // ==================== T68: 主笔窗口上限配置往返、清空与 /inspect 集成 ====================
+    {
+      const root68 = path.join(tmpDir, 't68_app');
+      const dirs68 = ['worldpacks', 'saves', 'presets', 'assets', 'tmp'].map((name) => path.join(root68, name));
+      for (const dir of dirs68) fs.mkdirSync(dir, { recursive: true });
+      const meta68 = makeGenericMeta(false);
+      meta68.id = 'wp_t68';
+      const state68 = makeGenericState('雪原驿');
+      const wp68 = seedWorldPack(
+        path.join(dirs68[0], `${meta68.id}.worldpack.sqlite`),
+        meta68,
+        state68,
+        [],
+        [],
+        [{ id: 'op68', title: '序幕', description: 'd', content: '序幕正文。', initialLocation: '雪原驿' }],
+      );
+      wp68.close();
+      const ctx68 = createAppContext({
+        savesDir: dirs68[1],
+        worldPacksDir: dirs68[0],
+        presetsDir: dirs68[2],
+        assetsDir: dirs68[3],
+        tmpDir: dirs68[4],
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      const settingsExisted68 = fs.existsSync(ENGINE_SETTINGS_PATH);
+      const previousSettings68 = settingsExisted68 ? fs.readFileSync(ENGINE_SETTINGS_PATH) : null;
+      const previousEnv68 = process.env.WRITER_CONTEXT_WINDOW_TOKENS;
+      let store68: SaveStore | null = null;
+      try {
+        const create68 = await ctx68.app.request('/api/saves', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ worldPackId: meta68.id, openingId: 'op68', title: 'T68 缓存诊断' }),
+        });
+        assert.equal(create68.status, 200, 'T68: 测试存档必须创建成功');
+        const created68 = await create68.json() as {
+          meta: { id: string; headTurnId: string };
+          turns: TurnRecord[];
+        };
+        store68 = new SaveStore(path.join(dirs68[1], `${created68.meta.id}.sqlite`));
+        const t1 = store68.appendTurn({
+          parentId: created68.turns[0].id,
+          userInput: '调查旧港账本',
+          actionIntent: null,
+          proseText: '林栖翻开旧港账本。',
+          directorSheet: null,
+          activatedLoreIds: [],
+          metrics: {},
+        });
+        const t2 = store68.appendTurn({
+          parentId: t1.id,
+          userInput: '核对第2回线索',
+          actionIntent: null,
+          proseText: '账本第二页出现改约线索。',
+          directorSheet: null,
+          activatedLoreIds: [],
+          metrics: {},
+        });
+        const cold68 = makeInspectSegment('L0_cold', 'L0 极冷前缀', '冷区规则', { cacheControl: true });
+        const l1u1 = makeInspectSegment('L1_window', 'L1 第1回 · 玩家行动', '<player_action turn="1">调查</player_action>', { role: 'user', turnIndex: 1 });
+        const l1a1 = makeInspectSegment('L1_window', 'L1 第1回 · 正文', '林栖翻开旧港账本。', { role: 'assistant', turnIndex: 1 });
+        const l1u2 = makeInspectSegment('L1_window', 'L1 第2回 · 玩家行动', '<player_action turn="2">核对</player_action>', { role: 'user', turnIndex: 2 });
+        const l1a2 = makeInspectSegment('L1_window', 'L1 第2回 · 正文', '账本第二页出现改约线索。', { role: 'assistant', turnIndex: 2 });
+        const l2Old = makeInspectSegment('L2_hot', 'L2 第1回 · 热区', '<turn_context>旧热区</turn_context>', { role: 'user', turnIndex: 1 });
+        const l2New = makeInspectSegment('L2_hot', 'L2 第2回 · 热区', '<turn_context>新热区</turn_context>', { role: 'user', turnIndex: 2 });
+        store68.saveTurnInspectSnapshot(t1.id, makeInspectSnapshot({
+          turnId: t1.id,
+          turnIndex: 1,
+          segments: [cold68, l1u1, l1a1, l2Old],
+          inputTokens: 500,
+          cacheReadTokens: 300,
+          outputTokens: 20,
+        }));
+        store68.saveTurnInspectSnapshot(t2.id, makeInspectSnapshot({
+          turnId: t2.id,
+          turnIndex: 2,
+          segments: [cold68, l1u1, l1a1, l1u2, l1a2, l2New],
+          inputTokens: 500,
+          cacheReadTokens: 300,
+          outputTokens: 20,
+        }));
+
+        const request68 = (urlPath: string, init?: RequestInit) => ctx68.app.request(urlPath, {
+          headers: { 'content-type': 'application/json', ...(init?.headers || {}) },
+          ...init,
+        });
+        for (const invalidValue of [100, -1, 1.5, '200k']) {
+          const invalidRes = await request68('/api/settings', {
+            method: 'PATCH',
+            body: JSON.stringify({ models: { writer: { contextWindowTokens: invalidValue } } }),
+          });
+          assert.equal(invalidRes.status, 400, `T68: 非法窗口值 ${JSON.stringify(invalidValue)} 必须返回 400`);
+        }
+        const nonWriterRes = await request68('/api/settings', {
+          method: 'PATCH',
+          body: JSON.stringify({ models: { logic: { contextWindowTokens: 200000 } } }),
+        });
+        assert.equal(nonWriterRes.status, 400, 'T68: 非 writer 通道传窗口上限必须返回 400');
+
+        const setRes68 = await request68('/api/settings', {
+          method: 'PATCH',
+          body: JSON.stringify({ models: { writer: { contextWindowTokens: 200000 } } }),
+        });
+        assert.equal(setRes68.status, 200, 'T68: 合法 writer 窗口上限必须可保存');
+        const setBody68 = await setRes68.json() as { models: { writer: { contextWindowTokens?: number } } };
+        assert.equal(setBody68.models.writer.contextWindowTokens, 200000, 'T68: PATCH 响应必须回传新窗口上限');
+        const settings68 = await (await request68('/api/settings')).json() as {
+          models: { writer: { contextWindowTokens?: number } };
+        };
+        assert.equal(settings68.models.writer.contextWindowTokens, 200000, 'T68: GET /api/settings 必须读回窗口上限');
+        const health68 = await (await request68('/api/health')).json() as {
+          engine: string;
+          models: { writer: { contextWindowTokens?: number } };
+        };
+        assert.ok(health68.engine.includes('v0.12.0'), 'T68: 引擎版本必须收口到 v0.12.0');
+        assert.equal(health68.models.writer.contextWindowTokens, 200000, 'T68: /api/health 必须暴露当前窗口上限');
+
+        const inspect68 = await request68(`/api/saves/${created68.meta.id}/turns/${t2.id}/inspect`);
+        assert.equal(inspect68.status, 200, 'T68: /inspect 必须可读取真实快照');
+        const inspectBody68 = await inspect68.json() as {
+          available: boolean;
+          cacheDiff: { category: string; previousTurnId?: string; breakPoint: unknown } | null;
+          writerContextWindowTokens: number | null;
+        };
+        assert.equal(inspectBody68.available, true, 'T68: /inspect 必须返回 available=true');
+        assert.equal(inspectBody68.cacheDiff?.previousTurnId, t1.id, 'T68: cacheDiff 必须绑定真实父快照');
+        assert.equal(inspectBody68.cacheDiff?.category, 'normal_append', 'T68: /inspect 必须返回真实缓存分类');
+        assert.equal(inspectBody68.cacheDiff?.breakPoint, null, 'T68: 正常续写断层定位必须为 null');
+        assert.equal(inspectBody68.writerContextWindowTokens, 200000, 'T68: /inspect 必须回传当前窗口上限');
+
+        const fileBeforeTest68 = fs.readFileSync(ENGINE_SETTINGS_PATH);
+        const validProbe68 = await request68('/api/settings/test-models', {
+          method: 'POST',
+          body: JSON.stringify({
+            target: 'writer',
+            draftModels: { writer: { contextWindowTokens: 300000, clearApiKey: true } },
+          }),
+        });
+        assert.equal(validProbe68.status, 200, 'T68: draftModels 携带 contextWindowTokens 不得触发 strict 400');
+        const fileAfterTest68 = fs.readFileSync(ENGINE_SETTINGS_PATH);
+        assert.equal(fileAfterTest68.equals(fileBeforeTest68), true, 'T68: test-models 草稿探测必须零落盘');
+        const invalidDraft68 = await request68('/api/settings/test-models', {
+          method: 'POST',
+          body: JSON.stringify({
+            target: 'writer',
+            draftModels: { writer: { contextWindowTokens: '200k', clearApiKey: true } },
+          }),
+        });
+        assert.equal(invalidDraft68.status, 400, 'T68: test-models 非法草稿窗口值必须返回 400');
+
+        process.env.WRITER_CONTEXT_WINDOW_TOKENS = '123456';
+        invalidateEngineConfigCache();
+        const beforeClear68 = await (await request68('/api/settings')).json() as {
+          models: { writer: { contextWindowTokens?: number } };
+        };
+        assert.equal(beforeClear68.models.writer.contextWindowTokens, 200000, 'T68: 持久化值应优先于环境变量');
+        const clearRes68 = await request68('/api/settings', {
+          method: 'PATCH',
+          body: JSON.stringify({ models: { writer: { clearContextWindowTokens: true } } }),
+        });
+        assert.equal(clearRes68.status, 200, 'T68: clearContextWindowTokens 必须可清空');
+        const clearBody68 = await clearRes68.json() as { models: { writer: Record<string, unknown> } };
+        assert.equal('contextWindowTokens' in clearBody68.models.writer, false, 'T68: clear 后响应不得残留窗口字段');
+        const settingsAfterClear68 = await (await request68('/api/settings')).json() as {
+          models: { writer: Record<string, unknown> };
+        };
+        assert.equal('contextWindowTokens' in settingsAfterClear68.models.writer, false, 'T68: 清空后 GET /api/settings 不得回退环境变量');
+        const healthAfterClear68 = await (await request68('/api/health')).json() as {
+          models: { writer: Record<string, unknown> };
+        };
+        assert.equal('contextWindowTokens' in healthAfterClear68.models.writer, false, 'T68: 清空后 /api/health 不得回退环境变量');
+        const persisted68 = JSON.parse(fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')) as {
+          models?: { writer?: Record<string, unknown> };
+        };
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(persisted68.models?.writer || {}, 'contextWindowTokens'),
+          false,
+          'T68: 清空必须彻底删除持久化的 contextWindowTokens',
+        );
+        console.log('✅ T68 窗口上限 PATCH / 校验 / test-models 零落盘 / 清空 / /inspect 集成 PASSED');
+      } finally {
+        store68?.close();
+        ctx68.closeAll();
+        if (previousEnv68 === undefined) delete process.env.WRITER_CONTEXT_WINDOW_TOKENS;
+        else process.env.WRITER_CONTEXT_WINDOW_TOKENS = previousEnv68;
+        if (previousSettings68) fs.writeFileSync(ENGINE_SETTINGS_PATH, previousSettings68);
+        else fs.rmSync(ENGINE_SETTINGS_PATH, { force: true });
+        invalidateEngineConfigCache();
+      }
+    }
+
+    console.log('\n🎉 DreamForge v0.12.0 全站缺陷修复与上下文契约对抗套件（T1–T68）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

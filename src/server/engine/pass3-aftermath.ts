@@ -29,12 +29,13 @@ import {
   hasAnyCondition,
   makeWorldEntityKey,
   resolveMeterDefault,
+  resolveTargetCharBounds,
   resolveWorldCapabilities,
 } from '../../shared/world-capabilities.js';
 import { applyTextRules, mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import { getDomainEventLayer, type MemoryL2Volume, type SaveStore } from '../db/save-store.js';
-import { callAnthropicJson, callAnthropicText } from '../llm/anthropic.js';
+import { callTextLlm, callTextLlmJson } from '../llm/text-llm.js';
 import { embedSingle, getLastEmbeddingError } from '../llm/embedding.js';
 import { callJevBatch, type JevQuestion } from '../llm/jev.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
@@ -580,7 +581,7 @@ export async function runChroniclerAndOptions(params: {
   layer0SettledText?: string;
   directorCueContext?: DirectorCueContext;
   sourceTurnId?: string;
-  deps?: { callAnthropicJson?: typeof callAnthropicJson; directorCueProvider?: DirectorCueProvider };
+  deps?: { callAnthropicJson?: typeof callTextLlmJson; directorCueProvider?: DirectorCueProvider };
   signal?: AbortSignal;
 }): Promise<{
   floorMemory: {
@@ -604,7 +605,7 @@ export async function runChroniclerAndOptions(params: {
   usedFallback: boolean;
 }> {
   const cfg = getEngineConfig();
-  const callJsonFn = params.deps?.callAnthropicJson ?? callAnthropicJson;
+  const callJsonFn = params.deps?.callAnthropicJson ?? callTextLlmJson;
   const cueProvider = params.deps?.directorCueProvider ?? pass3BundledCueProvider;
   const {
     meta,
@@ -1185,6 +1186,31 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
   }
 }
 
+export const L2_VOLUME_COMPILER_SYSTEM_PROMPT =
+  '你是长篇交互小说卷宗编修官。请将这一批历史回合的证据档案凝练为一份高信息密度、轻骨架的不可变阶段里程碑史纲（450–700字，事实密集可放宽至800字，不写流水账）。硬性要求：① 每条事件、关系转折、物品变动与未解伏笔都必须显式标注 [第N回] 出处锚点（含 [第0回] 开场锚点）；② 同一承诺、同一约定、同一数值多次变动时必须保留演变轨迹（旧 → 新）；③ 关键承诺、暗号与拒绝必须保留简短逐字原话；④ 一次性景物不得升级为永久设定，严禁编造或复活已剔除的回合；⑤ 按【剧情与转折】/【人物与关系变动】/【关键物品与规则变动】/【未解伏笔与约定】四节紧凑输出，空节省略。仅输出严格 JSON: { "title": "8-14字卷宗名", "summaryText": "..." }';
+
+function buildL2ActionAndTransferLines(fm: FloorMemoryRecord): string[] {
+  const lines: string[] = [];
+  if (fm.infoTransfers && fm.infoTransfers.length > 0) {
+    const infoLines = fm.infoTransfers
+      .slice(0, 4)
+      .map((it) => `信息传递：${it.from}→${it.to}：${it.content}`)
+      .filter((line) => line.trim().length > 0);
+    lines.push(...infoLines);
+  }
+  if (fm.keyActions && fm.keyActions.length > 0) {
+    const actionLines = fm.keyActions
+      .slice(0, 4)
+      .map(
+        (a) =>
+          `关键行动：${a.actor}${a.target ? `→${a.target}` : ''}·${a.action}${a.outcome ? `（${a.outcome}）` : ''}`,
+      )
+      .filter((line) => line.trim().length > 0);
+    lines.push(...actionLines);
+  }
+  return lines;
+}
+
 export function buildL2SliceDigest(
   sliceTurns: TurnRecord[],
   floorMemMap: Map<string, FloorMemoryRecord>,
@@ -1199,7 +1225,14 @@ export function buildL2SliceDigest(
       }
       const cleanProse = sanitizeProseForPrompt(t.proseText, effectiveRules);
       if (t.turnIndex === 0) {
-        return `[第0回 · 序幕开场背景锚点]\n${cleanProse.trim() || '（开场正文为空）'}`;
+        const extra = fm && fm.source !== 'fallback_degraded'
+          ? buildL2ActionAndTransferLines(fm)
+          : [];
+        return [
+          `[第0回 · 序幕开场背景锚点]`,
+          cleanProse.trim() || '（开场正文为空）',
+          ...extra,
+        ].join('\n');
       }
       // 跳过 fallback_degraded 降级空壳，回退使用真实正文确保不可变 L2 卷宗不被污染
       if (fm && fm.source !== 'fallback_degraded') {
@@ -1213,6 +1246,7 @@ export function buildL2SliceDigest(
           quotes ? `关键原话：${quotes}` : '',
           commits ? `约定/悬念：${commits}` : '',
           fm.notableDetails && fm.notableDetails.length > 0 ? `微细节：${fm.notableDetails.join('；')}` : '',
+          ...buildL2ActionAndTransferLines(fm),
         ]
           .filter(Boolean)
           .join('\n');
@@ -1254,11 +1288,11 @@ export async function maybeCompressL2Volume(params: {
   force?: boolean;
   windowOptions?: { minWindowTurns?: number; batchSize?: number };
   textRules?: TextTransformRule[];
-  deps?: { callAnthropicJson?: typeof callAnthropicJson };
+  deps?: { callAnthropicJson?: typeof callTextLlmJson };
   signal?: AbortSignal;
 }): Promise<{ created: boolean; error?: string }> {
   const { saveStore, lineageTurns, latestTurnId, force, windowOptions, textRules, deps, signal } = params;
-  const callJsonFn = deps?.callAnthropicJson ?? callAnthropicJson;
+  const callJsonFn = deps?.callAnthropicJson ?? callTextLlmJson;
   const retrievalCfg = getEngineConfig().retrieval;
   const partition = computeMemoryPartition(lineageTurns, {
     minWindowTurns: windowOptions?.minWindowTurns ?? retrievalCfg.windowMinTurns,
@@ -1289,7 +1323,7 @@ export async function maybeCompressL2Volume(params: {
       endpoint: cfg.logic,
       system: [
         {
-          text: '你是长篇交互小说卷宗编修官。请将这一批历史回合的证据档案凝练为一份高信息密度、轻骨架的不可变阶段里程碑史纲（450-600字，不写流水账），务必保留开场背景锚点、所有时间节点、人物生死/身份变动、立下或改写的约定与暗号、重大局势转折与未解伏笔。仅输出 JSON: { "title": "8-14字卷宗名", "summaryText": "..." }',
+          text: L2_VOLUME_COMPILER_SYSTEM_PROMPT,
         },
       ],
       messages: [{ role: 'user', content: digest }],
@@ -1338,11 +1372,11 @@ export async function rebuildL2VolumeById(params: {
   saveStore: SaveStore;
   volumeId: string;
   textRules?: TextTransformRule[];
-  deps?: { callAnthropicJson?: typeof callAnthropicJson };
+  deps?: { callAnthropicJson?: typeof callTextLlmJson };
   signal?: AbortSignal;
 }): Promise<MemoryL2Volume> {
   const { saveStore, volumeId, textRules, deps, signal } = params;
-  const callJsonFn = deps?.callAnthropicJson ?? callAnthropicJson;
+  const callJsonFn = deps?.callAnthropicJson ?? callTextLlmJson;
   const vol = saveStore.getL2VolumeById(volumeId);
   if (!vol) throw new Error(`L2 Volume not found: ${volumeId}`);
 
@@ -1366,7 +1400,7 @@ export async function rebuildL2VolumeById(params: {
     endpoint: cfg.logic,
     system: [
       {
-        text: '你是长篇交互小说卷宗编修官。请将这一批历史回合的证据档案凝练为一份高信息密度、轻骨架的不可变阶段里程碑史纲（450-600字，不写流水账），务必保留开场背景锚点、所有时间节点、人物生死/身份变动、立下或改写的约定与暗号、重大局势转折与未解伏笔。仅输出 JSON: { "title": "8-14字卷宗名", "summaryText": "..." }',
+        text: L2_VOLUME_COMPILER_SYSTEM_PROMPT,
       },
     ],
     messages: [{ role: 'user', content: digest }],
@@ -1413,7 +1447,7 @@ export async function runPass3Aftermath(params: {
   /** 报错或降级通知回调 */
   onNotice?: (notice: PipelineNotice) => void;
   /** 可选依赖注入（供离线测试模拟向量失败、畸形事件、L2异常或竞态中止） */
-  deps?: { embedSingle?: typeof embedSingle; callAnthropicJson?: typeof callAnthropicJson; directorCueProvider?: DirectorCueProvider };
+  deps?: { embedSingle?: typeof embedSingle; callAnthropicJson?: typeof callTextLlmJson; directorCueProvider?: DirectorCueProvider };
 }): Promise<{
   aborted?: boolean;
   notApplied?: boolean;
@@ -1446,6 +1480,7 @@ export async function runPass3Aftermath(params: {
     onNotice,
   } = params;
 
+  const pass3StartedAt = Date.now();
   const expectedVersion = params.expectedProseVersion ?? turn.proseVersion ?? 1;
   const textRules = mergeTextRules(getGlobalTextRules(), preset.textRules, meta.textRules);
   const embedFn = params.deps?.embedSingle ?? embedSingle;
@@ -1910,6 +1945,7 @@ export async function runPass3Aftermath(params: {
     options,
     guardrailAlerts,
     floorMemory: floorMemoryPayload,
+    pass3Ms: Date.now() - pass3StartedAt,
   });
   if (!commitRes.committed) {
     return {
@@ -2012,7 +2048,11 @@ export async function resyncTurnAftermath(params: {
     antiComplianceNotes: [],
     safetyNails: [],
     handoffHook: '',
-    targetMinChars: runtimeMeta.styleFingerprint.targetMinChars || 2000,
+    targetMinChars: resolveTargetCharBounds({
+      presetSpec: preset.spec,
+      writerPresetMinChars: preset.spec?.targetMinChars ?? 1600,
+      writerPresetMaxChars: preset.spec?.targetMaxChars,
+    }).minChars,
   };
 
   const res = await runPass3Aftermath({
@@ -2063,7 +2103,7 @@ export async function repairProseWithCritic(params: {
     .filter(Boolean)
     .join('\n\n');
 
-  const res = await callAnthropicText({
+  const res = await callTextLlm({
     endpoint: cfg.logic,
     system: [
       {
@@ -2097,11 +2137,11 @@ export async function parseManualStateInstruction(params: {
   meta: WorldPackMeta;
   allEntities?: WorldPackEntity[];
   onNotice?: (notice: PipelineNotice) => void;
-  deps?: { callAnthropicJson?: typeof callAnthropicJson };
+  deps?: { callAnthropicJson?: typeof callTextLlmJson };
 }): Promise<DomainEventPayload[]> {
   const { instruction, state, meta, allEntities = [], onNotice, deps } = params;
   const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
-  const callJsonFn = deps?.callAnthropicJson ?? callAnthropicJson;
+  const callJsonFn = deps?.callAnthropicJson ?? callTextLlmJson;
   const cfg = getEngineConfig();
   const caps = resolveWorldCapabilities(meta);
   const charCanonicalizer = new EntityCanonicalizer({ entities: allEntities, state });

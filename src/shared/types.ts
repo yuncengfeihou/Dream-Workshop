@@ -497,7 +497,6 @@ export interface NarrativeGuidanceConfig {
   actionPlaceholder?: string;
   manualInstructionPlaceholder?: string;
   systemNoteLabel?: string;
-  narrativeCadence?: 'auto' | 'novel' | 'dialogue';
 }
 
 // ==================== Declarative UI Theme & Terminology (P3.3) ====================
@@ -505,11 +504,10 @@ export interface NarrativeGuidanceConfig {
 export type ThemePresetId =
   | 'modern_neutral'
   | 'classic_ink'
-  | 'cyber_terminal'
-  | 'parchment_fantasy';
+  | 'cyber_terminal';
 
 export type UiColorMode = 'dark' | 'light';
-export type UiFontPreset = 'editorial_sans' | 'classic_serif' | 'mono_terminal' | 'fantasy_serif';
+export type UiFontPreset = 'editorial_sans' | 'classic_serif' | 'mono_terminal';
 
 export interface UiTerminology {
   appName?: string;
@@ -727,6 +725,7 @@ export interface WorldPackMeta {
   createdAt?: number;
   workKind: 'adaptation' | 'original';
   capabilities?: WorldPackCapabilities;
+  defaultPresetId?: string;
   protagonistName: string;
   headerFormatHint: string;
   calendarConfig: CalendarConfig;
@@ -747,11 +746,6 @@ export interface WorldPackMeta {
   sceneChoicesByPhase: Record<string, Record<string, { desc: string; entries: string[] }>>;
   guardrailEnabled?: boolean;
   guardrailRules: GuardrailRule[];
-  styleFingerprint: {
-    targetMinChars?: number;
-    targetMaxChars?: number;
-    actionRepeatBlacklist?: string[];
-  };
 }
 
 // ==================== CSE Character State & Open Loops ====================
@@ -1358,6 +1352,68 @@ export interface TurnInspectPromptSegment {
   content: string;
 }
 
+export type CacheSlotStatus = 'hit' | 'break' | 'cascade' | 'appended';
+export type CacheZeroReadReason =
+  | 'first_turn'
+  | 'model_changed'
+  | 'prefix_too_short'
+  | 'prefix_broken'
+  | 'ttl_or_provider'
+  | 'provider_no_stats'
+  | 'ok';
+export type CacheBreakCategory =
+  | 'first_turn'
+  | 'normal_append'
+  | 'l2_hot_only'
+  | 'normal_archive_roll'
+  | 'l0_cold_mutation'
+  | 'l0_volume_mutation'
+  | 'l1_window_mutation'
+  | 'model_or_protocol_change';
+
+export interface CacheDiffLine {
+  type: 'same' | 'add' | 'remove';
+  text: string;
+  oldLine?: number;
+  newLine?: number;
+}
+
+/** 首处缓存断层定位（仅异常分类产出；正常续写/归档滚动为 null 或预期事件） */
+export interface CacheBreakPoint {
+  segmentIndex: number;
+  layer: TurnInspectPromptSegment['layer'];
+  label: string;
+  /** L0_cold 内的首个变化 XML 子段，例如 `<constant_lore>` */
+  subSection?: string;
+  reason: string;
+  breakTokens: number;
+  cascadeTokens: number;
+}
+
+export interface TurnCacheDiffReport {
+  compareStatus: 'ok' | 'no_previous';
+  category: CacheBreakCategory;
+  previousTurnId?: string;
+  previousTurnIndex?: number;
+  hitTokens: number;
+  breakTokens: number;
+  cascadeTokens: number;
+  appendedTokens: number;
+  totalEstimatedTokens: number;
+  /** 基于 promptSegments 估算的缓存前缀命中率（0..1） */
+  estimatedHitRate: number;
+  /** 供应商 usage 实报命中率（0..1；无统计为 null） */
+  reportedHitRate: number | null;
+  /** 实报命中率较上一回的变化（百分点） */
+  hitRateDeltaPct: number | null;
+  zeroReadReason: CacheZeroReadReason | null;
+  breakPoint: CacheBreakPoint | null;
+  /** 与 current.promptSegments 严格 1:1 映射 */
+  segmentStatuses: CacheSlotStatus[];
+  diffLines: CacheDiffLine[];
+  protocolCacheNote?: string;
+}
+
 export interface TurnInspectLayerSummary {
   l0ColdChars: number;
   l0ColdEstTokens: number;
@@ -1416,11 +1472,22 @@ export interface StateRelevanceDiagnostics {
   dueOpenLoopsRescued: number;
 }
 
+export type TextLlmProtocol = 'anthropic_messages' | 'openai_chat' | 'openai_responses';
+export const TEXT_LLM_PROTOCOLS: readonly TextLlmProtocol[] = [
+  'anthropic_messages',
+  'openai_chat',
+  'openai_responses',
+];
+
 export interface TurnInspectSnapshot {
   turnId: string;
   turnIndex: number;
   createdAt: number;
   directorMode: DirectorMode;
+  presetId?: string;
+  presetName?: string;
+  writerModel?: string;
+  writerProtocol?: TextLlmProtocol;
   routingMode: 'jev' | 'llm_fast' | 'local_graph_fts' | 'fts_fallback';
   routerProvider?: RouterProviderKind;
   currentRegion?: string;
@@ -1439,6 +1506,7 @@ export interface TurnInspectSnapshot {
     pass1Ms: number;
     pass2FirstTokenMs: number;
     pass2TotalMs: number;
+    pass3Ms?: number;
   };
   tokenUsage: {
     writerInputTokens: number;
@@ -1617,6 +1685,10 @@ export interface CopilotContextSummary {
   memoryMethod: string;
   queryRewriteMode: string;
   pass0Ms: number;
+  deepProbeHops?: number;
+  deepProbeRecovered?: number;
+  deepProbeMs?: number;
+  deepProbeDegraded?: boolean;
 }
 
 export interface CopilotLayerSummary {
@@ -1665,9 +1737,11 @@ export type PresetSlot = 'system_top' | 'before_history' | 'after_history' | 'po
 export type PresetUiSectionKey = 'systemTop' | 'beforeStatic' | 'afterContext' | 'postAction' | 'backendGuidance';
 
 export interface NarrativeSpec {
-  /** 引擎唯一硬逻辑消费字段：单轮正文目标下限与可选上限（resolveTargetCharBounds / Pass 1 篇幅钳制） */
+  /** 引擎唯一硬逻辑消费字段：单轮正文目标下限与可选上限、叙事形态与高频动作防复读词表 */
   targetMinChars: number;
   targetMaxChars?: number;
+  narrativeCadence?: 'novel' | 'dialogue';
+  actionRepeatBlacklist?: string[];
 }
 
 export interface PresetModule {
@@ -1693,6 +1767,7 @@ export interface PresetDocument {
   name: string;
   description: string;
   sourceFormat: 'dreamforge';
+  ownerWorldPackId?: string;
   updatedAt: number;
   spec?: NarrativeSpec;
   textRules?: TextTransformRule[];

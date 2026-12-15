@@ -27,6 +27,7 @@ import type {
   ActivationPolicy,
   LiveWorldState,
   PipelineNotice,
+  PresetDocument,
   TextTransformRule,
   UiColorMode,
   UiExtensionSlot,
@@ -55,21 +56,25 @@ import { DfSelect } from './DfSelect.js';
 import { useConfirmDialog, useEscapeKey } from './DialogModal.js';
 import { formatEventBadge, UI_DOMAIN_TERMS } from '../domainLabels.js';
 import { SandboxWidgetFrame } from './SandboxWidgetFrame.js';
+import { WorldPackAppearancePanel } from './WorldPackAppearancePanel.js';
 import { WorldPackConfigPanel } from './WorldPackConfigPanel.js';
 import { WorldPackMechanicsPanel, type MechanicsPanelKey } from './WorldPackMechanicsPanel.js';
+import { WorldPackOpeningDrawer } from './WorldPackOpeningDrawer.js';
 import { WorldPackSimulatorPanel } from './WorldPackSimulatorPanel.js';
 import { WorldPackEntitiesTab } from './WorldPackEntitiesTab.js';
 import { WorldPackEntityConditions } from './WorldPackEntityConditions.js';
 import { WorldPackEntityDetails } from './WorldPackEntityDetails.js';
-import { WorldPackOpeningsTab } from './WorldPackOpeningsTab.js';
 import { WorldPackRelationsTab } from './WorldPackRelationsTab.js';
 import { WorldPackRelationDrawer } from './WorldPackRelationDrawer.js';
 import { POLICY_LABELS, VISIBILITY_LABELS } from './worldpack-studio-constants.js';
+import type { StudioJumpRequest } from './StudioWorkspace.js';
 import {
   buildInitialStatePatchPayload,
+  extractAppearanceMetaSlice,
   extractConfigMetaSlice,
   extractMechanicsMetaSlice,
   extractMetaFormSlice,
+  replaceAppearanceMetaSlice,
   replaceConfigMetaSlice,
   replaceMechanicsMetaSlice,
   resolveQuickEntityCard,
@@ -81,8 +86,10 @@ import {
 } from './worldpack-studio-slices.js';
 
 export {
+  extractAppearanceMetaSlice,
   extractConfigMetaSlice,
   extractMechanicsMetaSlice,
+  replaceAppearanceMetaSlice,
   replaceMechanicsMetaSlice,
   replaceConfigMetaSlice,
   extractMetaFormSlice,
@@ -91,19 +98,32 @@ export {
   resolveVerifiedWorldPackId,
 } from './worldpack-studio-slices.js';
 
-export type WorldPackStudioTab = 'entities' | 'relations' | 'openings' | 'config' | 'mechanics';
+export type WorldPackStudioTab = 'config' | 'entities' | 'relations' | 'mechanics' | 'appearance';
+
+export interface WorldPackJumpIntent {
+  worldPackId?: string;
+  worldTab?: WorldPackStudioTab;
+  entityId?: string;
+  openingId?: string;
+  mechanicsSub?: MechanicsPanelKey;
+  nonce: number;
+}
 
 interface Props {
   headerLeading?: React.ReactNode;
+  headerTrailing?: React.ReactNode;
   activeTab?: WorldPackStudioTab;
   onTabChange?: (tab: WorldPackStudioTab) => void;
   registerDirtyCheck?: (fn: (() => string | null) | null) => void;
+  registerJumpGuard?: (fn: ((req: StudioJumpRequest) => Promise<boolean>) | null) => void;
   isMobile?: boolean;
   onMobileSubViewChange?: (active: boolean) => void;
   worldpacks: WorldPackListItem[];
   saves?: SaveListItem[];
+  presets?: PresetDocument[];
   preferredWorldPackId?: string | null;
   preferredNonce?: number;
+  jumpIntent?: WorldPackJumpIntent | null;
   onSelectedWorldPackChange?: (worldPackId: string) => void;
   activeWorldPackId?: string;
   activeSaveId?: string;
@@ -112,6 +132,8 @@ interface Props {
   colorMode: UiColorMode;
   globalTextRules?: TextTransformRule[];
   onWorldPackChanged: () => Promise<void>;
+  onPresetsRefresh?: () => Promise<void>;
+  onEditPreset?: (presetId: string) => void;
   onNotice?: (notice: PipelineNotice) => void;
   onToast?: (msg: string) => void;
   onOpenTextRules?: () => void;
@@ -164,15 +186,19 @@ function createFreshWidget(): WorldPackUiExtension {
 
 export const WorldPackStudio: React.FC<Props> = ({
   headerLeading,
+  headerTrailing,
   activeTab,
   onTabChange,
   registerDirtyCheck,
+  registerJumpGuard,
   isMobile = false,
   onMobileSubViewChange,
   worldpacks,
   saves = [],
+  presets = [],
   preferredWorldPackId,
   preferredNonce,
+  jumpIntent,
   onSelectedWorldPackChange,
   activeWorldPackId,
   activeSaveId,
@@ -181,6 +207,8 @@ export const WorldPackStudio: React.FC<Props> = ({
   colorMode,
   globalTextRules = DEFAULT_GLOBAL_TEXT_RULES,
   onWorldPackChanged,
+  onPresetsRefresh,
+  onEditPreset,
   onNotice,
   onToast,
   onOpenTextRules,
@@ -200,11 +228,21 @@ export const WorldPackStudio: React.FC<Props> = ({
   );
 
   const [mobileEntityView, setMobileEntityView] = useState<'list' | 'detail'>('list');
-  const [mobileOpeningView, setMobileOpeningView] = useState<'list' | 'detail'>('list');
   const [mobileRelationView, setMobileRelationView] = useState<'index' | 'detail'>('index');
   const [mobileMechanicsView, setMobileMechanicsView] = useState<'list' | 'detail'>('list');
-  const [openingNarrowPane, setOpeningNarrowPane] = useState<'edit' | 'preview'>('edit');
-  const [openingLocationExpanded, setOpeningLocationExpanded] = useState(false);
+  const [openingDrawerOpen, setOpeningDrawerOpen] = useState(false);
+  const [openingDrawerIntent, setOpeningDrawerIntent] = useState<{
+    worldPackId?: string;
+    openingId: string;
+    nonce: number;
+  } | null>(null);
+  const [entityJumpIntent, setEntityJumpIntent] = useState<{
+    worldPackId?: string;
+    entityId: string;
+    nonce: number;
+  } | null>(null);
+  const entityDirtyRef = useRef(false);
+  const openingDirtyRef = useRef(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   // 实体表单折叠态
@@ -223,7 +261,6 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   useEffect(() => {
     setMobileEntityView('list');
-    setMobileOpeningView('list');
     setMobileRelationView('index');
     setMobileMechanicsView('list');
   }, [selectedWpId]);
@@ -234,7 +271,6 @@ export const WorldPackStudio: React.FC<Props> = ({
       return;
     }
     setMobileEntityView('list');
-    setMobileOpeningView('list');
     setMobileRelationView('index');
     setMobileMechanicsView('list');
   }, [tab]);
@@ -409,9 +445,99 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   }, [hasAlwaysVolatileWarning]);
 
+  const lastConsumedJumpRef = useRef(0);
   useEffect(() => {
-    setOpeningLocationExpanded(false);
-  }, [selectedOpeningId, openingIsNew]);
+    if (!jumpIntent || jumpIntent.nonce === 0 || jumpIntent.nonce === lastConsumedJumpRef.current) return;
+    lastConsumedJumpRef.current = jumpIntent.nonce;
+    if (jumpIntent.worldPackId && jumpIntent.worldPackId !== selectedWpId) {
+      setSelectedWpId(jumpIntent.worldPackId);
+      onSelectedWorldPackChange?.(jumpIntent.worldPackId);
+    }
+    if (jumpIntent.worldTab) {
+      setTab(jumpIntent.worldTab);
+    }
+    if (jumpIntent.mechanicsSub) {
+      setMechanicsActivePanel(jumpIntent.mechanicsSub);
+      if (isMobile) {
+        skipMobileResetRef.current = true;
+        setMobileMechanicsView('detail');
+      }
+    }
+    if (jumpIntent.openingId) {
+      setOpeningDrawerIntent({
+        worldPackId: jumpIntent.worldPackId,
+        openingId: jumpIntent.openingId,
+        nonce: jumpIntent.nonce,
+      });
+    } else if (openingDrawerOpen) {
+      setOpeningDrawerOpen(false);
+      setOpeningIsNew(false);
+      if (openingIsNew) {
+        setOpeningDraft(null);
+        setSelectedOpeningId('');
+      } else {
+        const saved = detail?.openings.find((o) => o.id === selectedOpeningId);
+        if (saved) setOpeningDraft(structuredClone(saved));
+      }
+    }
+    if (jumpIntent.entityId) {
+      setEntityJumpIntent({
+        worldPackId: jumpIntent.worldPackId,
+        entityId: jumpIntent.entityId,
+        nonce: jumpIntent.nonce,
+      });
+    }
+  }, [
+    jumpIntent,
+    selectedWpId,
+    isMobile,
+    onSelectedWorldPackChange,
+    setTab,
+    openingDrawerOpen,
+    openingIsNew,
+    detail?.openings,
+    selectedOpeningId,
+  ]);
+
+  useEffect(() => {
+    if (!entityJumpIntent || !detail) return;
+    const expectedWpId = entityJumpIntent.worldPackId || selectedWpId;
+    if (expectedWpId && detail.meta.id !== expectedWpId) return;
+    const targetEnt = detail.entities.find((e) => e.id === entityJumpIntent.entityId);
+    setEntityJumpIntent(null);
+    if (!targetEnt) return;
+    if (selectedEntityId === targetEnt.id && !isNewEntity && entityDirtyRef.current) {
+      if (isMobile) {
+        skipMobileResetRef.current = true;
+        setMobileEntityView('detail');
+      }
+      return;
+    }
+    setIsNewEntity(false);
+    setSelectedEntityId(targetEnt.id);
+    setEntityDraft(structuredClone(targetEnt));
+    if (isMobile) {
+      skipMobileResetRef.current = true;
+      setMobileEntityView('detail');
+    }
+  }, [entityJumpIntent, detail, selectedWpId, selectedEntityId, isNewEntity, isMobile]);
+
+  useEffect(() => {
+    if (!openingDrawerIntent || !detail) return;
+    const expectedWpId = openingDrawerIntent.worldPackId || selectedWpId;
+    if (expectedWpId && detail.meta.id !== expectedWpId) return;
+    const target = detail.openings.find((o) => o.id === openingDrawerIntent.openingId);
+    setOpeningDrawerIntent(null);
+    if (!target) return;
+    if (selectedOpeningId === target.id && !openingIsNew && openingDirtyRef.current) {
+      setOpeningDrawerOpen(true);
+      return;
+    }
+    setOpeningIsNew(false);
+    setSelectedOpeningId(target.id);
+    setOpeningDraft(structuredClone(target));
+    setOpeningDrawerOpen(true);
+  }, [openingDrawerIntent, detail, selectedWpId, selectedOpeningId, openingIsNew]);
 
   const runLintCheck = useCallback(
     async (
@@ -566,6 +692,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   useEffect(() => {
     if (selectedWpId) {
       setWidgetDrawerOpen(false);
+      setOpeningDrawerOpen(false);
       void loadWorldPack(selectedWpId, false);
     }
   }, [selectedWpId, loadWorldPack]);
@@ -680,6 +807,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     const saved = detail?.entities.find((e) => e.id === selectedEntityId);
     return saved ? JSON.stringify(entityDraft) !== JSON.stringify(saved) : false;
   }, [entityDraft, isNewEntity, detail?.entities, selectedEntityId]);
+  entityDirtyRef.current = entityDirty;
 
   useEffect(() => {
     if (!entityDraft) {
@@ -706,6 +834,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     const saved = detail?.openings.find((o) => o.id === selectedOpeningId);
     return saved ? JSON.stringify(openingDraft) !== JSON.stringify(saved) : false;
   }, [openingDraft, openingIsNew, detail?.openings, selectedOpeningId]);
+  openingDirtyRef.current = openingDirty;
 
   const relDirty = useMemo(() => {
     if (!relEditing) return false;
@@ -733,7 +862,14 @@ export const WorldPackStudio: React.FC<Props> = ({
     );
   }, [metaDraft, detail]);
 
-  const metaDirty = configMetaDirty || mechanicsMetaDirty;
+  const appearanceMetaDirty = useMemo(() => {
+    if (!metaDraft || !detail) return false;
+    return (
+      JSON.stringify(extractAppearanceMetaSlice(metaDraft)) !== JSON.stringify(extractAppearanceMetaSlice(detail.meta))
+    );
+  }, [metaDraft, detail]);
+
+  const metaDirty = configMetaDirty || mechanicsMetaDirty || appearanceMetaDirty;
 
   const initialStateDirty = useMemo(() => {
     if (!initialStateDraft || !detail) return false;
@@ -743,7 +879,9 @@ export const WorldPackStudio: React.FC<Props> = ({
   const currentMetaTabDirty =
     tab === 'mechanics'
       ? mechanicsMetaDirty
-      : (configMetaDirty || initialStateDirty);
+      : tab === 'appearance'
+        ? appearanceMetaDirty
+        : (configMetaDirty || initialStateDirty);
 
   const hasAnyDirtyDraft = entityDirty || openingDirty || relDirty || widgetDirty || metaDirty || initialStateDirty;
   const dirtyLabel = entityDirty
@@ -757,10 +895,12 @@ export const WorldPackStudio: React.FC<Props> = ({
           : configMetaDirty
             ? '作品档案'
             : mechanicsMetaDirty
-              ? '玩法机制'
-              : initialStateDirty
-                ? '开局初始状态'
-                : null;
+              ? '玩法与规则'
+              : appearanceMetaDirty
+                ? '外观与界面'
+                : initialStateDirty
+                  ? '开局初始状态'
+                  : null;
   const dirtyRef = useRef<string | null>(dirtyLabel);
   dirtyRef.current = dirtyLabel;
 
@@ -768,6 +908,85 @@ export const WorldPackStudio: React.FC<Props> = ({
     registerDirtyCheck?.(() => dirtyRef.current);
     return () => registerDirtyCheck?.(null);
   }, [registerDirtyCheck]);
+
+  const handleDiscardOpening = useCallback(() => {
+    if (openingIsNew) {
+      setOpeningDraft(null);
+      setOpeningIsNew(false);
+      setOpeningDrawerOpen(false);
+      setSelectedOpeningId('');
+      return;
+    }
+    const saved = detail?.openings.find((opening) => opening.id === selectedOpeningId);
+    if (saved) setOpeningDraft(structuredClone(saved));
+  }, [openingIsNew, detail?.openings, selectedOpeningId]);
+
+  const closeOpeningDrawer = useCallback(async () => {
+    if (openingDirty) {
+      const confirmed = await confirm({
+        title: '放弃开场白修改？',
+        description: '当前开场白有未保存的编辑内容，确认放弃并关闭？',
+        confirmText: '放弃并关闭',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+      handleDiscardOpening();
+    }
+    setOpeningDrawerOpen(false);
+    setOpeningIsNew(false);
+  }, [openingDirty, confirm, handleDiscardOpening]);
+
+  const jumpGuardRef = useRef<(req: StudioJumpRequest) => Promise<boolean>>(async () => true);
+  jumpGuardRef.current = async (req: StudioJumpRequest) => {
+    if (req.section !== 'world') return true;
+    const targetWpId = req.worldPackId || selectedWpId;
+    if (targetWpId && targetWpId !== selectedWpId && hasAnyDirtyDraft) {
+      return confirm({
+        title: '放弃作品草稿？',
+        description: '当前作品有未保存的编辑草稿，确认放弃并切换作品？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+    }
+    if (openingDirty) {
+      const switchingOpening = Boolean(
+        req.openingId && (openingIsNew || req.openingId !== selectedOpeningId),
+      );
+      const closingDrawer = !req.openingId && openingDrawerOpen;
+      if (switchingOpening || closingDrawer) {
+        const confirmed = await confirm({
+          title: '放弃开场白修改？',
+          description: '当前开场白有未保存修改，确认放弃并跳转？',
+          confirmText: '放弃并跳转',
+          tone: 'danger',
+        });
+        if (!confirmed) return false;
+        handleDiscardOpening();
+      }
+    }
+    if (entityDirty && req.entityId && (isNewEntity || req.entityId !== selectedEntityId)) {
+      const confirmed = await confirm({
+        title: '放弃词条修改？',
+        description: '当前设定词条有未保存修改，确认放弃并跳转到目标词条？',
+        confirmText: '放弃并跳转',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+      if (isNewEntity) {
+        setEntityDraft(null);
+        setIsNewEntity(false);
+        setSelectedEntityId('');
+      } else {
+        const saved = detail?.entities.find((e) => e.id === selectedEntityId);
+        if (saved) setEntityDraft(structuredClone(saved));
+      }
+    }
+    return true;
+  };
+  useEffect(() => {
+    registerJumpGuard?.((req) => jumpGuardRef.current(req));
+    return () => registerJumpGuard?.(null);
+  }, [registerJumpGuard]);
 
   // Escape 统一进入全局弹层栈，只关闭当前最上层
   useEscapeKey(async () => {
@@ -778,6 +997,10 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
     if (lintPanelOpen) {
       setLintPanelOpen(false);
+      return;
+    }
+    if (openingDrawerOpen) {
+      await closeOpeningDrawer();
       return;
     }
     if (relEditing) {
@@ -810,7 +1033,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (simulatorOpen) {
       setSimulatorOpen(false);
     }
-  }, Boolean(simulatorOpen || widgetDrawerOpen || lintPanelOpen || moreMenuOpen || relEditing));
+  }, Boolean(simulatorOpen || widgetDrawerOpen || openingDrawerOpen || lintPanelOpen || moreMenuOpen || relEditing));
 
   const handleSelectWorldPack = async (nextId: string) => {
     if (nextId === selectedWpId) return;
@@ -823,6 +1046,8 @@ export const WorldPackStudio: React.FC<Props> = ({
       });
       if (!confirmed) return;
     }
+    setEntityJumpIntent(null);
+    setOpeningDrawerIntent(null);
     setSelectedWpId(nextId);
     onSelectedWorldPackChange?.(nextId);
   };
@@ -1000,6 +1225,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       });
       if (!confirmed) return;
     }
+    setEntityJumpIntent(null);
     setIsNewEntity(false);
     setSelectedEntityId(entity.id);
     setEntityDraft(structuredClone(entity));
@@ -1066,13 +1292,6 @@ export const WorldPackStudio: React.FC<Props> = ({
     setIsNewEntity(false);
     setSelectedEntityId(entity.id);
     setEntityDraft(structuredClone(entity));
-    if (isMobile) {
-      skipMobileResetRef.current = true;
-      setMobileEntityView('detail');
-      setMobileOpeningView('list');
-      setMobileRelationView('index');
-      setMobileMechanicsView('list');
-    }
     setTab('entities');
   };
 
@@ -1255,32 +1474,6 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   };
 
-  const handleDiscardOpening = () => {
-    if (openingIsNew) {
-      setOpeningDraft(null);
-      setOpeningIsNew(false);
-      setSelectedOpeningId('');
-      if (isMobile) setMobileOpeningView('list');
-      return;
-    }
-    const saved = detail?.openings.find((opening) => opening.id === selectedOpeningId);
-    if (saved) setOpeningDraft(structuredClone(saved));
-  };
-
-  const handleMobileOpeningBack = async () => {
-    if (openingDirty) {
-      const confirmed = await confirm({
-        title: '放弃开场白修改？',
-        description: '当前开场白有未保存修改，确认放弃并返回列表？',
-        confirmText: '放弃并返回',
-        tone: 'danger',
-      });
-      if (!confirmed) return;
-      handleDiscardOpening();
-    }
-    setMobileOpeningView('list');
-  };
-
   const startNewOpening = async () => {
     if (openingDirty) {
       const confirmed = await confirm({
@@ -1300,8 +1493,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     setOpeningIsNew(true);
     setSelectedOpeningId(fresh.id);
     setOpeningDraft(fresh);
-    setOpeningNarrowPane('edit');
-    if (isMobile) setMobileOpeningView('detail');
+    setOpeningDrawerOpen(true);
   };
 
   const handleSelectOpening = async (opening: WorldPackOpening) => {
@@ -1317,7 +1509,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     setOpeningIsNew(false);
     setSelectedOpeningId(opening.id);
     setOpeningDraft(structuredClone(opening));
-    if (isMobile) setMobileOpeningView('detail');
+    setOpeningDrawerOpen(true);
   };
 
   const handleDeleteOpening = async (opId: string) => {
@@ -1337,7 +1529,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     try {
       await api.deleteWorldPackOpening(targetWpId, opId);
       if (seq !== wpLoadSeqRef.current) return;
-      setMobileOpeningView('list');
+      setOpeningDrawerOpen(false);
       setDetail((prev) => {
         if (!prev || prev.meta.id !== targetWpId) return prev;
         const remaining = prev.openings.filter((o) => o.id !== opId);
@@ -1387,7 +1579,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const handleSaveMeta = async (options?: {
     saveInitialState?: boolean;
     silent?: boolean;
-    scope?: 'all' | 'config' | 'mechanics';
+    scope?: 'all' | 'config' | 'mechanics' | 'appearance';
   }): Promise<boolean> => {
     if (!metaDraft || !detail) return false;
     const scope = options?.scope ?? 'all';
@@ -1398,37 +1590,45 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
     if (scope === 'mechanics') {
       if (!mechanicsMetaDirty) return false;
+    } else if (scope === 'appearance') {
+      if (!appearanceMetaDirty) return false;
     } else if (scope === 'config') {
       if (!configMetaDirty && !initialStateDirty && !options?.saveInitialState) return false;
     } else if (!metaDirty && !initialStateDirty && !options?.saveInitialState) {
       return false;
     }
-    const oldProtName = scope === 'mechanics' ? '' : detail.meta.protagonistName.trim();
-    const metaProtName = scope === 'mechanics' ? '' : metaDraft.protagonistName.trim();
-    const initialStateProtName = scope === 'mechanics' ? '' : initialStateDraft?.protagonist.name.trim() || '';
-    const metaRename = scope !== 'mechanics' && Boolean(oldProtName && metaProtName && metaProtName !== oldProtName);
+    const isConfigScope = scope === 'config' || scope === 'all';
+    const oldProtName = isConfigScope ? detail.meta.protagonistName.trim() : '';
+    const metaProtName = isConfigScope ? metaDraft.protagonistName.trim() : '';
+    const initialStateProtName = isConfigScope ? initialStateDraft?.protagonist.name.trim() || '' : '';
+    const metaRename = Boolean(isConfigScope && oldProtName && metaProtName && metaProtName !== oldProtName);
     const initialStateRename = Boolean(
-      scope !== 'mechanics' && !metaRename && oldProtName && initialStateProtName && initialStateProtName !== oldProtName,
+      isConfigScope && !metaRename && oldProtName && initialStateProtName && initialStateProtName !== oldProtName,
     );
-    const nextProtName = scope === 'mechanics' ? '' : metaRename ? metaProtName : initialStateRename ? initialStateProtName : metaProtName;
-    if (scope !== 'mechanics' && !nextProtName) {
+    const nextProtName = isConfigScope
+      ? (metaRename ? metaProtName : initialStateRename ? initialStateProtName : metaProtName)
+      : '';
+    if (isConfigScope && !nextProtName) {
       pushError('作品配置', '主角名不能为空', '请填写主角名后再保存');
       return false;
     }
+    const prevDefaultPresetId = detail.meta.defaultPresetId || '';
     const seq = wpLoadSeqRef.current;
     setSavingMeta(true);
     try {
       const slicePatch: Partial<WorldPackMeta> = scope === 'mechanics'
         ? extractMechanicsMetaSlice(metaDraft) as Partial<WorldPackMeta>
-        : scope === 'config'
-          ? {
-              ...(extractConfigMetaSlice(metaDraft) as unknown as Partial<WorldPackMeta>),
-              protagonistName: nextProtName,
-            }
-          : { ...extractMetaFormSlice(metaDraft), protagonistName: nextProtName };
+        : scope === 'appearance'
+          ? extractAppearanceMetaSlice(metaDraft) as unknown as Partial<WorldPackMeta>
+          : scope === 'config'
+            ? {
+                ...(extractConfigMetaSlice(metaDraft) as unknown as Partial<WorldPackMeta>),
+                protagonistName: nextProtName,
+              }
+            : { ...extractMetaFormSlice(metaDraft), protagonistName: nextProtName };
 
       const protagonistRename =
-        scope !== 'mechanics' && oldProtName && oldProtName !== nextProtName
+        isConfigScope && oldProtName && oldProtName !== nextProtName
           ? { from: oldProtName, to: nextProtName }
           : null;
       const previewInitialState = initialStateDraft
@@ -1465,14 +1665,16 @@ export const WorldPackStudio: React.FC<Props> = ({
       let nextInitialState = initialStateDraft
         ? structuredClone(initialStateDraft)
         : structuredClone(detail.initialState);
-      const shouldSaveInitialState = scope !== 'mechanics' && (initialStateDirty || Boolean(options?.saveInitialState && initialStateDirty));
+      const shouldSaveInitialState = isConfigScope && (initialStateDirty || Boolean(options?.saveInitialState && initialStateDirty));
 
-      // 防止取消联动同步时，随后保存的旧 initialState.protagonist.name 把刚改好的 meta.protagonistName 反向覆盖回旧名
       if (protagonistRename && shouldSaveInitialState && nextInitialState.protagonist.name === protagonistRename.from) {
         nextInitialState = syncInitialStateProtagonist(nextInitialState, protagonistRename.from, nextProtName);
       }
 
-      const shouldSaveMeta = scope === 'mechanics' ? true : configMetaDirty || mechanicsMetaDirty || Boolean(protagonistRename);
+      const shouldSaveMeta =
+        scope === 'mechanics' || scope === 'appearance'
+          ? true
+          : configMetaDirty || mechanicsMetaDirty || appearanceMetaDirty || Boolean(protagonistRename);
       let warningCount = 0;
       let latestMeta = metaDraft;
       if (shouldSaveMeta) {
@@ -1509,6 +1711,9 @@ export const WorldPackStudio: React.FC<Props> = ({
           if (scope === 'mechanics') {
             return prev ? replaceMechanicsMetaSlice(prev, savedMeta) : structuredClone(savedMeta);
           }
+          if (scope === 'appearance') {
+            return prev ? replaceAppearanceMetaSlice(prev, savedMeta) : structuredClone(savedMeta);
+          }
           if (scope === 'config') {
             return prev ? replaceConfigMetaSlice(prev, savedMeta) : structuredClone(savedMeta);
           }
@@ -1540,9 +1745,22 @@ export const WorldPackStudio: React.FC<Props> = ({
 
       await onWorldPackChanged();
       if (seq !== wpLoadSeqRef.current) return false;
+      if (isConfigScope && (latestMeta.defaultPresetId || '') !== prevDefaultPresetId) {
+        await onPresetsRefresh?.();
+        if (seq !== wpLoadSeqRef.current) return false;
+      }
       if (!options?.silent) {
         const warnSuffix = warningCount > 0 ? `（另有 ${warningCount} 条体检建议）` : '';
-        const label = scope === 'mechanics' ? '玩法机制' : shouldSaveMeta && shouldSaveInitialState ? '作品配置与开局初始状态' : shouldSaveMeta ? '作品配置' : '开局初始状态';
+        const label =
+          scope === 'mechanics'
+            ? '玩法与规则'
+            : scope === 'appearance'
+              ? '外观与界面'
+              : shouldSaveMeta && shouldSaveInitialState
+                ? '作品档案与开局初始状态'
+                : shouldSaveMeta
+                  ? '作品档案'
+                  : '开局初始状态';
         showToast(`已保存${label}${warnSuffix}`);
       }
       return true;
@@ -1562,13 +1780,19 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (!detail) return;
     setMetaDraft((prev) => (prev ? replaceConfigMetaSlice(prev, detail.meta) : prev));
     if (initialStateDirty) setInitialStateDraft(structuredClone(detail.initialState));
-    showToast('已放弃未保存的工坊配置改动');
+    showToast('已放弃未保存的作品档案改动');
   };
 
   const handleDiscardMechanics = () => {
     if (!detail) return;
     setMetaDraft((prev) => (prev ? replaceMechanicsMetaSlice(prev, detail.meta) : prev));
-    showToast('已放弃未保存的玩法机制改动');
+    showToast('已放弃未保存的玩法与规则改动');
+  };
+
+  const handleDiscardAppearance = () => {
+    if (!detail) return;
+    setMetaDraft((prev) => (prev ? replaceAppearanceMetaSlice(prev, detail.meta) : prev));
+    showToast('已放弃未保存的外观与界面改动');
   };
 
   const handleMobileMechanicsBack = async () => {
@@ -1791,28 +2015,6 @@ export const WorldPackStudio: React.FC<Props> = ({
     return detail.relations.filter((relation) => names.has(relation.fromName) || names.has(relation.toName));
   }, [detail, entityDraft]);
 
-  const isSimpleAlwaysEntity = Boolean(
-    entityDraft &&
-      entityDraft.category !== 'character' &&
-      (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always',
-  );
-  const openingRegionMatch = useMemo(() => {
-    const effectiveMeta = metaDraft || detail?.meta;
-    if (!openingDraft || !effectiveMeta || !resolveWorldCapabilities(effectiveMeta).regions) return null;
-    const location = openingDraft.initialLocation?.trim();
-    if (!location) return null;
-    const regions = effectiveMeta.regions || [];
-    for (const region of regions) {
-      if (location.includes(region.name) || region.aliases?.some((alias) => Boolean(alias) && location.includes(alias))) {
-        return { matched: true, region: region.name };
-      }
-    }
-    for (const region of allRegions) {
-      if (region !== '通用' && location.includes(region)) return { matched: true, region };
-    }
-    return { matched: false, region: '' };
-  }, [openingDraft, metaDraft, detail?.meta.regions, allRegions]);
-
   const studioTabs: Array<{
     id: WorldPackStudioTab;
     label: string;
@@ -1821,28 +2023,28 @@ export const WorldPackStudio: React.FC<Props> = ({
     count?: number;
     dirty?: boolean;
   }> = [
-    { id: 'config', label: UI_DOMAIN_TERMS.work + '档案', shortLabel: '档案', icon: Palette, dirty: configMetaDirty || initialStateDirty },
+    { id: 'config', label: UI_DOMAIN_TERMS.work + '档案', shortLabel: '档案', icon: BookOpen, count: detail?.openings.length, dirty: configMetaDirty || initialStateDirty },
     { id: 'entities', label: UI_DOMAIN_TERMS.entity, shortLabel: '词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
     { id: 'relations', label: '人物关系', shortLabel: '关系', icon: GitFork, count: detail?.relations.length, dirty: relDirty },
-    { id: 'openings', label: '开场白', shortLabel: '开场白', icon: BookOpen, count: detail?.openings.length, dirty: openingDirty },
-    { id: 'mechanics', label: '玩法机制', shortLabel: '机制', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
+    { id: 'mechanics', label: '玩法与规则', shortLabel: '玩法', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
+    { id: 'appearance', label: '外观与界面', shortLabel: '外观', icon: Palette, dirty: appearanceMetaDirty },
   ];
 
   const activeTabDirtyLabel =
     tab === 'entities' && entityDirty
       ? '设定词条'
-      : tab === 'openings' && openingDirty
-        ? '开场白'
-        : tab === 'relations' && relDirty
-          ? '人物关系'
-          : tab === 'config' && configMetaDirty
-            ? '作品档案'
-            : tab === 'config' && initialStateDirty
-              ? '开局初始状态'
-              : tab === 'mechanics' && mechanicsMetaDirty
-                ? '玩法机制'
-                : tab === 'mechanics' && widgetDirty
-                  ? '自定义微件'
+      : tab === 'relations' && relDirty
+        ? '人物关系'
+        : tab === 'config' && configMetaDirty
+          ? '作品档案'
+          : tab === 'config' && initialStateDirty
+            ? '开局初始状态'
+            : tab === 'mechanics' && mechanicsMetaDirty
+              ? '玩法与规则'
+              : tab === 'mechanics' && widgetDirty
+                ? '自定义微件'
+                : tab === 'appearance' && appearanceMetaDirty
+                  ? '外观与界面'
                   : null;
 
   const handleSwitchTab = async (next: WorldPackStudioTab) => {
@@ -1917,7 +2119,6 @@ export const WorldPackStudio: React.FC<Props> = ({
       if (isMobile) {
         skipMobileResetRef.current = true;
         setMobileEntityView('detail');
-        setMobileOpeningView('list');
         setMobileRelationView('index');
         setMobileMechanicsView('list');
       }
@@ -1936,7 +2137,6 @@ export const WorldPackStudio: React.FC<Props> = ({
         if (isMobile) {
           skipMobileResetRef.current = true;
           setMobileEntityView('list');
-          setMobileOpeningView('list');
           setMobileRelationView('detail');
           setMobileMechanicsView('list');
         }
@@ -1946,33 +2146,20 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
 
     if (issue.code === 'OPENING_REGION_UNMATCHED') {
-      const isDraftOpening = openingDraft?.id === issue.targetId;
-      const opening = isDraftOpening
-        ? openingDraft
-        : detail.openings.find((item) => item.id === issue.targetId);
+      const opening = detail.openings.find((item) => item.id === issue.targetId);
       if (opening) {
-        if (!isDraftOpening) {
-          if (openingDirty) {
-            const confirmed = await confirm({
-              title: '放弃开场白修改？',
-              description: '当前开场白有未保存修改，确认放弃并定位到体检问题？',
-              confirmText: '放弃并定位',
-              tone: 'danger',
-            });
-            if (!confirmed) return;
-          }
-          setOpeningIsNew(false);
-          setSelectedOpeningId(opening.id);
-          setOpeningDraft(structuredClone(opening));
+        if ((selectedOpeningId !== opening.id || openingIsNew) && openingDirty) {
+          const confirmed = await confirm({
+            title: '放弃开场白修改？',
+            description: '当前开场白有未保存修改，确认放弃并跳转到问题开场白？',
+            confirmText: '放弃并跳转',
+            tone: 'danger',
+          });
+          if (!confirmed) return;
+          handleDiscardOpening();
         }
-        if (isMobile) {
-          skipMobileResetRef.current = true;
-          setMobileEntityView('list');
-          setMobileOpeningView('detail');
-          setMobileRelationView('index');
-          setMobileMechanicsView('list');
-        }
-        setTab('openings');
+        setTab('config');
+        setOpeningDrawerIntent({ worldPackId: detail.meta.id, openingId: opening.id, nonce: Date.now() });
         return;
       }
     }
@@ -2022,7 +2209,6 @@ export const WorldPackStudio: React.FC<Props> = ({
       if (isMobile) {
         skipMobileResetRef.current = true;
         setMobileEntityView('list');
-        setMobileOpeningView('list');
         setMobileRelationView('index');
         setMobileMechanicsView('detail');
       }
@@ -2039,7 +2225,6 @@ export const WorldPackStudio: React.FC<Props> = ({
       if (isMobile) {
         skipMobileResetRef.current = true;
         setMobileEntityView('list');
-        setMobileOpeningView('list');
         setMobileRelationView('index');
         setMobileMechanicsView('detail');
       }
@@ -2060,7 +2245,6 @@ export const WorldPackStudio: React.FC<Props> = ({
       if (isMobile) {
         skipMobileResetRef.current = true;
         setMobileEntityView('list');
-        setMobileOpeningView('list');
         setMobileRelationView('index');
         setMobileMechanicsView('detail');
       }
@@ -2104,14 +2288,19 @@ export const WorldPackStudio: React.FC<Props> = ({
     return parts.join(' · ');
   }, [entityDraft, metaDraft, detail?.meta]);
 
+  const isSimpleAlwaysEntity = Boolean(
+    entityDraft &&
+      entityDraft.category !== 'character' &&
+      (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always',
+  );
   const enabledCapsCount = metaDraft ? countEnabledCapabilities(metaDraft) : 0;
   const resolvedCaps = metaDraft ? resolveWorldCapabilities(metaDraft) : null;
   const mobileSubViewActive = isMobile && (
     (tab === 'entities' && mobileEntityView === 'detail') ||
-    (tab === 'openings' && mobileOpeningView === 'detail') ||
     (tab === 'relations' && mobileRelationView === 'detail') ||
     (tab === 'mechanics' && mobileMechanicsView === 'detail') ||
     Boolean(relEditing) ||
+    openingDrawerOpen ||
     widgetDrawerOpen ||
     simulatorOpen
   );
@@ -2278,10 +2467,10 @@ export const WorldPackStudio: React.FC<Props> = ({
           className="df-glass shrink-0 space-y-2 border-b px-3 py-2"
           style={{ borderColor: 'var(--border-subtle)', display: mobileSubViewActive ? 'none' : undefined }}
         >
-          <div className="grid grid-cols-[32px_1fr_32px] items-center gap-2">
-            <div className="w-8" aria-hidden="true" />
-            <div className="flex justify-center">{headerLeading}</div>
-            <div className="flex justify-end">{wpMoreMenuNode}</div>
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="shrink-0">{headerTrailing || <div className="w-8" aria-hidden="true" />}</div>
+            <div className="flex min-w-0 flex-1 justify-center">{headerLeading}</div>
+            <div className="shrink-0">{wpMoreMenuNode}</div>
           </div>
           <div className="flex items-center gap-1.5">
             {wpSelectorNode}
@@ -2299,6 +2488,7 @@ export const WorldPackStudio: React.FC<Props> = ({
             {wpSelectorNode}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {headerTrailing}
             {lintButtonNode}
             {simulatorButtonNode}
             {wpMoreMenuNode}
@@ -2486,7 +2676,6 @@ export const WorldPackStudio: React.FC<Props> = ({
                 if (isMobile) {
                   skipMobileResetRef.current = true;
                   setMobileEntityView('list');
-                  setMobileOpeningView('list');
                   setMobileMechanicsView('list');
                   setMobileRelationView('detail');
                 }
@@ -2509,7 +2698,6 @@ export const WorldPackStudio: React.FC<Props> = ({
                 if (isMobile) {
                   skipMobileResetRef.current = true;
                   setMobileEntityView('list');
-                  setMobileOpeningView('list');
                   setMobileMechanicsView('list');
                   setMobileRelationView('detail');
                 }
@@ -2521,39 +2709,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         />
       )}
 
-      {/* ==================== TAB: 开场白 ==================== */}
-      {tab === 'openings' && detail && (
-        <WorldPackOpeningsTab
-          isMobile={isMobile}
-          mobileOpeningView={mobileOpeningView}
-          openings={detail.openings}
-          openingDraft={openingDraft}
-          selectedOpeningId={selectedOpeningId}
-          openingIsNew={openingIsNew}
-          openingDirty={openingDirty}
-          savingOpening={savingOpening}
-          reorderingOpening={reorderingOpening}
-          openingNarrowPane={openingNarrowPane}
-          openingLocationExpanded={openingLocationExpanded}
-          openingRegionMatch={openingRegionMatch}
-          initialStateDraft={initialStateDraft}
-          meta={detail.meta}
-          globalTextRules={globalTextRules}
-          previewWidgetSnapshot={previewWidgetSnapshot}
-          colorMode={colorMode}
-          onSelectOpening={(opening) => void handleSelectOpening(opening)}
-          onNewOpening={() => void startNewOpening()}
-          onDeleteOpening={(openingId) => void handleDeleteOpening(openingId)}
-          onReorderOpening={(openingId, direction) => void handleReorderOpening(openingId, direction)}
-          onMobileBack={() => void handleMobileOpeningBack()}
-          onSaveOpening={() => void handleSaveOpening()}
-          onPatch={(patch) => setOpeningDraft((prev) => prev ? { ...prev, ...patch } : prev)}
-          onNarrowPaneChange={setOpeningNarrowPane}
-          onToggleLocationExpanded={() => setOpeningLocationExpanded((value) => !value)}
-        />
-      )}
-
-      {/* ==================== TAB: 关系 ==================== */}
+      {/* ==================== TAB 3: 人物关系 ==================== */}
       {tab === 'relations' && detail && (
         <WorldPackRelationsTab
           isMobile={isMobile}
@@ -2590,7 +2746,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         />
       )}
 
-      {/* ==================== TAB 4: 作品配置 ==================== */}
+      {/* ==================== TAB 1: 作品档案（基本信息 + 默认预设 + 开局设置与开场白） ==================== */}
       {tab === 'config' && detail && metaDraft && initialStateDraft && (
         <WorldPackConfigPanel
           detail={detail}
@@ -2599,8 +2755,27 @@ export const WorldPackStudio: React.FC<Props> = ({
           initialStateDraft={initialStateDraft}
           onInitialStateChange={setInitialStateDraft}
           initialStateDirty={initialStateDirty}
+          presets={presets}
+          onPresetsRefresh={onPresetsRefresh || (async () => {})}
+          onEditPreset={onEditPreset}
+          onOpenOpeningDrawer={(opening) => void handleSelectOpening(opening)}
+          onCreateNewOpening={() => void startNewOpening()}
+          onReorderOpening={(openingId, direction) => void handleReorderOpening(openingId, direction)}
+          onDeleteOpening={(openingId) => void handleDeleteOpening(openingId)}
+          reorderingOpening={reorderingOpening}
+          onError={pushError}
+          onToast={showToast}
+        />
+      )}
+
+      {/* ==================== TAB 4: 玩法与规则 ==================== */}
+      {tab === 'mechanics' && detail && metaDraft && (
+        <WorldPackMechanicsPanel
+          detail={detail}
+          meta={metaDraft}
+          savedRegionAssets={detail.meta.uiConfig?.regionAssets}
           jevConfigured={jevConfigured}
-          visualRegions={visualRegions}
+          onChange={setMetaDraft}
           onVisualAssetsSaved={async (updatedMeta) => {
             const nextVisualPatch = {
               coverAsset: updatedMeta.uiConfig?.coverAsset,
@@ -2609,37 +2784,15 @@ export const WorldPackStudio: React.FC<Props> = ({
             };
             setDetail((prev) =>
               prev && prev.meta.id === updatedMeta.id
-                ? {
-                    ...prev,
-                    meta: {
-                      ...prev.meta,
-                      uiConfig: { ...(prev.meta.uiConfig || {}), ...nextVisualPatch },
-                    },
-                  }
+                ? { ...prev, meta: { ...prev.meta, uiConfig: { ...(prev.meta.uiConfig || {}), ...nextVisualPatch } } }
                 : prev,
             );
             setMetaDraft((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    uiConfig: { ...(prev.uiConfig || {}), ...nextVisualPatch },
-                  }
-                : prev,
+              prev ? { ...prev, uiConfig: { ...(prev.uiConfig || {}), ...nextVisualPatch } } : prev,
             );
             await onWorldPackChanged();
           }}
           onError={pushError}
-          onToast={showToast}
-          onOpenTextRules={onOpenTextRules}
-        />
-      )}
-
-      {/* ==================== TAB 5: 机制与扩展 ==================== */}
-      {tab === 'mechanics' && detail && metaDraft && (
-        <WorldPackMechanicsPanel
-          detail={detail}
-          meta={metaDraft}
-          onChange={setMetaDraft}
           enabledCapsCount={enabledCapsCount}
           activePanel={mechanicsActivePanel}
           onActivePanelChange={setMechanicsActivePanel}
@@ -2656,25 +2809,58 @@ export const WorldPackStudio: React.FC<Props> = ({
             }
           }}
           onDeleteWidget={(id) => void handleDeleteWidget(id)}
+          onOpenTextRules={onOpenTextRules}
           onToast={showToast}
         />
       )}
 
-      {!mobileSubViewActive && ((tab === 'entities' && entityDirty) || (tab === 'openings' && openingDirty)) && (
+      {/* ==================== TAB 5: 外观与界面 ==================== */}
+      {tab === 'appearance' && detail && metaDraft && (
+        <WorldPackAppearancePanel
+          meta={metaDraft}
+          savedUiConfig={detail.meta.uiConfig}
+          visualRegions={visualRegions}
+          onChange={setMetaDraft}
+          onVisualAssetsSaved={async (updatedMeta) => {
+            const nextVisualPatch = {
+              coverAsset: updatedMeta.uiConfig?.coverAsset,
+              ambientAsset: updatedMeta.uiConfig?.ambientAsset,
+              regionAssets: updatedMeta.uiConfig?.regionAssets,
+            };
+            setDetail((prev) =>
+              prev && prev.meta.id === updatedMeta.id
+                ? { ...prev, meta: { ...prev.meta, uiConfig: { ...(prev.meta.uiConfig || {}), ...nextVisualPatch } } }
+                : prev,
+            );
+            setMetaDraft((prev) =>
+              prev ? { ...prev, uiConfig: { ...(prev.uiConfig || {}), ...nextVisualPatch } } : prev,
+            );
+            await onWorldPackChanged();
+          }}
+          onJumpToWidgets={() => {
+            setMechanicsActivePanel('widgets');
+            setTab('mechanics');
+          }}
+          onError={pushError}
+          onToast={showToast}
+        />
+      )}
+
+      {!mobileSubViewActive && tab === 'entities' && entityDirty && (
         <div
           data-testid="worldpack-draft-savebar"
           className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
           style={{ borderColor: 'var(--border-strong)' }}
         >
           <span className="font-medium" style={{ color: 'var(--text-main)' }}>
-            {tab === 'entities' ? '设定词条' : '开场白'}有未保存修改
+            设定词条有未保存修改
           </span>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={tab === 'entities' ? handleDiscardEntity : handleDiscardOpening} className="df-btn h-8 px-3 text-xs">
+            <button type="button" onClick={handleDiscardEntity} className="df-btn h-8 px-3 text-xs">
               <RotateCcw className="h-3.5 w-3.5" />
               放弃更改
             </button>
-            <button type="button" onClick={() => void (tab === 'entities' ? handleSaveEntity() : handleSaveOpening())} disabled={savingEntity || savingOpening} className="df-btn-primary h-8 px-4 text-xs">
+            <button type="button" onClick={() => void handleSaveEntity()} disabled={savingEntity} className="df-btn-primary h-8 px-4 text-xs">
               <Save className="h-3.5 w-3.5" />
               校验并保存
             </button>
@@ -2682,8 +2868,8 @@ export const WorldPackStudio: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 统一 metaDraft 吸底保存条（作品配置 & 机制与扩展共用，根治 BUG-3） */}
-      {!mobileSubViewActive && (tab === 'config' || tab === 'mechanics') && (metaDirty || initialStateDirty) && metaDraft && detail && (
+      {/* 统一 metaDraft 吸底保存条（三切片严格隔离） */}
+      {!mobileSubViewActive && (tab === 'config' || tab === 'mechanics' || tab === 'appearance') && (metaDirty || initialStateDirty) && metaDraft && detail && (
         <div
           data-testid="worldpack-meta-savebar"
           className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
@@ -2694,9 +2880,10 @@ export const WorldPackStudio: React.FC<Props> = ({
             <span className="font-medium" style={{ color: 'var(--text-main)' }}>
               已修改：
               {[
-                configMetaDirty ? '作品档案与界面显示' : '',
+                configMetaDirty ? '作品档案' : '',
                 initialStateDirty ? '开局初始状态' : '',
-                mechanicsMetaDirty ? '玩法与机制' : '',
+                mechanicsMetaDirty ? '玩法与规则' : '',
+                appearanceMetaDirty ? '外观与界面' : '',
               ]
                 .filter(Boolean)
                 .join('、')}
@@ -2706,7 +2893,13 @@ export const WorldPackStudio: React.FC<Props> = ({
             <button
               type="button"
               disabled={savingMeta || savingInitialState || !currentMetaTabDirty}
-              onClick={tab === 'mechanics' ? handleDiscardMechanics : handleDiscardMeta}
+              onClick={
+                tab === 'mechanics'
+                  ? handleDiscardMechanics
+                  : tab === 'appearance'
+                    ? handleDiscardAppearance
+                    : handleDiscardMeta
+              }
               title={!currentMetaTabDirty ? '当前页签无未保存改动' : undefined}
               className="df-btn h-8 px-3 text-xs"
             >
@@ -2724,6 +2917,29 @@ export const WorldPackStudio: React.FC<Props> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* 独立开场白编辑抽屉 */}
+      {detail && metaDraft && initialStateDraft && (
+        <WorldPackOpeningDrawer
+          open={openingDrawerOpen}
+          openingDraft={openingDraft}
+          isNew={openingIsNew}
+          dirty={openingDirty}
+          saving={savingOpening}
+          canDelete={detail.openings.length > 1}
+          meta={metaDraft}
+          initialState={initialStateDraft}
+          entities={detail.entities}
+          globalTextRules={globalTextRules}
+          previewWidgetSnapshot={previewWidgetSnapshot}
+          colorMode={colorMode}
+          onPatch={(patch) => setOpeningDraft((prev) => (prev ? { ...prev, ...patch } : prev))}
+          onSave={() => void handleSaveOpening()}
+          onDiscard={handleDiscardOpening}
+          onDelete={(openingId) => void handleDeleteOpening(openingId)}
+          onClose={() => void closeOpeningDrawer()}
+        />
       )}
 
       {/* 右侧轻量抽屉：人物关系编辑 */}

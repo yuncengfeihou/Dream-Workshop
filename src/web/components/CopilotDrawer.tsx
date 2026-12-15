@@ -54,9 +54,10 @@ interface Props {
   onApplyStateEvents?: (events: DomainEventPayload[]) => Promise<void>;
 }
 
-const STATUS_LABEL: Record<'waiting_aftermath' | 'building_context' | 'thinking' | 'streaming', string> = {
+const STATUS_LABEL: Record<'waiting_aftermath' | 'building_context' | 'deep_probing' | 'thinking' | 'streaming', string> = {
   waiting_aftermath: '等待本回场记落库…',
   building_context: '正在检索旧案与装配只读上下文…',
+  deep_probing: '正在多跳翻检旧卷与核对原稿…',
   thinking: '参谋正在深度推演…',
   streaming: '参谋正在撰写回复…',
 };
@@ -161,7 +162,7 @@ export const CopilotDrawer: React.FC<Props> = ({
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState('');
-  const [streamPhase, setStreamPhase] = useState<'waiting_aftermath' | 'building_context' | 'thinking' | 'streaming'>('waiting_aftermath');
+  const [streamPhase, setStreamPhase] = useState<'waiting_aftermath' | 'building_context' | 'deep_probing' | 'thinking' | 'streaming'>('waiting_aftermath');
   const [streamThinking, setStreamThinking] = useState('');
   const [thinkingStartedAt, setThinkingStartedAt] = useState<number | null>(null);
   const [streamText, setStreamText] = useState('');
@@ -665,6 +666,14 @@ export const CopilotDrawer: React.FC<Props> = ({
             Pass 0：激活 {meta.context.activatedEntities} 份档案 · 召回{' '}
             {meta.context.recalledMemories} 条记忆 · 未决 {meta.context.openLoops} 项 ·{' '}
             {meta.context.pass0Ms}ms · {meta.context.memoryMethod}
+          </div>
+        )}
+        {meta.context && meta.context.deepProbeHops !== undefined && (
+          <div>
+            多跳取证：{meta.context.deepProbeHops} 跳 · 补查{' '}
+            {meta.context.deepProbeRecovered ?? 0} 条 ·{' '}
+            {meta.context.deepProbeMs ?? 0}ms
+            {meta.context.deepProbeDegraded ? ' · 已降级' : ''}
           </div>
         )}
         {meta.layerSummary && (
