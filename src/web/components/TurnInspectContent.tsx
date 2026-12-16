@@ -177,6 +177,17 @@ function formatDurationCompact(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
 }
 
+/** 零读归因中属于异常（非首回 / 非配置切换 / 非前缀过短）的类别。 */
+function isAbnormalZeroReadReason(reason: CacheZeroReadReason | null): boolean {
+  return reason === 'prefix_broken' || reason === 'ttl_or_provider' || reason === 'provider_no_stats';
+}
+
+/** 仅在浏览器桌面断点下允许默认展开诊断卡；服务端 / renderToStaticMarkup 安全返回 false。 */
+function isDesktopInspectViewport(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(min-width: 640px)').matches;
+}
+
 export const TurnInspectContent: React.FC<Props> = ({
   snapshot,
   traceSteps,
@@ -191,6 +202,16 @@ export const TurnInspectContent: React.FC<Props> = ({
   const [expandedSegments, setExpandedSegments] = useState<Record<number, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [promptFilter, setPromptFilter] = useState('');
+  const hasAbnormalCacheDiff = Boolean(
+    cacheDiff
+    && (
+      (cacheDiff.breakPoint !== null && cacheDiff.category !== 'normal_archive_roll')
+      || isAbnormalZeroReadReason(cacheDiff.zeroReadReason)
+    ),
+  );
+  const [cacheDetailsOpen, setCacheDetailsOpen] = useState<boolean>(
+    () => hasAbnormalCacheDiff && isDesktopInspectViewport(),
+  );
   const steps = traceSteps ?? snapshot.trace ?? [];
   const memoryPartition = useMemo(() => partitionInspectMemories(snapshot), [snapshot]);
   const historicalMemoryUnknown = memoryPartition.injected.length === 0 && memoryPartition.historicalUnknown.length > 0;
@@ -208,6 +229,10 @@ export const TurnInspectContent: React.FC<Props> = ({
       setExpandedSegments({});
     }
   }, [snapshot.turnId, initialTab, snapshot.promptSegments.length]);
+
+  useEffect(() => {
+    setCacheDetailsOpen(hasAbnormalCacheDiff && isDesktopInspectViewport());
+  }, [snapshot.turnId, cacheDiff, hasAbnormalCacheDiff]);
 
   const copyText = (key: string, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
@@ -282,8 +307,8 @@ export const TurnInspectContent: React.FC<Props> = ({
   const totalStageMs = timingSegments.reduce((acc, s) => acc + s.ms, 0);
 
   return (
-    <div className={`flex min-h-0 flex-1 flex-col text-xs ${className}`}>
-      <div className="space-y-3 border-b px-3.5 py-3 sm:px-5" style={{ borderColor: 'var(--border-subtle)' }}>
+    <div className={`flex min-h-0 flex-1 flex-col text-xs max-sm:overflow-y-auto ${className}`}>
+      <div className="shrink-0 space-y-3 border-b px-3.5 py-3 sm:max-h-[46vh] sm:overflow-y-auto sm:px-5" style={{ borderColor: 'var(--border-subtle)' }}>
         <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
           <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--accent-primary)' }}>
             {snapshot.directorMode === 'deep' ? <Compass className="h-3 w-3" /> : <Zap className="h-3 w-3" />}
@@ -417,7 +442,11 @@ export const TurnInspectContent: React.FC<Props> = ({
         )}
 
         {cacheDiff && (
-          <details className="df-surface min-w-0 px-3 py-2.5 text-[11px]" open>
+          <details
+            className="df-surface min-w-0 px-3 py-2.5 text-[11px]"
+            open={cacheDetailsOpen}
+            onToggle={(event) => setCacheDetailsOpen(event.currentTarget.open)}
+          >
             <summary className="flex cursor-pointer flex-wrap items-center gap-2 font-semibold" style={{ color: 'var(--text-secondary)' }}>
               <span>缓存前缀诊断</span>
               <span
@@ -559,7 +588,10 @@ export const TurnInspectContent: React.FC<Props> = ({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 sm:px-5" style={{ borderColor: 'var(--border-subtle)' }}>
+      <div
+        className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 sm:px-5"
+        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-panel)' }}
+      >
         <div className="df-hscroll flex gap-1">
           {tabs.map((item) => {
             const Icon = item.icon;
@@ -615,7 +647,7 @@ export const TurnInspectContent: React.FC<Props> = ({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5">
+      <div className="p-3.5 max-sm:shrink-0 sm:min-h-0 sm:flex-1 sm:overflow-y-auto sm:p-5">
         {tab === 'trace' && (
           <div className="space-y-3">
             {snapshot.notices && snapshot.notices.length > 0 && (
@@ -735,28 +767,38 @@ export const TurnInspectContent: React.FC<Props> = ({
                 const meta = LAYER_META[segment.layer];
                 return (
                   <div key={`${segment.layer}_${index}`} className="df-surface overflow-hidden">
-                    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                      <button type="button" onClick={() => setExpandedSegments((previous) => ({ ...previous, [index]: !previous[index] }))} className="flex min-w-0 flex-1 items-center gap-2 text-left">
-                        {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
-                        <span className="df-badge h-5 shrink-0 px-1.5 text-[10px] font-semibold" style={{ background: `color-mix(in srgb, ${meta.color} 14%, transparent)`, color: meta.color }}>{meta.title}</span>
-                        <span className="df-badge h-5 shrink-0 px-1.5 font-mono text-[10px]" style={{ background: ROLE_META[segment.role].bg, color: ROLE_META[segment.role].color }}>{segment.role}</span>
-                        <span className="truncate font-medium">{segment.label}</span>
-                        {segment.cacheControl && <span className="df-badge h-5 shrink-0 px-1.5 text-[10px]" style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}>KV Cache</span>}
-                        {cacheDiff?.segmentStatuses[index] && (() => {
-                          const slot = CACHE_SLOT_META[cacheDiff.segmentStatuses[index]];
-                          return (
-                            <span
-                              className="df-badge h-5 shrink-0 px-1.5 text-[10px]"
-                              style={{ background: slot.background, color: slot.color }}
-                            >
-                              {slot.label}
-                            </span>
-                          );
-                        })()}
+                    <div className="flex items-start gap-2 px-3.5 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedSegments((previous) => ({ ...previous, [index]: !previous[index] }))}
+                        className="flex min-w-0 flex-1 items-start gap-2 overflow-hidden text-left"
+                      >
+                        {open
+                          ? <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          : <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
+                        <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+                          <span className="block truncate font-medium">{segment.label}</span>
+                          <span className="flex min-w-0 flex-wrap items-center gap-1">
+                            <span className="df-badge h-5 shrink-0 px-1.5 text-[10px] font-semibold" style={{ background: `color-mix(in srgb, ${meta.color} 14%, transparent)`, color: meta.color }}>{meta.title}</span>
+                            <span className="df-badge h-5 shrink-0 px-1.5 font-mono text-[10px]" style={{ background: ROLE_META[segment.role].bg, color: ROLE_META[segment.role].color }}>{segment.role}</span>
+                            {segment.cacheControl && <span className="df-badge h-5 shrink-0 px-1.5 text-[10px]" style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}>KV Cache</span>}
+                            {cacheDiff?.segmentStatuses[index] && (() => {
+                              const slot = CACHE_SLOT_META[cacheDiff.segmentStatuses[index]];
+                              return (
+                                <span
+                                  className="df-badge h-5 shrink-0 px-1.5 text-[10px]"
+                                  style={{ background: slot.background, color: slot.color }}
+                                >
+                                  {slot.label}
+                                </span>
+                              );
+                            })()}
+                          </span>
+                        </span>
                       </button>
-                      <div className="df-tabular flex shrink-0 items-center gap-2 font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                        <span>~{segment.estimatedTokens.toLocaleString()} tok</span>
-                        <button type="button" onClick={() => copyText(`seg_${index}`, segment.content)} className="df-btn-ghost h-7 w-7 p-0" title="复制本段文本">
+                      <div className="df-tabular flex shrink-0 items-center gap-2 whitespace-nowrap font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                        <span className="whitespace-nowrap">~{segment.estimatedTokens.toLocaleString()} tok</span>
+                        <button type="button" onClick={() => copyText(`seg_${index}`, segment.content)} className="df-btn-ghost h-7 w-7 shrink-0 p-0" title="复制本段文本">
                           {copiedKey === `seg_${index}` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                         </button>
                       </div>

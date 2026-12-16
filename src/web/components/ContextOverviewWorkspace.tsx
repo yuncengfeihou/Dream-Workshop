@@ -212,7 +212,10 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
   const [simDays, setSimDays] = useState<string>('');
 
   const [selectedSaveId, setSelectedSaveId] = useState<string>('');
-  const [inspectTurns, setInspectTurns] = useState<InspectableTurnItem[]>([]);
+  const [turnsState, setTurnsState] = useState<{ saveId: string; turns: InspectableTurnItem[] }>({
+    saveId: '',
+    turns: [],
+  });
   const [selectedTurnId, setSelectedTurnId] = useState<string>('');
   const [turnSnapshot, setTurnSnapshot] = useState<TurnInspectSnapshot | null>(null);
   const [turnCacheDiff, setTurnCacheDiff] = useState<TurnCacheDiffReport | null>(null);
@@ -367,19 +370,23 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     }
   }, [loadStaticAndSimulate, mode]);
 
-  // 加载真实回合列表
+  const resetTurnInspectForSaveSwitch = useCallback(() => {
+    setTurnsState({ saveId: '', turns: [] });
+    setSelectedTurnId('');
+    setTurnSnapshot(null);
+    setTurnCacheDiff(null);
+    setTurnWriterContextWindowTokens(null);
+    setErrorMsg(null);
+  }, []);
+
+  // 加载真实回合列表（与来源存档 ID 绑定，切换存档立即清空旧存档透视状态）
   useEffect(() => {
+    resetTurnInspectForSaveSwitch();
     if (mode !== 'turn' || !selectedSaveId) {
-      if (mode === 'turn') {
-        setInspectTurns([]);
-        setSelectedTurnId('');
-        setTurnSnapshot(null);
-        setTurnCacheDiff(null);
-        setTurnWriterContextWindowTokens(null);
-      }
       return;
     }
     let cancelled = false;
+    setTurnsState({ saveId: selectedSaveId, turns: [] });
     setLoading(true);
     setErrorMsg(null);
     void api
@@ -387,12 +394,14 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       .then((res) => {
         if (cancelled) return;
         const sorted = [...res.turns].sort((a, b) => b.turnIndex - a.turnIndex);
-        setInspectTurns(sorted);
+        setTurnsState({ saveId: selectedSaveId, turns: sorted });
         const latestWithSnapshot = sorted.find((t) => t.hasFullSnapshot) || sorted[0];
         setSelectedTurnId(latestWithSnapshot?.turnId || '');
       })
       .catch((err) => {
-        if (!cancelled) setErrorMsg(err instanceof Error ? err.message : String(err));
+        if (cancelled) return;
+        setTurnsState({ saveId: selectedSaveId, turns: [] });
+        setErrorMsg(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -400,9 +409,9 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [mode, selectedSaveId]);
+  }, [mode, resetTurnInspectForSaveSwitch, selectedSaveId]);
 
-  // 加载指定回合完整透视快照
+  // 加载指定回合完整透视快照（仅当列表已属于当前存档且目标回合仍在列表内时才请求）
   useEffect(() => {
     if (mode !== 'turn' || !selectedSaveId || !selectedTurnId) {
       if (mode === 'turn') {
@@ -412,6 +421,8 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       }
       return;
     }
+    if (turnsState.saveId !== selectedSaveId) return;
+    if (!turnsState.turns.some((turn) => turn.turnId === selectedTurnId)) return;
     let cancelled = false;
     setLoading(true);
     setErrorMsg(null);
@@ -439,7 +450,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [mode, selectedSaveId, selectedTurnId]);
+  }, [mode, selectedSaveId, selectedTurnId, turnsState]);
 
   const mergedTextRulesStats = useMemo(
     () => inspectMergedTextRules(globalTextRules, currentPreset?.textRules, wpDetail?.meta.textRules),
@@ -1107,7 +1118,11 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
             <div className="min-w-[180px] flex-1">
               <DfSelect
                 value={selectedSaveId}
-                onChange={setSelectedSaveId}
+                onChange={(nextSaveId) => {
+                  if (nextSaveId === selectedSaveId) return;
+                  resetTurnInspectForSaveSwitch();
+                  setSelectedSaveId(nextSaveId);
+                }}
                 size="xs"
                 options={
                   turnSaveOptions.length > 0
@@ -1126,8 +1141,8 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                 onChange={setSelectedTurnId}
                 size="xs"
                 options={
-                  inspectTurns.length > 0
-                    ? inspectTurns.map((t) => ({
+                  turnsState.turns.length > 0
+                    ? turnsState.turns.map((t) => ({
                         value: t.turnId,
                         label: `第 ${t.turnIndex} 回 · ${t.userInputPreview || '（无行动文本）'}`,
                         description: t.hasFullSnapshot ? '含完整透视快照' : '历史基础回合',

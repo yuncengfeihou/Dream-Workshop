@@ -85,7 +85,7 @@ import {
   alignInitialStateWithMeta,
   resolveOpeningState,
 } from '../../src/server/engine/opening-state.js';
-import { runCopilotTurn } from '../../src/server/engine/copilot-chat.js';
+import { mergeCopilotDeepProbeEvidence, runCopilotTurn } from '../../src/server/engine/copilot-chat.js';
 import { assembleCopilotPrompt } from '../../src/server/engine/copilot-context.js';
 import {
   evaluateConditionSpec,
@@ -136,7 +136,7 @@ import {
   resolveExplicitSkillDecision,
   runPass1Director,
 } from '../../src/server/engine/pass1-director.js';
-import { assemblePass2WriterPrompt } from '../../src/server/engine/pass2-writer.js';
+import { assemblePass2WriterPrompt, buildPass2WriterRulesText } from '../../src/server/engine/pass2-writer.js';
 import {
   buildChroniclerPromptInputs,
   buildL2SliceDigest,
@@ -163,13 +163,16 @@ import { applySafeTailDiversity, buildStatisticalPmiGraph, runTwoStepHeteroPpr }
 import {
   buildIndexedTimeline,
   executeEscapeHatchProbes,
+  filterQueryableL2Volumes,
   planEscapeHatchProbes,
+  runAgenticEscapeHatch,
   scoreL2VolumesForQuery,
   shouldTriggerEscapeHatch,
 } from '../../src/server/engine/recall-escape-hatch.js';
 import {
   CopilotProbeStepSchema,
   MAX_HOPS,
+  executeCopilotProbeTool,
   runCopilotMultiHopProbe,
 } from '../../src/server/engine/copilot-deep-probe.js';
 import { cosineSimilarity } from '../../src/server/llm/embedding.js';
@@ -180,6 +183,7 @@ import {
   formatRecalledMemoriesWithBudget,
   formatWindowBridgeSummary,
   rerankMemories,
+  wrapXmlSection,
 } from '../../src/server/llm/retrieval.js';
 import { LocalGraphFtsRouterProvider } from '../../src/server/llm/router-provider.js';
 import {
@@ -9451,7 +9455,198 @@ async function runTests() {
       assert.ok(bigDiff.some((line) => line.text.includes('省略')), 'T64: 大改必须头尾预览并明确省略中段');
       const longLineDiff = computeCompactLineDiff('x'.repeat(300), 'y'.repeat(300), 10);
       assert.ok(longLineDiff.every((line) => line.text.length <= 240), 'T64: 单行 diff 必须封顶 240 字');
-      console.log('✅ T64 缓存前缀分类 / 首处断层 / 紧凑 diff / 零读归因 PASSED');
+
+      // 04: 真实主笔规则文本（含反引号单边示例标签）与无反引号 <thinking> 干扰下的四段拆解
+      const realWriterRules = buildPass2WriterRulesText(meta);
+      const realCold = [
+        wrapXmlSection('writer_rules', realWriterRules),
+        wrapXmlSection('system_top_preset', '顶槽规则保留原貌；提示词示例：未闭合 <thinking> 仅作说明。'),
+        wrapXmlSection('constant_lore', '设定甲：北境无雪。'),
+        wrapXmlSection('narrative_spec_and_style', '文风：冷峻克制。'),
+      ].join('\n');
+      const realBlocks = parseTopLevelXmlBlocks(realCold);
+      assert.deepEqual(
+        realBlocks.map((block) => block.tag),
+        ['writer_rules', 'system_top_preset', 'constant_lore', 'narrative_spec_and_style'],
+        'T64: 真实主笔规则必须解析出 4 个顶层子段，反引号标签与异名单边标签不得卡死',
+      );
+      const realL0Prev = makeInspectSnapshot({
+        turnId: 't64_real_l0_prev',
+        turnIndex: 1,
+        segments: [
+          makeInspectSegment('L0_cold', 'L0 极冷前缀', realCold, { cacheControl: true }),
+          l1u1,
+          l1a1,
+          l2Old,
+        ],
+        inputTokens: 500,
+        cacheReadTokens: 200,
+        outputTokens: 20,
+      });
+      const realConstantChanged = realCold.replace('设定甲：北境无雪。', '设定甲：北境常年落雪。');
+      const realConstantDiff = computeTurnCacheDiff(
+        makeInspectSnapshot({
+          turnId: 't64_real_l0_const',
+          turnIndex: 2,
+          segments: [
+            makeInspectSegment('L0_cold', 'L0 极冷前缀', realConstantChanged, { cacheControl: true }),
+            l1u1,
+            l1a1,
+            l2Old,
+          ],
+          inputTokens: 500,
+          cacheReadTokens: 200,
+          outputTokens: 20,
+        }),
+        realL0Prev,
+      );
+      assert.equal(
+        realConstantDiff.breakPoint?.subSection,
+        '<constant_lore>',
+        'T64: 真实规则下修改常驻设定必须精准定位 <constant_lore>',
+      );
+      assert.ok(
+        realConstantDiff.diffLines.some((line) => line.type === 'remove' && line.text.includes('北境无雪')) &&
+          realConstantDiff.diffLines.some((line) => line.type === 'add' && line.text.includes('常年落雪')),
+        'T64: 真实规则下 diffLines 只应展示变更子段行',
+      );
+      const realStyleChanged = realCold.replace('文风：冷峻克制。', '文风：热烈奔放。');
+      const realStyleDiff = computeTurnCacheDiff(
+        makeInspectSnapshot({
+          turnId: 't64_real_l0_style',
+          turnIndex: 2,
+          segments: [
+            makeInspectSegment('L0_cold', 'L0 极冷前缀', realStyleChanged, { cacheControl: true }),
+            l1u1,
+            l1a1,
+            l2Old,
+          ],
+          inputTokens: 500,
+          cacheReadTokens: 200,
+          outputTokens: 20,
+        }),
+        realL0Prev,
+      );
+      assert.equal(
+        realStyleDiff.breakPoint?.subSection,
+        '<narrative_spec_and_style>',
+        'T64: 真实规则下修改叙事风格必须精准定位 <narrative_spec_and_style>',
+      );
+
+      // 补-04: 顶层块增删错位时不得跨标签互比
+      const realColdWithoutTopPreset = realCold.replace(/\n?<system_top_preset>[\s\S]*?<\/system_top_preset>/, '');
+      const blockRemovalDiff = computeTurnCacheDiff(
+        makeInspectSnapshot({
+          turnId: 't64_block_removal',
+          turnIndex: 3,
+          segments: [
+            makeInspectSegment('L0_cold', 'L0 极冷前缀', realColdWithoutTopPreset, { cacheControl: true }),
+            l1u1,
+            l1a1,
+            l2Old,
+          ],
+          inputTokens: 500,
+          cacheReadTokens: 200,
+          outputTokens: 20,
+        }),
+        realL0Prev,
+      );
+      assert.equal(blockRemovalDiff.category, 'l0_cold_mutation');
+      assert.equal(
+        blockRemovalDiff.breakPoint?.subSection,
+        '<system_top_preset>',
+        'T64: 移除顶槽块必须定位 <system_top_preset>，不得错拿 <constant_lore> 对比',
+      );
+      assert.ok(
+        blockRemovalDiff.diffLines.length > 0 &&
+          blockRemovalDiff.diffLines.every((line) => line.type === 'remove') &&
+          blockRemovalDiff.diffLines.some((line) => line.text.includes('顶槽规则')) &&
+          blockRemovalDiff.diffLines.every((line) => !line.text.includes('设定甲')),
+        'T64: 顶层块移除的 diffLines 必须全部为被删块删除行，不得错拿 <constant_lore> 正文对比',
+      );
+
+      // 06: 卷宗块整块消失时 L0_cold 命中、L1 级联，token 四项严格守恒
+      const volumeRemovedPrev = makeInspectSnapshot({
+        turnId: 't64_vol_removed_prev',
+        turnIndex: 9,
+        segments: [
+          makeInspectSegment('L0_cold', 'L0 极冷前缀', longCold, { cacheControl: true }),
+          makeInspectSegment('L0_l2_volumes', 'L0 卷宗（1 卷）', oldVolumes, { cacheControl: true }),
+          l1u1,
+          l1a1,
+          l2Old,
+        ],
+        inputTokens: 1200,
+        cacheReadTokens: 600,
+        outputTokens: 20,
+      });
+      const volumeRemovedCur = makeInspectSnapshot({
+        turnId: 't64_vol_removed_cur',
+        turnIndex: 10,
+        segments: [
+          makeInspectSegment('L0_cold', 'L0 极冷前缀', longCold, { cacheControl: true }),
+          l1u1,
+          l1a1,
+          l2New,
+        ],
+        inputTokens: 1200,
+        cacheReadTokens: 600,
+        outputTokens: 20,
+      });
+      const volumeRemovedDiff = computeTurnCacheDiff(volumeRemovedCur, volumeRemovedPrev);
+      assert.equal(volumeRemovedDiff.category, 'l0_volume_mutation', 'T64: 卷宗整块消失必须判 l0_volume_mutation');
+      assert.equal(volumeRemovedDiff.segmentStatuses[0], 'hit', 'T64: 卷宗整块消失时 L0_cold 仍为 hit');
+      assert.equal(volumeRemovedDiff.segmentStatuses[1], 'cascade', 'T64: 卷宗整块消失后既有 L1 必须级联失效');
+      assert.equal(volumeRemovedDiff.breakTokens, 0, 'T64: 卷宗整块消失时当前已无卷宗段，断层次数 токен 为 0');
+      assert.ok(volumeRemovedDiff.breakPoint !== null, 'T64: 卷宗整块消失仍必须产出非空 breakPoint');
+      assert.equal(
+        volumeRemovedDiff.hitTokens + volumeRemovedDiff.breakTokens + volumeRemovedDiff.cascadeTokens + volumeRemovedDiff.appendedTokens,
+        volumeRemovedDiff.totalEstimatedTokens,
+        'T64: 卷宗整块消失时四项 token 必须严格等于 totalEstimatedTokens',
+      );
+
+      // 补-04: 预期归档滚动且冷区 >=1024 tok 实报零读必须归因 ttl_or_provider 而非 prefix_broken
+      const archiveLongCold = '冷区归档规则'.repeat(900);
+      const archiveColdSeg = makeInspectSegment('L0_cold', 'L0 极冷前缀', archiveLongCold, { cacheControl: true });
+      const archiveTTLPrev = makeInspectSnapshot({
+        turnId: 't64_archive_ttl_prev',
+        turnIndex: 11,
+        segments: [
+          archiveColdSeg,
+          makeInspectSegment('L0_l2_volumes', 'L0 卷宗（1 卷）', oldVolumes, { cacheControl: true }),
+          l1u1,
+          l1a1,
+          l2Old,
+        ],
+        writerProtocol: 'anthropic_messages',
+        inputTokens: 2000,
+        cacheReadTokens: 0,
+        outputTokens: 20,
+      });
+      const archiveTTLCur = makeInspectSnapshot({
+        turnId: 't64_archive_ttl_cur',
+        turnIndex: 12,
+        segments: [
+          archiveColdSeg,
+          makeInspectSegment('L0_l2_volumes', 'L0 卷宗（2 卷）', newVolumes, { cacheControl: true }),
+          l1u1,
+          l1a1,
+          l2New,
+        ],
+        writerProtocol: 'anthropic_messages',
+        inputTokens: 2000,
+        cacheReadTokens: 0,
+        outputTokens: 20,
+      });
+      const archiveTTLDiff = computeTurnCacheDiff(archiveTTLCur, archiveTTLPrev);
+      assert.equal(archiveTTLDiff.category, 'normal_archive_roll');
+      assert.ok(archiveTTLDiff.hitTokens >= 1024, 'T64: 归档滚动零读夹具冷区必须 >=1024 tok');
+      assert.equal(
+        archiveTTLDiff.zeroReadReason,
+        'ttl_or_provider',
+        'T64: 归档滚动且稳定冷区 >=1024 tok 实报零读必须归因 ttl_or_provider',
+      );
+      console.log('✅ T64 缓存前缀分类 / 首处断层 / 真实规则四段 / 顶层块增删 / 卷宗整块移除 / 紧凑 diff / 零读归因 PASSED');
     }
 
     // ==================== T65: L2 卷宗编修提示词真源与 [第N回] 锚点 ====================
@@ -9779,12 +9974,505 @@ async function runTests() {
         false,
         'T66: 未来回合不得进入 exactInspectTurnIds',
       );
-      console.log('✅ T66 卷宗索引 Top 6 / 主角隔离 / 触发盲区修复 / 窄范围原稿直取 PASSED');
+
+      // 01①: 调大滑窗后与 L1 重叠的旧卷宗不得再参与打分/目录/补查触发
+      const overlappedVolumes: MemoryL2Volume[] = [{
+        id: 't66_overlap_vol',
+        toTurnId: 't66_overlap_head',
+        volumeIndex: 1,
+        fromTurnIndex: 17,
+        toTurnIndex: 20,
+        title: '被滑窗覆盖的旧卷',
+        summaryText: '[第20回] 滑窗独有词银灯后来怎样了。',
+        createdAt: 1,
+      }];
+      const filteredOverlap = filterQueryableL2Volumes({
+        volumes: overlappedVolumes,
+        windowStartTurnIndex: 19,
+        deletedTurnIndexes: new Set(),
+      });
+      assert.equal(filteredOverlap.length, 0, 'T66: 滑窗重叠的旧卷必须被过滤为零');
+      const overlapScoring = scoreL2VolumesForQuery({
+        volumes: filteredOverlap,
+        userInput: '银灯后来怎样了',
+        aliasGroups: probeAliasGroups,
+        protagonistName: '沈砚',
+      });
+      assert.equal(overlapScoring.hits.length, 0, 'T66: 滑窗重叠卷宗不得形成任何命中');
+      const overlapIndexed = buildIndexedTimeline({
+        volumes: filteredOverlap,
+        userInput: '银灯后来怎样了',
+        aliasGroups: probeAliasGroups,
+        protagonistName: '沈砚',
+      });
+      assert.equal(overlapIndexed.text.includes('被滑窗覆盖的旧卷'), false, 'T66: 滑窗重叠卷宗不得进入卷宗索引');
+      assert.equal(
+        shouldTriggerEscapeHatch({
+          enableAgenticEscapeHatch: true,
+          eligibleMemoryCount: 40,
+          smallPoolDirectJevLimit: 36,
+          needsLongTermRecall: true,
+          fastRewriteConfig: { apiKey: 'k', model: 'fast-model' },
+          jevFailed: false,
+          baseSelectedCount: 0,
+          maxJevScore: 0.2,
+          mode: 'turn',
+          actionText: '银灯后来怎样了',
+          volumeIndexHitCount: overlapScoring.hits.filter((hit) => hit.strongHit).length,
+        }),
+        false,
+        'T66: 仅被滑窗覆盖的旧卷不得误触发补查',
+      );
+
+      // 07③: 无换行 650 字单行摘要必须保留命中词与 [第N回] 片段，不得整行丢弃
+      const singleLinePrefix = '目标线索霜月盟誓。';
+      const singleLineAnchor = '[第5回] 关键改约原话。';
+      const singleLineSummary =
+        singleLinePrefix +
+        '填'.repeat(Math.max(0, 500 - singleLinePrefix.length)) +
+        singleLineAnchor +
+        '尾'.repeat(120);
+      const singleLineVolumes: MemoryL2Volume[] = [{
+        id: 't66_single_line_vol',
+        toTurnId: 't66_single_head',
+        volumeIndex: 1,
+        fromTurnIndex: 1,
+        toTurnIndex: 5,
+        title: '单行长摘要卷',
+        summaryText: singleLineSummary,
+        createdAt: 1,
+      }];
+      const singleLineIndexed = buildIndexedTimeline({
+        volumes: singleLineVolumes,
+        userInput: '霜月盟誓',
+        aliasGroups: probeAliasGroups,
+        protagonistName: '沈砚',
+      });
+      const singleLineHitSection = singleLineIndexed.text.split('【全局卷宗目录')[0];
+      const singleLineBody = singleLineHitSection.split('\n').slice(1).join('\n');
+      assert.ok(singleLineBody.includes('霜月盟誓'), 'T66: 单行超长卷宗命中摘录必须保留目标命中词');
+      assert.ok(singleLineBody.includes('[第5回]'), 'T66: 单行超长卷宗命中摘录必须保留 [第5回] 锚点');
+
+      // 07④: 50 卷、前 40 卷全部命中时，32 卷全局目录仍固定保留头尾各 6 卷
+      const fiftyVolumes: MemoryL2Volume[] = Array.from({ length: 50 }, (_, index) => {
+        const fromTurnIndex = index * 5;
+        return {
+          id: `t66_fifty_${index}`,
+          toTurnId: `t66_fifty_turn_${index}`,
+          volumeIndex: index + 1,
+          fromTurnIndex,
+          toTurnIndex: fromTurnIndex + 4,
+          title: `长档卷${index}`,
+          summaryText: index < 40
+            ? `[第${fromTurnIndex + 1}回] 霜月盟誓记录。`
+            : `[第${fromTurnIndex + 1}回] 普通旧事。`,
+          createdAt: index,
+        };
+      });
+      const fiftyIndexed = buildIndexedTimeline({
+        volumes: fiftyVolumes,
+        userInput: '霜月盟誓',
+        aliasGroups: probeAliasGroups,
+        protagonistName: '沈砚',
+      });
+      const fiftyDirectoryLines = fiftyIndexed.text
+        .split('【全局卷宗目录（最多 32 卷）】')[1]
+        .split('\n')
+        .filter((line) => line.startsWith('[T'));
+      assert.equal(fiftyDirectoryLines.length, 32, 'T66: 50 卷高命中密度下全局目录仍须保持 32 卷');
+      assert.ok(fiftyDirectoryLines.some((line) => line.includes('长档卷0')), 'T66: 全局目录必须保留前 6 卷');
+      assert.ok(fiftyDirectoryLines.some((line) => line.includes('长档卷5')), 'T66: 全局目录必须保留前 6 卷（第 6 卷）');
+      assert.ok(fiftyDirectoryLines.some((line) => line.includes('长档卷44')), 'T66: 全局目录必须保留尾 6 卷（第 45 卷）');
+      assert.ok(fiftyDirectoryLines.some((line) => line.includes('长档卷49')), 'T66: 全局目录必须保留尾 6 卷（第 50 卷）');
+
+      // 01②/③: 部分抹除仅剔除已抹行/已抹锚点，同卷未删线索仍可命中；整卷抹除彻底消失
+      const gateStore = new SaveStore(path.join(tmpDir, 't66_gate.sqlite'));
+      openStores.push(gateStore);
+      const { rootTurn: gateRoot } = gateStore.initNewSave({
+        id: 't66_gate_save',
+        title: 'T66 抹除过滤档',
+        worldPackId: meta.id,
+        presetId: DEFAULT_NATIVE_PRESET_ID,
+        openingId: 'op_1',
+        openingProse: '序幕正文。',
+        initialState: initState,
+      });
+      const gateTurns: TurnRecord[] = [gateRoot];
+      const gateMemories: FloorMemoryRecord[] = [];
+      for (let turnIndex = 1; turnIndex <= 7; turnIndex += 1) {
+        const turn = gateStore.appendTurn({
+          parentId: gateTurns[gateTurns.length - 1].id,
+          userInput: `第${turnIndex}回行动`,
+          actionIntent: null,
+          proseText: `第${turnIndex}回正文。`,
+          directorSheet: null,
+          activatedLoreIds: [],
+          metrics: {},
+        });
+        gateTurns.push(turn);
+        gateMemories.push(gateStore.upsertFloorMemory({
+          turnId: turn.id,
+          turnIndex,
+          eraDate: '新历元年',
+          location: '雪原驿',
+          summary: `第${turnIndex}回旧事`,
+          source: 'ai',
+          presentEntities: ['沈砚'],
+          mentionedEntities: [],
+          locations: [],
+          keyActions: [],
+          exactQuotes: [],
+          commitments: [],
+          infoTransfers: [],
+        }));
+      }
+      gateStore.deleteFloorMemory(gateMemories[4].id, 'suppress');
+      gateStore.deleteFloorMemory(gateMemories[5].id, 'suppress');
+      gateStore.appendL2Volume({
+        volumeIndex: 1,
+        fromTurnIndex: 1,
+        toTurnIndex: 5,
+        toTurnId: gateTurns[5].id,
+        title: '旧约合卷',
+        summaryText: '[第2回] 同卷未删线索：霜月盟誓。\n[第5回] 已抹除独有词：黑曜密约。',
+      });
+      gateStore.appendL2Volume({
+        volumeIndex: 2,
+        fromTurnIndex: 6,
+        toTurnIndex: 6,
+        toTurnId: gateTurns[6].id,
+        title: '黑曜密约墓碑卷',
+        summaryText: '[第6回] 黑曜密约墓碑正文。',
+      });
+      const gateHeadId = gateTurns[7].id;
+      const gateProbeParams = {
+        saveStore: gateStore,
+        headTurnId: gateHeadId,
+        l1WindowTurnIds: new Set([gateTurns[7].id]),
+        aliasGroups: probeAliasGroups,
+        protagonistName: '沈砚',
+        sanitizeForPrompt: (text: string) => text,
+        windowStartTurnIndex: 7,
+      };
+      const gateFiltered = filterQueryableL2Volumes({
+        volumes: gateStore.getLineageL2Volumes(gateHeadId),
+        windowStartTurnIndex: 7,
+        deletedTurnIndexes: gateStore.getDeletedTurnIndexes(gateHeadId),
+      });
+      assert.equal(gateFiltered.length, 1, 'T66: 整卷全抹除与部分抹除过滤后仅保留部分抹除的未删卷');
+      assert.ok(
+        gateFiltered[0].summaryText.includes('同卷未删线索') &&
+          !gateFiltered[0].summaryText.includes('[第5回]') &&
+          !gateFiltered[0].summaryText.includes('黑曜密约'),
+        'T66: 部分抹除卷宗必须剔除已抹行与已抹锚点',
+      );
+      const deletedQueryTool = executeCopilotProbeTool({
+        ...gateProbeParams,
+        step: { tool: 'search_volumes', query: '黑曜密约', limit: 4 },
+      });
+      assert.equal(deletedQueryTool.anchors.length, 0, 'T66: 已抹除线索返回锚点不得包含已抹回合');
+      assert.ok(
+        !deletedQueryTool.observation.includes('黑曜密约') &&
+          !deletedQueryTool.observation.includes('[第5回]') &&
+          !deletedQueryTool.observation.includes('墓碑卷'),
+        'T66: 已抹除线索不得在 search_volumes 中泄露已抹回合或整卷墓碑',
+      );
+      const deletedGate = shouldTriggerEscapeHatch({
+        enableAgenticEscapeHatch: true,
+        eligibleMemoryCount: 40,
+        smallPoolDirectJevLimit: 36,
+        needsLongTermRecall: true,
+        fastRewriteConfig: { apiKey: 'k', model: 'fast-model' },
+        jevFailed: false,
+        baseSelectedCount: 0,
+        maxJevScore: 0.2,
+        mode: 'turn',
+        actionText: '黑曜密约后来怎样了',
+        volumeIndexHitCount: scoreL2VolumesForQuery({
+          volumes: gateFiltered,
+          userInput: '黑曜密约后来怎样了',
+          aliasGroups: probeAliasGroups,
+          protagonistName: '沈砚',
+        }).hits.filter((hit) => hit.strongHit).length,
+      });
+      assert.equal(deletedGate, false, 'T66: 输入已抹除回合独有词不得触发补查');
+      const undeletedQueryTool = executeCopilotProbeTool({
+        ...gateProbeParams,
+        step: { tool: 'search_volumes', query: '同卷未删线索', limit: 4 },
+      });
+      assert.ok(
+        undeletedQueryTool.observation.includes('同卷未删线索') &&
+          undeletedQueryTool.observation.includes('霜月盟誓'),
+        'T66: 同卷未删回合线索仍必须可正常命中',
+      );
+      assert.equal(undeletedQueryTool.anchors.includes(5), false, 'T66: 同卷未删命中返回锚点不得包含已抹第 5 回');
+      assert.equal(undeletedQueryTool.anchors.includes(2), true, 'T66: 同卷未删命中必须保留未抹第 2 回锚点');
+      const gateIndexed = buildIndexedTimeline({
+        volumes: gateFiltered,
+        userInput: '黑曜密约',
+        aliasGroups: probeAliasGroups,
+        protagonistName: '沈砚',
+      });
+      assert.ok(
+        !gateIndexed.text.includes('黑曜密约') && !gateIndexed.text.includes('墓碑卷'),
+        'T66: 整卷全抹除与部分抹除已抹内容均不得出现在卷宗索引',
+      );
+
+      // 03: 首轮已选低分回合经 inspect_turn_range 精确点读提权为无损原稿；未过二轮 Jev 的候选不得提权
+      const settingsExisted66 = fs.existsSync(ENGINE_SETTINGS_PATH);
+      const previousSettings66 = settingsExisted66 ? fs.readFileSync(ENGINE_SETTINGS_PATH) : null;
+      const previousFetch66 = globalThis.fetch;
+      const previousRetrieval66 = getEngineConfig().retrieval;
+      const compilerStore66 = new SaveStore(path.join(tmpDir, 't66_compiler.sqlite'));
+      openStores.push(compilerStore66);
+      try {
+        updateEngineSettings({
+          models: {
+            fastRewrite: {
+              apiKey: 'test-key',
+              baseUrl: 'https://fast.invalid/v1/chat/completions',
+              model: 'fast-model',
+              protocol: 'openai_chat',
+              disableThinking: true,
+            },
+            jev: {
+              apiKey: 'test-key',
+              baseUrl: 'https://jev.invalid/v1/systemone',
+              model: 'jev-test',
+            },
+            embedding: { clearApiKey: true },
+          },
+        }, true);
+        updateRetrievalConfig({
+          ...previousRetrieval66,
+          enableAgenticEscapeHatch: true,
+          enableProseDrill: false,
+          enableGraphPpr: false,
+          fullProseTopK: 6,
+          smallPoolDirectJevLimit: 8,
+          memoryRerankMode: 'rrf_jev',
+          queryRewriteMode: 'off',
+        }, false);
+        let plannerResponse66 = '';
+        let jevCallCount66 = 0;
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('fast.invalid')) {
+            return new Response(JSON.stringify({
+              choices: [{ message: { content: plannerResponse66 } }],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            }), { status: 200 });
+          }
+          if (url.includes('jev.invalid')) {
+            jevCallCount66 += 1;
+            const body = JSON.parse(String(init?.body || '{}')) as {
+              questions?: Record<string, { instructions?: string }>;
+            };
+            const answers: Record<string, { noul: number }> = {};
+            for (const [key, question] of Object.entries(body.questions || {})) {
+              const instructions = question?.instructions || '';
+              const score = instructions.includes('目标第五回')
+                ? 0.60
+                : instructions.includes('普通旧事')
+                  ? 0.66
+                  : 0.20;
+              answers[key] = { noul: score };
+            }
+            return new Response(JSON.stringify({ answers }), { status: 200 });
+          }
+          return new Response(JSON.stringify({}), { status: 200 });
+        }) as typeof fetch;
+
+        const { rootTurn: c66Root } = compilerStore66.initNewSave({
+          id: 't66_compiler_save',
+          title: 'T66 编译器补查集成档',
+          worldPackId: meta.id,
+          presetId: DEFAULT_NATIVE_PRESET_ID,
+          openingId: 'op_1',
+          openingProse: '序幕正文。',
+          initialState: initState,
+        });
+        const c66Turns: TurnRecord[] = [c66Root];
+        const c66Memories: FloorMemoryRecord[] = [];
+        for (let turnIndex = 1; turnIndex <= 10; turnIndex += 1) {
+          const turn = compilerStore66.appendTurn({
+            parentId: c66Turns[c66Turns.length - 1].id,
+            userInput: `第${turnIndex}回行动`,
+            actionIntent: null,
+            proseText: `第${turnIndex}回正文：霜月密约记录。${turnIndex === 5 ? '此约永不更改。' : ''}`,
+            directorSheet: null,
+            activatedLoreIds: [],
+            metrics: {},
+          });
+          c66Turns.push(turn);
+          const summary = turnIndex === 5
+            ? '目标第五回 霜月密约'
+            : turnIndex >= 1 && turnIndex <= 3
+              ? '普通旧事 霜月密约'
+              : turnIndex === 8
+                ? '普通低分第八回 霜月密约'
+                : `无关旧事第${turnIndex}回 霜月密约`;
+          c66Memories.push(compilerStore66.upsertFloorMemory({
+            turnId: turn.id,
+            turnIndex,
+            eraDate: '新历元年',
+            location: '雪原驿',
+            summary,
+            source: 'ai',
+            presentEntities: ['沈砚'],
+            mentionedEntities: [],
+            locations: [],
+            keyActions: [],
+            exactQuotes: [],
+            commitments: [],
+            infoTransfers: [],
+          }));
+        }
+        compilerStore66.appendL2Volume({
+          volumeIndex: 1,
+          fromTurnIndex: 6,
+          toTurnIndex: 8,
+          toTurnId: c66Turns[8].id,
+          title: '霜月密约改约卷',
+          summaryText: '[第8回] 霜月密约改约记录。',
+        });
+        const c66HeadId = c66Turns[10].id;
+        const c66WindowIds = new Set([c66HeadId]);
+        const c66L2 = filterQueryableL2Volumes({
+          volumes: compilerStore66.getLineageL2Volumes(c66HeadId),
+          windowStartTurnIndex: 10,
+          deletedTurnIndexes: compilerStore66.getDeletedTurnIndexes(c66HeadId),
+        });
+        const c66BaseSelectedIds = new Set([
+          c66Turns[1].id,
+          c66Turns[2].id,
+          c66Turns[3].id,
+          c66Turns[5].id,
+        ]);
+        const c66JevScores = new Map<string, number>([
+          [c66Turns[1].id, 0.66],
+          [c66Turns[2].id, 0.66],
+          [c66Turns[3].id, 0.66],
+          [c66Turns[5].id, 0.60],
+        ]);
+        const runCompiler66 = async (planner: string) => {
+          plannerResponse66 = planner;
+          const compiled66 = await runPass0Compiler({
+            worldPack: wp,
+            meta,
+            saveStore: compilerStore66,
+            state: initState,
+            lineageTurns: c66Turns,
+            actionIntent: { text: '核对 霜月密约 改约进度' },
+            l1WindowTurnIds: c66WindowIds,
+            memoryRerankModeOverride: 'rrf_jev',
+            queryRewriteModeOverride: 'off',
+            routerProviderOverride: 'local_graph_fts',
+          });
+          return compiled66;
+        };
+        const runEscape66 = async (planner: string) => {
+          plannerResponse66 = planner;
+          return runAgenticEscapeHatch({
+            saveStore: compilerStore66,
+            headTurnId: c66HeadId,
+            l1WindowTurnIds: c66WindowIds,
+            userInput: '核对 霜月密约 改约进度',
+            focusEntities: [],
+            aliasGroups: probeAliasGroups,
+            protagonistName: '沈砚',
+            eraDate: '新历元年',
+            location: '雪原驿',
+            headTurnIndex: 10,
+            l2Volumes: c66L2,
+            round1Top5Failed: [],
+            queryContext: '核对 霜月密约 改约进度',
+            baseSelectedTurnIds: c66BaseSelectedIds,
+            lowScoreTurnIds: new Set([c66Turns[4].id, c66Turns[6].id, c66Turns[7].id, c66Turns[8].id]),
+            round1JevScores: c66JevScores,
+            sanitizeForPrompt: (text) => text,
+            signal: new AbortController().signal,
+          });
+        };
+        const exactPlanner5 = JSON.stringify({
+          probes: [{ tool: 'inspect_turn_range', fromTurn: 5, toTurn: 5, limit: 8 }],
+        });
+        const escaped5 = await runEscape66(exactPlanner5);
+        assert.ok(
+          escaped5.exactInspectTurnIds.has(c66Turns[5].id),
+          'T66: 首轮已选低分回合经 inspect_turn_range 精确点读后 exactInspectTurnIds 必须保留第 5 回',
+        );
+        assert.equal(escaped5.recovered.length, 0, 'T66: 已选回合精确点读不得重复进入二轮 recovered');
+        const compiled5 = await runCompiler66(exactPlanner5);
+        assert.ok(
+          compiled5.recalledMemories.some((memory) => memory.turnId === c66Turns[5].id),
+          'T66: 首轮已选第 5 回必须保留在 recalledMemories',
+        );
+        assert.ok(
+          compiled5.fullProseByTurnId.has(c66Turns[5].id),
+          'T66: 首轮已选低分回合精确点读后必须提权进入 fullProseByTurnId',
+        );
+        assert.equal(
+          compiled5.fullProseByTurnId.get(c66Turns[5].id)?.proseText.includes('此约永不更改'),
+          true,
+          'T66: 精确点读提权必须携带第 5 回无损原稿结尾',
+        );
+
+        const exactPlanner8 = JSON.stringify({
+          probes: [{ tool: 'inspect_turn_range', fromTurn: 8, toTurn: 8, limit: 8 }],
+        });
+        const escaped8 = await runEscape66(exactPlanner8);
+        assert.equal(escaped8.recovered.length, 0, 'T66: 二轮 Jev=0.20 的第 8 回必须被拒绝');
+        assert.equal(
+          escaped8.exactInspectTurnIds.has(c66Turns[8].id),
+          false,
+          'T66: 未通过二轮 Jev 门槛的第 8 回不得保留精确提权标记',
+        );
+        const compiled8 = await runCompiler66(exactPlanner8);
+        assert.equal(
+          compiled8.recalledMemories.some((memory) => memory.turnId === c66Turns[8].id),
+          false,
+          'T66: 二轮 Jev 拒绝的第 8 回绝不进入 recalledMemories',
+        );
+        assert.equal(
+          compiled8.fullProseByTurnId.has(c66Turns[8].id),
+          false,
+          'T66: 二轮 Jev 拒绝的第 8 回绝不进入 fullProseByTurnId',
+        );
+        assert.ok(jevCallCount66 >= 2, 'T66: 首轮与逃生舱二轮均应执行 Jev 终审');
+      } finally {
+        globalThis.fetch = previousFetch66;
+        if (previousSettings66) fs.writeFileSync(ENGINE_SETTINGS_PATH, previousSettings66);
+        else fs.rmSync(ENGINE_SETTINGS_PATH, { force: true });
+        updateRetrievalConfig(previousRetrieval66, false);
+        invalidateEngineConfigCache();
+      }
+      console.log('✅ T66 卷宗索引 Top 6 / 主角隔离 / 触发盲区修复 / 窄范围原稿直取 / 滑窗与抹除过滤 / 单行摘录 / 头尾目录保底 / 精确点读提权与负例 PASSED');
 
       // T67: Copilot 有界多跳闭环与中断安全
       const settingsExisted67 = fs.existsSync(ENGINE_SETTINGS_PATH);
       const previousSettings67 = settingsExisted67 ? fs.readFileSync(ENGINE_SETTINGS_PATH) : null;
       const previousFetch67 = globalThis.fetch;
+      const previousRetrieval67 = getEngineConfig().retrieval;
+      const makeAnthropicSse67 = (text: string) => {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `event: content_block_delta\ndata: ${JSON.stringify({
+                type: 'content_block_delta',
+                delta: { type: 'text_delta', text },
+              })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode(
+              `event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' } })}\n\n` +
+                `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`,
+            ));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      };
       let plannerCalls67 = 0;
       let jevCalls67 = 0;
       let logicCalls67 = 0;
@@ -9844,7 +10532,10 @@ async function runTests() {
             );
             return new Response(JSON.stringify({ answers }), { status: 200 });
           }
-          if (url.includes('logic.invalid')) logicCalls67 += 1;
+          if (url.includes('logic.invalid')) {
+            logicCalls67 += 1;
+            return makeAnthropicSse67('（测试回答：紫晶密约原话已核对。）');
+          }
           return new Response(JSON.stringify({}), { status: 200 });
         }) as typeof fetch;
 
@@ -10022,11 +10713,315 @@ async function runTests() {
         assert.equal(aborted.result.hops, 0, 'T67: 中止时不得记录伪完成跳数');
         abortController67 = null;
         assert.equal(logicCalls67, 0, 'T67: Copilot 深度考据全程不得回退 logic');
-        console.log('✅ T67 Copilot 多跳 / 原稿注入 / MAX_HOPS / 去重 / 冷却 / 中断降级 PASSED');
+
+        // 补-01: 规划器宽容解析（done.reason / null 可选键 / limit 钳位），真正非法仍拒绝
+        const tolerantDone = await runProbeForTest({
+          planner: [JSON.stringify({ done: true, reason: '证据已齐' })],
+        });
+        assert.equal(tolerantDone.result.degraded, false, 'T67: done.reason 必须被宽容接受');
+        assert.equal(tolerantDone.result.hops, 0);
+        const tolerantGrep = await runProbeForTest({
+          planner: [
+            JSON.stringify({ tool: 'grep_prose', groups: [['霜月盟誓']], turnRange: null, limit: 12 }),
+            stepDone,
+          ],
+          jevScores: [0.9],
+        });
+        assert.equal(tolerantGrep.result.degraded, false, 'T67: grep_prose 的 null turnRange 与超限 limit 必须归一化');
+        assert.equal(tolerantGrep.result.hops, 1);
+        const tolerantRadius = await runProbeForTest({
+          planner: [JSON.stringify({ tool: 'read_turn_prose', turnIndex: 5, radius: null }), stepDone],
+        });
+        assert.equal(tolerantRadius.result.degraded, false, 'T67: read_turn_prose 的 null radius 必须被忽略');
+        assert.ok(
+          tolerantRadius.result.recovered.some((memory) => memory.turnId === probeTurns[5].id),
+          'T67: radius=null 归一化后必须正常直读第 5 回',
+        );
+        const toolWithDone = await runProbeForTest({
+          planner: [JSON.stringify({ tool: 'read_turn_prose', turnIndex: 5, done: true, reason: '读完这回即可结束' })],
+        });
+        assert.equal(toolWithDone.result.degraded, false, 'T67: 带 done=true 的末跳工具调用不得降级');
+        assert.equal(toolWithDone.result.hops, 1, 'T67: 带 done=true 的工具调用必须先执行再终止');
+        assert.equal(toolWithDone.plannerDelta, 1, 'T67: 带 done=true 执行后不得再发起下一跳规划');
+        assert.ok(
+          toolWithDone.result.recovered.some((memory) => memory.turnId === probeTurns[5].id),
+          'T67: 带 done=true 的工具调用必须真正取回目标回合证据',
+        );
+        const invalidTurnZero = await runProbeForTest({
+          planner: [JSON.stringify({ tool: 'read_turn_prose', turnIndex: 0 })],
+        });
+        assert.equal(invalidTurnZero.result.degraded, true, 'T67: turnIndex=0 必须仍被严格拒绝');
+        assert.equal(invalidTurnZero.result.hops, 0);
+        const unknownTool = await runProbeForTest({ planner: [JSON.stringify({ tool: 'bogus_tool' })] });
+        assert.equal(unknownTool.result.degraded, true, 'T67: 未知工具名必须仍被严格拒绝');
+
+        // 补-02: search_volumes 复用命中行摘要，700 字四节长卷宗第 550 字处线索不得被 420 字硬截丢失
+        const searchStore67 = new SaveStore(path.join(tmpDir, 't67_search.sqlite'));
+        openStores.push(searchStore67);
+        const { rootTurn: searchRoot67 } = searchStore67.initNewSave({
+          id: 't67_search_save', title: 'T67 长卷宗检索档', worldPackId: meta.id,
+          presetId: DEFAULT_NATIVE_PRESET_ID, openingId: 'op_1', openingProse: '序幕正文。', initialState: initState,
+        });
+        let searchParent67 = searchRoot67;
+        const searchTurns67: TurnRecord[] = [searchRoot67];
+        for (let turnIndex = 1; turnIndex <= 5; turnIndex += 1) {
+          const turn = searchStore67.appendTurn({
+            parentId: searchParent67.id, userInput: `第${turnIndex}回行动`, actionIntent: null,
+            proseText: `第${turnIndex}回正文。`, directorSheet: null, activatedLoreIds: [], metrics: {},
+          });
+          searchParent67 = turn;
+          searchTurns67.push(turn);
+        }
+        const longVolumePrefix = '【剧情与转折】' + '甲'.repeat(528);
+        const longVolumeSummary =
+          longVolumePrefix + '[第5回] 紫晶密约改约线索：西桥旧约已改。' + '【未解伏笔与约定】' + '乙'.repeat(60);
+        searchStore67.appendL2Volume({
+          volumeIndex: 1, fromTurnIndex: 1, toTurnIndex: 5, toTurnId: searchTurns67[5].id,
+          title: '四节长卷宗', summaryText: longVolumeSummary,
+        });
+        const searchToolResult67 = executeCopilotProbeTool({
+          saveStore: searchStore67,
+          headTurnId: searchTurns67[5].id,
+          l1WindowTurnIds: new Set(),
+          aliasGroups: probeAliasGroups,
+          protagonistName: '沈砚',
+          sanitizeForPrompt: (text) => text,
+          step: { tool: 'search_volumes', query: '紫晶密约改约线索', limit: 4 },
+        });
+        assert.ok(
+          searchToolResult67.observation.includes('紫晶密约改约线索') &&
+            searchToolResult67.observation.includes('[第5回]'),
+          'T67: search_volumes 必须保留长卷宗第 550 字处的命中线索与 [第5回] 锚点',
+        );
+
+        // 02/08 公共长档夹具：第 5 回 >6500 字（尾句含独有暗号），第 6 回为当前 HEAD
+        const longStore67 = new SaveStore(path.join(tmpDir, 't67_long.sqlite'));
+        openStores.push(longStore67);
+        const { rootTurn: longRoot67 } = longStore67.initNewSave({
+          id: 't67_long_save', title: 'T67 长回合合并档', worldPackId: meta.id,
+          presetId: DEFAULT_NATIVE_PRESET_ID, openingId: 'op_1', openingProse: '序幕正文。', initialState: initState,
+        });
+        const longTurns67: TurnRecord[] = [longRoot67];
+        const longMemories67 = new Map<number, FloorMemoryRecord>();
+        const longProseTailSecret = '尾句独有暗号：琥珀灯塔永不熄。';
+        const longProse67 =
+          '长回合开篇：第5回完整无损原稿。' +
+          '漫长正文推演。'.repeat(1000) +
+          longProseTailSecret;
+        assert.ok(longProse67.length > 6500, 'T67: 长回合夹具必须超过 6500 字');
+        for (let turnIndex = 1; turnIndex <= 6; turnIndex += 1) {
+          const proseText = turnIndex === 5 ? longProse67 : `第${turnIndex}回常规正文。`;
+          const turn = longStore67.appendTurn({
+            parentId: longTurns67[longTurns67.length - 1].id,
+            userInput: `第${turnIndex}回行动`,
+            actionIntent: null,
+            proseText,
+            directorSheet: null,
+            activatedLoreIds: [],
+            metrics: {},
+          });
+          longTurns67.push(turn);
+          const memory = longStore67.upsertFloorMemory({
+            turnId: turn.id, turnIndex, eraDate: '新历元年', location: '雪原驿',
+            summary: turnIndex === 5 ? '长回合旧事摘要' : `第${turnIndex}回摘要`, source: 'ai',
+            presentEntities: ['沈砚'], mentionedEntities: [], locations: [],
+            keyActions: [], exactQuotes: [], commitments: [], infoTransfers: [],
+          });
+          longMemories67.set(turnIndex, memory);
+        }
+        const longHead67 = longTurns67[6];
+        const longWindow67 = new Set([longHead67.id]);
+        const runLongProbe = async (planner: string[]) => {
+          plannerQueue67 = [...planner];
+          jevScores67 = [0.9];
+          return runCopilotMultiHopProbe({
+            saveStore: longStore67,
+            headTurnId: longHead67.id,
+            l1WindowTurnIds: longWindow67,
+            aliasGroups: probeAliasGroups,
+            protagonistName: '沈砚',
+            sanitizeForPrompt: (text) => text,
+            windowStartTurnIndex: 6,
+            question: '第5回的尾句暗号是什么？',
+            signal: new AbortController().signal,
+          });
+        };
+
+        const truncatedRead = await runLongProbe([
+          JSON.stringify({ tool: 'read_turn_prose', turnIndex: 5 }),
+          stepDone,
+        ]);
+        assert.equal(truncatedRead.degraded, false, 'T67: 超长回合直读不得降级');
+        assert.equal(
+          truncatedRead.fullProseByTurnId.has(longTurns67[5].id),
+          false,
+          'T67: 超 6000 字直读不得伪装为 full_prose 完整无损全文',
+        );
+        const truncatedSnippets = truncatedRead.proseSnippetsByTurnId.get(longTurns67[5].id) || [];
+        assert.ok(
+          truncatedSnippets.some((snippet) => snippet.includes('未含后半段') && snippet.includes('直读工具仅截取前')),
+          'T67: 超 6000 字直读必须显式附带截断说明',
+        );
+        assert.ok(
+          truncatedSnippets.every((snippet) => !snippet.includes(longProseTailSecret)),
+          'T67: 截断摘录不得声称包含被截掉的尾句',
+        );
+        const truncatedCompiled = makeMinimalCompiled();
+        const truncatedImproved = mergeCopilotDeepProbeEvidence(truncatedCompiled, truncatedRead);
+        assert.equal(truncatedImproved, 1, 'T67: 新读超长回合必须计为 1 条新证据');
+        const truncatedPrompt = assembleCopilotPrompt({
+          meta, constantEntities: [], preset, state: initState,
+          l2Volumes: longStore67.getLineageL2Volumes(longHead67.id),
+          windowTurns: [longHead67], compiled: truncatedCompiled, history: [],
+          question: '第5回的尾句暗号是什么？',
+        });
+        const truncatedPromptText = JSON.stringify(truncatedPrompt.messages);
+        assert.ok(
+          truncatedPromptText.includes('未含后半段') && truncatedPromptText.includes('直读工具仅截取前'),
+          'T67: 新直读超 6000 字进入 <recalled_history> 时必须带显式截断说明',
+        );
+
+        // 02: Pass 0 已有完整无损长回合时，合并多跳较短正文不得覆盖丢失尾句
+        const compiledWithFull67 = makeMinimalCompiled();
+        compiledWithFull67.recalledMemories = [longMemories67.get(5)!];
+        compiledWithFull67.fullProseByTurnId.set(longTurns67[5].id, {
+          userInput: '第5回行动',
+          proseText: longProse67,
+        });
+        const cappedProbe = {
+          ...truncatedRead,
+          recovered: [longMemories67.get(5)!],
+          fullProseByTurnId: new Map([[longTurns67[5].id, {
+            userInput: '第5回行动',
+            proseText: longProse67.slice(0, 6000),
+          }]]),
+          proseSnippetsByTurnId: new Map<string, string[]>(),
+        };
+        const improvedAlreadyFull = mergeCopilotDeepProbeEvidence(compiledWithFull67, cappedProbe);
+        assert.equal(improvedAlreadyFull, 0, 'T67: 仅命中 Pass 0 已含全文的回合不得虚记 deepProbeRecovered');
+        assert.equal(
+          compiledWithFull67.fullProseByTurnId.get(longTurns67[5].id)?.proseText.length,
+          longProse67.length,
+          'T67: 多跳较短正文不得覆盖 Pass 0 完整无损全文',
+        );
+        const mergedFullPrompt = assembleCopilotPrompt({
+          meta, constantEntities: [], preset, state: initState,
+          l2Volumes: longStore67.getLineageL2Volumes(longHead67.id),
+          windowTurns: [longHead67], compiled: compiledWithFull67, history: [],
+          question: '第5回的尾句暗号是什么？',
+        });
+        assert.ok(
+          JSON.stringify(mergedFullPrompt.messages).includes(longProseTailSecret),
+          'T67: 合并后最终 <recalled_history> 必须完整保留 Pass 0 无损长篇尾句',
+        );
+
+        // 08: 连续两跳 radius=1 时先去重已直读回合，不得提前耗尽 4 回配额漏读第 4 回
+        const radiusFlow = await runLongProbe([
+          JSON.stringify({ tool: 'read_turn_prose', turnIndex: 2, radius: 1 }),
+          JSON.stringify({ tool: 'read_turn_prose', turnIndex: 3, radius: 1 }),
+          stepDone,
+        ]);
+        assert.equal(radiusFlow.hops, 2, 'T67: 两跳 radius 读取应依次执行');
+        const radiusTurnIndexes = [...radiusFlow.fullProseByTurnId.keys()]
+          .map((turnId) => longTurns67.find((turn) => turn.id === turnId)?.turnIndex ?? -1)
+          .sort((a, b) => a - b);
+        assert.deepEqual(
+          radiusTurnIndexes,
+          [1, 2, 3, 4],
+          'T67: 重叠 radius=1 连读必须先过滤已读回合，精准读满 4 个不重复回合（含第 4 回）',
+        );
+
+        // 补-03: fastRewrite 为思考模型/空 Key 时不得发 deep_probing，也不得落盘 deepProbe 元信息
+        updateEngineSettings({
+          models: {
+            logic: {
+              apiKey: 'test-key',
+              baseUrl: 'https://logic.invalid/v1/messages',
+              model: 'logic-test',
+              protocol: 'anthropic_messages',
+            },
+            fastRewrite: {
+              apiKey: 'test-key',
+              baseUrl: 'https://fast.invalid/v1/chat/completions',
+              model: 'step-5',
+              protocol: 'openai_chat',
+              disableThinking: false,
+            },
+            embedding: { clearApiKey: true },
+          },
+        }, true);
+        updateRetrievalConfig({
+          ...getEngineConfig().retrieval,
+          enableAgenticEscapeHatch: true,
+          smallPoolDirectJevLimit: 1,
+          memoryRerankMode: 'rrf_jev',
+          queryRewriteMode: 'off',
+          enableGraphPpr: false,
+        }, false);
+        const topic67 = probeStore.createCopilotTopic({ title: 'T67 深度考据状态', anchorTurnId: probeHeadTurnId });
+        const heavyStatuses67: string[] = [];
+        const heavyTurn67 = await runCopilotTurn({
+          saveStore: probeStore,
+          worldPack: wp,
+          presetEngine,
+          topicId: topic67.id,
+          question: '第5回的紫晶密约原话是什么？',
+          history: [],
+          persona: 'companion',
+          unlockHiddenLore: false,
+          deepPass0: true,
+          signal: new AbortController().signal,
+          onStatus: (stage) => heavyStatuses67.push(stage),
+          onDelta: () => undefined,
+        });
+        assert.equal(
+          heavyStatuses67.includes('deep_probing'),
+          false,
+          'T67: fastRewrite 复用思考模型时不得发送 deep_probing 状态',
+        );
+        assert.ok(heavyTurn67.assistantMessage.meta?.context, 'T67: Copilot 回复应记录正文 context 元信息');
+        assert.equal(
+          heavyTurn67.assistantMessage.meta?.context?.deepProbeHops,
+          undefined,
+          'T67: fastRewrite 不可用时 meta.context 必须省略 deepProbe* 字段',
+        );
+        updateEngineSettings({
+          models: {
+            fastRewrite: { clearApiKey: true, baseUrl: 'https://fast.invalid/v1/chat/completions', model: 'fast-model', protocol: 'openai_chat', disableThinking: true },
+          },
+        }, true);
+        const emptyKeyStatuses67: string[] = [];
+        const emptyKeyTurn67 = await runCopilotTurn({
+          saveStore: probeStore,
+          worldPack: wp,
+          presetEngine,
+          topicId: topic67.id,
+          question: '再核对一次第5回原话。',
+          history: [],
+          persona: 'companion',
+          unlockHiddenLore: false,
+          deepPass0: true,
+          signal: new AbortController().signal,
+          onStatus: (stage) => emptyKeyStatuses67.push(stage),
+          onDelta: () => undefined,
+        });
+        assert.equal(
+          emptyKeyStatuses67.includes('deep_probing'),
+          false,
+          'T67: fastRewrite 空 Key 时不得发送 deep_probing 状态',
+        );
+        assert.ok(emptyKeyTurn67.assistantMessage.meta?.context, 'T67: Copilot 回复应记录正文 context 元信息');
+        assert.equal(
+          emptyKeyTurn67.assistantMessage.meta?.context?.deepProbeHops,
+          undefined,
+          'T67: fastRewrite 空 Key 时 meta.context 必须省略 deepProbe* 字段',
+        );
+        console.log('✅ T67 Copilot 多跳 / 原稿注入 / MAX_HOPS / 去重 / 冷却 / 中断降级 / 规划器宽容 / 长卷宗 / 长回合合并与截断 / radius 配额 / deep_probing 门控 PASSED');
       } finally {
         globalThis.fetch = previousFetch67;
         if (previousSettings67) fs.writeFileSync(ENGINE_SETTINGS_PATH, previousSettings67);
         else fs.rmSync(ENGINE_SETTINGS_PATH, { force: true });
+        updateRetrievalConfig(previousRetrieval67, false);
         invalidateEngineConfigCache();
       }
     }
@@ -10183,6 +11178,22 @@ async function runTests() {
           }),
         });
         assert.equal(invalidDraft68.status, 400, 'T68: test-models 非法草稿窗口值必须返回 400');
+        const nonWriterDraft68 = await request68('/api/settings/test-models', {
+          method: 'POST',
+          body: JSON.stringify({
+            target: 'logic',
+            draftModels: { logic: { contextWindowTokens: 200000, clearApiKey: true } },
+          }),
+        });
+        assert.equal(nonWriterDraft68.status, 400, 'T68: test-models 非 writer 通道携带窗口字段必须与 PATCH 一致返回 400');
+        const nonWriterClearDraft68 = await request68('/api/settings/test-models', {
+          method: 'POST',
+          body: JSON.stringify({
+            target: 'rerank',
+            draftModels: { rerank: { clearContextWindowTokens: true, clearApiKey: true } },
+          }),
+        });
+        assert.equal(nonWriterClearDraft68.status, 400, 'T68: test-models 非 writer 通道携带清空窗口标记必须返回 400');
 
         process.env.WRITER_CONTEXT_WINDOW_TOKENS = '123456';
         invalidateEngineConfigCache();
@@ -10213,7 +11224,32 @@ async function runTests() {
           false,
           'T68: 清空必须彻底删除持久化的 contextWindowTokens',
         );
-        console.log('✅ T68 窗口上限 PATCH / 校验 / test-models 零落盘 / 清空 / /inspect 集成 PASSED');
+
+        // S2: 畸形 .env/环境变量 WRITER_CONTEXT_WINDOW_TOKENS 不得锁死 health/settings/PATCH
+        const envTestSettings68 = JSON.parse(fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')) as {
+          models?: { writer?: Record<string, unknown> };
+        };
+        if (envTestSettings68.models?.writer) {
+          delete envTestSettings68.models.writer.contextWindowTokens;
+          delete envTestSettings68.models.writer.clearContextWindowTokens;
+          delete envTestSettings68.models.writer.clearApiKey;
+          fs.writeFileSync(ENGINE_SETTINGS_PATH, JSON.stringify(envTestSettings68, null, 2), 'utf8');
+        }
+        process.env.WRITER_CONTEXT_WINDOW_TOKENS = '200k';
+        invalidateEngineConfigCache();
+        const healthBadEnv68 = await request68('/api/health');
+        assert.equal(healthBadEnv68.status, 200, 'T68: 畸形环境变量不得导致 /api/health 500');
+        const settingsBadEnv68 = await request68('/api/settings');
+        assert.equal(settingsBadEnv68.status, 200, 'T68: 畸形环境变量不得导致 /api/settings 500');
+        const badEnvBody68 = await settingsBadEnv68.json() as {
+          models: { writer: Record<string, unknown> };
+        };
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(badEnvBody68.models.writer, 'contextWindowTokens'),
+          false,
+          'T68: 非法环境变量必须被安全忽略而非回传畸形值',
+        );
+        console.log('✅ T68 窗口上限 PATCH / 校验 / test-models 零落盘 / 清空 / 畸形环境变量安全降级 / /inspect 集成 PASSED');
       } finally {
         store68?.close();
         ctx68.closeAll();

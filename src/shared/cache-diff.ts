@@ -45,44 +45,120 @@ function decodeXmlAttr(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
+function collectBacktickSkipRanges(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== '`') {
+      i += 1;
+      continue;
+    }
+    let run = 0;
+    while (text[i + run] === '`') run += 1;
+    const start = i;
+    if (run >= 3) {
+      let j = i + run;
+      let closeEnd = -1;
+      while (j < text.length) {
+        if (text[j] === '`') {
+          let closeRun = 0;
+          while (text[j + closeRun] === '`') closeRun += 1;
+          if (closeRun >= run) {
+            closeEnd = j + closeRun;
+            break;
+          }
+          j += closeRun;
+        } else {
+          j += 1;
+        }
+      }
+      if (closeEnd >= 0) {
+        ranges.push([start, closeEnd]);
+        i = closeEnd;
+      } else {
+        i += run;
+      }
+    } else {
+      let j = i + run;
+      let closeEnd = -1;
+      while (j < text.length && text[j] !== '\n') {
+        if (text[j] === '`') {
+          let closeRun = 0;
+          while (text[j + closeRun] === '`') closeRun += 1;
+          if (closeRun === run) {
+            closeEnd = j + closeRun;
+            break;
+          }
+          j += closeRun;
+        } else {
+          j += 1;
+        }
+      }
+      if (closeEnd >= 0) {
+        ranges.push([start, closeEnd]);
+        i = closeEnd;
+      } else {
+        i += run;
+      }
+    }
+  }
+  return ranges;
+}
+
 /**
- * 拆分顶层 XML 区块（支持嵌套同名/异名标签；只收集深度 0 的完整区块）。
+ * 拆分顶层 XML 区块（只收集深度 0 的完整区块）。
+ * 加固规则：
+ * 1. 跳过围栏代码块与行内反引号跨度内的示例标签；
+ * 2. 进入顶层块后仅追踪与根标签同名的嵌套，内部异名标签一律视为正文（防真实主笔规则里
+ *    反引号外的 `thinking`、`<status>` 等单边示例标签卡死栈深）；
+ * 3. 顶层自闭合标签保留支持。
  * 零 Node 依赖，前后端及测试通用。
  */
 export function parseTopLevelXmlBlocks(text: string): ParsedXmlBlock[] {
   const blocks: ParsedXmlBlock[] = [];
+  const skipRanges = collectBacktickSkipRanges(text);
+  let skipIndex = 0;
+  const isSkipped = (index: number): boolean => {
+    while (skipIndex < skipRanges.length && skipRanges[skipIndex][1] <= index) skipIndex += 1;
+    return skipIndex < skipRanges.length &&
+      skipRanges[skipIndex][0] <= index && index < skipRanges[skipIndex][1];
+  };
   const tagRe = /<(\/?)([A-Za-z_][\w:.-]*)(?:\s[^<>]*?)?(\/?)>/g;
-  const stack: Array<{ tag: string; start: number; contentStart: number }> = [];
+  let active: { tag: string; start: number; contentStart: number; depth: number } | null = null;
   let match: RegExpExecArray | null;
   while ((match = tagRe.exec(text)) !== null) {
+    if (isSkipped(match.index)) continue;
     const full = match[0];
     const closing = match[1] === '/';
     const tag = match[2];
     const selfClosing = match[3] === '/';
-    if (closing) {
-      if (stack.length === 0) continue;
-      const open = stack[stack.length - 1];
-      if (open.tag !== tag) continue;
-      stack.pop();
-      if (stack.length === 0) {
-        blocks.push({
-          tag: open.tag,
-          content: text.slice(open.contentStart, match.index),
-          raw: text.slice(open.start, match.index + full.length),
-        });
-      }
-      continue;
-    }
-    if (selfClosing) {
-      if (stack.length === 0) {
+    if (!active) {
+      if (closing) continue;
+      if (selfClosing) {
         blocks.push({ tag, content: '', raw: full });
+        continue;
       }
+      active = {
+        tag,
+        start: match.index,
+        contentStart: match.index + full.length,
+        depth: 1,
+      };
       continue;
     }
-    if (stack.length === 0) {
-      stack.push({ tag, start: match.index, contentStart: match.index + full.length });
-    } else {
-      stack.push({ tag, start: match.index, contentStart: match.index + full.length });
+    if (tag !== active.tag) continue;
+    if (closing) {
+      active.depth -= 1;
+      if (active.depth === 0) {
+        blocks.push({
+          tag: active.tag,
+          content: text.slice(active.contentStart, match.index),
+          raw: text.slice(active.start, match.index + full.length),
+        });
+        active = null;
+      }
+    } else if (!selfClosing) {
+      active.depth += 1;
     }
   }
   return blocks;
@@ -319,6 +395,23 @@ function firstDifferenceBlock(
     if (!before && after) return { subSection: `<${after.tag}>`, before: '', after: after.content };
     if (before && !after) return { subSection: `<${before.tag}>`, before: before.content, after: '' };
     if (before && after && (before.tag !== after.tag || before.content !== after.content)) {
+      if (before.tag !== after.tag) {
+        // 顶层块增删时数组下标会错位：先判断是旧块被移除还是新块被插入，避免跨标签正文互比
+        if (beforeBlocks.slice(i + 1).some((block) => block.tag === after.tag)) {
+          return {
+            subSection: `<${before.tag}>`,
+            before: before.content,
+            after: '',
+          };
+        }
+        if (afterBlocks.slice(i + 1).some((block) => block.tag === before.tag)) {
+          return {
+            subSection: `<${after.tag}>`,
+            before: '',
+            after: after.content,
+          };
+        }
+      }
       return {
         subSection: `<${after.tag}>`,
         before: before.content,
@@ -355,6 +448,10 @@ function classifyZeroRead(params: {
   if (usage.cacheRead > 0) return null;
   if (category === 'model_or_protocol_change') return 'model_changed';
   if (usage.allZero) return 'provider_no_stats';
+  // 预期归档滚动：未变且超过 1024 tok 的 L0_cold 前缀已提供独立缓存锚点，实报零读属于 TTL/供应商未复用
+  if (category === 'normal_archive_roll' && hitTokens >= CACHE_PREFIX_MIN_TOKENS) {
+    return 'ttl_or_provider';
+  }
   if (breakPoint) return 'prefix_broken';
   if (hitTokens < CACHE_PREFIX_MIN_TOKENS) return 'prefix_too_short';
   return 'ttl_or_provider';
@@ -711,6 +808,57 @@ export function computeTurnCacheDiff(
       .slice(0, commonPrefixEntries)
       .reduce((sum, entry) => sum + estimateTokens(entry.raw), 0);
     const curVolumeTokens = segmentTokens(curVolumes);
+
+    // 当前回合整个卷宗块消失（例如调大滑窗使旧卷回到窗口）：L0_cold 仍命中，后续 L1 前缀级联前移
+    if (curVolumesIndex < 0) {
+      const statuses = statusArray(currentTotal, 'appended');
+      const hitIndexes: number[] = [];
+      const cascadeIndexes: number[] = [];
+      const appendedIndexes: number[] = [];
+      for (let i = 0; i < currentTotal; i += 1) {
+        const segment = currentSegments[i];
+        if (i <= curColdIndex) {
+          statuses[i] = 'hit';
+          hitIndexes.push(i);
+        } else if (segment.layer === 'L2_hot') {
+          statuses[i] = 'appended';
+          appendedIndexes.push(i);
+        } else {
+          statuses[i] = 'cascade';
+          cascadeIndexes.push(i);
+        }
+      }
+      const cascadeTokens = sumSegmentTokens(currentSegments, cascadeIndexes);
+      const removedSegmentIndex = Math.max(
+        0,
+        prevVolumesIndex >= 0 ? prevVolumesIndex : curColdIndex + 1,
+      );
+      const breakSegment =
+        currentSegments[removedSegmentIndex] ?? prevVolumes ?? curCold ?? currentSegments[0];
+      const breakPoint = breakSegment
+        ? makeBreakPoint({
+            segmentIndex: removedSegmentIndex,
+            segment: breakSegment,
+            subSection: prevEntries[0]
+              ? `<volume index="${prevEntries[0].index}">`
+              : '<story_volumes>',
+            reason: '阶段卷宗块整块移除（如调大滑窗使旧卷回窗），后续 L1 前缀前移导致缓存级联失效',
+            breakTokens: 0,
+            cascadeTokens,
+          })
+        : null;
+      return baseReport(current, previous, {
+        category: 'l0_volume_mutation',
+        hitTokens: sumSegmentTokens(currentSegments, hitIndexes),
+        breakTokens: 0,
+        cascadeTokens,
+        appendedTokens: sumSegmentTokens(currentSegments, appendedIndexes),
+        segmentStatuses: statuses,
+        breakPoint,
+        diffLines: computeCompactLineDiff(prevVolContent, curVolContent, 24),
+      });
+    }
+
     const volumeHit = Math.min(oldVolumeTokensCommon, curVolumeTokens);
     const volumeBreak = Math.max(0, curVolumeTokens - volumeHit);
     const statuses = statusArray(currentTotal, 'appended');

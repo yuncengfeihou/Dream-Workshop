@@ -45,6 +45,20 @@ const TEST_MODELS_SCHEMA = z.object({
   probeLevel: z.enum(['basic', 'full']).optional(),
   draftModels: z.record(MODEL_ENDPOINT_KEY_SCHEMA, MODEL_PATCH_SCHEMA).optional(),
 });
+function validateModelChannelContextFields(rawModels: unknown): string | null {
+  if (!rawModels || typeof rawModels !== 'object' || Array.isArray(rawModels)) return null;
+  for (const [key, val] of Object.entries(rawModels as Record<string, unknown>)) {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const patch = val as Record<string, unknown>;
+    const hasContextFields =
+      patch.contextWindowTokens !== undefined || patch.clearContextWindowTokens !== undefined;
+    if (hasContextFields && key !== 'writer') {
+      return `上下文窗口上限仅支持 writer 主笔通道，收到非法通道：${key}`;
+    }
+  }
+  return null;
+}
+
 function validateRetrievalPatch(raw: unknown): string | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return '检索配置必须是有效的 JSON 对象';
@@ -153,6 +167,10 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
       if (!body.models || typeof body.models !== 'object' || Array.isArray(body.models)) {
         return c.json({ error: '模型配置格式不正确' }, 400);
       }
+      const channelContextError = validateModelChannelContextFields(body.models);
+      if (channelContextError) {
+        return c.json({ error: channelContextError }, 400);
+      }
       for (const [key, val] of Object.entries(body.models)) {
         if (!MODEL_ENDPOINT_KEY_SCHEMA.safeParse(key).success) {
           return c.json({ error: `未知的模型通道：${key}` }, 400);
@@ -164,11 +182,6 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
         }
         if (val && typeof val === 'object') {
           const modelPatch = val as Record<string, unknown>;
-          const hasContextFields =
-            modelPatch.contextWindowTokens !== undefined || modelPatch.clearContextWindowTokens !== undefined;
-          if (hasContextFields && key !== 'writer') {
-            return c.json({ error: `上下文窗口上限仅支持 writer 主笔通道，收到非法通道：${key}` }, 400);
-          }
           if (key === 'writer' && modelPatch.contextWindowTokens !== undefined) {
             const parsedWindow = CONTEXT_WINDOW_TOKENS_SCHEMA.safeParse(modelPatch.contextWindowTokens);
             if (!parsedWindow.success) {
@@ -224,6 +237,10 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
         },
         400,
       );
+    }
+    const draftContextError = validateModelChannelContextFields(parsed.data.draftModels);
+    if (draftContextError) {
+      return c.json({ error: draftContextError }, 400);
     }
     try {
       const results = await probeModelConnectivity({

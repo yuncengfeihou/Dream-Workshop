@@ -201,7 +201,175 @@ export function scoreL2VolumesForQuery(params: {
   };
 }
 
-function buildIndexedVolumeDigest(hit: ScoredL2Volume, maxChars = 480): string {
+const LEADING_TURN_ANCHOR_RE =
+  /^\s*(?:[-*•]\s*)?(?:\[\s*第\s*(\d+)\s*回\s*\]|第\s*(\d+)\s*回|T(\d+)\b)/;
+const ANY_TURN_ANCHOR_RE = /\[\s*第\s*(\d+)\s*回\s*\]|第\s*(\d+)\s*回|\bT(\d+)\b/g;
+
+function getLeadingAnchorTurn(line: string): number | null {
+  const match = LEADING_TURN_ANCHOR_RE.exec(line);
+  if (!match) return null;
+  const raw = match[1] ?? match[2] ?? match[3];
+  const value = Number(raw);
+  return Number.isInteger(value) ? value : null;
+}
+
+function collectLineAnchorTurns(line: string): number[] {
+  const turns = new Set<number>();
+  ANY_TURN_ANCHOR_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ANY_TURN_ANCHOR_RE.exec(line)) !== null) {
+    const raw = match[1] ?? match[2] ?? match[3];
+    const value = Number(raw);
+    if (Number.isInteger(value)) turns.add(value);
+  }
+  return [...turns];
+}
+
+function scrubDeletedAnchorsFromLine(line: string, deletedTurnIndexes: Set<number>): string {
+  if (deletedTurnIndexes.size === 0) return line;
+  return line
+    .replace(/\[\s*第\s*(\d+)\s*回\s*\]/g, (raw, rawTurn: string) =>
+      deletedTurnIndexes.has(Number(rawTurn)) ? '' : raw,
+    )
+    .replace(/(第\s*)(\d+)(\s*回)/g, (raw, prefix: string, rawTurn: string, suffix: string) =>
+      deletedTurnIndexes.has(Number(rawTurn)) ? '' : raw,
+    )
+    .replace(/\bT(\d+)\b/g, (raw, rawTurn: string) =>
+      deletedTurnIndexes.has(Number(rawTurn)) ? '' : raw,
+    );
+}
+
+function sanitizeVolumeSummaryForDeletedTurns(
+  summaryText: string,
+  deletedTurnIndexes: Set<number>,
+): string {
+  if (deletedTurnIndexes.size === 0) return summaryText;
+  const kept: string[] = [];
+  for (const rawLine of summaryText.replace(/\r\n/g, '\n').split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const leadingTurn = getLeadingAnchorTurn(line);
+    if (leadingTurn !== null && deletedTurnIndexes.has(leadingTurn)) {
+      const associatedTurns = collectLineAnchorTurns(line);
+      const hasUndeletedAssociation = associatedTurns.some((turn) => !deletedTurnIndexes.has(turn));
+      if (!hasUndeletedAssociation) continue;
+    }
+    const scrubbed = scrubDeletedAnchorsFromLine(line, deletedTurnIndexes).replace(/[ \t]{2,}/g, ' ').trim();
+    if (scrubbed) kept.push(scrubbed);
+  }
+  return kept.join('\n');
+}
+
+/**
+ * Pass 0 与 Copilot `search_volumes` 共用的「可检索 L2 卷宗过滤与行级脱敏」：
+ * 1. 剔除与当前 L1 滑窗重叠/被滑窗覆盖的旧卷；
+ * 2. 整卷所有非序幕回合均已被抹除（source='user_deleted'）时整卷排除；
+ * 3. 部分抹除仅剔除明确以被抹回合领起且不关联未抹回合的条目行，并清洗被抹回合锚点；
+ * 4. 过滤后无有效摘要正文的卷宗降级排除，避免产生空壳索引。
+ */
+export function filterQueryableL2Volumes(params: {
+  volumes: MemoryL2Volume[];
+  windowStartTurnIndex?: number;
+  deletedTurnIndexes?: Set<number>;
+}): MemoryL2Volume[] {
+  const { windowStartTurnIndex, deletedTurnIndexes } = params;
+  const deleted = deletedTurnIndexes ?? new Set<number>();
+  const queryable: MemoryL2Volume[] = [];
+  for (const volume of params.volumes) {
+    if (windowStartTurnIndex !== undefined && volume.toTurnIndex >= windowStartTurnIndex) continue;
+    if (deleted.size > 0) {
+      const lower = Math.min(volume.fromTurnIndex, volume.toTurnIndex);
+      const upper = Math.max(volume.fromTurnIndex, volume.toTurnIndex);
+      let hasNonPrologueTurn = false;
+      let hasUndeletedTurn = false;
+      for (let turnIndex = Math.max(1, Math.ceil(lower)); turnIndex <= Math.floor(upper); turnIndex += 1) {
+        hasNonPrologueTurn = true;
+        if (!deleted.has(turnIndex)) {
+          hasUndeletedTurn = true;
+          break;
+        }
+      }
+      if (hasNonPrologueTurn && !hasUndeletedTurn) continue;
+      const summaryText = sanitizeVolumeSummaryForDeletedTurns(volume.summaryText, deleted).trim();
+      if (!summaryText) continue;
+      queryable.push(
+        summaryText === volume.summaryText ? volume : { ...volume, summaryText },
+      );
+    } else {
+      queryable.push(volume);
+    }
+  }
+  return queryable;
+}
+
+function makeExcerptWindow(
+  line: string,
+  centerStart: number,
+  centerLen: number,
+  maxChars: number,
+): string {
+  if (maxChars <= 0) return '';
+  if (line.length <= maxChars) return line;
+  const contentChars = Math.max(1, maxChars > 2 ? maxChars - 2 : maxChars);
+  const targetStart = Math.max(0, Math.min(centerStart, line.length - 1));
+  const targetEnd = Math.min(line.length, targetStart + Math.max(1, centerLen));
+  let start = Math.max(
+    0,
+    targetStart - Math.floor(Math.max(0, contentChars - (targetEnd - targetStart)) / 2),
+  );
+  let end = Math.min(line.length, start + contentChars);
+  if (targetEnd > end) {
+    end = targetEnd;
+    start = Math.max(0, end - contentChars);
+  }
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < line.length ? '…' : '';
+  let out = `${prefix}${line.slice(start, end)}${suffix}`;
+  if (out.length > maxChars) out = out.slice(0, maxChars - 1) + '…';
+  return out;
+}
+
+function buildLongLineExcerpt(line: string, matchedTerms: string[], maxChars: number): string {
+  if (maxChars <= 0) return '';
+  if (line.length <= maxChars) return line;
+  const lower = line.toLowerCase();
+  const targets: Array<{ index: number; length: number }> = [];
+  const firstTerm = matchedTerms.find((term) => lower.includes(term.toLowerCase()));
+  if (firstTerm) {
+    targets.push({ index: lower.indexOf(firstTerm.toLowerCase()), length: firstTerm.length });
+  }
+  const anchorMatch = /(?:第\s*\d+\s*回|\bT\d+\b)/.exec(line);
+  if (anchorMatch) {
+    targets.push({ index: anchorMatch.index, length: anchorMatch[0].length });
+  }
+  const uniqueTargets = targets
+    .sort((a, b) => a.index - b.index)
+    .filter((target, index, list) => index === 0 || target.index !== list[index - 1].index);
+  if (uniqueTargets.length === 0) {
+    return makeExcerptWindow(line, 0, 1, maxChars);
+  }
+  if (uniqueTargets.length === 1) {
+    const only = uniqueTargets[0];
+    return makeExcerptWindow(line, only.index, only.length, maxChars);
+  }
+  const first = uniqueTargets[0];
+  const last = uniqueTargets[uniqueTargets.length - 1];
+  const spanStart = first.index;
+  const spanEnd = Math.max(...uniqueTargets.map((target) => target.index + target.length));
+  if (spanEnd - spanStart <= Math.max(1, maxChars - 2)) {
+    return makeExcerptWindow(line, spanStart, spanEnd - spanStart, maxChars);
+  }
+  const separator = '…';
+  const remaining = Math.max(1, maxChars - separator.length);
+  const firstBudget = Math.max(1, Math.floor(remaining / 2));
+  const secondBudget = Math.max(1, remaining - firstBudget);
+  const head = makeExcerptWindow(line, first.index, first.length, firstBudget);
+  const tail = makeExcerptWindow(line, last.index, last.length, secondBudget);
+  const combined = `${head}${separator}${tail}`;
+  return combined.length <= maxChars ? combined : combined.slice(0, Math.max(0, maxChars - 1)) + '…';
+}
+
+export function buildIndexedVolumeDigest(hit: ScoredL2Volume, maxChars = 480): string {
   const volume = hit.volume;
   const anchorLabel = hit.anchors.length > 0
     ? `锚点：${hit.anchors.map((anchor) => `[第${anchor}回]`).join('')}`
@@ -224,27 +392,35 @@ function buildIndexedVolumeDigest(hit: ScoredL2Volume, maxChars = 480): string {
     return { line, index, priority };
   });
   const ordered = [...rankedLines].sort((a, b) => b.priority - a.priority || a.index - b.index);
-  const selected = new Set<number>();
+  const selectedParts = new Map<number, string>();
   let usedChars = 0;
+  const trySelectLine = (item: { line: string; index: number; priority: number }) => {
+    const separator = selectedParts.size > 0 ? 1 : 0;
+    const remaining = budget - usedChars - separator;
+    if (remaining <= 0) return false;
+    let text = item.line;
+    if (text.length > remaining) {
+      text = buildLongLineExcerpt(item.line, matchedTerms, remaining);
+    }
+    if (!text) return false;
+    selectedParts.set(item.index, text);
+    usedChars += text.length + separator;
+    return true;
+  };
   for (const item of ordered) {
-    if (item.priority <= 0)
-      continue;
-    const separator = selected.size > 0 ? 1 : 0;
-    if (usedChars + item.line.length + separator > budget) continue;
-    selected.add(item.index);
-    usedChars += item.line.length + separator;
+    if (item.priority <= 0) continue;
+    if (usedChars >= budget) break;
+    trySelectLine(item);
   }
-  if (selected.size === 0) {
-    for (let i = 0; i < lines.length; i += 1) {
-      const separator = selected.size > 0 ? 1 : 0;
-      if (usedChars + lines[i].length + separator > budget) break;
-      selected.add(i);
-      usedChars += lines[i].length + separator;
+  if (selectedParts.size === 0) {
+    for (const item of rankedLines) {
+      if (usedChars >= budget) break;
+      if (!trySelectLine(item)) break;
     }
   }
-  const body = [...selected]
-    .sort((a, b) => a - b)
-    .map((index) => lines[index])
+  const body = [...selectedParts.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, text]) => text)
     .join('\n');
   const trimmedBody = body.length > budget ? `${body.slice(0, Math.max(0, budget - 1))}…` : body;
   return trimmedBody ? `${header}\n${trimmedBody}` : header;
@@ -287,10 +463,11 @@ export function buildIndexedTimeline(params: {
   const addDirectory = (volume: MemoryL2Volume) => {
     if (directory.size < 32) directory.set(volume.id, volume);
   };
+  // 固定预留头尾各 6 卷，保证长档高命中密度下仍能感知最新卷宗边界
   sortedVolumes.slice(0, 6).forEach(addDirectory);
+  sortedVolumes.slice(-6).forEach(addDirectory);
   topHits.forEach((hit) => addDirectory(hit.volume));
   scoring.hits.forEach((hit) => addDirectory(hit.volume));
-  sortedVolumes.slice(-6).forEach(addDirectory);
   const directoryText = [...directory.values()]
     .sort((a, b) => a.fromTurnIndex - b.fromTurnIndex || a.volumeIndex - b.volumeIndex)
     .map((volume) => `[T${volume.fromTurnIndex}-T${volume.toTurnIndex}] ${volume.title}`)
@@ -503,18 +680,24 @@ export function executeEscapeHatchProbes(params: ExecuteParams): {
   const candidates: FloorMemoryRecord[] = [];
   const snippetsByTurnId = new Map<string, string[]>();
   const exactInspectTurnIds = new Set<string>();
-  const add = (memory: FloorMemoryRecord, snippets: string[], freshProse = false) => {
-    if (selected.has(memory.turnId) || (lowScore.has(memory.turnId) && !freshProse)) return;
+  const mergeSnippets = (turnId: string, snippets: string[]) => {
+    if (snippets.length === 0) return;
+    const previous = snippetsByTurnId.get(turnId) || [];
+    snippetsByTurnId.set(turnId, [...new Set([...previous, ...snippets])]);
+  };
+  const add = (memory: FloorMemoryRecord, snippets: string[], freshProse = false): boolean => {
+    if (selected.has(memory.turnId) || (lowScore.has(memory.turnId) && !freshProse)) return false;
     if (seen.has(memory.turnId) || candidates.length >= 18) {
-      if (seen.has(memory.turnId) && snippets.length > 0) {
-        const previous = snippetsByTurnId.get(memory.turnId) || [];
-        snippetsByTurnId.set(memory.turnId, [...new Set([...previous, ...snippets])]);
+      if (seen.has(memory.turnId)) {
+        mergeSnippets(memory.turnId, snippets);
+        return true;
       }
-      return;
+      return false;
     }
     seen.add(memory.turnId);
     candidates.push(memory);
     if (snippets.length > 0) snippetsByTurnId.set(memory.turnId, snippets);
+    return true;
   };
   for (const probe of params.probes) {
     const limit = Math.min(8, probe.limit ?? 8);
@@ -583,7 +766,6 @@ export function executeEscapeHatchProbes(params: ExecuteParams): {
         : new Map<string, { turnIndex: number; userInput: string; proseText: string }>();
       const narrowRange = to - from <= 2;
       for (const memory of chosen) {
-        if (narrowRange) exactInspectTurnIds.add(memory.turnId);
         const text = params.sanitizeForPrompt(prose.get(memory.turnId)?.proseText || '');
         const snippets = !text
           ? []
@@ -594,7 +776,14 @@ export function executeEscapeHatchProbes(params: ExecuteParams): {
             : text.length <= 700
               ? [text]
               : [text.slice(0, 350), text.slice(-350)];
-        add(memory, snippets, snippets.length > 0);
+        if (narrowRange && selected.has(memory.turnId)) {
+          // 首轮已过终审的回合：仅标记精确点读并保留兜底摘录，不重复推入二轮候选/不浪费 Jev 调用
+          exactInspectTurnIds.add(memory.turnId);
+          mergeSnippets(memory.turnId, snippets);
+          continue;
+        }
+        const added = add(memory, snippets, snippets.length > 0);
+        if (narrowRange && added) exactInspectTurnIds.add(memory.turnId);
       }
     }
   }
@@ -631,7 +820,21 @@ export async function runAgenticEscapeHatch(params: PlanParams & Omit<ExecutePar
     const plan = await planEscapeHatchProbes(params);
     if (plan.degraded || plan.probes.length === 0) return empty(0, 0, true, plan.error || 'empty_probes');
     const executed = executeEscapeHatchProbes({ ...params, probes: plan.probes });
-    if (executed.candidates.length === 0) return empty(plan.probes.length, 0, false, 'no_candidates');
+    if (executed.candidates.length === 0) {
+      if (executed.exactInspectTurnIds.size === 0) {
+        return empty(plan.probes.length, 0, false, 'no_candidates');
+      }
+      return {
+        recovered: [],
+        snippetsByTurnId: executed.snippetsByTurnId,
+        jevScores: new Map<string, number>(),
+        probeCount: plan.probes.length,
+        candidateCount: 0,
+        degraded: false,
+        latencyMs: Date.now() - startedAt,
+        exactInspectTurnIds: executed.exactInspectTurnIds,
+      };
+    }
     const cardMax = params.jevCardMaxChars ?? 1200;
     const questions = Object.fromEntries(executed.candidates.map((memory, index) => [`m_${index}`, {
       type: 'noul' as const,
@@ -648,6 +851,13 @@ export async function runAgenticEscapeHatch(params: PlanParams & Omit<ExecutePar
       jevScores.set(memory.turnId, score);
       return score >= 0.55;
     });
+    const selectedTurnIds = new Set([
+      ...(params.baseSelectedTurnIds || []),
+      ...recovered.map((memory) => memory.turnId),
+    ]);
+    const exactInspectTurnIds = new Set(
+      [...executed.exactInspectTurnIds].filter((turnId) => selectedTurnIds.has(turnId)),
+    );
     return {
       recovered,
       snippetsByTurnId: executed.snippetsByTurnId,
@@ -656,7 +866,7 @@ export async function runAgenticEscapeHatch(params: PlanParams & Omit<ExecutePar
       candidateCount: executed.candidates.length,
       degraded: false,
       latencyMs: Date.now() - startedAt,
-      exactInspectTurnIds: executed.exactInspectTurnIds,
+      exactInspectTurnIds,
     };
   } catch (error) {
     // The escape hatch is supplemental; any failure leaves the Round-1 result untouched.

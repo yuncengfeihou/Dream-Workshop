@@ -116,13 +116,20 @@ function validateContextWindowTokens(value: unknown, source: string): number {
 function parseEnvContextWindowTokens(raw: string): number | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  if (!/^\d+$/.test(trimmed)) {
-    throw new SettingsValidationError(
-      'WRITER_CONTEXT_WINDOW_TOKENS 必须是 4096–10,000,000 之间的整数（tokens）',
-      'INVALID_CONTEXT_WINDOW_TOKENS',
-    );
+  try {
+    if (!/^\d+$/.test(trimmed)) {
+      throw new SettingsValidationError(
+        'WRITER_CONTEXT_WINDOW_TOKENS 必须是 4096–10,000,000 之间的整数（tokens）',
+        'INVALID_CONTEXT_WINDOW_TOKENS',
+      );
+    }
+    return validateContextWindowTokens(Number(trimmed), 'WRITER_CONTEXT_WINDOW_TOKENS');
+  } catch (error) {
+    // 环境变量手误不得锁死 health/settings/PATCH；仅安全忽略该环境项，PATCH 与持久化仍严格校验
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[config] 忽略非法环境变量 WRITER_CONTEXT_WINDOW_TOKENS：${message}`);
+    return undefined;
   }
-  return validateContextWindowTokens(Number(trimmed), 'WRITER_CONTEXT_WINDOW_TOKENS');
 }
 
 interface PersistedEngineSettings {

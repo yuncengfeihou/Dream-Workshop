@@ -1,6 +1,6 @@
 {
   "name": "dreamforge-engine",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "private": true,
   "type": "module",
   "description": "造梦工坊 — 长篇小说改编 AI 文游独立引擎（三段式 Multi-Pass + Event Sourcing SQLite + 多路预设路由 + 批处理 KV Cache）",

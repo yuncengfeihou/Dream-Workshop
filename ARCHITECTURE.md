@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
-> **架构状态**：当前已实现 **`DreamForge v0.11.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 4` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`；Save/Canon 零 SQLite Schema 变更；在 v0.10.0 底座之上完成**统一三协议文本 LLM 适配层 `text-llm.ts`（`anthropic_messages` / `openai_chat` / `openai_responses`）**、**篇幅/叙事节奏单一真源 `NarrativeSpec` 与作品专属预设 / JSON v3 随包导入导出**、**M3 拆解为独立 `PresetsWorkspace.tsx` + `TextRulesWorkspace.tsx`**、**创作工坊 4 分区（含 1.5 层 `ContextOverviewWorkspace.tsx` 与 `Ctrl+K` 快捷搜索）**与**作品 5 正交页签 + 开场白抽屉同源预览**）。
+> **架构状态**：当前已实现 **`DreamForge v0.12.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 4` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`；零 SQLite Schema 变更；在 v0.11.0 底座之上完成**父子回合缓存前缀断点诊断与主笔窗口上限观测**、**可溯源 L2 阶段卷宗（`[第N回]` 锚点 + 抹除/滑窗统一过滤 + 头尾目录保底）**、**Pass 0 逃生舱精准历史取证与首轮已选低分回合精确点读提权**、**Copilot 有界多跳 agentgrep（≤3 跳，4 回去重直读配额与 >6000 字显式截断）**，以及窄屏透视单一滚动/缓存诊断默认收起/跨存档切档隔离修复）。
 > **体验第一性原理**：**`记忆力 > 生成速度（请求到正文落完，后台不算） >> 缓存率`**；千轮长会话总上下文控制在 **`≤ 300K tokens`** 均可接受（宁给高信号证据留足空间，绝不为省几千 Token 饿死记忆力）。
 
 ---
@@ -109,6 +109,7 @@ flowchart TB
 ## 四、延伸文档索引
 
 * **上下文生命周期与世界包核心契约（SSOT）**：[./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
+* **v0.12 缓存诊断、可溯源卷宗与精准历史取证施工方案（含独立复核 01–09 / 补-01–04 / S1–S6 已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md)
 * **v0.11 创作体验、工坊架构与多协议引擎优化施工方案（Batch 1–6 & R1–R3 / V1–V3 已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md)
 * **v0.10 创作体验、上下文与架构优化方案（Batch 1–4 & T56–T62 已验收）**：[./docs/design/archive/[已完成]造梦工坊创作体验、上下文与架构优化施工方案.md](./docs/design/archive/[已完成]造梦工坊创作体验、上下文与架构优化施工方案.md)
 * **核心大文件渐进式模块化拆分规划方案（M1–M3 已全部验收）**：[./docs/design/archive/[已完成]造梦工坊核心大文件渐进式模块化拆分规划方案.md](./docs/design/archive/[已完成]造梦工坊核心大文件渐进式模块化拆分规划方案.md)；v0.10 统一验收主报告：[./docs/reports/造梦工坊创作体验与上下文优化验收报告.md](./docs/reports/造梦工坊创作体验与上下文优化验收报告.md)

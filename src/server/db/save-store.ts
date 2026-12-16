@@ -2877,6 +2877,22 @@ export class SaveStore {
     return this.getFloorMemoriesByTurnIds(ids);
   }
 
+  /** 当前血统内已被用户抹除（source='user_deleted'）的回合号集合（仅在内存态，不改库表）。 */
+  public getDeletedTurnIndexes(targetTurnId: string): Set<number> {
+    const result = new Set<number>();
+    if (!targetTurnId) return result;
+    const lineage = this.getLineageTurnIds(targetTurnId);
+    const byId = new Map(lineage.map((turn) => [turn.id, turn.turnIndex]));
+    const rows = this.db
+      .prepare("SELECT turn_id FROM memory_l1 WHERE source = 'user_deleted'")
+      .all() as Array<{ turn_id: string }>;
+    for (const row of rows) {
+      const turnIndex = byId.get(row.turn_id);
+      if (turnIndex !== undefined && turnIndex > 0) result.add(turnIndex);
+    }
+    return result;
+  }
+
   public getArchivedMemoriesForProbe(
     targetTurnId: string,
     excludeRecentTurnIds: Set<string>,

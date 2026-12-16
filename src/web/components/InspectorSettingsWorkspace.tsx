@@ -370,8 +370,13 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   });
 
   // Inspector state
-  const [turnList, setTurnList] = useState<InspectableTurnItem[]>([]);
+  const currentSaveId = activeSave?.meta.id ?? '';
+  const [turnsState, setTurnsState] = useState<{ saveId: string; turns: InspectableTurnItem[] }>({
+    saveId: '',
+    turns: [],
+  });
   const [selectedTurnId, setSelectedTurnId] = useState<string>('');
+  const pendingJumpTurnIdRef = useRef<string | null>(null);
   const [snapshot, setSnapshot] = useState<TurnInspectSnapshot | null>(null);
   const [cacheDiff, setCacheDiff] = useState<TurnCacheDiffReport | null>(null);
   const [writerContextWindowTokens, setWriterContextWindowTokens] = useState<number | null>(null);
@@ -418,32 +423,43 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
       if (jumpRequest.diagSubTab) setDiagSubTab(jumpRequest.diagSubTab);
       if (jumpRequest.turnId) {
         setDiagSubTab('inspect');
-        setSelectedTurnId(jumpRequest.turnId);
+        const targetTurnId = jumpRequest.turnId;
+        const listReady = turnsState.saveId === currentSaveId
+          && turnsState.turns.some((t) => t.turnId === targetTurnId);
+        pendingJumpTurnIdRef.current = listReady ? null : targetTurnId;
+        setSelectedTurnId(targetTurnId);
         setMobileInspectView('detail');
       }
     }
   }, [jumpRequest]);
 
   useEffect(() => {
-    if (!activeSave) {
-      setTurnList([]);
-      setSnapshot(null);
-      setCacheDiff(null);
-      setWriterContextWindowTokens(null);
+    const targetSaveId = currentSaveId;
+    setTurnsState({ saveId: targetSaveId, turns: [] });
+    setSelectedTurnId('');
+    setSnapshot(null);
+    setCacheDiff(null);
+    setWriterContextWindowTokens(null);
+    setSnapLoading(false);
+    if (!targetSaveId) {
       return;
     }
     let alive = true;
     void api
-      .listInspectableTurns(activeSave.meta.id)
+      .listInspectableTurns(targetSaveId)
       .then((res) => {
         if (!alive) return;
-        setTurnList(res.turns);
-        if (res.turns.length > 0) {
-          setSelectedTurnId((cur) =>
-            cur && res.turns.some((t) => t.turnId === cur) ? cur : res.turns[res.turns.length - 1].turnId,
-          );
-        } else {
-          setSelectedTurnId('');
+        setTurnsState({ saveId: targetSaveId, turns: res.turns });
+        const pendingJump = pendingJumpTurnIdRef.current;
+        setSelectedTurnId((cur) => {
+          if (pendingJump && res.turns.some((t) => t.turnId === pendingJump)) return pendingJump;
+          if (cur && res.turns.some((t) => t.turnId === cur)) return cur;
+          return res.turns.length > 0 ? res.turns[res.turns.length - 1].turnId : '';
+        });
+        if (pendingJump) {
+          pendingJumpTurnIdRef.current = null;
+        }
+        if (res.turns.length === 0) {
           setSnapshot(null);
           setCacheDiff(null);
           setWriterContextWindowTokens(null);
@@ -451,6 +467,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
       })
       .catch((err) => {
         if (!alive) return;
+        setTurnsState({ saveId: targetSaveId, turns: [] });
         onNotice?.({
           id: `ntc_ins_list_${Date.now().toString(36)}`,
           level: 'error',
@@ -463,20 +480,23 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     return () => {
       alive = false;
     };
-  }, [activeSave?.meta.id, activeSave?.meta.headTurnId, onNotice]);
+  }, [currentSaveId, activeSave?.meta.headTurnId, onNotice]);
 
   useEffect(() => {
-    if (!activeSave || !selectedTurnId || tab !== 'diagnostics' || diagSubTab !== 'inspect') {
+    if (!currentSaveId || !selectedTurnId || tab !== 'diagnostics' || diagSubTab !== 'inspect') {
+      setSnapLoading(false);
       setCacheDiff(null);
       setWriterContextWindowTokens(null);
       return;
     }
+    if (turnsState.saveId !== currentSaveId) return;
+    if (!turnsState.turns.some((t) => t.turnId === selectedTurnId)) return;
     let mounted = true;
     setSnapLoading(true);
     setCacheDiff(null);
     setWriterContextWindowTokens(null);
     void api
-      .inspectTurn(activeSave.meta.id, selectedTurnId)
+      .inspectTurn(currentSaveId, selectedTurnId)
       .then((res) => {
         if (!mounted) return;
         setSnapshot(res.snapshot);
@@ -496,7 +516,19 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     return () => {
       mounted = false;
     };
-  }, [activeSave?.meta.id, selectedTurnId, tab, diagSubTab]);
+  }, [currentSaveId, selectedTurnId, tab, diagSubTab, turnsState]);
+
+  const handleDiagnosticSaveChange = (val: string) => {
+    if (!val || val === currentSaveId) return;
+    pendingJumpTurnIdRef.current = null;
+    setTurnsState({ saveId: '', turns: [] });
+    setSelectedTurnId('');
+    setSnapshot(null);
+    setCacheDiff(null);
+    setWriterContextWindowTokens(null);
+    setSnapLoading(false);
+    onSwitchSave?.(val);
+  };
 
   const buildPatchForModel = (k: ModelEndpointKey): ModelEndpointPatchPayload => {
     const d = modelDrafts[k];
@@ -517,7 +549,9 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
       else if (settings?.models.writer.effort !== undefined) patch.clearEffort = true;
       const contextWindowRaw = d.contextWindowTokens.trim();
       if (!contextWindowRaw) {
-        patch.clearContextWindowTokens = true;
+        if (settings?.models.writer.contextWindowTokens !== undefined) {
+          patch.clearContextWindowTokens = true;
+        }
       } else if (!validateContextWindowDraft(contextWindowRaw)) {
         patch.contextWindowTokens = Number(contextWindowRaw);
       }
@@ -548,7 +582,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
     [onNotice],
   );
 
-  const reversedTurnList = useMemo(() => [...turnList].reverse(), [turnList]);
+  const reversedTurnList = useMemo(() => [...turnsState.turns].reverse(), [turnsState.turns]);
 
   const baselineModelDrafts = useMemo(() => buildModelDrafts(settings), [settings]);
 
@@ -851,7 +885,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                 <DfSelect
                   value={activeSave?.meta.id || ''}
                   disabled={streaming}
-                  onChange={(val) => val && val !== activeSave?.meta.id && onSwitchSave(val)}
+                  onChange={(val) => handleDiagnosticSaveChange(val)}
                   options={diagSaveOptions}
                   placeholder={`选择诊断${terminology.saveUnit}`}
                   title={`切换透视的${terminology.saveUnit}`}
@@ -898,7 +932,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                   <DfSelect
                     value={activeSave?.meta.id || ''}
                     disabled={streaming}
-                    onChange={(val) => val && val !== activeSave?.meta.id && onSwitchSave(val)}
+                    onChange={(val) => handleDiagnosticSaveChange(val)}
                     options={diagSaveOptions}
                     placeholder={`选择诊断${terminology.saveUnit}`}
                     title={`切换透视的${terminology.saveUnit}`}
@@ -954,10 +988,10 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                     className="border-b px-3.5 py-2.5 text-xs font-semibold"
                     style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent-primary)' }}
                   >
-                    主线诊断{UI_DOMAIN_TERMS.turn}（{turnList.length}）
+                    主线诊断{UI_DOMAIN_TERMS.turn}（{turnsState.turns.length}）
                   </div>
                   <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
-                    {turnList.length === 0 ? (
+                    {turnsState.turns.length === 0 ? (
                       <div className="py-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
                         尚未推进正式回合，发送首条行动后即可查看完整提示词与召回快照。
                       </div>

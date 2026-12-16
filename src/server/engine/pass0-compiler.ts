@@ -76,6 +76,7 @@ import {
 import { buildTimeLapseCatchupText } from './context/time-lapse-catchup.js';
 import { buildAliasGroups, type AliasGroupIndex } from './recall-primitives.js';
 import {
+  filterQueryableL2Volumes,
   runAgenticEscapeHatch,
   scoreL2VolumesForQuery,
   shouldTriggerEscapeHatch,
@@ -1394,7 +1395,18 @@ export async function runPass0Compiler(params: {
       }
       const maxJevScore = Math.max(0, ...reranked.diagnostics.map((diagnostic) => diagnostic.jevScore ?? 0));
       const round1JevScores = new Map(reranked.diagnostics.map((diagnostic) => [diagnostic.turnId, diagnostic.jevScore ?? 0]));
-      const l2VolumesForEscape = saveStore.getLineageL2Volumes(headTurnId);
+      const l1WindowTurnsForEscape = lineageTurns.filter((turn) => l1WindowTurnIds.has(turn.id));
+      const windowStartTurnIndexForEscape = l1WindowTurnsForEscape.length > 0
+        ? Math.min(...l1WindowTurnsForEscape.map((turn) => turn.turnIndex))
+        : undefined;
+      const deletedTurnIndexesForEscape = headTurnId
+        ? saveStore.getDeletedTurnIndexes(headTurnId)
+        : new Set<number>();
+      const l2VolumesForEscape = filterQueryableL2Volumes({
+        volumes: saveStore.getLineageL2Volumes(headTurnId),
+        windowStartTurnIndex: windowStartTurnIndexForEscape,
+        deletedTurnIndexes: deletedTurnIndexesForEscape,
+      });
       const volumeScoring = scoreL2VolumesForQuery({
         volumes: l2VolumesForEscape,
         userInput: actionIntent.text,
@@ -1483,9 +1495,20 @@ export async function runPass0Compiler(params: {
             });
           }
         }
+        const effectiveExactInspectTurnIds = new Set(
+          [...escaped.exactInspectTurnIds].filter((turnId) => selectedIds.has(turnId)),
+        );
+        for (const turnId of effectiveExactInspectTurnIds) {
+          escapeFullProseTurnIds.add(turnId);
+          const snippets = escaped.snippetsByTurnId.get(turnId);
+          if (snippets?.length) {
+            const previous = escapeHatchSnippetsByTurnId.get(turnId) || [];
+            escapeHatchSnippetsByTurnId.set(turnId, [...new Set([...previous, ...snippets])]);
+          }
+        }
         const traceLines = [
           `探测 ${escaped.probeCount} 条 · 候选 ${escaped.candidateCount} 条 · 耗时 ${escaped.latencyMs}ms`,
-          `卷宗索引强命中 ${volumeIndexHitCount} 卷（全部命中 ${volumeScoring.hits.length} 卷）· 精确范围 ${escaped.exactInspectTurnIds.size} 回`,
+          `卷宗索引强命中 ${volumeIndexHitCount} 卷（全部命中 ${volumeScoring.hits.length} 卷）· 精确范围 ${effectiveExactInspectTurnIds.size} 回`,
         ];
         if (escaped.degraded) {
           ehStep.degraded(`补查降级：${escaped.error || 'unknown_error'}`, escaped.error, traceLines);

@@ -28,9 +28,10 @@ import type { PresetEngine } from '../preset/preset-engine.js';
 import { aftermathQueue, type AftermathQueueManager } from './aftermath-queue.js';
 import { buildSharedContextFrame } from './context/context-frame.js';
 import { assembleCopilotPrompt } from './copilot-context.js';
-import { runCopilotMultiHopProbe } from './copilot-deep-probe.js';
+import { runCopilotMultiHopProbe, type CopilotMultiHopProbeResult } from './copilot-deep-probe.js';
+import { isHeavyThinkingModel } from './recall-escape-hatch.js';
 import { saveMutationCoordinator, type SaveMutationCoordinator } from './orchestrator.js';
-import { runPass0Compiler } from './pass0-compiler.js';
+import { runPass0Compiler, type CompiledTurnContext } from './pass0-compiler.js';
 
 export type CopilotStreamStage =
   | 'waiting_aftermath'
@@ -66,6 +67,37 @@ export interface CopilotTurnResult {
   usage: TextLlmUsage;
   latencyMs: number;
   firstTextMs: number;
+}
+
+/**
+ * 将 Copilot 多跳取证结果合入 Pass 0 编译产物（俯仰同源合并逻辑，供路由与回归测试共用）：
+ * - 已有 Pass 0 无损全文不得被多跳较短/截断正文覆盖；
+ * - 仅统计实际新增召回或新升级为无损全文的唯一回合数，避免重复只命中 Pass 0 已含内容时虚报。
+ */
+export function mergeCopilotDeepProbeEvidence(
+  compiled: CompiledTurnContext,
+  probe: CopilotMultiHopProbeResult,
+): number {
+  const knownTurnIds = new Set(compiled.recalledMemories.map((memory) => memory.turnId));
+  const improvedTurnIds = new Set<string>();
+  for (const memory of probe.recovered) {
+    if (knownTurnIds.has(memory.turnId)) continue;
+    knownTurnIds.add(memory.turnId);
+    improvedTurnIds.add(memory.turnId);
+    compiled.recalledMemories.push(memory);
+  }
+  for (const [turnId, payload] of probe.fullProseByTurnId.entries()) {
+    const existing = compiled.fullProseByTurnId.get(turnId);
+    if (existing && existing.proseText.trim().length >= payload.proseText.length) continue;
+    const hadFullProse = Boolean(existing);
+    compiled.fullProseByTurnId.set(turnId, payload);
+    if (!hadFullProse) improvedTurnIds.add(turnId);
+  }
+  for (const [turnId, snippets] of probe.proseSnippetsByTurnId.entries()) {
+    const previous = compiled.proseSnippetsByTurnId.get(turnId) || [];
+    compiled.proseSnippetsByTurnId.set(turnId, [...new Set([...previous, ...snippets])]);
+  }
+  return improvedTurnIds.size;
 }
 
 /**
@@ -165,9 +197,12 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
     if (signal.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
+    const deepProbeAvailable =
+      Boolean(cfg.fastRewrite.apiKey) && !isHeavyThinkingModel(cfg.fastRewrite);
     if (
       params.deepPass0 === true &&
       cfg.retrieval.enableAgenticEscapeHatch &&
+      deepProbeAvailable &&
       saveStore.countEligibleLineageFloorMemories(metaAfterWait.headTurnId, partition.windowTurnIds) >
         cfg.retrieval.smallPoolDirectJevLimit
     ) {
@@ -196,22 +231,10 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
         signal,
         jevCardMaxChars: cfg.retrieval.jevCardMaxChars,
       });
-      const knownTurnIds = new Set(compiled.recalledMemories.map((memory) => memory.turnId));
-      for (const memory of probe.recovered) {
-        if (knownTurnIds.has(memory.turnId)) continue;
-        knownTurnIds.add(memory.turnId);
-        compiled.recalledMemories.push(memory);
-      }
-      for (const [turnId, payload] of probe.fullProseByTurnId.entries()) {
-        compiled.fullProseByTurnId.set(turnId, payload);
-      }
-      for (const [turnId, snippets] of probe.proseSnippetsByTurnId.entries()) {
-        const previous = compiled.proseSnippetsByTurnId.get(turnId) || [];
-        compiled.proseSnippetsByTurnId.set(turnId, [...new Set([...previous, ...snippets])]);
-      }
+      const deepProbeRecovered = mergeCopilotDeepProbeEvidence(compiled, probe);
       deepProbeSummary = {
         deepProbeHops: probe.hops,
-        deepProbeRecovered: probe.recovered.length,
+        deepProbeRecovered,
         deepProbeMs: probe.latencyMs,
         deepProbeDegraded: probe.degraded,
       };

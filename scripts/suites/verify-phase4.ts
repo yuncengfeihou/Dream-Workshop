@@ -70,6 +70,8 @@ import {
 import { resolveVisibleSandboxTabs } from '../../src/web/components/SandboxDrawer.js';
 import { resolveInitialDrawerOpen } from '../../src/web/App.js';
 import { formatEventBadge, formatEventLedgerItem, UI_DOMAIN_TERMS, UI_TECHNICAL_TERM_LABELS } from '../../src/web/domainLabels.js';
+import { TurnInspectContent } from '../../src/web/components/TurnInspectContent.js';
+import type { TurnCacheDiffReport, TurnInspectSnapshot } from '../../src/shared/types.js';
 
 function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
   const out: string[] = [];
@@ -1350,6 +1352,178 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     'v0.12: 设置页必须提供窗口上限输入、清空与非法值拦截',
   );
   assert.ok(settingsSource.includes('12→24 长窗稳缓存'), 'v0.12: 设置页必须新增 12→24 长窗稳缓存芯片');
+
+  // S4: TurnInspectContent 真实服务端渲染断言（覆盖正常续写 / L0 断层 Diff / 窗口 85% 与 95% / cacheDiff=null）
+  {
+    const renderSnapshot4: TurnInspectSnapshot = {
+      turnId: 't_v012_render',
+      turnIndex: 2,
+      createdAt: 1,
+      directorMode: 'turbo',
+      writerModel: 'writer-test',
+      writerProtocol: 'anthropic_messages',
+      routingMode: 'local_graph_fts',
+      memoryRerankMode: 'tiered_auto',
+      memoryMethod: 'rrf_jev',
+      queryRewriteMode: 'off',
+      presentCharacterHints: ['沈砚'],
+      timings: {
+        pass0Ms: 12,
+        pass1Ms: 0,
+        pass2FirstTokenMs: 120,
+        pass2TotalMs: 260,
+      },
+      tokenUsage: {
+        writerInputTokens: 1000,
+        writerCacheReadTokens: 800,
+        writerCacheCreateTokens: 0,
+        writerOutputTokens: 24,
+      },
+      layerSummary: {
+        l0ColdChars: 120,
+        l0ColdEstTokens: 1200,
+        l0VolumesChars: 0,
+        l0VolumesEstTokens: 0,
+        l1WindowTurns: 2,
+        l1WindowChars: 100,
+        l1WindowEstTokens: 800,
+        l2HotChars: 20,
+        l2HotEstTokens: 100,
+        totalChars: 240,
+        totalEstTokens: 2100,
+      },
+      activatedEntities: [],
+      candidateEntities: [],
+      recalledMemories: [],
+      candidateMemories: [],
+      activeOpenLoopsCount: 0,
+      relationsCount: 0,
+      promptSegments: [
+        {
+          layer: 'L0_cold',
+          label: 'L0 极冷前缀',
+          chars: 120,
+          estimatedTokens: 1200,
+          cacheControl: true,
+          role: 'system',
+          content: '<writer_rules>规则</writer_rules>\n<constant_lore>旧设定</constant_lore>',
+        },
+        {
+          layer: 'L1_window',
+          label: 'L1 滑窗 · 第 1 回 · 玩家输入',
+          chars: 100,
+          estimatedTokens: 800,
+          cacheControl: false,
+          role: 'user',
+          turnIndex: 1,
+          content: '调查旧港',
+        },
+      ],
+    };
+    const healthyDiff: TurnCacheDiffReport = {
+      compareStatus: 'ok',
+      category: 'normal_append',
+      previousTurnId: 't_v012_prev',
+      previousTurnIndex: 1,
+      hitTokens: 2000,
+      breakTokens: 0,
+      cascadeTokens: 0,
+      appendedTokens: 100,
+      totalEstimatedTokens: 2100,
+      estimatedHitRate: 0.9524,
+      reportedHitRate: 0.8,
+      hitRateDeltaPct: 0,
+      zeroReadReason: null,
+      breakPoint: null,
+      segmentStatuses: ['hit', 'hit'],
+      diffLines: [],
+    };
+    const abnormalDiff: TurnCacheDiffReport = {
+      compareStatus: 'ok',
+      category: 'l0_cold_mutation',
+      previousTurnId: 't_v012_prev',
+      previousTurnIndex: 1,
+      hitTokens: 1200,
+      breakTokens: 300,
+      cascadeTokens: 800,
+      appendedTokens: 0,
+      totalEstimatedTokens: 2300,
+      estimatedHitRate: 0.5217,
+      reportedHitRate: 0.5,
+      hitRateDeltaPct: -12.5,
+      zeroReadReason: 'prefix_broken',
+      breakPoint: {
+        segmentIndex: 0,
+        layer: 'L0_cold',
+        label: 'L0 极冷前缀',
+        subSection: '<constant_lore>',
+        reason: 'L0 极冷前缀子段 <constant_lore> 发生变更，后续内容级联失效',
+        breakTokens: 300,
+        cascadeTokens: 800,
+      },
+      segmentStatuses: ['break', 'cascade'],
+      diffLines: [
+        { type: 'remove', text: '旧设定', oldLine: 2 },
+        { type: 'add', text: '新设定', newLine: 2 },
+      ],
+    };
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    try {
+      delete (globalThis as unknown as { window?: unknown }).window;
+      const markupNoWindow = renderToStaticMarkup(React.createElement(TurnInspectContent, {
+        snapshot: renderSnapshot4,
+        initialTab: 'prompt',
+        cacheDiff: abnormalDiff,
+      }));
+      assert.ok(markupNoWindow.includes('缓存前缀诊断'), 'S4: SSR 无 window 也必须渲染缓存诊断卡');
+      assert.ok(!/<details[^>]*\bopen\b/.test(markupNoWindow), 'S4: 无 window / 移动端默认不得展开诊断 details');
+
+      (globalThis as unknown as { window?: unknown }).window = {
+        matchMedia: (query: string) => ({
+          matches: query.includes('min-width: 640px'),
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }),
+      };
+      const markupAbnormal = renderToStaticMarkup(React.createElement(TurnInspectContent, {
+        snapshot: renderSnapshot4,
+        initialTab: 'prompt',
+        cacheDiff: abnormalDiff,
+      }));
+      assert.ok(markupAbnormal.includes('L0 极冷前缀变更'), 'S4: 异常冷区断层必须渲染分类标签');
+      assert.ok(markupAbnormal.includes('&lt;constant_lore&gt;'), 'S4: 断层弹窗必须展示 subSection 定位');
+      assert.ok(markupAbnormal.includes('旧设定') && markupAbnormal.includes('新设定'), 'S4: L0 断层必须渲染紧凑行级 Diff');
+      assert.ok(/<details[^>]*\bopen\b/.test(markupAbnormal), 'S4: 桌面端异常断层诊断卡必须默认展开');
+
+      const markupHealthy = renderToStaticMarkup(React.createElement(TurnInspectContent, {
+        snapshot: renderSnapshot4,
+        initialTab: 'prompt',
+        cacheDiff: healthyDiff,
+        writerContextWindowTokens: 2400,
+      }));
+      assert.ok(markupHealthy.includes('正常续写（前缀命中）'), 'S4: 健康续写必须渲染 normal_append 标签');
+      assert.ok(markupHealthy.includes('已超过 85% 提醒线'), 'S4: 窗口占比 87.5% 必须显示 85% 提醒');
+      assert.ok(!/<details[^>]*\bopen\b/.test(markupHealthy), 'S4: 健康续写诊断卡默认必须收起');
+
+      const markupAlert95 = renderToStaticMarkup(React.createElement(TurnInspectContent, {
+        snapshot: renderSnapshot4,
+        initialTab: 'prompt',
+        cacheDiff: healthyDiff,
+        writerContextWindowTokens: 2200,
+      }));
+      assert.ok(markupAlert95.includes('已接近或超过设定窗口上限'), 'S4: 窗口占比 95.5% 必须显示 95% 告警');
+
+      const markupNoCacheDiff = renderToStaticMarkup(React.createElement(TurnInspectContent, {
+        snapshot: renderSnapshot4,
+        initialTab: 'prompt',
+        cacheDiff: null,
+      }));
+      assert.ok(!markupNoCacheDiff.includes('缓存前缀诊断'), 'S4: cacheDiff=null 时不得渲染缓存诊断卡');
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
+      else (globalThis as unknown as { window?: unknown }).window = prevWindow;
+    }
+  }
   const copilotDrawerSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src/web/components/CopilotDrawer.tsx'), 'utf8');
   assert.ok(
     copilotDrawerSource.includes("deep_probing: '正在多跳翻检旧卷与核对原稿…'"),

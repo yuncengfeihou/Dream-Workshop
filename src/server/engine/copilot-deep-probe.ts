@@ -13,7 +13,12 @@ import {
   selectTimeBucketDiverse,
   type AliasGroupIndex,
 } from './recall-primitives.js';
-import { isHeavyThinkingModel, scoreL2VolumesForQuery } from './recall-escape-hatch.js';
+import {
+  buildIndexedVolumeDigest,
+  filterQueryableL2Volumes,
+  isHeavyThinkingModel,
+  scoreL2VolumesForQuery,
+} from './recall-escape-hatch.js';
 
 export const MAX_HOPS = 3;
 export const COPILOT_DEEP_PROBE_BUDGET_MS = 18_000;
@@ -33,56 +38,47 @@ const probeDoneFields = {
  * 规划器每轮只选择一个只读工具；done=true 表示证据已足够并提前终止。
  */
 export const CopilotProbeStepSchema = z.discriminatedUnion('tool', [
-  z
-    .object({
-      tool: z.literal('search_volumes'),
-      query: z.string().trim().min(1).max(400),
-      limit: z.number().int().min(1).max(6).optional(),
-      ...probeDoneFields,
-    })
-    .strict(),
-  z
-    .object({
-      tool: z.literal('grep_prose'),
-      groups: z
-        .array(z.array(z.string().trim().min(1).max(120)).min(1).max(6))
-        .min(1)
-        .max(4),
-      turnRange: probeTurnRangeSchema,
-      limit: z.number().int().min(1).max(8).optional(),
-      ...probeDoneFields,
-    })
-    .strict(),
-  z
-    .object({
-      tool: z.literal('list_character_timeline'),
-      character: z.string().trim().min(1).max(120),
-      turnRange: probeTurnRangeSchema,
-      limit: z.number().int().min(1).max(8).optional(),
-      ...probeDoneFields,
-    })
-    .strict(),
-  z
-    .object({
-      tool: z.literal('read_turn_prose'),
-      turnIndex: z.number().int().min(1),
-      radius: z.number().int().min(0).max(1).optional(),
-      ...probeDoneFields,
-    })
-    .strict(),
+  z.object({
+    tool: z.literal('search_volumes'),
+    query: z.string().trim().min(1).max(400),
+    limit: z.number().int().min(1).max(6).optional(),
+    ...probeDoneFields,
+  }),
+  z.object({
+    tool: z.literal('grep_prose'),
+    groups: z
+      .array(z.array(z.string().trim().min(1).max(120)).min(1).max(6))
+      .min(1)
+      .max(4),
+    turnRange: probeTurnRangeSchema,
+    limit: z.number().int().min(1).max(8).optional(),
+    ...probeDoneFields,
+  }),
+  z.object({
+    tool: z.literal('list_character_timeline'),
+    character: z.string().trim().min(1).max(120),
+    turnRange: probeTurnRangeSchema,
+    limit: z.number().int().min(1).max(8).optional(),
+    ...probeDoneFields,
+  }),
+  z.object({
+    tool: z.literal('read_turn_prose'),
+    turnIndex: z.number().int().min(1),
+    radius: z.number().int().min(0).max(1).optional(),
+    ...probeDoneFields,
+  }),
 ]);
 export type CopilotProbeStep = z.infer<typeof CopilotProbeStepSchema>;
 
-const CopilotPlannerDoneSchema = z
-  .object({
-    done: z.literal(true),
-    note: z.string().max(300).optional(),
-  })
-  .strict();
+const CopilotPlannerDoneSchema = z.object({
+  done: z.literal(true),
+  note: z.string().max(300).optional(),
+  reason: z.string().max(300).optional(),
+});
 
 type ProbeStore = Pick<
   SaveStore,
-  'getArchivedMemoriesForProbe' | 'getLineageProseForTurns' | 'getLineageL2Volumes'
+  'getArchivedMemoriesForProbe' | 'getLineageProseForTurns' | 'getLineageL2Volumes' | 'getDeletedTurnIndexes'
 >;
 
 export interface CopilotProbeToolExecutionContext {
@@ -96,12 +92,17 @@ export interface CopilotProbeToolExecutionContext {
   windowStartTurnIndex?: number;
   /** 本次查证剩余可直接读取无损原稿的回合数（总上限 4） */
   directProseTurnLimit?: number;
+  /** 此前已由 read_turn_prose 直读过的回合（用于避免重复占用剩余配额） */
+  alreadyDirectReadTurnIds?: Set<string>;
 }
 
 export interface CopilotDirectProse {
   turnIndex: number;
   userInput: string;
   proseText: string;
+  /** 原稿超过直读上限被截断时置真，并记录原始字数 */
+  truncated?: boolean;
+  originalLength?: number;
 }
 
 export interface CopilotProbeToolResult {
@@ -160,9 +161,12 @@ export function executeCopilotProbeTool(
 
   if (step.tool === 'search_volumes') {
     const allVolumes = saveStore.getLineageL2Volumes(headTurnId);
-    const volumes = params.windowStartTurnIndex !== undefined
-      ? allVolumes.filter((volume) => volume.toTurnIndex < (params.windowStartTurnIndex as number))
-      : allVolumes;
+    const deletedTurnIndexes = saveStore.getDeletedTurnIndexes(headTurnId);
+    const volumes = filterQueryableL2Volumes({
+      volumes: allVolumes,
+      windowStartTurnIndex: params.windowStartTurnIndex,
+      deletedTurnIndexes,
+    });
     const limit = Math.min(6, step.limit ?? 4);
     const scoring = scoreL2VolumesForQuery({
       volumes,
@@ -177,10 +181,13 @@ export function executeCopilotProbeTool(
       ? '卷宗索引无命中。可换用更具体的关键词，或调用 grep_prose 直接检索旧正文。'
       : top
           .map((hit, index) => {
-            const anchorText = hit.anchors.length > 0
-              ? `｜锚点：${hit.anchors.map((anchor) => `[第${anchor}回]`).join('')}`
-              : '';
-            return `${index + 1}. [T${hit.volume.fromTurnIndex}-T${hit.volume.toTurnIndex}] ${hit.volume.title}${anchorText}｜摘要：${clip(params.sanitizeForPrompt(hit.volume.summaryText), 420)}`;
+            const sanitizedVolume = {
+              ...hit.volume,
+              title: params.sanitizeForPrompt(hit.volume.title),
+              summaryText: params.sanitizeForPrompt(hit.volume.summaryText),
+            };
+            const digest = buildIndexedVolumeDigest({ ...hit, volume: sanitizedVolume }, 480);
+            return `${index + 1}. ${digest}`;
           })
           .join('\n');
     return {
@@ -316,10 +323,16 @@ export function executeCopilotProbeTool(
       0,
       Math.min(MAX_DIRECT_READ_TURNS, params.directProseTurnLimit ?? MAX_DIRECT_READ_TURNS),
     );
-    const selected = desiredTurnIndexes
+    const desiredMemories = desiredTurnIndexes
       .map((turnIndex) => allowed.find((memory) => memory.turnIndex === turnIndex))
-      .filter((memory): memory is FloorMemoryRecord => Boolean(memory))
-      .slice(0, remainingSlots);
+      .filter((memory): memory is FloorMemoryRecord => Boolean(memory));
+    const unreadMemories = desiredMemories.filter(
+      (memory) => !params.alreadyDirectReadTurnIds?.has(memory.turnId),
+    );
+    if (desiredMemories.length > 0 && unreadMemories.length === 0) {
+      return emptyToolResult(step.tool, '目标及相邻回合已在先前回合读过无损原稿，无需重复读取。');
+    }
+    const selected = unreadMemories.slice(0, remainingSlots);
     if (selected.length === 0) {
       return emptyToolResult(step.tool, '本次查证的无损原稿直读配额已用尽（上限 4 回）。');
     }
@@ -337,16 +350,20 @@ export function executeCopilotProbeTool(
         observationLines.push(`[第${memory.turnIndex}回] 正文为空，未提取原稿。`);
         continue;
       }
-      const capped = cleanProse.slice(0, 6000);
+      const truncated = cleanProse.length > 6000;
+      const capped = truncated ? cleanProse.slice(0, 6000) : cleanProse;
       result.candidateMemories.push(memory);
       result.visitedTurnIds.push(memory.turnId);
       result.directProseByTurnId.set(memory.turnId, {
         turnIndex: memory.turnIndex,
         userInput: prose.get(memory.turnId)?.userInput || '',
         proseText: capped,
+        ...(truncated ? { truncated: true, originalLength: cleanProse.length } : {}),
       });
       observationLines.push(
-        `[第${memory.turnIndex}回] 已读取无损原稿（${capped.length}字）：${clip(capped, 700)}`,
+        truncated
+          ? `[第${memory.turnIndex}回] 已截取前 ${capped.length.toLocaleString()}/${cleanProse.length.toLocaleString()} 字（未含后半段）：${clip(capped, 700)}`
+          : `[第${memory.turnIndex}回] 已读取无损原稿（${capped.length}字）：${clip(capped, 700)}`,
       );
     }
     result.observation = observationLines.join('\n') || '未取得可读正文。';
@@ -392,8 +409,48 @@ function parsePlannerResponse(
   if (!jsonText) return { kind: 'invalid' };
   try {
     const parsed: unknown = JSON.parse(jsonText);
-    if (CopilotPlannerDoneSchema.safeParse(parsed).success) return { kind: 'done' };
-    const step = CopilotProbeStepSchema.safeParse(parsed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'invalid' };
+    const cleaned = Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter(
+        ([, value]) => value !== null && value !== undefined,
+      ),
+    );
+    if (cleaned.tool === undefined && CopilotPlannerDoneSchema.safeParse(cleaned).success) return { kind: 'done' };
+    if (typeof cleaned.limit === 'number' && Number.isFinite(cleaned.limit)) {
+      const maxLimit = cleaned.tool === 'search_volumes' ? 6 : 8;
+      cleaned.limit = Math.max(1, Math.min(maxLimit, Math.round(cleaned.limit)));
+    }
+    if (
+      Array.isArray(cleaned.turnRange) &&
+      cleaned.turnRange.length === 2 &&
+      cleaned.turnRange.every((value) => typeof value === 'number' && Number.isFinite(value))
+    ) {
+      cleaned.turnRange = cleaned.turnRange
+        .map((value) => Math.max(1, Math.round(value as number)))
+        .sort((a, b) => (a as number) - (b as number));
+    }
+    if (typeof cleaned.radius === 'number' && Number.isFinite(cleaned.radius)) {
+      cleaned.radius = Math.max(0, Math.min(1, Math.round(cleaned.radius)));
+    }
+    if (cleaned.tool === 'grep_prose' && Array.isArray(cleaned.groups)) {
+      cleaned.groups = cleaned.groups
+        .filter(Array.isArray)
+        .map((group) =>
+          (group as unknown[])
+            .filter((term): term is string => typeof term === 'string')
+            .map((term) => term.trim())
+            .filter(Boolean)
+            .slice(0, 6),
+        )
+        .filter((group) => group.length > 0)
+        .slice(0, 4);
+    }
+    if (cleaned.tool === undefined && cleaned.done === true) {
+      return CopilotPlannerDoneSchema.safeParse(cleaned).success
+        ? { kind: 'done' }
+        : { kind: 'invalid' };
+    }
+    const step = CopilotProbeStepSchema.safeParse(cleaned);
     if (step.success) return { kind: 'step', step: step.data };
     return { kind: 'invalid' };
   } catch {
@@ -565,6 +622,7 @@ export async function runCopilotMultiHopProbe(
           ...params,
           step,
           directProseTurnLimit: Math.max(0, MAX_DIRECT_READ_TURNS - directById.size),
+          alreadyDirectReadTurnIds: new Set(directById.keys()),
         });
       } catch (err) {
         degraded = true;
@@ -594,6 +652,7 @@ export async function runCopilotMultiHopProbe(
 
     const recovered: FloorMemoryRecord[] = [];
     const fullProseByTurnId = new Map<string, FullProseTurnPayload>();
+    const proseSnippetsByTurnId = new Map<string, string[]>();
     const recoveredIds = new Set<string>();
     for (const turnId of directOrder) {
       const memory = candidateById.get(turnId);
@@ -601,10 +660,22 @@ export async function runCopilotMultiHopProbe(
       if (!memory || !payload) continue;
       recovered.push(memory);
       recoveredIds.add(turnId);
-      fullProseByTurnId.set(turnId, {
-        userInput: payload.userInput,
-        proseText: payload.proseText,
-      });
+      if (payload.truncated) {
+        // 超过 6,000 字的直读只保留前段摘录并显式标注截断，绝不伪装成完整无损全文
+        const originalLength = payload.originalLength ?? payload.proseText.length;
+        const previousSnippets = candidateSnippets.get(turnId) || [];
+        proseSnippetsByTurnId.set(turnId, [
+          ...new Set([
+            ...previousSnippets,
+            `${payload.proseText}\n……（正文共 ${originalLength.toLocaleString()} 字，直读工具仅截取前 ${payload.proseText.length.toLocaleString()} 字，未含后半段）`,
+          ]),
+        ]);
+      } else {
+        fullProseByTurnId.set(turnId, {
+          userInput: payload.userInput,
+          proseText: payload.proseText,
+        });
+      }
     }
 
     const candidatePool = [...candidateById.values()]
@@ -655,12 +726,12 @@ export async function runCopilotMultiHopProbe(
       }
     }
 
-    const recoveredSnippetMap = new Map<string, string[]>();
     for (const memory of recovered) {
       if (directById.has(memory.turnId)) continue;
       const snippets = candidateSnippets.get(memory.turnId);
       if (snippets && snippets.length > 0) {
-        recoveredSnippetMap.set(memory.turnId, snippets);
+        const previous = proseSnippetsByTurnId.get(memory.turnId) || [];
+        proseSnippetsByTurnId.set(memory.turnId, [...new Set([...previous, ...snippets])]);
       }
     }
 
@@ -672,7 +743,7 @@ export async function runCopilotMultiHopProbe(
     return {
       recovered,
       fullProseByTurnId,
-      proseSnippetsByTurnId: recoveredSnippetMap,
+      proseSnippetsByTurnId,
       hops,
       degraded,
       ...(error ? { error } : {}),

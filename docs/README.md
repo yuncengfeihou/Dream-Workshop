@@ -1,8 +1,8 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
-> **引擎版本**：`DreamForge v0.11.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 4` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，服务端口 `127.0.0.1:3789`）
-> **当前状态**　v0.11.0 [施工方案](./design/archive/%5B已完成%5D造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md) 已归档。2026-12-15 [独立复核与验收报告](./reports/造梦工坊v0.11.0独立复核与验收报告.md) 所列 2 项 P0、7 组 P1、6 项 P2 及 7 项连带/走查细节均已闭环修复，通过 `pnpm run verify:all` 11/11、隔离实机 Chrome 端到端复验与正式服务重启核验（`http://127.0.0.1:3789` HTTP 200），已转评**放行**。
-> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[正在进行]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md](./design/%5B正在进行%5D造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md) ｜ [v0.12.0 独立复核与验收报告](./reports/造梦工坊v0.12.0独立复核与验收报告.md)（2026-12-15 初验暂缓放行，待修复与复验）。
+> **引擎版本**：`DreamForge v0.12.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 4` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，服务端口 `127.0.0.1:3789`）
+> **当前状态**　v0.12.0 [施工方案](./design/archive/%5B已完成%5D造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md) 已归档。2026-12-15 [独立复核与验收报告](./reports/造梦工坊v0.12.0独立复核与验收报告.md) 所列 5 项 P1、8 项 P2 与 6 项顺手收口（`01–09`、`补-01–补-04`、`S1–S6`）均已闭环修复，通过 `pnpm run verify:all`、隔离真模型抽检、双端 Chrome 复验与正式服务重启核验（`http://127.0.0.1:3789` HTTP 200 `v0.12.0`），已转评**放行**。
+> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ 当前无活跃 `[未开工]/[正在进行]` 方案；[v0.12.0 独立复核与验收报告](./reports/造梦工坊v0.12.0独立复核与验收报告.md) 已闭环归档。
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -20,8 +20,8 @@
     │   └── 自定义UI面板SDK开发指南.md             # v0.8 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
-    │   ├── [正在进行]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md # 【v0.12 施工方案·待修复复验】父子缓存断点诊断 + 窗口观测 + 可溯源 L2 卷宗 + 逃生舱索引与 Copilot 有界多跳取证
-    │   └── archive/                           # 【已完成方案历史归档（17 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │   └── archive/                           # 【已完成方案历史归档（18 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │       ├── [已完成]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md # 【v0.12 已验收归档】缓存断点诊断 + 窗口观测 + 可溯源 L2 卷宗 + 逃生舱索引与 Copilot 有界多跳取证
     │       ├── [已完成]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md
     │       ├── [已完成]上下文与记忆架构优化方案与反过度设计审计.md
     │       ├── [已完成]造梦工坊v0.5线性时间线与回合聚合重构方案.md
@@ -40,7 +40,7 @@
     │       ├── [已完成]造梦工坊创作体验、上下文与架构优化施工方案.md
     │       └── [已完成]造梦工坊核心大文件渐进式模块化拆分规划方案.md
     └── reports/
-        ├── 造梦工坊v0.12.0独立复核与验收报告.md     # 【v0.12.0 初验暂缓放行】含真模型样例、长档取证复现与双端页面证据
+        ├── 造梦工坊v0.12.0独立复核与验收报告.md     # 【v0.12.0 当前验收主报告·已闭环放行】含真模型样例、长档取证复现、双端页面证据与复验闭环记录
         ├── 造梦工坊v0.11.0独立复核与验收报告.md     # 【v0.11.0 当前验收主报告·已闭环放行】独立复核与 15+7 项修复复验闭环记录
         ├── 造梦工坊创作体验与上下文优化验收报告.md # 【v0.10 阶段验收报告】Batch 1–4 + M1/M2 模块化拆分统一验收证据
         ├── 造梦工坊v0.10.0独立复核与缺陷清单.md   # 【独立复核·已闭环放行】14 项缺陷（R-01~R-13 + T41）已全部修复并通过复验
@@ -70,7 +70,7 @@
 | `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
 | `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
 | `pnpm run test:text-llm` | [verify-text-llm.ts](../scripts/suites/verify-text-llm.ts) | ~1s / 无模型费 | **v0.11 三协议文本 LLM 离线回归**：本机 Mock Server 验证 `anthropic_messages` / `openai_chat` / `openai_responses` 非流式与缓存 Usage、严格 JSON、SSE Thinking 隔离、`response.failed`、4xx 不重试、`AbortSignal` 与 `draftModels` 无副作用探测 |
-| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~6s / 无主笔费 | **核心契约对抗测试 T1–T63**（覆盖生命周期/WorldPack v4/Preset v5 单一真源契约、PMI+PPR/逃生舱 T46–T49、剧情推进与双形态呼吸导演 T50–T55、场记严审重抽/动态主角持有/身份隔离/长档窗口外重抽 T56–T63） |
+| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~10s / 无主笔费 | **核心契约对抗测试 T1–T68**（覆盖生命周期/WorldPack v4/Preset v5 单一真源契约、PMI+PPR/逃生舱 T46–T49、剧情推进与双形态呼吸导演 T50–T55、场记严审重抽/动态主角持有/身份隔离/长档窗口外重抽 T56–T63、缓存诊断/卷宗锚点/多跳取证与畸形环境变量安全降级 T64–T68） |
 | `pnpm run test:batch-d` | [verify-batch-d.ts](../scripts/suites/verify-batch-d.ts) | ~4s / 无模型费 | **v0.7 Batch D 全栈体验闭环验收**：5 套开局模板创建与 0 error/warn 体检、确定性 `state-events` 微调与模块休眠/指令核销、实体/NPC 固化升格与 409 重名防线/显式 `merge`、`POST /api/worldpacks/:id/lint` 无副作用草稿预检 |
 | `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **23 项**静态契约体检门禁（原有 22 项 + `INVALID_METER_TURN_LIMIT`；`error=0` 方可通过） |
 | `pnpm run upgrade:assets` | [upgrade-local-assets-v4.ts](../scripts/suites/upgrade-local-assets-v4.ts) | ~2s / 无 API | 本地资产 v3/v4→WP v4 / Preset v5 离线升级：先 `VACUUM INTO` 热备至 `data/backups/pre-v011-*`，迁移特殊篇幅/词表至专属预设并清理 `ui-state.json` 已淘汰主题；不读写真实存档 |
