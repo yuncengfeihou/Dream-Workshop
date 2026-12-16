@@ -4,7 +4,7 @@
 > **当前主线**　v0.12 施工方案已转 `[已完成]` 并归档：[v0.12 施工方案](./docs/design/archive/[已完成]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md)；[v0.12.0 独立复核与验收报告](./docs/reports/造梦工坊v0.12.0独立复核与验收报告.md) 所列 5 P1（`01–05`）、8 P2（`06–09` + `补-01–补-04`）、6 项顺手收口（`S1–S6`）全部修复并通过复验。
 > **工作区**　`main` 保留未提交的 v0.12.0 源码、回归测试与文档变更；`data/`（含 `data/playwright-v012-recheck/` 证据与临时数据）与 `.env` 均被忽略，严禁暂存 `data/`、`.env` 或外层只读参考目录。
 > **上次服务核验**　2026-12-15，`pnpm run server:restart` 已以最新构建重启，`http://127.0.0.1:3789/api/health` 返回 HTTP 200、`ok: true`、`engine: "造梦工坊 DreamForge v0.12.0"`（PID 34588）；日志写入 `logs/server-console*.log`。
-> **契约与方案同步**　[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 已升级至 v0.12.0（新增 §4.8 缓存诊断/卷宗过滤/逃生舱精准点读/Copilot 有界多跳/前端切档隔离契约，T1–T68）；[ARCHITECTURE.md](./ARCHITECTURE.md) 与 [docs/README.md](./docs/README.md) 已同步 v0.12.0 与归档链接；`docs/design/` 一级目录仅保留常驻契约，无遗留 `[未开工]`/`[正在进行]` 方案。
+> **契约与方案同步**　[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 已升级至 v0.12.0（新增 §4.8 缓存诊断/卷宗过滤/逃生舱精准点读/Copilot 有界多跳/前端切档隔离契约，T1–T68）；[ARCHITECTURE.md](./ARCHITECTURE.md) 与 [docs/README.md](./docs/README.md) 已同步 v0.12.0 与归档链接；`docs/design/` 一级目录已落盘 [[未开工]v0.13 全站交互打磨施工方案](./docs/design/%5B未开工%5D造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md) 待第三方 Agent 施工。
 
 ---
 
@@ -27,5 +27,5 @@
 ## 3. 待办与后续备忘
 
 - **Git 提交前审阅**：检查 `git status` 与 `git diff`，确认只暂存源码/测试/文档，不暂存 `data/`、`.env` 与临时截图目录；当前 `docs/design/` 一级目录仅常驻契约，v0.12 方案已在 `docs/design/archive/[已完成]...`。
-- **产品契约同步状态**：已更新 `CONTEXT_AND_WORLDPACK_CONTRACT.md` §4.8、T1–T68 与归档指针；`docs/design/` 方案状态前缀与内部 `[√]` 已同步为 `[已完成]`。
-- **后续可选**：清理工作区 `data/saves` 中引用缺失测试世界包的孤立测试档（需用户确认，本会话未改动源数据）；补做真模型 Copilot 多跳 UI 与实体移动端回归。
+- **产品契约同步状态**：已更新 `CONTEXT_AND_WORLDPACK_CONTRACT.md` §4.8、T1–T68 与归档指针；v0.12 方案已归档 `[已完成]`，待办新方案 `[未开工]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md` 已落盘 `docs/design/`（内部子项均标 `[ ]`）。
+- **后续可选**：按 `docs/design/[未开工]造梦工坊v0.13...` 启动第三方施工；清理工作区 `data/saves` 中引用缺失测试世界包的孤立测试档（需用户确认，本会话未改动源数据）。
