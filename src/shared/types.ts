@@ -194,6 +194,32 @@ export interface WorldRegionDef {
   description?: string;
 }
 
+export interface OpeningCharacterOverride {
+  status?: LifeStatus;
+  role?: string;
+  attitude?: string;
+  delta?: string;
+  location?: string;
+  region?: string;
+  metrics?: Record<string, number>;
+}
+
+export interface OpeningProtagonistOverride {
+  baseAge?: number;
+  age?: number;
+  rankTitle?: string;
+  health?: string;
+  currentFocus?: string;
+  meters?: Record<string, number>;
+}
+
+export interface OpeningInitialStateOverrides {
+  eraDate?: string;
+  phase?: number;
+  protagonist?: OpeningProtagonistOverride;
+  characters?: Record<string, OpeningCharacterOverride>;
+}
+
 export interface WorldPackOpening {
   id: string;
   title: string;
@@ -201,6 +227,7 @@ export interface WorldPackOpening {
   content: string;
   initialLocation?: string;
   initialWeather?: string;
+  initialStateOverrides?: OpeningInitialStateOverrides;
 }
 
 export interface GuardrailRule {
@@ -489,9 +516,6 @@ export interface ExplicitSkillDef {
 }
 
 export interface NarrativeGuidanceConfig {
-  antiComplianceDefault?: string;
-  safetyNailsDefault: string[];
-  optionDimensions: string[];
   chroniclerExtraRules?: string;
   oocPlaceholder?: string;
   actionPlaceholder?: string;
@@ -544,6 +568,8 @@ export interface UiPaletteOverrides {
   textMuted?: string;
 }
 
+export type SidebarHiddenSection = 'overview' | 'characters' | 'memory' | 'canon';
+
 export interface WorldPackUiConfig {
   themePreset?: ThemePresetId;
   defaultColorMode?: UiColorMode;
@@ -551,11 +577,7 @@ export interface WorldPackUiConfig {
   paletteOverrides?: UiPaletteOverrides;
   terminology?: UiTerminology;
   sidebarLayout?: {
-    showAgeClock?: boolean;
-    showMetersInHeader?: boolean;
-    defaultDrawerOpen?: boolean;
-    hiddenSections?: string[];
-    [key: string]: unknown;
+    hiddenSections?: SidebarHiddenSection[];
   };
   /** 作品封面资产 id（scope/file） */
   coverAsset?: string;
@@ -666,8 +688,7 @@ export interface DreamForgeWidgetSnapshot {
   worldPack: {
     id: string;
     title: string;
-    subtitle: string;
-    genre: string;
+    description?: string;
     protagonistName: string;
     capabilities?: WorldPackCapabilities;
     meters: CustomMeterDef[];
@@ -718,9 +739,8 @@ export interface WorldPackMeta {
   schemaVersion: number;
   id: string;
   title: string;
-  subtitle: string;
+  description?: string;
   author: string;
-  genre: string;
   tags?: string[];
   createdAt?: number;
   workKind: 'adaptation' | 'original';
@@ -1759,6 +1779,8 @@ export interface NarrativeSpec {
     novel?: string;
     dialogue?: string;
   };
+  /** 可选显式开关：true 始终向正文主笔注入形态提示词；false 永不注入；缺省按模式与自定义文案自动判断 */
+  injectCadencePrompt?: boolean;
   actionRepeatBlacklist?: string[];
 }
 

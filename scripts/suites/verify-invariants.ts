@@ -1,6 +1,6 @@
 /**
  * DreamForge 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T73：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13 交互契约回归。
+ * 覆盖 T1–T77：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13/v0.14 交互契约回归。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -84,6 +84,7 @@ import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.j
 import {
   alignInitialStateRename,
   alignInitialStateWithMeta,
+  resolveEffectiveOpeningPreview,
   resolveOpeningState,
 } from '../../src/server/engine/opening-state.js';
 import { mergeCopilotDeepProbeEvidence, runCopilotTurn } from '../../src/server/engine/copilot-chat.js';
@@ -141,9 +142,11 @@ import { assemblePass2WriterPrompt, buildPass2WriterRulesText } from '../../src/
 import {
   buildChroniclerPromptInputs,
   buildL2SliceDigest,
+  extractCriticRuleReference,
   L2_VOLUME_COMPILER_SYSTEM_PROMPT,
   parseManualStateInstruction,
   pass3BundledCueProvider,
+  repairProseWithCritic,
   runChroniclerAndOptions,
   runPass3Aftermath,
   sanitizeRawDomainEvent,
@@ -151,6 +154,7 @@ import {
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
 import { SaveLifecycleService } from '../../src/server/engine/save-lifecycle.js';
 import { mergeWorldPackMetaPatch } from '../../src/server/db/worldpack.js';
+import { collectAdmittedCriticConstantEntities } from '../../src/server/routes/saves-stream.js';
 import { WorldPackMetaPatchSchema } from '../../src/shared/worldpack-schemas.js';
 import { createDefaultSaveUiState, createDefaultUiState, mergeUiStatePatch } from '../../src/shared/ui-state.js';
 import { TurnTrace } from '../../src/server/engine/turn-trace.js';
@@ -186,9 +190,15 @@ import {
 } from '../../src/shared/copilot-personas.js';
 import {
   DEFAULT_CADENCE_PROMPTS,
+  describeCadenceDecision,
   normalizeCadencePrompts,
   resolveEffectiveCadencePrompt,
+  shouldInjectCadencePrompt,
 } from '../../src/shared/cadence-prompts.js';
+import {
+  hasOpeningInitialStateOverrides,
+  normalizeOpeningInitialStateOverrides,
+} from '../../src/shared/opening-state.js';
 import { rewriteMemoryQueryWithFastLlm, shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
 import {
   formatFloorMemoryForRerank,
@@ -218,12 +228,11 @@ function createTempDir(): string {
 
 function makeGenericMeta(withRegions = true): WorldPackMeta {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     id: 'test_inv_wp',
     title: '星环测试世界',
-    subtitle: '通用多区奇幻测试世界',
+    description: '通用多区奇幻测试世界',
     author: 'InvariantSuite',
-    genre: '奇幻',
     workKind: 'original',
     capabilities: {
       regions: withRegions,
@@ -248,8 +257,6 @@ function makeGenericMeta(withRegions = true): WorldPackMeta {
       : [],
     explicitSkills: [],
     narrativeGuidance: {
-      safetyNailsDefault: [],
-      optionDimensions: ['调查', '交涉'],
     },
     phaseNames: { 1: '第一阶段', 2: '第二阶段' },
     sceneChoicesByPhase: {},
@@ -448,12 +455,11 @@ function seedWorldPack(fp: string, meta: WorldPackMeta, initState: LiveWorldStat
 /** v0.7 最小通用微内核原创卡：7 项能力全关、无伴侣、无显式技能、短句篇幅 120–300 */
 function makeMinimalKernelMeta(): WorldPackMeta {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     id: 'test_inv_minimal',
     title: '极简内核测试世界',
-    subtitle: '零能力开关原创短句卡',
+    description: '零能力开关原创短句卡',
     author: 'InvariantSuite',
-    genre: '短篇',
     workKind: 'original',
     capabilities: {},
     protagonistName: '阿禾',
@@ -464,8 +470,6 @@ function makeMinimalKernelMeta(): WorldPackMeta {
     regions: [],
     explicitSkills: [],
     narrativeGuidance: {
-      safetyNailsDefault: [],
-      optionDimensions: ['观察', '行动'],
     },
     phaseNames: {},
     sceneChoicesByPhase: {},
@@ -606,7 +610,7 @@ function moduleItemsOf(state: LiveWorldState, moduleId: string): Array<{ name: s
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.13.0 不变量与资产契约对抗测试（T1–T73）...\n');
+    console.log('🛡️ 启动 DreamForge v0.14.0 不变量与资产契约对抗测试（T1–T77）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -6776,7 +6780,7 @@ async function runTests() {
         relations: WorldPackRelation[];
       };
       assert.equal(export44.format, 'dreamforge-worldpack-json');
-      assert.equal(export44.version, 3);
+      assert.equal(export44.version, 4);
       const jsonImportRes = await t44Ctx.app.request('/api/worldpacks/import-json', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -7060,7 +7064,6 @@ async function runTests() {
           narrativeGuidance: {
             chroniclerExtraRules: null,
             oocPlaceholder: '   ',
-            safetyNailsDefault: ['  底线一  ', ''],
           },
           calendarConfig: { childTracker: '' },
         }),
@@ -7069,7 +7072,7 @@ async function runTests() {
       const exportAfterClear44Res = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/export-json`);
       const exportAfterClear44 = (await exportAfterClear44Res.json()) as typeof export44;
       assert.equal(exportAfterClear44.meta.narrativeGuidance.chroniclerExtraRules, undefined, 'T44: narrativeGuidance 置 null 必须删键而非留 null');
-      assert.deepEqual(exportAfterClear44.meta.narrativeGuidance.safetyNailsDefault, ['底线一']);
+      assert.equal(Object.hasOwn(exportAfterClear44.meta.narrativeGuidance, 'oocPlaceholder'), false, 'T44: 空白 oocPlaceholder 必须归一删键');
       const roundtripAfterClear44Res = await t44Ctx.app.request('/api/worldpacks/import-json', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -7248,12 +7251,8 @@ async function runTests() {
         'T45: Pass 1 Director 必须接收同步的 system_top 与专属 director 槽位内容',
       );
 
-      // assemblePass2WriterPrompt：<system_top_preset> 必须在 <writer_rules> 之后、<constant_lore> 之前，且 antiComplianceDefault 留空时省略该行
+      // assemblePass2WriterPrompt：<system_top_preset> 必须在 <writer_rules> 之后、<constant_lore> 之前，且已清理重复指导字段
       const noAntiMeta = makeGenericMeta(true);
-      noAntiMeta.narrativeGuidance = {
-        ...noAntiMeta.narrativeGuidance,
-        antiComplianceDefault: '',
-      };
       const init45 = makeGenericState('北境');
       const constEnt45 = makeStaticEntity({
         id: 'ent_t45_const',
@@ -7301,12 +7300,9 @@ async function runTests() {
         'T45: L0 极冷区标签顺序必须严格为 <writer_rules> -> <system_top_preset> -> <constant_lore> -> <narrative_spec_and_style>',
       );
       const lastUserMsg = String(assembledNoAnti.messages[assembledNoAnti.messages.length - 1]?.content || '');
-      assert.equal(lastUserMsg.includes('- 反顺从独立意志提醒：'), false, 'T45: antiComplianceDefault 为空时必须省略空提醒行');
-
-      const withAntiMeta = makeGenericMeta(true);
-      withAntiMeta.narrativeGuidance.antiComplianceDefault = '配角按私心行事不迎合';
-      const assembledWithAnti = assemblePass2WriterPrompt({
-        meta: withAntiMeta,
+      assert.equal(lastUserMsg.includes('- 反顺从独立意志提醒：'), false, 'T45: 已清理的重复指导字段不得再注入提醒行');
+      const assembledWithAntiNotes = assemblePass2WriterPrompt({
+        meta: noAntiMeta,
         constantEntities: [constEnt45],
         demotedAlwaysEntities: [],
         allEntities: [constEnt45],
@@ -7323,15 +7319,22 @@ async function runTests() {
           presentCharacters: ['沈砚'],
           beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
           skillDecision: { allowed: false, skillId: null, cost: 0 },
-          antiComplianceNotes: [],
+          antiComplianceNotes: ['配角按私心行事不迎合'],
           safetyNails: ['安全线'],
           handoffHook: 'h',
           targetMinChars: 1200,
         },
         actionIntent: { text: '试探提问' },
       });
-      const lastUserMsgWithAnti = String(assembledWithAnti.messages[assembledWithAnti.messages.length - 1]?.content || '');
-      assert.ok(lastUserMsgWithAnti.includes('- 反顺从独立意志提醒：配角按私心行事不迎合'), 'T45: 非空 antiComplianceDefault 必须注入 <director_beats>');
+      const lastUserMsgWithNotes = String(
+        assembledWithAntiNotes.messages[assembledWithAntiNotes.messages.length - 1]?.content || '',
+      );
+      assert.ok(
+        lastUserMsgWithNotes.includes('- 反顺从独立意志提醒：配角按私心行事不迎合'),
+        'T45: directorSheet.antiComplianceNotes 必须持续注入 <director_beats> 动态提醒行',
+      );
+      assert.ok(l0Str45.includes('世界法则正文'), 'T45: 常驻世界法则必须通过 <constant_lore> 注入 L0 极冷前缀');
+      assert.ok(lastUserMsg.includes('<director_beats'), 'T45: Pass 2 必须注入 <director_beats>');
 
       assert.ok(
         TEXT_RULE_COMPONENT_TEMPLATES.some((r) => r.id === 'global_prompt_hide_ornament' && r.scope === 'for_prompt'),
@@ -7385,14 +7388,14 @@ async function runTests() {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          narrativeGuidance: { antiComplianceDefault: '独立意志测试' },
+          narrativeGuidance: { oocPlaceholder: '独立意志测试' },
           calendarConfig: { protagonistAppearance: { minAge: 18, note: '外观定格十八岁' } },
           uiConfig: { terminology: { turnUnit: '章', submitAction: '落笔' } },
         }),
       });
       assert.equal(patchRestoredRes.status, 200);
       const patched45 = (await patchRestoredRes.json()) as { meta: WorldPackMeta };
-      assert.equal(patched45.meta.narrativeGuidance.antiComplianceDefault, '独立意志测试');
+      assert.equal(patched45.meta.narrativeGuidance.oocPlaceholder, '独立意志测试');
       assert.deepEqual(patched45.meta.calendarConfig.protagonistAppearance, { minAge: 18, note: '外观定格十八岁' });
       assert.equal(patched45.meta.uiConfig?.terminology?.turnUnit, '章');
 
@@ -7400,14 +7403,14 @@ async function runTests() {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          narrativeGuidance: { antiComplianceDefault: null },
+          narrativeGuidance: { oocPlaceholder: null },
           calendarConfig: { protagonistAppearance: null },
           uiConfig: { terminology: { turnUnit: null, submitAction: null } },
         }),
       });
       assert.equal(clearRestoredMetaRes.status, 200);
       const cleared45 = (await clearRestoredMetaRes.json()) as { meta: WorldPackMeta };
-      assert.equal(cleared45.meta.narrativeGuidance.antiComplianceDefault, undefined);
+      assert.equal(cleared45.meta.narrativeGuidance.oocPlaceholder, undefined);
       assert.equal(cleared45.meta.calendarConfig.protagonistAppearance, undefined);
       assert.equal(cleared45.meta.uiConfig?.terminology, undefined);
 
@@ -11156,7 +11159,7 @@ async function runTests() {
           engine: string;
           models: { writer: { contextWindowTokens?: number } };
         };
-        assert.ok(health68.engine.includes('v0.13.0'), 'T68: 引擎版本必须收口到 v0.13.0');
+        assert.ok(health68.engine.includes('v0.14.0'), 'T68: 引擎版本必须收口到 v0.14.0');
         assert.equal(health68.models.writer.contextWindowTokens, 200000, 'T68: /api/health 必须暴露当前窗口上限');
 
         const inspect68 = await request68(`/api/saves/${created68.meta.id}/turns/${t2.id}/inspect`);
@@ -11881,7 +11884,517 @@ async function runTests() {
       }
     }
 
-    console.log('\n🎉 DreamForge v0.13.0 全站交互打磨与契约对抗套件（T1–T73）全部通过！');
+    // ==================== T74 (v0.14): 开场白稀疏覆盖同源解析与建档/切换生效 ====================
+    {
+      const meta74 = makeGenericMeta(true);
+      meta74.id = 'wp_t74';
+      meta74.protagonistName = '沈砚';
+      meta74.phaseNames = { 1: '第一阶段', 2: '第二阶段', 3: '第三阶段' };
+      const base74 = makeGenericState('北境·雪原驿');
+      base74.world.region = '北境';
+      base74.protagonist.baseAge = 18;
+      base74.protagonist.age = 18;
+      base74.protagonist.rankTitle = '学徒';
+      base74.protagonist.health = '健康';
+      base74.protagonist.currentFocus = '赶路';
+      base74.protagonist.meters = { hp: 100, mp: 50, focus: 80 };
+      base74.characters['陆青'] = {
+        ...base74.characters['陆青'],
+        metrics: { affection: 30, trust: 40 },
+      };
+      const baseSnapshot74 = structuredClone(base74);
+
+      const inherited74 = resolveOpeningState({
+        initialState: base74,
+        meta: meta74,
+        opening: { id: 'op_inherit74', title: '继承', description: '', content: 'c' },
+        allEntities: [],
+      });
+      assert.equal(inherited74.world.eraDate, base74.world.eraDate, 'T74: 未覆盖时继承默认时间');
+      assert.equal(inherited74.world.phase, base74.world.phase, 'T74: 未覆盖时继承默认阶段');
+      assert.equal(inherited74.protagonist.age, 18, 'T74: 未覆盖时继承默认年龄');
+
+      const overrideOpening74: WorldPackOpening = {
+        id: 'op_override74',
+        title: '覆盖开局',
+        description: '',
+        content: '覆盖正文。',
+        initialStateOverrides: {
+          eraDate: '  新春·初三  ',
+          phase: 2,
+          protagonist: {
+            baseAge: 22,
+            rankTitle: '行者',
+            health: '轻伤',
+            currentFocus: '探案',
+            meters: { hp: 80 },
+          },
+          characters: {
+            陆青: { status: '外放退场', attitude: '戒备', location: '北城门', metrics: { affection: 20 } },
+            新客: { status: '活跃', location: '驿站', metrics: { trust: 35 } },
+          },
+        },
+      };
+      const resolved74 = resolveOpeningState({
+        initialState: base74,
+        meta: meta74,
+        opening: overrideOpening74,
+        allEntities: [],
+      });
+      assert.equal(resolved74.world.eraDate, '新春·初三', 'T74: 覆盖时间必须 trim 生效');
+      assert.equal(resolved74.world.phase, 2, 'T74: 覆盖阶段必须生效');
+      assert.equal(resolved74.world.phaseName, '第二阶段', 'T74: phase 覆盖必须同步 phaseNames');
+      const unmappedPhase74 = resolveOpeningState({
+        initialState: base74,
+        meta: meta74,
+        opening: {
+          id: 'op_unmapped_phase74',
+          title: '未声明阶段',
+          description: '',
+          content: 'c',
+          initialStateOverrides: { phase: 9 },
+        },
+        allEntities: [],
+      });
+      assert.equal(unmappedPhase74.world.phase, 9, 'T74: 未声明 phaseNames 的覆盖阶段仍须生效');
+      assert.equal(
+        unmappedPhase74.world.phaseName,
+        '',
+        'T74: 覆盖阶段无 phaseNames 映射时不得残留旧阶段名',
+      );
+      assert.equal(resolved74.protagonist.baseAge, 22, 'T74: 主角 baseAge 覆盖必须生效');
+      assert.equal(resolved74.protagonist.age, 22, 'T74: 未填 age 时由 baseAge 同步初始 age');
+      assert.equal(resolved74.protagonist.rankTitle, '行者');
+      assert.equal(resolved74.protagonist.health, '轻伤');
+      assert.equal(resolved74.protagonist.currentFocus, '探案');
+      assert.equal(resolved74.protagonist.meters.hp, 80, 'T74: 主角数值稀疏覆盖必须生效');
+      assert.equal(resolved74.protagonist.meters.mp, 50, 'T74: 未覆盖的主角数值必须保留');
+      assert.equal(resolved74.protagonist.meters.focus, 80);
+      const lu74 = resolved74.characters['陆青'];
+      assert.equal(lu74.status, '外放退场');
+      assert.equal(lu74.attitude, '戒备');
+      assert.equal(lu74.location, '北城门');
+      assert.equal(lu74.role, '同伴协理员', 'T74: 已有角色浅合并必须保留未覆盖字段');
+      assert.equal(lu74.tier, 'core');
+      assert.equal(lu74.metrics?.affection, 20);
+      assert.equal(lu74.metrics?.trust, 40, 'T74: 已有角色数值必须稀疏合并');
+      const newcomer74 = resolved74.characters['新客'];
+      assert.equal(newcomer74.status, '活跃');
+      assert.equal(newcomer74.role, '');
+      assert.equal(newcomer74.attitude, '');
+      assert.equal(newcomer74.delta, '');
+      assert.equal(newcomer74.tier, 'minor', 'T74: 未知角色必须以标准 CharacterLiveState 骨架水合');
+      assert.equal(newcomer74.location, '驿站');
+      assert.deepEqual(newcomer74.metrics, { trust: 35 });
+      assert.deepEqual(newcomer74.cse, { core: '', adaptive: '', situational: '' });
+      assert.deepEqual(newcomer74.directedStances, {});
+      assert.deepEqual(newcomer74.cseHistory, []);
+      assert.deepEqual(base74, baseSnapshot74, 'T74: 解析不得修改原 WorldPack initialState 对象');
+
+      assert.equal(
+        normalizeOpeningInitialStateOverrides({
+          eraDate: '   ',
+          phase: 0,
+          protagonist: { baseAge: null, rankTitle: '  ', meters: {} },
+          characters: { '   ': { role: 'x' }, 陆青: { role: ' ', metrics: { bad: Number.NaN } } },
+        }),
+        undefined,
+        'T74: 空值/非法值必须递归剔除并整体归一为 undefined',
+      );
+      assert.equal(hasOpeningInitialStateOverrides({}), false);
+      assert.equal(hasOpeningInitialStateOverrides({ eraDate: '春' }), true);
+      assert.deepEqual(
+        normalizeOpeningInitialStateOverrides({
+          eraDate: ' 春 ',
+          phase: 21,
+          protagonist: { baseAge: 20, age: null, meters: { hp: 70, bad: Number.NaN } },
+          characters: {
+            陆青: { status: '活跃', role: ' ', metrics: {} },
+            '   ': { status: '已故' },
+          },
+        }),
+        { eraDate: '春', protagonist: { baseAge: 20, meters: { hp: 70 } }, characters: { 陆青: { status: '活跃' } } },
+        'T74: 稀疏覆盖归一化必须裁剪空子键与越界 phase',
+      );
+
+      const preview74 = resolveEffectiveOpeningPreview({
+        meta: meta74,
+        initialState: base74,
+        opening: overrideOpening74,
+        allEntities: [],
+      });
+      assert.equal(preview74.effectivePhase, 2);
+      assert.equal(preview74.effectiveEraDate, '新春·初三');
+      assert.equal(preview74.phaseSource, 'override');
+      assert.equal(preview74.eraDateSource, 'override');
+      assert.equal(preview74.hasProtagonistOverride, true);
+      assert.deepEqual(preview74.overriddenCharacterNames, ['陆青', '新客']);
+      assert.equal(preview74.hasOverrides, true);
+      const previewInherited74 = resolveEffectiveOpeningPreview({
+        meta: meta74,
+        initialState: base74,
+        opening: { id: 'op_inherit74', title: '继承', description: '', content: 'c' },
+        allEntities: [],
+      });
+      assert.equal(previewInherited74.phaseSource, 'inherited');
+      assert.equal(previewInherited74.eraDateSource, 'inherited');
+      assert.equal(previewInherited74.hasOverrides, false);
+      assert.equal(previewInherited74.hasProtagonistOverride, false);
+      assert.deepEqual(previewInherited74.overriddenCharacterNames, []);
+
+      // lintWorldPack 对开场白 phase 未声明与越界均给出 CAPABILITY_CONFIG_MISMATCH
+      const lintReport74 = lintWorldPack({
+        meta: meta74,
+        initialState: base74,
+        entities: [],
+        relations: [],
+        openings: [
+          {
+            id: 'op_unmapped_phase74',
+            title: '未声明阶段',
+            description: 'd',
+            content: 'c',
+            initialLocation: '北境·雪原驿',
+            initialStateOverrides: { phase: 9 },
+          },
+          {
+            id: 'op_oob_phase74',
+            title: '越界阶段',
+            description: 'd',
+            content: 'c',
+            initialLocation: '北境·雪原驿',
+            initialStateOverrides: { phase: 99 },
+          },
+        ],
+      });
+      assert.ok(
+        lintReport74.warnings.some((w) => w.code === 'CAPABILITY_CONFIG_MISMATCH' && w.targetId === 'op_unmapped_phase74'),
+        'T74: lintWorldPack 必须对未在 phaseNames 声明的开场白 phase 给出 CAPABILITY_CONFIG_MISMATCH',
+      );
+      assert.ok(
+        lintReport74.warnings.some((w) => w.code === 'CAPABILITY_CONFIG_MISMATCH' && w.targetId === 'op_oob_phase74'),
+        'T74: lintWorldPack 必须对越界开场白 phase=99 给出 CAPABILITY_CONFIG_MISMATCH',
+      );
+
+      // 建档与第 0 回 switchOpening 均由后端 resolveOpeningState 应用覆盖
+      const t74Root = path.join(tmpDir, 't74_api');
+      const t74Dirs = {
+        savesDir: path.join(t74Root, 'saves'),
+        worldPacksDir: path.join(t74Root, 'worldpacks'),
+        presetsDir: path.join(t74Root, 'presets'),
+        assetsDir: path.join(t74Root, 'assets'),
+        tmpDir: path.join(t74Root, 'tmp'),
+      };
+      for (const dir of Object.values(t74Dirs)) fs.mkdirSync(dir, { recursive: true });
+      const wp74 = seedWorldPack(
+        path.join(t74Dirs.worldPacksDir, 'wp_t74.worldpack.sqlite'),
+        meta74,
+        base74,
+        [],
+        [],
+        [
+          { id: 'op_inherit74', title: '继承开局', description: '继承', content: '继承正文。' },
+          overrideOpening74,
+        ],
+      );
+      wp74.close();
+      const ctx74 = createAppContext({
+        ...t74Dirs,
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      try {
+        const createRes74 = await ctx74.app.request('/api/saves', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ worldPackId: 'wp_t74', openingId: 'op_override74' }),
+        });
+        assert.equal(createRes74.status, 200, 'T74: 带覆盖开场白建档必须成功');
+        const created74 = (await createRes74.json()) as {
+          meta: { id: string };
+          state: LiveWorldState;
+        };
+        assert.equal(created74.state.world.phase, 2, 'T74: 建档必须生效开场白 phase 覆盖');
+        assert.equal(created74.state.world.phaseName, '第二阶段', 'T74: 建档必须生效 phaseName 同步');
+        assert.equal(created74.state.world.eraDate, '新春·初三', 'T74: 建档必须生效 eraDate 覆盖');
+        assert.equal(created74.state.protagonist.age, 22, 'T74: 建档必须生效主角覆盖');
+        assert.equal(created74.state.protagonist.meters.hp, 80);
+        assert.equal(created74.state.characters['陆青'].status, '外放退场');
+        assert.equal(created74.state.characters['新客'].status, '活跃', 'T74: 建档必须水合未知角色覆盖');
+
+        const switchRes74 = await ctx74.app.request(`/api/saves/${created74.meta.id}/opening`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ openingId: 'op_inherit74' }),
+        });
+        assert.equal(switchRes74.status, 200, 'T74: 第 0 回切换开场白必须成功');
+        const switched74 = (await switchRes74.json()) as { state: LiveWorldState };
+        assert.equal(switched74.state.world.phase, base74.world.phase, 'T74: 切换至继承开场白后必须恢复默认阶段');
+        assert.equal(switched74.state.world.eraDate, base74.world.eraDate, 'T74: 切换至继承开场白后必须恢复默认时间');
+        assert.equal(switched74.state.protagonist.age, 18, 'T74: 切换后必须恢复默认主角状态');
+        assert.equal(switched74.state.characters['陆青'].attitude, '信任合作', 'T74: 切换后必须恢复默认人物状态');
+        assert.equal(switched74.state.characters['新客'], undefined, 'T74: 切换后不得残留上一开场白水合人物');
+      } finally {
+        ctx74.closeAll();
+      }
+      console.log('✅ T74 开场白 initialStateOverrides 同源稀疏覆盖 / 归一清空 / 建档与 switchOpening 生效 PASSED');
+    }
+
+    // ==================== T75 (v0.14): Critic 从 always 准入规则词条提取红线 ====================
+    {
+      const ruleHigh75 = makeStaticEntity({
+        id: 'ent_rule_high75',
+        comment: '高级红线',
+        category: 'rule',
+        content: '高级规则不可僭越。',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 120,
+      });
+      const ruleA75 = makeStaticEntity({
+        id: 'ent_rule_a75',
+        comment: '规则甲',
+        category: 'rule',
+        content: '规则甲正文。',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 100,
+      });
+      const ruleB75 = makeStaticEntity({
+        id: 'ent_rule_b75',
+        comment: '规则乙',
+        category: 'rule',
+        content: '规则乙正文。',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 100,
+      });
+      const nonRule75 = makeStaticEntity({
+        id: 'ent_culture75',
+        comment: '文化词条',
+        category: 'culture',
+        content: '非规则文化词条。',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 999,
+      });
+      const nonAlways75 = makeStaticEntity({
+        id: 'ent_rule_auto75',
+        comment: '非准入规则',
+        category: 'rule',
+        content: '非 always 规则不得进入 Critic 红线。',
+        activationPolicy: 'auto',
+        constant: false,
+        priority: 500,
+      });
+      const ref75 = extractCriticRuleReference([nonRule75, ruleB75, ruleHigh75, ruleA75, nonAlways75]);
+      assert.ok(ref75.includes('高级规则不可僭越。') && ref75.includes('规则甲正文。') && ref75.includes('规则乙正文。'), 'T75: 必须采纳 always + rule 词条');
+      assert.equal(ref75.includes('非规则文化词条'), false, 'T75: 非 rule 词条必须屏蔽');
+      assert.equal(ref75.includes('非 always 规则'), false, 'T75: 非 always 词条必须屏蔽');
+      assert.ok(
+        ref75.indexOf('高级规则不可僭越。') < ref75.indexOf('规则甲正文。') && ref75.indexOf('规则甲正文。') < ref75.indexOf('规则乙正文。'),
+        'T75: 红线提取必须按 priority DESC, id ASC 排序',
+      );
+      const longRule75 = makeStaticEntity({
+        id: 'ent_rule_long75',
+        comment: '超长规则',
+        category: 'rule',
+        content: '禁'.repeat(2000),
+        activationPolicy: 'always',
+        constant: true,
+        priority: 999,
+      });
+      const longRef75 = extractCriticRuleReference([longRule75, ruleA75]);
+      assert.equal(longRef75.length, 1200, 'T75: 红线参考必须截断至 1200 字');
+      assert.equal(extractCriticRuleReference([longRule75, ruleA75]), longRef75, 'T75: 红线提取必须确定性稳定');
+
+      const meta75 = makeGenericMeta(true);
+      const state75 = makeGenericState('北境·雪原驿');
+      state75.world.phase = 1;
+      state75.world.region = '北境';
+      const activeRule75 = makeStaticEntity({
+        id: 'ent_rule_active75',
+        comment: '当前可用红线',
+        category: 'rule',
+        content: '当前可用规则正文。',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 80,
+        region: '北境',
+      });
+      const futureRule75 = makeStaticEntity({
+        id: 'ent_rule_future75',
+        comment: '未来阶段红线',
+        category: 'rule',
+        content: '未来阶段规则不得提前注入。',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 90,
+        minPhase: 2,
+        region: '北境',
+      });
+      const crossRegionRule75 = makeStaticEntity({
+        id: 'ent_rule_cross75',
+        comment: '跨区红线',
+        category: 'rule',
+        content: '王都区域规则不得跨区注入。',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 95,
+        region: '王都',
+      });
+      const candidateRules75 = [activeRule75, futureRule75, crossRegionRule75];
+      const admittedRules75 = collectAdmittedCriticConstantEntities({
+        entities: candidateRules75,
+        state: state75,
+        currentRegion: '北境',
+        meta: meta75,
+      });
+      const admittedRef75 = extractCriticRuleReference(admittedRules75);
+      assert.ok(admittedRef75.includes('当前可用规则正文。'), 'T75: 当回准入规则必须进入红线参考');
+      assert.equal(admittedRef75.includes('未来阶段规则'), false, 'T75: 不活跃阶段规则必须屏蔽');
+      assert.equal(admittedRef75.includes('王都区域规则'), false, 'T75: 跨区规则必须屏蔽');
+
+      // repairProseWithCritic 真实调用：只把准入规则红线写入 Critic system prompt
+      const pe75 = new PresetEngine(path.join(tmpDir, 't75_presets'));
+      const preset75 = pe75.ensureDefaultPreset();
+      let capturedBody75 = '';
+      const origFetch75 = globalThis.fetch;
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        capturedBody75 += String(init?.body || '');
+        return new Response(
+          JSON.stringify({
+            content: [{ type: 'text', text: '精修后的完整正文。' }],
+            choices: [{ message: { content: '精修后的完整正文。' }, finish_reason: 'stop' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 10, output_tokens: 8 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch;
+      try {
+        const repaired75 = await repairProseWithCritic({
+          meta: meta75,
+          preset: preset75,
+          presetEngine: pe75,
+          proseText: '待精修原文。',
+          alerts: [],
+          constantEntities: admittedRules75,
+        });
+        assert.equal(repaired75, '精修后的完整正文。');
+      } finally {
+        globalThis.fetch = origFetch75;
+      }
+      assert.ok(capturedBody75.includes('当前可用规则正文。'), 'T75: repairProseWithCritic 系统提示词必须包含准入规则红线');
+      assert.equal(capturedBody75.includes('未来阶段规则'), false, 'T75: repairProseWithCritic 不得注入未入活跃阶段规则');
+      assert.equal(capturedBody75.includes('王都区域规则'), false, 'T75: repairProseWithCritic 不得注入跨区规则');
+      console.log('✅ T75 Critic 红线参考（always+rule 准入 / priority DESC id ASC / 1200 截断 / 屏蔽未准入）PASSED');
+    }
+
+    // ==================== T76 (v0.14): 叙事模式提示词注入真值表 ====================
+    {
+      const modes76: Array<{ narrativeCadence?: 'novel' | 'dialogue'; expected: 'novel' | 'dialogue' }> = [
+        { narrativeCadence: undefined, expected: 'novel' },
+        { narrativeCadence: 'novel', expected: 'novel' },
+        { narrativeCadence: 'dialogue', expected: 'dialogue' },
+      ];
+      const injectStates76: Array<boolean | undefined> = [undefined, true, false];
+      const customStates76 = [false, true];
+      for (const mode of modes76) {
+        for (const inject of injectStates76) {
+          for (const hasCustom of customStates76) {
+            const effective = mode.expected;
+            const custom = hasCustom ? { [effective]: '自定义形态提示词' } : undefined;
+            const spec = {
+              targetMinChars: effective === 'dialogue' ? 300 : 2200,
+              ...(effective === 'dialogue' ? { targetMaxChars: 500 } : {}),
+              ...(mode.narrativeCadence ? { narrativeCadence: mode.narrativeCadence } : {}),
+              ...(custom ? { cadencePrompts: custom } : {}),
+              ...(inject !== undefined ? { injectCadencePrompt: inject } : {}),
+            };
+            const expectedInject =
+              inject === true
+                ? true
+                : inject === false
+                  ? false
+                  : mode.narrativeCadence === 'novel' ||
+                    mode.narrativeCadence === 'dialogue' ||
+                    hasCustom;
+            const decision = describeCadenceDecision(spec);
+            assert.equal(decision.effectiveCadence, effective, `T76: effectiveCadence 真值表 ${JSON.stringify({ mode, inject, hasCustom })}`);
+            assert.equal(shouldInjectCadencePrompt(spec, effective), expectedInject, `T76: shouldInjectCadencePrompt 真值表 ${JSON.stringify({ mode, inject, hasCustom })}`);
+            assert.equal(decision.injectPrompt, expectedInject, `T76: describeCadenceDecision.injectPrompt 真值表 ${JSON.stringify({ mode, inject, hasCustom })}`);
+            assert.equal(decision.source, mode.narrativeCadence ? 'manual' : 'auto', 'T76: 判定来源必须区分手动/自动');
+            assert.ok(decision.reason.length > 0 && decision.directorSummary.includes('导演节奏'), 'T76: 判定依据与导演节奏摘要必须非空');
+            if (mode.narrativeCadence) {
+              assert.ok(decision.reason.includes('手动指定'), 'T76: 手动指定必须显示依据');
+            } else {
+              assert.ok(decision.reason.includes('自动判断'), 'T76: 自动判断必须显示依据');
+            }
+          }
+        }
+      }
+      const autoDialogueDecision = describeCadenceDecision({ targetMinChars: 300, targetMaxChars: 500 });
+      assert.equal(autoDialogueDecision.effectiveCadence, 'dialogue', 'T76: 短上限/最小<500 自动判为对话节奏');
+      const autoNovelDecision = describeCadenceDecision({ targetMinChars: 2200 });
+      assert.equal(autoNovelDecision.effectiveCadence, 'novel', 'T76: 长篇幅无上限自动判为小说叙事');
+      assert.equal(shouldInjectCadencePrompt({ narrativeCadence: 'dialogue' }, 'novel'), true, 'T76: 显式选择形态在缺省开关下保持注入');
+      assert.equal(shouldInjectCadencePrompt({ cadencePrompts: { dialogue: '自定义' } }, 'novel'), false, 'T76: 仅对对应生效形态的自定义文案触发缺省注入');
+      console.log('✅ T76 shouldInjectCadencePrompt / describeCadenceDecision 全组合真值表 PASSED');
+    }
+
+    // ==================== T77 (v0.14): 大区删除/改名时 regionAssets 自动清理与迁移 ====================
+    {
+      const baseMeta77 = makeGenericMeta(true);
+      baseMeta77.id = 'wp_t77';
+      baseMeta77.regions = [
+        { id: 'r_old', name: '旧城' },
+        { id: 'r_snow', name: '雪原' },
+      ];
+      baseMeta77.uiConfig = {
+        ...(baseMeta77.uiConfig || {}),
+        regionAssets: {
+          旧城: 'wp_77/old.png',
+          雪原: 'wp_77/snow.png',
+          孤儿旧区: 'wp_77/orphan.png',
+        },
+      };
+      const renamed77 = mergeWorldPackMetaPatch(baseMeta77, {
+        regions: [
+          { id: 'r_old', name: '新城' },
+          { id: 'r_snow', name: '雪原' },
+        ],
+        uiConfig: {
+          regionAssets: { 新城: 'wp_77/old.png', 雪原: 'wp_77/snow.png' },
+        },
+      });
+      assert.deepEqual(
+        renamed77.uiConfig?.regionAssets,
+        { 新城: 'wp_77/old.png', 雪原: 'wp_77/snow.png' },
+        'T77: 大区改名显式迁移后旧键与孤儿键必须剔除',
+      );
+      const deleted77 = mergeWorldPackMetaPatch(baseMeta77, {
+        regions: [{ id: 'r_snow', name: '雪原' }],
+      });
+      assert.deepEqual(
+        deleted77.uiConfig?.regionAssets,
+        { 雪原: 'wp_77/snow.png' },
+        'T77: 删除大区后必须自动清理该大区及孤儿 regionAssets 键',
+      );
+      const clearedEmptyValues77 = mergeWorldPackMetaPatch(baseMeta77, {
+        uiConfig: { regionAssets: { 雪原: '   ', 空城: '' } },
+      });
+      assert.equal(Object.hasOwn(clearedEmptyValues77.uiConfig || {}, 'regionAssets'), false, 'T77: regionAssets 空值过滤后空对象必须删键');
+      const explicitlyCleared77 = mergeWorldPackMetaPatch(baseMeta77, {
+        uiConfig: { regionAssets: {} },
+      });
+      assert.equal(Object.hasOwn(explicitlyCleared77.uiConfig || {}, 'regionAssets'), false, 'T77: 显式空 regionAssets 必须清空删键');
+      assert.deepEqual(baseMeta77.regions.map((r) => r.name), ['旧城', '雪原'], 'T77: 合并补丁不得修改原 meta');
+      console.log('✅ T77 大区改名迁移 / 删区清理 / 孤儿键剔除 / 空值删键 PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.14.0 全站交互打磨与契约对抗套件（T1–T77）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

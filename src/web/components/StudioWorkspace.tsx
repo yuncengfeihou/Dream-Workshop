@@ -30,7 +30,8 @@ export type StudioJumpRequest =
       worldTab: WorldPackStudioTab;
       entityId?: string;
       openingId?: string;
-      mechanicsSub?: 'caps' | 'directives' | 'modules' | 'skills' | 'rules' | 'widgets';
+      mechanicsSub?: 'metrics' | 'time_world' | 'world_entities' | 'directives' | 'skills' | 'modules' | 'rules' | 'widgets';
+      configExpand?: 'appearance' | 'writing';
     }
   | {
       section: 'presets';
@@ -196,6 +197,7 @@ export const StudioWorkspace: React.FC<Props> = ({
           entityId: req.entityId,
           openingId: req.openingId,
           mechanicsSub: req.mechanicsSub,
+          configExpand: req.configExpand,
           nonce,
         });
         onSectionChange('world');

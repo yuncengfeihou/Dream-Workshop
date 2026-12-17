@@ -77,16 +77,8 @@ function deriveWorkTags(wp: WorldPackListItem): string[] {
     return wp.tags;
   }
   const out: string[] = [];
-  const seen = new Set<string>();
-  for (const part of (wp.genre || '').split(/[/、,，·\s]+/)) {
-    const clean = part.trim();
-    if (clean && clean !== '未分类' && !seen.has(clean)) {
-      seen.add(clean);
-      out.push(clean);
-    }
-  }
   const kindTag = wp.workKind === 'original' ? '原创' : '改编';
-  if (!seen.has(kindTag)) out.push(kindTag);
+  out.push(kindTag);
   return out;
 }
 
@@ -151,7 +143,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
   const [createOpen, setCreateOpen] = useState(false);
   const [createTemplateId, setCreateTemplateId] = useState<WorldPackTemplateId>('blank');
   const [createTitle, setCreateTitle] = useState('');
-  const [createGenre, setCreateGenre] = useState('');
+  const [createDescription, setCreateDescription] = useState('');
   const [createProtagonist, setCreateProtagonist] = useState('');
   const [createTagsText, setCreateTagsText] = useState('');
 
@@ -329,8 +321,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
         const groupName = groupByWpId.get(wp.id)?.name || '';
         return (
           wp.title.toLowerCase().includes(q) ||
-          wp.subtitle.toLowerCase().includes(q) ||
-          wp.genre.toLowerCase().includes(q) ||
+          (wp.description || '').toLowerCase().includes(q) ||
           wp.protagonistName.toLowerCase().includes(q) ||
           groupName.toLowerCase().includes(q) ||
           tags.some((t) => t.toLowerCase().includes(q))
@@ -368,14 +359,14 @@ export const LibraryWorkspace: React.FC<Props> = ({
       const { id } = await api.createWorldPack({
         templateId: createTemplateId,
         title: createTitle.trim(),
-        genre: createGenre.trim(),
+        description: createDescription.trim(),
         tags,
         protagonistName: createProtagonist.trim(),
       });
       setCreateOpen(false);
       setCreateTemplateId('blank');
       setCreateTitle('');
-      setCreateGenre('');
+      setCreateDescription('');
       setCreateProtagonist('');
       setCreateTagsText('');
       await onRefresh();
@@ -673,7 +664,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
             className="mt-1.5 line-clamp-2 text-[10px] leading-snug opacity-75"
             style={{ color: 'var(--text-secondary)' }}
           >
-            {(wp.tags && wp.tags[0]) || wp.genre || '互动叙事'}
+            {(wp.tags && wp.tags[0]) || (wp.description || '').slice(0, 18) || '互动叙事'}
           </span>
         )}
       </div>
@@ -772,6 +763,11 @@ export const LibraryWorkspace: React.FC<Props> = ({
         >
           {wp.title}
         </button>
+        {wp.description && (
+          <div className="mt-0.5 line-clamp-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }} title={wp.description}>
+            {wp.description}
+          </div>
+        )}
         <div className="mt-0.5 truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }} title={`最近游玩：${lastActiveText}`}>
           {saveCount} 个存档 · {lastActiveText}
         </div>
@@ -920,6 +916,11 @@ export const LibraryWorkspace: React.FC<Props> = ({
               </span>
             )}
           </div>
+          {wp.description && (
+            <div className="line-clamp-1 text-[11px]" style={{ color: 'var(--text-muted)' }} title={wp.description}>
+              {wp.description}
+            </div>
+          )}
           {tags.length > 0 && (
             <div className="flex flex-wrap items-center gap-1">
               {tags.map((t) => (
@@ -2061,20 +2062,20 @@ export const LibraryWorkspace: React.FC<Props> = ({
                         placeholder="作品标题（必填）"
                         className="df-input h-9 w-full px-3 text-xs"
                       />
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        <input
-                          value={createGenre}
-                          onChange={(e) => setCreateGenre(e.target.value)}
-                          placeholder={`题材分类（留空默认：${selectedTpl.defaultGenre}）`}
-                          className="df-input h-9 w-full px-3 text-xs"
-                        />
-                        <input
-                          value={createTagsText}
-                          onChange={(e) => setCreateTagsText(e.target.value)}
-                          placeholder={`标签（留空默认：${selectedTpl.defaultTags.join(' ')}）`}
-                          className="df-input h-9 w-full px-3 text-xs"
-                        />
-                      </div>
+                      <textarea
+                        value={createDescription}
+                        onChange={(e) => setCreateDescription(e.target.value)}
+                        rows={2}
+                        maxLength={2000}
+                        placeholder="作品简介（可选，多行）：概括故事基调与卖点，用于书架展示"
+                        className="df-input w-full resize-y px-3 py-2 text-xs leading-relaxed"
+                      />
+                      <input
+                        value={createTagsText}
+                        onChange={(e) => setCreateTagsText(e.target.value)}
+                        placeholder={`标签（留空默认：${selectedTpl.defaultTags.join(' ')}）`}
+                        className="df-input h-9 w-full px-3 text-xs"
+                      />
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         <input
                           value={createProtagonist}
@@ -2089,12 +2090,12 @@ export const LibraryWorkspace: React.FC<Props> = ({
         </div>
       </DialogModal>
 
-      {/* 封面与场景背景弹窗 */}
+      {/* 作品封面弹窗 */}
       <DialogModal
         open={Boolean(appearanceFor)}
         onClose={() => setAppearanceFor(null)}
-        title={appearanceFor ? appearanceFor.title + ' · 封面与场景背景' : '封面与场景背景'}
-        description="上传作品封面（3:4 竖版）；若开启了大区能力，还可为各区域配置专属场景背景。"
+        title={appearanceFor ? appearanceFor.title + ' · 作品封面' : '作品封面'}
+        description="上传作品封面（3:4 竖版）；分大区场景背景已迁至「玩法与规则 → 时间、阶段与大区」统一维护。"
         size="lg"
         footer={<button type="button" onClick={() => setAppearanceFor(null)} className="df-btn h-8 px-3 text-xs">关闭</button>}
       >
@@ -2104,7 +2105,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
           <WorldPackVisualAssetsSection
             worldPackId={appearanceFor.id}
             uiConfig={appearanceDetail.meta.uiConfig}
-            regions={regions}
             onSaved={async (updatedMeta) => {
               setAppearanceDetail((previous) => previous && previous.meta.id === updatedMeta.id ? { ...previous, meta: updatedMeta } : previous);
               await onRefresh();

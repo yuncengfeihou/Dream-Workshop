@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
-> **架构状态**：当前已实现 **`DreamForge v0.13.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 4` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`；零 SQLite Schema 变更、零新增 HTTP 路由；在 v0.12.0 底座之上完成**目录/收藏/检索三合一全档抽屉与顶栏作品切换器**、**Copilot 三人格与 `<copilot_action_draft>` 草稿协议**、**遥测直显缓存率与透视镜缓存诊断第 6 页签**、**术语统一（预设/正则/正文主笔/剧情规划/后台辅助）**，以及**预设工坊全量草稿手动保存、叙事形态 `cadencePrompts` L0 注入、行动选项五风格单选组与防复读独立条目**）。
+> **架构状态**：当前已实现 **`DreamForge v0.14.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 5` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`；维持 `120` 条静态业务路由；在 v0.13.0 底座之上完成**创作工坊减负重组（作品档案瘦身 + 拆除独立外观页签 + 五页签/三切片 + 玩法开关合卡 4+4）**、**重复指导字段清理与 Critic 读取常驻规则词条**、**开场白稀疏局部覆盖 `initialStateOverrides`（时间/阶段/主角/人物/数值）**、**桌面侧栏默认展开迁入 `/api/ui-state`** 与**预设「叙事模式」透明化及显式主笔提示词开关**）。
 > **体验第一性原理**：**`记忆力 > 生成速度（请求到正文落完，后台不算） >> 缓存率`**；千轮长会话总上下文控制在 **`≤ 300K tokens`** 均可接受（宁给高信号证据留足空间，绝不为省几千 Token 饿死记忆力）。
 
 ---
@@ -13,7 +13,7 @@
 ```mermaid
 flowchart TB
     subgraph Assets["1. 资产层（创作者声明 · 0硬编码通用）"]
-        WP["WorldPack v4 (.worldpack.sqlite)\n世界公理 + 常驻主角团/核心据点 + 实体关系图谱\n7项 capabilities + ConditionSpec + StoryDirective + 自定义模块 + 技能/护栏 + 3套主题/微件 + defaultPresetId"]
+        WP["WorldPack v5 (.worldpack.sqlite)\n世界公理 + 常驻主角团/核心据点 + 实体关系图谱 + 开场白稀疏覆盖\n7项 capabilities + ConditionSpec + StoryDirective + 自定义模块 + 技能/护栏 + 3套主题/微件 + defaultPresetId"]
         PR["PresetDocument v5 (.preset.json)\n七槽写作预设 + NarrativeSpec 单一真源（字数/叙事形态与 cadencePrompts/动作防复读词表）+ 行动选项5风格单选组 + 可选 ownerWorldPackId"]
         TR["TextTransformRules\n三作用域清洗与美化管线（落盘/回灌/展示 + 去重合并溯源 + 串联三段沙盒）"]
     end
@@ -26,7 +26,7 @@ flowchart TB
     end
 
     subgraph Storage["3. 事件溯源与线性时间线存储层（SaveLifecycleService · 零向后兼容）"]
-        DB["Save v8 / WorldPack v4 / Canon v1 (.sqlite)\nPRAGMA user_version 版本守卫（改表必升版本，旧档直接报错重建）\n单根单链 turns + VACUUM INTO 物理分叉 + domain_events.layer(0/1/2) + memory_l1(region)/l2"]
+        DB["Save v8 / WorldPack v5 / Canon v1 (.sqlite)\nPRAGMA user_version 版本守卫（改表必升版本，旧档直接报错重建）\n单根单链 turns + VACUUM INTO 物理分叉 + domain_events.layer(0/1/2) + memory_l1(region)/l2"]
     end
 
     subgraph Studio["4. 全透视工作台前端（工坊4分区/作品5页签 + 单调状态机 + 3套主题）"]
@@ -86,7 +86,7 @@ flowchart TB
 * **克制的通用状态与条件模型**：`ConditionSpec` 统一承载时间、阶段、大区、账本、四作用域指标、模块键值/列表、角色状态、动态实体与前置指令条件，`anyOf` 深度仅 1；题材扩展状态收敛为 `worldEntities`（具名持久实体）、`customModules`（`kv_map / metric_map / item_list` 三种扁平原子容器）与宏观 `buckets`，全部经 Pass 3 后台场记或确定性系统规则写入，兼顾通用性与场记 99%+ 合法 JSON 落库率。
 
 * **唯一生命周期写内核与线性时间线（v0.5/v0.6/v0.7）**：单个 `.sqlite` 仅维护一条单根单链线性时间线（`turns.parent_id UNIQUE` + `uq_turns_single_root`），全部派生表通过外键 `ON DELETE CASCADE` 与删除触发器级联清理；`SaveLifecycleService` 统一收口 4 类封闭写策略（`appendOrReplaceTimeline` / `truncateTimeline` / `snapshotClone` / `mutateContentInPlace` + `deleteSaveCompletely`），支撑物理回滚、原子覆盖重续、`VACUUM INTO` 物理分叉与第 0 回原地切换开场白；`domain_events.layer (0/1/2)` 中，回合诞生确定性事件原子落 `layer = 0`，正常后场只写 `layer = 1`，重同步仅替换 `layer = 1` 并保留 `layer = 0` 与用户禁用开关，`layer = 2` 的 `user_edit` 永不覆盖；`context-frame.ts` + `entity-gate.ts` + `entity-renderer.ts` 统一 Pass 0/1/2 与 Copilot 准入及渲染。
-* **零向后兼容与 `PRAGMA user_version` 版本守卫**：自用迭代引擎不在代码内堆叠旧档/旧字段兼容分支（已清理 `branches` 多分支切换、`WORLD_TICK` 旧事件、无快照降级视图、`ALTER TABLE` 渐进补列、`styleFingerprint` 与旧目录 A/B 分支）；所有 `.sqlite` 由 [schema-version.ts](./src/server/db/schema-version.ts) 强校验 `user_version`（当前 `SAVE=8, WORLDPACK=4, CANON=1`，预设文档 `PRESET=5`），改表即递增版本常量并重建文件；本地旧资产仅由 `upgrade:assets` 离线备份升级。
+* **零向后兼容与 `PRAGMA user_version` 版本守卫**：自用迭代引擎不在代码内堆叠旧档/旧字段兼容分支（已清理 `branches` 多分支切换、`WORLD_TICK` 旧事件、无快照降级视图、`ALTER TABLE` 渐进补列、`styleFingerprint` 与旧目录 A/B 分支）；所有 `.sqlite` 由 [schema-version.ts](./src/server/db/schema-version.ts) 强校验 `user_version`（当前 `SAVE=8, WORLDPACK=5, CANON=1`，预设文档 `PRESET=5`），改表即递增版本常量并重建文件；本地旧资产仅由 `upgrade:assets` 离线备份升级。
 * **v0.7 微内核与统一世界状态**：`WorldPackCapabilities` 提供 `referenceTimeline / storyPhases / calendarAging / regions / worldEntities / entityMetrics / directives` 七项正交开关，缺省全关；`resolveWorldCapabilities` 统一解析，`resolveTargetCharBounds` 保证短句优先与 Pass 1 最低 50 字，无伴侣名使用中性插值。
 * **v0.7 动态实体、模块与指令**：`WorldEntityLiveState` 以 `${kind}:${canonicalName}` 为主键，由按 `kind` 分域的 `WorldEntityCanonicalizer` 归一化并在重放中注册；`CustomModuleDef` 仅承载 `kv_map / metric_map / item_list`，活跃模块只入 Pass 2 `L2_hot` 与 Pass 3 `user`；`ConditionSpec + StoryDirective` 以纯声明式条件驱动阶段、规则与结局，Copilot 未开天眼仅透出 `condition_rule`。
 * **v0.7 持久化与区域闭环**：`appendTurn` / `replaceTurnSuffixAtomic` 原子写 `layer = 0` 的指令消费与技能扣费，正常后场写 `layer = 1`（未落盘正则技能仅作 `layer = 0` 幂等补录），`resyncTurnAftermath` 仅替换 `layer = 1`；`state.world.region`、`CharacterLiveState.region`、动态 `place.region` 与 `memory_l1.region` 闭环支持多区/无限流，同区记忆温和加权但不硬屏蔽跨区回忆。
@@ -109,6 +109,8 @@ flowchart TB
 ## 四、延伸文档索引
 
 * **上下文生命周期与世界包核心契约（SSOT）**：[./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
+* **v0.14 创作工坊减负重组与叙事模式透明化**：作品五页签固定为「作品档案 → 主角与开局 → 设定词条 → 人物关系 → 玩法与规则」，拆除独立「外观与界面」页签并由 `config/opening/mechanics` 三切片精确隔离；玩法与规则采用「常用 4 卡 + 默认折叠进阶区」并支持停用保留草稿；开场白支持稀疏局部覆盖 `initialStateOverrides` 与同源实时预览；桌面侧栏默认展开偏好 `sidebarDefaultOpen` 迁入 `/api/ui-state`，作品 `sidebarLayout` 仅留 `hiddenSections` 四白名单；预设工坊「叙事模式」直显判定依据、导演节奏摘要与 `injectCadencePrompt` 显式开关。
+* **v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案（Batch 1–6 & T74–T77 / V1–V3 已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)
 * **v0.13 全站交互打磨、灵感提示词升维与预设工坊重构施工方案（Batch 1–6 & T69–T73 / 独立复核与返工复检已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md)
 * **v0.12 缓存诊断、可溯源卷宗与精准历史取证施工方案（含独立复核 01–09 / 补-01–04 / S1–S6 已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md)
 * **v0.11 创作体验、工坊架构与多协议引擎优化施工方案（Batch 1–6 & R1–R3 / V1–V3 已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md)

@@ -40,12 +40,11 @@ function createTempDir(): string {
 
 function makeMeta(): WorldPackMeta {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     id: 'wp_rollback_test',
     title: '时间线回滚测试世界',
-    subtitle: '通用奇幻',
+    description: '通用奇幻',
     author: 'Tester',
-    genre: '奇幻',
     workKind: 'original',
     protagonistName: '沈砚',
     headerFormatHint: '〔日期 · 地点 · 天气〕',
@@ -70,8 +69,6 @@ function makeMeta(): WorldPackMeta {
     ],
     explicitSkills: [],
     narrativeGuidance: {
-      safetyNailsDefault: [],
-      optionDimensions: ['探查'],
     },
     phaseNames: { 1: '第一阶段', 2: '第二阶段' },
     sceneChoicesByPhase: {},

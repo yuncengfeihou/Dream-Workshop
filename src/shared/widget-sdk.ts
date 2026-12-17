@@ -178,8 +178,7 @@ export function buildWidgetSnapshot(params: {
     worldPack: {
       id: worldPackMeta.id,
       title: worldPackMeta.title,
-      subtitle: worldPackMeta.subtitle,
-      genre: worldPackMeta.genre,
+      ...(worldPackMeta.description ? { description: worldPackMeta.description } : {}),
       protagonistName: state.protagonist.name || worldPackMeta.protagonistName,
       capabilities: worldPackMeta.capabilities,
       meters: worldPackMeta.meters || [],

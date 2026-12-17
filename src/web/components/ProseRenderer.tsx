@@ -144,8 +144,7 @@ function createFallbackInlineSnapshot(colorMode: UiColorMode): DreamForgeWidgetS
     worldPack: {
       id: 'preview',
       title: '预览作品',
-      subtitle: '',
-      genre: '通用',
+      description: '预览模式',
       protagonistName: '主角',
       meters: [],
       buckets: [],

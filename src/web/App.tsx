@@ -120,12 +120,12 @@ const EMPTY_TRACE_STEPS: TurnTraceStep[] = [];
 
 export function resolveInitialDrawerOpen({
   viewportWidth,
-  defaultDrawerOpen,
+  sidebarDefaultOpen,
 }: {
   viewportWidth: number;
-  defaultDrawerOpen?: boolean;
+  sidebarDefaultOpen?: boolean;
 }): boolean {
-  return viewportWidth >= 1100 && defaultDrawerOpen !== false;
+  return viewportWidth >= 1100 && sidebarDefaultOpen !== false;
 }
 
 export const App: React.FC = () => {
@@ -1071,7 +1071,7 @@ export const App: React.FC = () => {
       }
       setDrawerOpen(resolveInitialDrawerOpen({
         viewportWidth: window.innerWidth,
-        defaultDrawerOpen: resolved.detail.worldPackMeta.uiConfig?.sidebarLayout?.defaultDrawerOpen,
+        sidebarDefaultOpen: uiDoc?.input.sidebarDefaultOpen,
       }));
     }
   };
@@ -2159,7 +2159,16 @@ export const App: React.FC = () => {
     studioDirtyGuardRef.current = fn;
   }, []);
 
-  const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
+  const rememberSidebarOpenPref = useCallback((next: boolean) => {
+    if (typeof window === 'undefined' || window.innerWidth < 1100) return;
+    setInputSettings((prev) => (prev.sidebarDefaultOpen === next ? prev : { ...prev, sidebarDefaultOpen: next }));
+    queueUiStatePatch({ input: { sidebarDefaultOpen: next } });
+  }, []);
+
+  const handleCloseDrawer = useCallback(() => {
+    setDrawerOpen(false);
+    rememberSidebarOpenPref(false);
+  }, [rememberSidebarOpenPref]);
 
   const handleDraftChange = useCallback((saveId: string, draft: { text: string; directorNote: string }) => {
     bumpDraftVersion(saveId);
@@ -2457,7 +2466,8 @@ export const App: React.FC = () => {
       setCopilotOpen(false);
       setPlayAuxPanel(null);
     }
-  }, [drawerOpen]);
+    rememberSidebarOpenPref(open);
+  }, [drawerOpen, rememberSidebarOpenPref]);
 
   const handleSidePanelChange = useCallback((panel: PlaySidePanel) => {
     setMobilePlayMenuOpen(false);
@@ -2493,7 +2503,7 @@ export const App: React.FC = () => {
         value: w.id,
         label: w.title,
         badge: w.workKind === 'original' ? '原创' : '改编',
-        description: `${(w.tags && w.tags[0]) || w.genre || '互动叙事'} · ${w.openings.length} 个开场白 · ${w.entityCount} 词条`,
+        description: `${(w.tags && w.tags[0]) || (w.description || '').slice(0, 18) || '互动叙事'} · ${w.openings.length} 个开场白 · ${w.entityCount} 词条`,
       })),
     [worldpacks],
   );
@@ -3896,7 +3906,9 @@ export const App: React.FC = () => {
                             style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
                           >
                             {wp.workKind === 'original' ? '原创设定集' : '小说改编'}
-                            {(wp.tags && wp.tags[0]) || wp.genre ? ` · ${(wp.tags && wp.tags[0]) || wp.genre}` : ''}
+                            {(wp.tags && wp.tags[0]) || (wp.description || '').slice(0, 12)
+                              ? ` · ${(wp.tags && wp.tags[0]) || (wp.description || '').slice(0, 12)}`
+                              : ''}
                           </span>
                         </div>
                         <span className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -3907,7 +3919,7 @@ export const App: React.FC = () => {
                         </span>
                       </div>
                       <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                        {wp.subtitle ? `${wp.subtitle} · ` : ''}
+                        {wp.description ? `${wp.description} · ` : ''}
                         {wp.entityCount} 词条 / {wp.relationCount} 关系
                       </div>
                       <div className="grid grid-cols-1 gap-2.5 pt-0.5">

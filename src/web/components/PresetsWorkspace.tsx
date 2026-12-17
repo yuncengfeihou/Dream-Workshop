@@ -47,7 +47,12 @@ import { splitCsvValues } from './CsvTextInput.js';
 import { DfSelect } from './DfSelect.js';
 import { DfSwitch } from './DfSwitch.js';
 import { ConfirmDialog, DialogModal, PromptDialog, useConfirmDialog, useEscapeKey } from './DialogModal.js';
-import { DEFAULT_CADENCE_PROMPTS } from '../../shared/cadence-prompts.js';
+import {
+  DEFAULT_CADENCE_PROMPTS,
+  describeCadenceDecision,
+  resolveEffectiveCadencePrompt,
+  shouldInjectCadencePrompt,
+} from '../../shared/cadence-prompts.js';
 import { useDragReorder } from './useDragReorder.js';
 import type { StudioJumpRequest } from './StudioWorkspace.js';
 
@@ -72,7 +77,6 @@ interface WorldContextPreviewState {
   constantLoreText: string;
   constantLoreCount: number;
   constantLoreEstTokens: number;
-  antiComplianceDefault: string;
   storyPhasesEnabled: boolean;
 }
 
@@ -490,9 +494,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
   const [maxCharsText, setMaxCharsText] = useState('');
   const [cadenceDraft, setCadenceDraft] = useState<CadenceOption>('auto');
   const [cadencePromptsDraft, setCadencePromptsDraft] = useState<{ novel: string; dialogue: string }>({
-    novel: '',
-    dialogue: '',
+    novel: DEFAULT_CADENCE_PROMPTS.novel,
+    dialogue: DEFAULT_CADENCE_PROMPTS.dialogue,
   });
+  const [injectCadencePromptDraft, setInjectCadencePromptDraft] = useState<boolean | undefined>(undefined);
   const [cadencePromptsOpen, setCadencePromptsOpen] = useState(false);
   const [draftModuleStates, setDraftModuleStates] = useState<
     Record<string, { enabled: boolean; syncToDirector: boolean }>
@@ -671,9 +676,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
         ? { narrativeCadence: currentPreset.spec.narrativeCadence }
         : {}),
       cadencePrompts: {
-        novel: currentPreset?.spec?.cadencePrompts?.novel?.trim() || '',
-        dialogue: currentPreset?.spec?.cadencePrompts?.dialogue?.trim() || '',
+        novel: currentPreset?.spec?.cadencePrompts?.novel?.trim() || DEFAULT_CADENCE_PROMPTS.novel,
+        dialogue: currentPreset?.spec?.cadencePrompts?.dialogue?.trim() || DEFAULT_CADENCE_PROMPTS.dialogue,
       },
+      injectCadencePrompt: currentPreset?.spec?.injectCadencePrompt,
     }),
     [currentPreset?.spec],
   );
@@ -716,9 +722,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
     setMaxCharsText(spec?.targetMaxChars !== undefined ? String(spec.targetMaxChars) : '');
     setCadenceDraft(spec?.narrativeCadence || 'auto');
     setCadencePromptsDraft({
-      novel: spec?.cadencePrompts?.novel?.trim() || '',
-      dialogue: spec?.cadencePrompts?.dialogue?.trim() || '',
+      novel: spec?.cadencePrompts?.novel?.trim() || DEFAULT_CADENCE_PROMPTS.novel,
+      dialogue: spec?.cadencePrompts?.dialogue?.trim() || DEFAULT_CADENCE_PROMPTS.dialogue,
     });
+    setInjectCadencePromptDraft(spec?.injectCadencePrompt);
     const states: Record<string, { enabled: boolean; syncToDirector: boolean }> = {};
     for (const m of preset?.modules || []) {
       states[m.id] = { enabled: m.enabled, syncToDirector: m.syncToDirector === true };
@@ -755,6 +762,33 @@ export const PresetsWorkspace: React.FC<Props> = ({
     return null;
   }, [minCharsText, maxCharsText]);
 
+  const cadenceDecisionDraft = useMemo(() => {
+    const minNum = Number(minCharsText.trim());
+    const maxNum = maxCharsText.trim() ? Number(maxCharsText.trim()) : undefined;
+    const draftSpec = {
+      targetMinChars: Number.isFinite(minNum) && minNum >= 50 ? Math.round(minNum) : 2200,
+      ...(maxNum !== undefined && Number.isFinite(maxNum) && maxNum >= 50
+        ? { targetMaxChars: Math.round(maxNum) }
+        : {}),
+      ...(cadenceDraft !== 'auto' ? { narrativeCadence: cadenceDraft } : {}),
+      cadencePrompts: {
+        novel:
+          cadencePromptsDraft.novel.trim() && cadencePromptsDraft.novel.trim() !== DEFAULT_CADENCE_PROMPTS.novel
+            ? cadencePromptsDraft.novel.trim()
+            : undefined,
+        dialogue:
+          cadencePromptsDraft.dialogue.trim() && cadencePromptsDraft.dialogue.trim() !== DEFAULT_CADENCE_PROMPTS.dialogue
+            ? cadencePromptsDraft.dialogue.trim()
+            : undefined,
+      },
+      ...(injectCadencePromptDraft !== undefined ? { injectCadencePrompt: injectCadencePromptDraft } : {}),
+    };
+    const decision = describeCadenceDecision(draftSpec);
+    const injectPrompt = shouldInjectCadencePrompt(draftSpec, decision.effectiveCadence);
+    const promptText = resolveEffectiveCadencePrompt(decision.effectiveCadence, draftSpec);
+    return { ...decision, injectPrompt, promptText };
+  }, [minCharsText, maxCharsText, cadenceDraft, cadencePromptsDraft, injectCadencePromptDraft]);
+
   const specDirty = useMemo(() => {
     if (!currentPreset) return false;
     const minNum = Number(minCharsText.trim());
@@ -765,7 +799,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
       (maxNum !== undefined ? Math.round(maxNum) : undefined) !== savedSpecBaseline.targetMaxChars ||
       cadenceDraft !== baseCadence ||
       cadencePromptsDraft.novel.trim() !== savedSpecBaseline.cadencePrompts.novel ||
-      cadencePromptsDraft.dialogue.trim() !== savedSpecBaseline.cadencePrompts.dialogue
+      cadencePromptsDraft.dialogue.trim() !== savedSpecBaseline.cadencePrompts.dialogue ||
+      injectCadencePromptDraft !== savedSpecBaseline.injectCadencePrompt
     );
   }, [
     currentPreset,
@@ -773,6 +808,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     maxCharsText,
     cadenceDraft,
     cadencePromptsDraft,
+    injectCadencePromptDraft,
     savedSpecBaseline,
   ]);
 
@@ -803,6 +839,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     if (cadenceDraft !== (savedSpecBaseline.narrativeCadence || 'auto')) count += 1;
     if (cadencePromptsDraft.novel.trim() !== savedSpecBaseline.cadencePrompts.novel) count += 1;
     if (cadencePromptsDraft.dialogue.trim() !== savedSpecBaseline.cadencePrompts.dialogue) count += 1;
+    if (injectCadencePromptDraft !== savedSpecBaseline.injectCadencePrompt) count += 1;
     for (const m of currentPreset.modules) {
       const state = draftModuleStates[m.id];
       const enabled = state ? state.enabled : m.enabled;
@@ -818,6 +855,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     maxCharsText,
     cadenceDraft,
     cadencePromptsDraft,
+    injectCadencePromptDraft,
     draftModuleStates,
     moduleOrderDirty,
     savedSpecBaseline,
@@ -1056,15 +1094,22 @@ export const PresetsWorkspace: React.FC<Props> = ({
           syncToDirector: isMainPresetSlot(m.slot) ? state.syncToDirector : false,
         };
       });
+      const normalizeCadencePromptPayload = (key: 'novel' | 'dialogue'): string | null => {
+        const raw = cadencePromptsDraft[key];
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed === DEFAULT_CADENCE_PROMPTS[key]) return null;
+        return raw;
+      };
       const { preset: updated } = await api.patchPresetMeta(currentPreset.id, {
         spec: {
           targetMinChars: nextMin,
           targetMaxChars: nextMax,
           narrativeCadence: cadenceDraft,
           cadencePrompts: {
-            novel: cadencePromptsDraft.novel.trim() || null,
-            dialogue: cadencePromptsDraft.dialogue.trim() || null,
+            novel: normalizeCadencePromptPayload('novel'),
+            dialogue: normalizeCadencePromptPayload('dialogue'),
           },
+          injectCadencePrompt: injectCadencePromptDraft === undefined ? null : injectCadencePromptDraft,
         },
         moduleStates,
         orderedModuleIds: effectiveDraftModuleOrder,
@@ -2435,24 +2480,24 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        叙事形态偏置
+                        叙事模式
                       </span>
                       <button
                         type="button"
                         onClick={() => setCadencePromptsOpen((value) => !value)}
                         className="df-btn-ghost h-6 w-6 shrink-0 p-0"
                         style={{ color: cadencePromptsOpen ? 'var(--accent-primary)' : 'var(--text-muted)' }}
-                        title="查看/编辑形态提示词"
-                        aria-label="查看/编辑形态提示词"
+                        title="查看与编辑形态提示词"
+                        aria-label="查看与编辑形态提示词"
                         aria-expanded={cadencePromptsOpen}
                       >
                         <Pencil className="h-3 w-3" />
                       </button>
                     </div>
-                    <div className="df-segmented grid w-full grid-cols-3 text-[11px]" role="radiogroup" aria-label="叙事形态偏置">
+                    <div className="df-segmented grid w-full grid-cols-3 text-[11px]" role="radiogroup" aria-label="叙事模式">
                       {(
                         [
                           ['auto', '自动判断'],
@@ -2476,6 +2521,48 @@ export const PresetsWorkspace: React.FC<Props> = ({
                         </button>
                       ))}
                     </div>
+                    <div
+                      data-testid="preset-cadence-decision"
+                      className="space-y-1 rounded-lg border px-2.5 py-2 text-[10.5px] leading-relaxed"
+                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-page)' }}
+                    >
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5" style={{ color: 'var(--text-secondary)' }}>
+                        <span className="font-medium">当前生效：</span>
+                        <span style={{ color: 'var(--accent-primary)' }}>
+                          {cadenceDecisionDraft.effectiveCadence === 'novel' ? '小说叙事' : '对话节奏'}
+                        </span>
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          （{cadenceDecisionDraft.source === 'manual' ? '手动指定' : '自动判断'}）
+                        </span>
+                      </div>
+                      <div style={{ color: 'var(--text-secondary)' }}>
+                        <span className="font-medium">判断依据：</span>
+                        <span>{cadenceDecisionDraft.reason}</span>
+                      </div>
+                      <div style={{ color: 'var(--text-muted)' }}>{cadenceDecisionDraft.directorSummary}</div>
+                    </div>
+                    <div
+                      className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                          向正文主笔附加形态提示词
+                        </div>
+                        <div className="mt-0.5 text-[10px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                          {injectCadencePromptDraft === undefined
+                            ? `未手动覆盖：跟随叙事模式自动判断（当前${cadenceDecisionDraft.injectPrompt ? '注入' : '不注入'}）`
+                            : injectCadencePromptDraft
+                              ? '已显式开启：始终向正文主笔注入当前有效形态提示词'
+                              : '已显式关闭：永不注入形态提示词'}
+                        </div>
+                      </div>
+                      <DfSwitch
+                        checked={cadenceDecisionDraft.injectPrompt}
+                        onChange={(checked) => setInjectCadencePromptDraft(checked)}
+                        ariaLabel="向正文主笔附加形态提示词"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -2486,22 +2573,42 @@ export const PresetsWorkspace: React.FC<Props> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        叙事形态提示词（留空即恢复默认，修改会并入当前预设草稿）
+                        叙事模式提示词（已预填当前有效文案，修改会并入当前预设草稿）
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setCadencePromptsOpen(false)}
-                        className="df-btn-ghost h-6 px-2 text-[10.5px]"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        收起
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCadencePromptsDraft({
+                              novel: DEFAULT_CADENCE_PROMPTS.novel,
+                              dialogue: DEFAULT_CADENCE_PROMPTS.dialogue,
+                            })
+                          }
+                          className="df-btn-ghost h-6 px-2 text-[10.5px]"
+                          style={{ color: 'var(--accent-primary)' }}
+                        >
+                          恢复默认
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCadencePromptsOpen(false)}
+                          className="df-btn-ghost h-6 px-2 text-[10.5px]"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          收起
+                        </button>
+                      </div>
                     </div>
                     <div className="grid gap-2.5 sm:grid-cols-2">
                       {(['novel', 'dialogue'] as const).map((cadenceKey) => (
                         <label key={cadenceKey} className="flex flex-col gap-1">
                           <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                             {cadenceKey === 'novel' ? '小说叙事' : '对话节奏'}
+                            {cadencePromptsDraft[cadenceKey].trim() !== DEFAULT_CADENCE_PROMPTS[cadenceKey] && (
+                              <span className="ml-1.5 text-[10px]" style={{ color: 'var(--accent-primary)' }}>
+                                自定义
+                              </span>
+                            )}
                           </span>
                           <textarea
                             value={cadencePromptsDraft[cadenceKey]}
@@ -2513,14 +2620,13 @@ export const PresetsWorkspace: React.FC<Props> = ({
                             }
                             rows={4}
                             maxLength={4000}
-                            placeholder={DEFAULT_CADENCE_PROMPTS[cadenceKey]}
                             className="df-input w-full resize-y p-2 text-[11px] leading-relaxed"
                           />
                         </label>
                       ))}
                     </div>
                     <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                      留空保存即删除该形态自定义文本、回退内置默认；仅当明确选择叙事形态或存在自定义文本时，才会注入正文主笔的 L0 极冷前缀。
+                      保存时若文本等于内置默认或留空，会自动清理该形态自定义覆盖并回退默认；点击「恢复默认」可一键还原两栏文案。
                     </div>
                   </div>
                 )}
@@ -2755,11 +2861,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       layerTag="L2 热区"
                       title="导演节拍与玩家行动"
                       detail="Pass 1 分镜策划、安全红线与本轮玩家行动输入"
-                      expandContent={`本轮导演节拍：本轮总纲与递进小幕节拍\n${
-                        worldContextPreview?.antiComplianceDefault
-                          ? `反顺从独立意志提醒：${worldContextPreview.antiComplianceDefault}\n`
-                          : ''
-                      }核心红线：必须严守的设定禁区\n\n本轮玩家行动（${targetWpMeta?.protagonistName || '主角'}）：玩家输入内容...`}
+                      expandContent={`本轮导演节拍：本轮总纲与递进小幕节拍\n核心红线：以作品常驻设定词条（always 规则词条）为准\n\n本轮玩家行动（${targetWpMeta?.protagonistName || '主角'}）：玩家输入内容...`}
                       testId="preset-anchor-director"
                     />
 
@@ -2775,11 +2877,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     layerTag="Pass 1"
                     title="导演裁决铁律"
                     detail="引擎注入的技能配额裁决规则与核心红线"
-                    expandContent={
-                      worldContextPreview?.antiComplianceDefault
-                        ? `当前作品补充提醒：${worldContextPreview.antiComplianceDefault}`
-                        : '当前严格以作品常驻底卡与核心红线为准。'
-                    }
+                    expandContent={'当前严格以作品常驻底卡与常驻规则词条中的核心红线为准。'}
                   />
                   {(() => {
                     const syncedMods = [...currentPreset.modules]
@@ -3512,7 +3610,9 @@ export const PresetsWorkspace: React.FC<Props> = ({
                             </>
                           ) : (
                             <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                              叙事形态：当前为「自动判断」且未填写自定义文案，L0 极冷不额外注入。
+                              {currentPreset?.spec?.injectCadencePrompt === false
+                                ? '叙事模式：已显式关闭「向正文主笔附加形态提示词」，L0 极冷不额外注入。'
+                                : '叙事模式：当前为「自动判断」且未填写自定义文案，L0 极冷不额外注入。'}
                             </div>
                           )}
                         </div>

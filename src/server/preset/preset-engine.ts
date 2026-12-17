@@ -35,6 +35,7 @@ export interface PresetSpecPatch {
     novel?: string | null;
     dialogue?: string | null;
   } | null;
+  injectCadencePrompt?: boolean | null;
   actionRepeatBlacklist?: string[];
 }
 
@@ -125,6 +126,7 @@ const ImportedSpecSchema = z.object({
     novel: z.string().max(4000).optional(),
     dialogue: z.string().max(4000).optional(),
   }).optional(),
+  injectCadencePrompt: z.boolean().optional(),
   actionRepeatBlacklist: z.array(z.string().trim().min(1)).optional(),
 }).refine((spec) => spec.targetMaxChars === undefined || spec.targetMaxChars >= spec.targetMinChars, 'targetMaxChars 不得小于 targetMinChars');
 
@@ -1149,11 +1151,17 @@ function applySpecPatchToDoc(doc: PresetDocument, patch: PresetSpecPatch): void 
     }
   }
   const cadencePrompts = normalizeCadencePrompts(nextCadencePrompts);
+  let nextInject = doc.spec?.injectCadencePrompt;
+  if ('injectCadencePrompt' in patch) {
+    const rawInject = patch.injectCadencePrompt;
+    nextInject = rawInject === true || rawInject === false ? rawInject : undefined;
+  }
   doc.spec = {
     targetMinChars: nextMin,
     ...(nextMax !== undefined ? { targetMaxChars: nextMax } : {}),
     ...(nextCadence ? { narrativeCadence: nextCadence } : {}),
     ...(cadencePrompts ? { cadencePrompts } : {}),
+    ...(nextInject !== undefined ? { injectCadencePrompt: nextInject } : {}),
     ...(nextBlacklist !== undefined ? { actionRepeatBlacklist: nextBlacklist } : {}),
   };
 }
@@ -1199,6 +1207,7 @@ export function normalizePresetDocument(raw: unknown): PresetDocument | null {
       ...(data.spec.targetMaxChars !== undefined ? { targetMaxChars: Math.round(data.spec.targetMaxChars) } : {}),
       ...(data.spec.narrativeCadence ? { narrativeCadence: data.spec.narrativeCadence } : {}),
       ...(cadencePrompts ? { cadencePrompts } : {}),
+      ...(data.spec.injectCadencePrompt !== undefined ? { injectCadencePrompt: data.spec.injectCadencePrompt } : {}),
       ...(blacklist !== undefined ? { actionRepeatBlacklist: blacklist } : {}),
     };
   }

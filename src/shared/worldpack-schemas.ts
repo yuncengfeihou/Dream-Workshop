@@ -164,11 +164,8 @@ export const WorldPackUiConfigSchema = z.object({
   paletteOverrides: z.record(z.string(), z.string()).optional(),
   terminology: UiTerminologySchema.optional(),
   sidebarLayout: z.object({
-    showAgeClock: z.boolean().optional(),
-    showMetersInHeader: z.boolean().optional(),
-    defaultDrawerOpen: z.boolean().optional(),
-    hiddenSections: stringArray.optional(),
-  }).passthrough().optional(),
+    hiddenSections: z.array(z.enum(['overview', 'characters', 'memory', 'canon'])).optional(),
+  }).strict().optional(),
   coverAsset: z.string().optional(),
   ambientAsset: z.string().optional(),
   regionAssets: z.record(z.string(), z.string()).optional(),
@@ -336,12 +333,11 @@ export const StoryDirectiveSchema = z.object({
 });
 
 export const WorldPackMetaSchema = z.object({
-  schemaVersion: z.literal(4),
+  schemaVersion: z.literal(5),
   id: z.string().min(1),
   title: z.string().min(1),
-  subtitle: z.string(),
+  description: z.string().max(2000).optional(),
   author: z.string(),
-  genre: z.string(),
   tags: stringArray.optional(),
   createdAt: finiteNumber.optional(),
   workKind: z.enum(['adaptation', 'original']),
@@ -377,9 +373,6 @@ export const WorldPackMetaSchema = z.object({
     htmlBundle: z.string(),
   })).optional(),
   narrativeGuidance: z.object({
-    antiComplianceDefault: z.string().optional(),
-    safetyNailsDefault: stringArray,
-    optionDimensions: stringArray,
     chroniclerExtraRules: z.string().optional(),
     oocPlaceholder: z.string().optional(),
     actionPlaceholder: z.string().optional(),
@@ -424,6 +417,32 @@ export const WorldPackEntitySchema = z.object({
   physiologyAnchor: z.string().nullable().optional(),
 });
 
+const OpeningCharacterOverrideSchema = z.object({
+  status: LifeStatusSchema.nullable().optional(),
+  role: z.string().max(200).nullable().optional(),
+  attitude: z.string().max(2000).nullable().optional(),
+  delta: z.string().max(2000).nullable().optional(),
+  location: z.string().max(200).nullable().optional(),
+  region: z.string().max(200).nullable().optional(),
+  metrics: z.record(z.string(), finiteNumber).nullable().optional(),
+}).strict();
+
+const OpeningProtagonistOverrideSchema = z.object({
+  baseAge: nonNegativeNumber.nullable().optional(),
+  age: nonNegativeNumber.nullable().optional(),
+  rankTitle: z.string().max(200).nullable().optional(),
+  health: z.string().max(2000).nullable().optional(),
+  currentFocus: z.string().max(2000).nullable().optional(),
+  meters: z.record(z.string(), finiteNumber).nullable().optional(),
+}).strict();
+
+export const OpeningInitialStateOverridesSchema = z.object({
+  eraDate: z.string().max(200).nullable().optional(),
+  phase: z.number().int().min(1).max(20).nullable().optional(),
+  protagonist: OpeningProtagonistOverrideSchema.nullable().optional(),
+  characters: z.record(z.string(), OpeningCharacterOverrideSchema.nullable()).nullable().optional(),
+}).strict();
+
 export const WorldPackOpeningSchema = z.object({
   id: z.string().min(1),
   title: z.string().trim().min(1, '开场白标题不能为空'),
@@ -431,6 +450,7 @@ export const WorldPackOpeningSchema = z.object({
   content: z.string().trim().min(1, '开场白正文不能为空'),
   initialLocation: z.string().nullable().optional(),
   initialWeather: z.string().nullable().optional(),
+  initialStateOverrides: OpeningInitialStateOverridesSchema.optional(),
 });
 
 export const WorldPackRelationSchema = z.object({
@@ -566,6 +586,7 @@ export const BundledPresetDocumentSchema = z.object({
       novel: z.string().max(4000).optional(),
       dialogue: z.string().max(4000).optional(),
     }).optional(),
+    injectCadencePrompt: z.boolean().optional(),
     actionRepeatBlacklist: z.array(z.string().trim().min(1)).optional(),
   }).refine((spec) => spec.targetMaxChars === undefined || spec.targetMaxChars >= spec.targetMinChars, 'targetMaxChars 不得小于 targetMinChars').optional(),
   textRules: z.array(TextTransformRuleSchema).optional(),
@@ -596,7 +617,7 @@ export const BundledPresetDocumentSchema = z.object({
 
 export const WorldPackJsonImportSchema = z.object({
   format: z.literal('dreamforge-worldpack-json'),
-  version: z.literal(3),
+  version: z.literal(4),
   exportedAt: finiteNumber.optional(),
   meta: WorldPackMetaSchema.extend({ id: z.string().min(1).optional() }),
   initialState: LiveWorldStateSchema,
@@ -613,6 +634,7 @@ const CustomMeterDefPatchSchema = CustomMeterDefSchema.extend({
 });
 
 export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
+  description: z.string().max(2000).nullable().optional(),
   defaultPresetId: z.string().trim().nullable().optional(),
   meters: z.array(CustomMeterDefPatchSchema).optional(),
   characterMetrics: z.array(CustomMeterDefPatchSchema).optional(),
@@ -629,7 +651,6 @@ export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
     ]).nullable().optional(),
   }).optional(),
   narrativeGuidance: WorldPackMetaSchema.shape.narrativeGuidance.partial().extend({
-    antiComplianceDefault: z.string().nullable().optional(),
     chroniclerExtraRules: z.string().nullable().optional(),
     oocPlaceholder: z.string().nullable().optional(),
     actionPlaceholder: z.string().nullable().optional(),
@@ -652,6 +673,7 @@ export const WorldPackOpeningInputSchema = WorldPackOpeningSchema.omit({ id: tru
   id: z.string().min(1).optional(),
   title: z.string().trim().min(1, '开场白标题不能为空'),
   content: z.string().trim().min(1, '开场白正文不能为空'),
+  initialStateOverrides: OpeningInitialStateOverridesSchema.nullable().optional(),
 });
 
 export const WorldPackRelationInputSchema = WorldPackRelationSchema.omit({ id: true }).partial().extend({

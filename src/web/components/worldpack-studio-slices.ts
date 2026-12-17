@@ -72,55 +72,78 @@ export function normalizeTerminologySlice(term?: Record<string, string | undefin
   return out;
 }
 
-export function normalizeSidebarLayoutSlice(meta: WorldPackMeta): Record<string, unknown> & {
-  showAgeClock: boolean;
-  showMetersInHeader: boolean;
-  defaultDrawerOpen: boolean;
-  hiddenSections: string[];
-} {
-  const sidebarLayout = meta.uiConfig?.sidebarLayout;
-  return {
-    ...(sidebarLayout || {}),
-    showAgeClock: sidebarLayout?.showAgeClock ?? true,
-    showMetersInHeader: sidebarLayout?.showMetersInHeader ?? true,
-    defaultDrawerOpen: sidebarLayout?.defaultDrawerOpen ?? true,
-    hiddenSections: [...(sidebarLayout?.hiddenSections || [])],
-  };
-}
-
 /**
- * 切片 1：Tab 1「作品档案」专属切片（基本信息 + 默认预设）
+ * 切片 1：Tab 1「作品档案」专属切片
+ * 基本信息 + 默认预设 + 正文写作约定 + 作品外观（主题/明暗/字体/术语）
+ * 绝不触碰 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets / paletteOverrides。
  */
 export function extractConfigMetaSlice(meta: WorldPackMeta) {
   return {
     title: meta.title,
-    subtitle: meta.subtitle,
     author: meta.author,
-    genre: meta.genre,
+    description: meta.description?.trim() ? meta.description.trim() : null,
     tags: meta.tags,
-    protagonistName: meta.protagonistName,
     defaultPresetId: meta.defaultPresetId?.trim() ? meta.defaultPresetId.trim() : null,
+    headerFormatHint: (meta.headerFormatHint || '').trim(),
+    uiConfig: {
+      themePreset: meta.uiConfig?.themePreset,
+      defaultColorMode: meta.uiConfig?.defaultColorMode,
+      fontPreset: meta.uiConfig?.fontPreset,
+      terminology: normalizeTerminologySlice(
+        meta.uiConfig?.terminology as Record<string, string | undefined> | undefined,
+      ),
+    },
   };
 }
 
 export function replaceConfigMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
-  const saved = extractConfigMetaSlice(savedMeta);
   const next: WorldPackMeta = {
     ...meta,
-    title: saved.title,
-    subtitle: saved.subtitle,
-    author: saved.author,
-    genre: saved.genre,
-    tags: saved.tags,
-    protagonistName: saved.protagonistName,
+    title: savedMeta.title,
+    author: savedMeta.author,
+    headerFormatHint: savedMeta.headerFormatHint,
+    tags: savedMeta.tags,
   };
-  if (saved.defaultPresetId) next.defaultPresetId = saved.defaultPresetId;
+  if (savedMeta.description?.trim()) next.description = savedMeta.description.trim();
+  else delete next.description;
+  if (savedMeta.defaultPresetId?.trim()) next.defaultPresetId = savedMeta.defaultPresetId.trim();
   else delete next.defaultPresetId;
+
+  const uiConfig = { ...(meta.uiConfig || {}) };
+  if (savedMeta.uiConfig?.themePreset !== undefined) uiConfig.themePreset = savedMeta.uiConfig.themePreset;
+  else delete uiConfig.themePreset;
+  if (savedMeta.uiConfig?.defaultColorMode !== undefined) {
+    uiConfig.defaultColorMode = savedMeta.uiConfig.defaultColorMode;
+  } else delete uiConfig.defaultColorMode;
+  if (savedMeta.uiConfig?.fontPreset !== undefined) uiConfig.fontPreset = savedMeta.uiConfig.fontPreset;
+  else delete uiConfig.fontPreset;
+  if (savedMeta.uiConfig?.terminology && Object.keys(savedMeta.uiConfig.terminology).length > 0) {
+    uiConfig.terminology = structuredClone(savedMeta.uiConfig.terminology);
+  } else delete uiConfig.terminology;
+  next.uiConfig = uiConfig;
   return next;
 }
 
 /**
- * 切片 2：Tab 4「玩法与规则」专属切片（7 项能力 + 触发器 + 模块/账本 + 技能 + 导演/场记/质检规则）
+ * 切片 2：Tab 2「主角与开局」专属切片（主角名）
+ */
+export function extractOpeningMetaSlice(meta: WorldPackMeta) {
+  return {
+    protagonistName: (meta.protagonistName || '').trim(),
+  };
+}
+
+export function replaceOpeningMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
+  return {
+    ...meta,
+    protagonistName: savedMeta.protagonistName,
+  };
+}
+
+/**
+ * 切片 3：Tab 5「玩法与规则」专属切片
+ * 7 项能力 + 三作用域指标 + 账本桶 + 技能 + 大区 + 阶段 + 模块 + 剧情指令 + 场记规则 + 质检护栏 + 隐藏沙盘页签。
+ * 绝不触碰 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets / paletteOverrides。
  */
 export function extractMechanicsMetaSlice(meta: WorldPackMeta) {
   return {
@@ -135,75 +158,85 @@ export function extractMechanicsMetaSlice(meta: WorldPackMeta) {
     phaseNames: meta.phaseNames,
     customModules: meta.customModules,
     storyDirectives: meta.storyDirectives,
-    headerFormatHint: meta.headerFormatHint,
     narrativeGuidance: {
-      ...meta.narrativeGuidance,
-      antiComplianceDefault: meta.narrativeGuidance.antiComplianceDefault?.trim()
-        ? meta.narrativeGuidance.antiComplianceDefault.trim()
-        : null,
-      chroniclerExtraRules: meta.narrativeGuidance.chroniclerExtraRules?.trim()
+      chroniclerExtraRules: meta.narrativeGuidance?.chroniclerExtraRules?.trim()
         ? meta.narrativeGuidance.chroniclerExtraRules.trim()
         : null,
     },
     guardrailEnabled: meta.guardrailEnabled ?? meta.guardrailRules.length > 0,
     guardrailRules: meta.guardrailRules,
-  };
-}
-
-export function replaceMechanicsMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
-  const saved = extractMechanicsMetaSlice(savedMeta);
-  return {
-    ...meta,
-    ...saved,
-    calendarConfig: saved.calendarConfig as unknown as WorldPackMeta['calendarConfig'],
-    narrativeGuidance: saved.narrativeGuidance as unknown as WorldPackMeta['narrativeGuidance'],
-  };
-}
-
-/**
- * 切片 3：Tab 5「外观与界面」专属切片（主题/字体/术语/侧栏布局；绝不碰 coverAsset/ambientAsset/regionAssets）
- */
-export function extractAppearanceMetaSlice(meta: WorldPackMeta) {
-  return {
     uiConfig: {
-      themePreset: meta.uiConfig?.themePreset,
-      defaultColorMode: meta.uiConfig?.defaultColorMode,
-      fontPreset: meta.uiConfig?.fontPreset,
-      terminology: normalizeTerminologySlice(meta.uiConfig?.terminology as Record<string, string | undefined> | undefined),
-      sidebarLayout: normalizeSidebarLayoutSlice(meta),
+      sidebarLayout: {
+        hiddenSections: [...(meta.uiConfig?.sidebarLayout?.hiddenSections || [])],
+      },
     },
   };
 }
 
-export function replaceAppearanceMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
-  const saved = extractAppearanceMetaSlice(savedMeta);
+export function replaceMechanicsMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
+  const nextGuidance = { ...(meta.narrativeGuidance || {}) };
+  if (savedMeta.narrativeGuidance?.chroniclerExtraRules?.trim()) {
+    nextGuidance.chroniclerExtraRules = savedMeta.narrativeGuidance.chroniclerExtraRules.trim();
+  } else {
+    delete nextGuidance.chroniclerExtraRules;
+  }
+  const nextUiConfig = { ...(meta.uiConfig || {}) };
+  const savedHidden = savedMeta.uiConfig?.sidebarLayout?.hiddenSections;
+  if (Array.isArray(savedHidden) && savedHidden.length > 0) {
+    nextUiConfig.sidebarLayout = { hiddenSections: [...savedHidden] };
+  } else {
+    delete nextUiConfig.sidebarLayout;
+  }
   return {
     ...meta,
-    uiConfig: {
-      ...(meta.uiConfig || {}),
-      ...saved.uiConfig,
-      sidebarLayout: normalizeSidebarLayoutSlice(savedMeta),
-    } as unknown as WorldPackMeta['uiConfig'],
+    capabilities: savedMeta.capabilities,
+    calendarConfig: savedMeta.calendarConfig,
+    meters: savedMeta.meters,
+    characterMetrics: savedMeta.characterMetrics,
+    factionMetrics: savedMeta.factionMetrics,
+    buckets: savedMeta.buckets,
+    explicitSkills: savedMeta.explicitSkills,
+    regions: savedMeta.regions,
+    phaseNames: savedMeta.phaseNames,
+    customModules: savedMeta.customModules,
+    storyDirectives: savedMeta.storyDirectives,
+    narrativeGuidance: nextGuidance,
+    guardrailEnabled: savedMeta.guardrailEnabled,
+    guardrailRules: savedMeta.guardrailRules,
+    uiConfig: nextUiConfig,
   };
 }
 
 /**
- * 汇总 3 组可编辑表单元数据切片（用于跨页签保存与 preLint），
+ * 汇总 3 组可编辑表单元数据切片（用于跨页签 preLint），
  * 严格排除 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets / paletteOverrides。
  */
 export function extractMetaFormSlice(meta: WorldPackMeta): Partial<WorldPackMeta> {
   const cfg = extractConfigMetaSlice(meta);
+  const opening = extractOpeningMetaSlice(meta);
   const mech = extractMechanicsMetaSlice(meta);
-  const app = extractAppearanceMetaSlice(meta);
   return {
     ...cfg,
-    ...mech,
+    ...opening,
     defaultPresetId: (cfg.defaultPresetId ?? null) as unknown as string | undefined,
+    description: cfg.description as unknown as string | undefined,
+    capabilities: mech.capabilities,
     calendarConfig: mech.calendarConfig as unknown as WorldPackMeta['calendarConfig'],
+    meters: mech.meters,
+    characterMetrics: mech.characterMetrics,
+    factionMetrics: mech.factionMetrics,
+    buckets: mech.buckets,
+    explicitSkills: mech.explicitSkills,
+    regions: mech.regions,
+    phaseNames: mech.phaseNames,
+    customModules: mech.customModules,
+    storyDirectives: mech.storyDirectives,
     narrativeGuidance: mech.narrativeGuidance as unknown as WorldPackMeta['narrativeGuidance'],
+    guardrailEnabled: mech.guardrailEnabled,
+    guardrailRules: mech.guardrailRules,
     uiConfig: {
-      ...app.uiConfig,
-      sidebarLayout: app.uiConfig.sidebarLayout,
+      ...cfg.uiConfig,
+      ...mech.uiConfig,
     } as unknown as WorldPackMeta['uiConfig'],
   };
 }

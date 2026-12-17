@@ -478,11 +478,11 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         title: '灵感助手身份与创作护栏（System Prompt）',
         sourceLabel: '引擎内建 + 作品基础档案',
         status: 'configured',
-        estTokens: estimateCharsTokens(meta.title + meta.protagonistName + meta.genre),
-        summary: `当前聚焦作品《${meta.title}》（主角：${meta.protagonistName}，题材：${meta.genre || '通用'}），保持「只给灵感建议与文本草稿，不越权修改后台状态」边界。`,
+        estTokens: estimateCharsTokens(meta.title + meta.protagonistName + (meta.description || '')),
+        summary: `当前聚焦作品《${meta.title}》（主角：${meta.protagonistName}${meta.description ? `，简介：${meta.description}` : ''}），保持「只给灵感建议与文本草稿，不越权修改后台状态」边界。`,
         fullText: [
           `作品名称：${meta.title}`,
-          meta.subtitle ? `副标题：${meta.subtitle}` : '',
+          meta.description ? `作品简介：${meta.description}` : '',
           `主角：${meta.protagonistName}`,
           `已启用世界能力：${Object.entries(caps).filter(([, v]) => v).map(([k]) => k).join('、') || '纯叙事基础模式'}`,
           `当前绑定预设：${currentPreset?.name || selectedPresetId}（目标字数 ${previewData.lengthVars.targetMinChars}${previewData.lengthVars.targetMaxChars ? `–${previewData.lengthVars.targetMaxChars}` : '+'}）`,
@@ -556,9 +556,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     // 后台场记视角：真实对应 Pass 3（options 槽 + 场记抽取规则 + 选项维度 + critic 终审精修槽 + 净化后正文 + 动态状态/自定义模块）
     if (perspective === 'chronicler') {
       const bg = worldCtx?.backgroundRules;
-      const optionDims = bg?.optionDimensions || [];
-      const effectiveDims =
-        optionDims.length > 0 ? optionDims : ['积极破局', '情感互动', '暗中探查', '借势应对', '稳健蓄力'];
+      const effectiveDims = ['积极破局', '情感互动', '暗中探查', '借势应对', '稳健蓄力'];
       const headerLine = bg?.headerFormatHint ? `【场景状态栏格式约束】\n${bg.headerFormatHint}` : '';
       const chroniclerRuleLine = bg?.chroniclerExtraRules
         ? `【场记补充抽取规则】\n${bg.chroniclerExtraRules}`
@@ -566,14 +564,14 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       const guardrailLine = bg
         ? `【正文事后质检护栏】${bg.guardrailEnabled ? `已开启（${bg.guardrailRulesCount} 条自定义规则）` : '已关闭'}`
         : '';
-      const dimsLine = `【行动选项维度（nextOptions · ${optionDims.length > 0 ? '作品自定义' : '引擎默认'}）】\n${effectiveDims.join(' / ')}`;
+      const dimsLine = `【行动选项维度（nextOptions · 引擎默认）】\n${effectiveDims.join(' / ')}`;
       const bgText = [dimsLine, chroniclerRuleLine, headerLine, guardrailLine].filter(Boolean).join('\n\n');
 
       blocks.push({
         id: 'chronicler-l0-background-rules',
         layer: 'L0_cold',
         title: `场记抽取规则、选项维度（${effectiveDims.length} 项）与质检开关`,
-        sourceLabel: '作品玩法 · 导演/场记/质检规则（Pass 3 实际注入）',
+        sourceLabel: '作品玩法 · 后台规则与事后质检护栏（Pass 3 实际注入）',
         status: 'configured',
         estTokens: estimateCharsTokens(bgText),
         summary: summarizeLines(bgText),
@@ -602,26 +600,20 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
 
       const criticPreview = previewData.agents.critic;
       const criticMod = findModuleBySlot('critic');
-      const criticNails = bg?.safetyNailsDefault || [];
-      const criticCombined = [
-        criticPreview.beforeHistoryText.trim()
-          ? `【成文校对预设（critic 槽）】\n${criticPreview.beforeHistoryText.trim()}`
-          : '',
-        criticNails.length > 0 ? `【世界观红线参考（safetyNailsDefault）】\n${criticNails.join('；')}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+      const criticCombined = criticPreview.beforeHistoryText.trim()
+        ? `【成文校对预设（critic 槽）】\n${criticPreview.beforeHistoryText.trim()}`
+        : '';
       blocks.push({
         id: 'chronicler-l0-critic-repair',
         layer: 'L0_cold',
         title: '护栏外科精修标准（critic 槽 · 仅触发精修时调用）',
-        sourceLabel: `预设 + 作品红线（常规场记不注入，仅 repairProseWithCritic 使用）`,
+        sourceLabel: `预设 + 常驻规则词条（常规场记不注入，仅 repairProseWithCritic 使用）`,
         status: criticCombined ? 'configured' : 'runtime',
         estTokens: estimateCharsTokens(criticCombined),
         summary: criticCombined
           ? summarizeLines(criticCombined)
-          : '仅在质检护栏命中瑕疵并点击精修时启用。',
-        fullText: criticCombined || '（critic 槽与安全红线均未额外填写，精修时仅沿用默认纠偏规范）',
+          : '仅在质检护栏命中瑕疵并点击精修时启用（红线参考自动读取 always 规则词条）。',
+        fullText: criticCombined || '（critic 槽未额外填写，精修时沿用常驻规则词条红线与默认纠偏规范）',
         jump: {
           section: 'presets',
           presetId: selectedPresetId,
@@ -709,32 +701,28 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: 'writer-l0-world-rules',
         layer: 'L0_cold',
-        title: '作品世界观写作约束与防机械顺从指引',
-        sourceLabel: `作品玩法 · 导演/场记/质检规则`,
+        title: '作品正文写作约定（定场格式等）',
+        sourceLabel: '作品档案 · 正文写作约定',
         status: worldCtx?.writerRulesText.trim() ? 'configured' : 'runtime',
         estTokens: worldCtx?.writerRulesEstTokens || 0,
         summary: summarizeLines(worldCtx?.writerRulesText || ''),
-        fullText: worldCtx?.writerRulesText || '（当前作品未配置额外写作约束与防顺从规则）',
-        jump: { section: 'world', worldPackId: meta.id, worldTab: 'mechanics', mechanicsSub: 'rules' },
+        fullText: worldCtx?.writerRulesText || '（当前作品未配置额外正文定场格式约定）',
+        jump: { section: 'world', worldPackId: meta.id, worldTab: 'config', configExpand: 'writing' },
       });
     } else {
-      const nails = worldCtx?.backgroundRules?.safetyNailsDefault || [];
-      const text = [
-        nails.length > 0 ? `【常驻导演纸条（safetyNails）】\n${nails.map((n, i) => `${i + 1}. ${n}`).join('\n')}` : '',
-        worldCtx?.antiComplianceDefault ? `【防机械顺从默认指令】\n${worldCtx.antiComplianceDefault}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+      const text = worldCtx?.writerRulesText?.trim()
+        ? `【导演/主笔写作规则与定场约定】\n${worldCtx.writerRulesText.trim()}`
+        : '';
       blocks.push({
         id: 'director-l0-background-rules',
         layer: 'L0_cold',
-        title: `导演专属规则与常驻导演纸条（${nails.length} 条）`,
-        sourceLabel: '作品玩法 · 导演/场记/质检规则',
+        title: '导演专属规则与常驻设定红线',
+        sourceLabel: '作品常驻词条 <constant_lore> + 正文写作约定',
         status: text ? 'configured' : 'runtime',
         estTokens: estimateCharsTokens(text),
         summary: summarizeLines(text),
-        fullText: text || '（未配置常驻导演纸条与防机械顺从默认指令）',
-        jump: { section: 'world', worldPackId: meta.id, worldTab: 'mechanics', mechanicsSub: 'rules' },
+        fullText: text || '（世界公理、角色底线与防机械顺从默认指令统一以常驻词条 <constant_lore> 为准）',
+        jump: { section: 'world', worldPackId: meta.id, worldTab: 'config', configExpand: 'writing' },
       });
     }
 

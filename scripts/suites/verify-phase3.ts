@@ -602,12 +602,11 @@ async function main() {
   const tempWpPath = path.join(WORLDPACKS_DIR, `${tempWpId}.worldpack.sqlite`);
   const tempWpStore = new WorldPackStore(tempWpPath);
   const tempMeta: WorldPackMeta = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: tempWpId,
     title: '霓虹终端 · Phase3 验证卡',
-    subtitle: '用于自动化检验 P3.1 CRUD 与赛博主题皮肤',
+    description: '用于自动化检验 P3.1 CRUD 与赛博主题皮肤',
     author: 'Phase3 Suite',
-    genre: '赛博朋克',
     workKind: 'original',
     protagonistName: '林栖',
     headerFormatHint: '〔2099-11-04 · 地点 · 天气〕',
@@ -628,8 +627,6 @@ async function main() {
       defaultColorMode: 'dark',
     },
     narrativeGuidance: {
-      safetyNailsDefault: [],
-      optionDimensions: ['调查', '交涉'],
     },
     phaseNames: { 1: '第一阶段·雾夜' },
     sceneChoicesByPhase: {},
@@ -814,6 +811,18 @@ async function main() {
     assert.equal(invalidUiState.shelf.desktopViewMode, 'grid');
     assert.equal(invalidUiState.shelf.sortBy, 'recent');
     assert.equal(invalidUiState.shelf.pinnedWorldPackIds.length, 60);
+    const uiStateDefaultOff = await reqJson<{ input: { sidebarDefaultOpen: boolean } }>(`${baseUrl}/api/ui-state`, {
+      method: 'PUT',
+      body: JSON.stringify({ input: { sidebarDefaultOpen: false } }),
+    });
+    assert.equal(uiStateDefaultOff.input.sidebarDefaultOpen, false, 'v0.14: sidebarDefaultOpen=false 必须落盘并返回');
+    const uiStateDefaultRead = await reqJson<{ input: { sidebarDefaultOpen: boolean } }>(`${baseUrl}/api/ui-state`);
+    assert.equal(uiStateDefaultRead.input.sidebarDefaultOpen, false, 'v0.14: sidebarDefaultOpen 偏好必须可重读');
+    const uiStateDefaultOn = await reqJson<{ input: { sidebarDefaultOpen: boolean } }>(`${baseUrl}/api/ui-state`, {
+      method: 'PUT',
+      body: JSON.stringify({ input: { sidebarDefaultOpen: true } }),
+    });
+    assert.equal(uiStateDefaultOn.input.sidebarDefaultOpen, true, 'v0.14: sidebarDefaultOpen=true 必须往返持久化');
 
     // 3.2 WorldPack CRUD (meta, entities, relations, openings, directory-preview)
     const wpDetail = await reqJson<{ meta: WorldPackMeta; entities: WorldPackEntity[] }>(
@@ -831,7 +840,10 @@ async function main() {
       entities: WorldPackEntity[];
     }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
     assert.equal(exportedForImport.format, 'dreamforge-worldpack-json');
-    assert.equal(exportedForImport.version, 3);
+    assert.equal(exportedForImport.version, 4, 'v0.14: WorldPack JSON 导出必须为 version 4');
+    assert.equal(exportedForImport.meta.schemaVersion, 5, 'v0.14: 导出 meta.schemaVersion 必须为 5');
+    assert.equal(Object.hasOwn(exportedForImport.meta, 'subtitle'), false);
+    assert.equal(Object.hasOwn(exportedForImport.meta, 'genre'), false);
     const rejectedThemeRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
@@ -850,12 +862,24 @@ async function main() {
     assert.equal(jsonImported.stats.entities, exportedForImport.entities.length);
     await reqJson(`${baseUrl}/api/worldpacks/${createdImportedWpId}`, { method: 'DELETE' });
     createdImportedWpId = '';
+    const oldV3ImportRes = await fetch(`${baseUrl}/api/worldpacks/import-json`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...exportedForImport, version: 3 }),
+    });
+    assert.equal(oldV3ImportRes.status, 400, 'v0.14: version=3 旧作品包导入必须返回 400');
+    const oldSchemaV4ImportRes = await fetch(`${baseUrl}/api/worldpacks/import-json`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...exportedForImport, meta: { ...exportedForImport.meta, schemaVersion: 4 } }),
+    });
+    assert.equal(oldSchemaV4ImportRes.status, 400, 'v0.14: schemaVersion=4 旧作品包导入必须返回 400');
 
     const updatedMeta = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
       method: 'PATCH',
-      body: JSON.stringify({ subtitle: '已通过 P3.1 API 修改' }),
+      body: JSON.stringify({ description: '已通过 P3.1 API 修改作品简介' }),
     });
-    assert.equal(updatedMeta.meta.subtitle, '已通过 P3.1 API 修改');
+    assert.equal(updatedMeta.meta.description, '已通过 P3.1 API 修改作品简介');
 
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
       method: 'PATCH',
@@ -932,6 +956,90 @@ async function main() {
       method: 'PUT',
       body: JSON.stringify({ orderedIds: ['op_1', newOp.opening.id] }),
     });
+
+    // v0.14: 开场白 initialStateOverrides 正常落盘、null 清空与非法值 400
+    const overrideOpeningCreated = await reqJson<{ opening: WorldPackOpening }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/openings`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: '覆盖开局',
+          description: '带稀疏覆盖',
+          content: '覆盖正文。',
+          initialStateOverrides: {
+            eraDate: '  新春·初三  ',
+            phase: 1,
+            protagonist: { baseAge: 22, rankTitle: ' 行者 ', meters: { credits: 88 } },
+            characters: {
+              零号: { status: '活跃', attitude: ' 戒备 ', metrics: { trust: 55 } },
+              新客: { status: '活跃', location: '旧港' },
+            },
+          },
+        }),
+      },
+    );
+    const overrideCreatedId = overrideOpeningCreated.opening.id;
+    assert.equal(overrideOpeningCreated.opening.initialStateOverrides?.eraDate, '新春·初三');
+    assert.equal(overrideOpeningCreated.opening.initialStateOverrides?.protagonist?.rankTitle, '行者');
+    assert.equal(overrideOpeningCreated.opening.initialStateOverrides?.characters?.['零号']?.attitude, '戒备');
+    const overrideReread = await reqJson<{ openings: WorldPackOpening[] }>(`${baseUrl}/api/worldpacks/${tempWpId}/openings`);
+    const rereadOverrideOpening = overrideReread.openings.find((o) => o.id === overrideCreatedId);
+    assert.ok(rereadOverrideOpening?.initialStateOverrides, 'v0.14: initialStateOverrides 必须持久化并由 GET 返回');
+    assert.equal(rereadOverrideOpening.initialStateOverrides?.phase, 1);
+    assert.equal(rereadOverrideOpening.initialStateOverrides?.protagonist?.meters?.credits, 88);
+    const overridePutCleared = await reqJson<{ opening: WorldPackOpening }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/openings/${overrideCreatedId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: '覆盖开局',
+          description: '清空覆盖',
+          content: '覆盖正文。',
+          initialStateOverrides: null,
+        }),
+      },
+    );
+    assert.equal(overridePutCleared.opening.initialStateOverrides, undefined, 'v0.14: initialStateOverrides 传 null 必须清空');
+    const overrideRereadAfterClear = await reqJson<{ openings: WorldPackOpening[] }>(`${baseUrl}/api/worldpacks/${tempWpId}/openings`);
+    assert.equal(
+      overrideRereadAfterClear.openings.find((o) => o.id === overrideCreatedId)?.initialStateOverrides,
+      undefined,
+      'v0.14: 清空覆盖后重读不得残留 initialStateOverrides',
+    );
+    const badOverridePostRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/openings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '非法覆盖',
+        description: '',
+        content: '正文',
+        initialStateOverrides: { phase: 0 },
+      }),
+    });
+    assert.equal(badOverridePostRes.status, 400, 'v0.14: POST openings phase=0 越界必须返回 400');
+    const badOverrideStatusRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/openings/${overrideCreatedId}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '非法覆盖',
+        description: '',
+        content: '正文',
+        initialStateOverrides: { characters: { 零号: { status: '不存在的状态' } } },
+      }),
+    });
+    assert.equal(badOverrideStatusRes.status, 400, 'v0.14: PUT openings 非法角色状态必须返回 400');
+    const badOverrideDigitsRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/openings/${overrideCreatedId}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '非法覆盖',
+        description: '',
+        content: '正文',
+        initialStateOverrides: { protagonist: { age: '二十' } },
+      }),
+    });
+    assert.equal(badOverrideDigitsRes.status, 400, 'v0.14: PUT openings 非数字 age 必须返回 400');
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/openings/${overrideCreatedId}`, { method: 'DELETE' });
 
     const patchedInitialState = await reqJson<{
       initialState: LiveWorldState;
@@ -1096,7 +1204,7 @@ async function main() {
       entities: WorldPackEntity[];
       bundledPreset?: { id: string; name: string; ownerWorldPackId?: string };
     }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
-    assert.equal(v3Export.version, 3);
+    assert.equal(v3Export.version, 4);
     assert.equal(v3Export.bundledPreset?.id, createdPresetId, 'v3 JSON 导出必须随包打包专属默认预设');
 
     const v3ImportRes = await reqJson<{ id: string; defaultPresetId?: string }>(`${baseUrl}/api/worldpacks/import-json`, {
@@ -1263,6 +1371,9 @@ async function main() {
     const previewRes = await reqJson<{
       effectiveCadence: string;
       cadencePromptInjected: boolean;
+      injectCadencePrompt: boolean;
+      cadenceReason: string;
+      directorSummary: string;
       lengthVars: { lengthRangeText: string };
       slots: Record<string, string>;
       agents: {
@@ -1274,6 +1385,9 @@ async function main() {
       `${baseUrl}/api/presets/${createdPresetId}/preview?protagonist=${encodeURIComponent('林栖')}`,
     );
     assert.equal(previewRes.cadencePromptInjected, false, '未设显式形态且无自定义文案时 preview 必须标记 cadencePromptInjected=false');
+    assert.equal(previewRes.injectCadencePrompt, false, 'v0.14: preview 必须返回 injectCadencePrompt=false');
+    assert.ok(previewRes.cadenceReason.includes('自动判断'), 'v0.14: preview 必须返回 narrative 判定依据 cadenceReason');
+    assert.ok(previewRes.directorSummary.includes('导演节奏'), 'v0.14: preview 必须返回 directorSummary 导演节奏摘要');
     assert.ok(
       previewRes.agents.writer.beforeHistoryText.includes('林栖') &&
         !previewRes.agents.writer.beforeHistoryText.includes('{{protagonist}}'),
@@ -1333,6 +1447,37 @@ async function main() {
     assert.equal(batchPreviewRes.effectiveCadence, 'novel', 'preview 必须透出有效叙事形态');
     assert.equal(batchPreviewRes.cadencePromptInjected, true, '自定义形态提示词存在时 preview 必须标记 cadencePromptInjected=true');
     assert.equal(batchPreviewRes.cadencePromptText, 'P3 批量叙事形态', 'preview 必须透出形态提示词正文');
+    const injectTrueRes = await reqJson<{ preset: { spec?: { injectCadencePrompt?: boolean } } }>(
+      `${baseUrl}/api/presets/${batchPresetId}/spec`,
+      { method: 'PATCH', body: JSON.stringify({ injectCadencePrompt: true }) },
+    );
+    assert.equal(injectTrueRes.preset.spec?.injectCadencePrompt, true, 'v0.14: PATCH /spec injectCadencePrompt=true 必须落盘');
+    const injectFalseRes = await reqJson<{ preset: { spec?: { injectCadencePrompt?: boolean } } }>(
+      `${baseUrl}/api/presets/${batchPresetId}/spec`,
+      { method: 'PATCH', body: JSON.stringify({ injectCadencePrompt: false }) },
+    );
+    assert.equal(injectFalseRes.preset.spec?.injectCadencePrompt, false, 'v0.14: PATCH /spec injectCadencePrompt=false 必须落盘');
+    const injectPreviewFalse = await reqJson<{ injectCadencePrompt: boolean; cadenceReason: string; directorSummary: string; cadencePromptInjected: boolean }>(
+      `${baseUrl}/api/presets/${batchPresetId}/preview?protagonist=${encodeURIComponent('林栖')}`,
+    );
+    assert.equal(injectPreviewFalse.injectCadencePrompt, false, 'v0.14: 显式关闭后 preview injectCadencePrompt 必须为 false');
+    assert.equal(injectPreviewFalse.cadencePromptInjected, false, 'v0.14: 显式关闭后 cadencePromptInjected 必须为 false');
+    assert.ok(injectPreviewFalse.cadenceReason.length > 0 && injectPreviewFalse.directorSummary.includes('导演节奏'));
+    const injectClearedRes = await reqJson<{ preset: { spec?: Record<string, unknown> } }>(
+      `${baseUrl}/api/presets/${batchPresetId}/spec`,
+      { method: 'PATCH', body: JSON.stringify({ injectCadencePrompt: null }) },
+    );
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(injectClearedRes.preset.spec || {}, 'injectCadencePrompt'),
+      false,
+      'v0.14: PATCH /spec injectCadencePrompt=null 必须删键',
+    );
+    const badInjectRes = await fetch(`${baseUrl}/api/presets/${batchPresetId}/spec`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ injectCadencePrompt: 'yes' }),
+    });
+    assert.equal(badInjectRes.status, 400, 'v0.14: 非法 injectCadencePrompt 类型必须返回 400');
     const badBatchSpecRes = await fetch(`${baseUrl}/api/presets/${batchPresetId}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },

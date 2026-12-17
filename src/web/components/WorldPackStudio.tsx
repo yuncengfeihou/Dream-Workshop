@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sliders,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
@@ -49,6 +50,7 @@ import {
   type WorldPackLintReport,
 } from '../../shared/worldpack-linter.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
+import { normalizeOpeningInitialStateOverrides } from '../../shared/opening-state.js';
 import { scanProtagonistRenameReferences } from '../../shared/protagonist-rename.js';
 import { estimateTokens } from '../../shared/tokens.js';
 import { api, type SaveListItem, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
@@ -56,10 +58,10 @@ import { DfSelect } from './DfSelect.js';
 import { DialogModal, useConfirmDialog, useEscapeKey } from './DialogModal.js';
 import { formatEventBadge, UI_DOMAIN_TERMS } from '../domainLabels.js';
 import { SandboxWidgetFrame } from './SandboxWidgetFrame.js';
-import { WorldPackAppearancePanel } from './WorldPackAppearancePanel.js';
 import { WorldPackConfigPanel } from './WorldPackConfigPanel.js';
 import { WorldPackMechanicsPanel, type MechanicsPanelKey } from './WorldPackMechanicsPanel.js';
 import { WorldPackOpeningDrawer } from './WorldPackOpeningDrawer.js';
+import { WorldPackOpeningPanel } from './WorldPackOpeningPanel.js';
 import { WorldPackSimulatorPanel } from './WorldPackSimulatorPanel.js';
 import { WorldPackEntitiesTab } from './WorldPackEntitiesTab.js';
 import { WorldPackEntityConditions } from './WorldPackEntityConditions.js';
@@ -70,13 +72,13 @@ import { POLICY_LABELS, VISIBILITY_LABELS } from './worldpack-studio-constants.j
 import type { StudioJumpRequest } from './StudioWorkspace.js';
 import {
   buildInitialStatePatchPayload,
-  extractAppearanceMetaSlice,
   extractConfigMetaSlice,
   extractMechanicsMetaSlice,
   extractMetaFormSlice,
-  replaceAppearanceMetaSlice,
+  extractOpeningMetaSlice,
   replaceConfigMetaSlice,
   replaceMechanicsMetaSlice,
+  replaceOpeningMetaSlice,
   resolveQuickEntityCard,
   resolveVerifiedWorldPackId,
   syncInitialStateProtagonist,
@@ -86,19 +88,19 @@ import {
 } from './worldpack-studio-slices.js';
 
 export {
-  extractAppearanceMetaSlice,
   extractConfigMetaSlice,
   extractMechanicsMetaSlice,
-  replaceAppearanceMetaSlice,
+  extractOpeningMetaSlice,
   replaceMechanicsMetaSlice,
   replaceConfigMetaSlice,
+  replaceOpeningMetaSlice,
   extractMetaFormSlice,
   validateQuickEntityDraft,
   resolveQuickEntityCard,
   resolveVerifiedWorldPackId,
 } from './worldpack-studio-slices.js';
 
-export type WorldPackStudioTab = 'config' | 'entities' | 'relations' | 'mechanics' | 'appearance';
+export type WorldPackStudioTab = 'config' | 'opening' | 'entities' | 'relations' | 'mechanics';
 
 export interface WorldPackJumpIntent {
   worldPackId?: string;
@@ -106,6 +108,7 @@ export interface WorldPackJumpIntent {
   entityId?: string;
   openingId?: string;
   mechanicsSub?: MechanicsPanelKey;
+  configExpand?: 'appearance' | 'writing';
   nonce: number;
 }
 
@@ -142,19 +145,6 @@ interface Props {
 function replaceLiteralAll(text: string | undefined, from: string, to: string): string {
   if (!text || !from || from === to) return text || '';
   return text.split(from).join(to);
-}
-
-function countEnabledCapabilities(meta: WorldPackMeta): number {
-  const caps = resolveWorldCapabilities(meta);
-  let count = 0;
-  if (caps.referenceTimeline) count += 1;
-  if (caps.storyPhases) count += 1;
-  if (caps.calendarAging) count += 1;
-  if (caps.regions) count += 1;
-  if (caps.directives) count += 1;
-  if (caps.worldEntitiesEnabled) count += 1;
-  if (caps.protagonistMetrics || caps.characterMetrics || caps.factionMetrics) count += 1;
-  return count;
 }
 
 function createFreshWidget(): WorldPackUiExtension {
@@ -229,7 +219,6 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const [mobileEntityView, setMobileEntityView] = useState<'list' | 'detail'>('list');
   const [mobileRelationView, setMobileRelationView] = useState<'index' | 'detail'>('index');
-  const [mobileMechanicsView, setMobileMechanicsView] = useState<'list' | 'detail'>('list');
   const [openingDrawerOpen, setOpeningDrawerOpen] = useState(false);
   const [openingDrawerIntent, setOpeningDrawerIntent] = useState<{
     worldPackId?: string;
@@ -250,8 +239,15 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [entityRelationsExpanded, setEntityRelationsExpanded] = useState(false);
   const [liveCharExpanded, setLiveCharExpanded] = useState(true);
 
-  // 玩法机制：桌面 Master-Detail 当前面板；移动端列表 / 二级详情
-  const [mechanicsActivePanel, setMechanicsActivePanel] = useState<MechanicsPanelKey>('caps');
+  // 玩法机制：当前聚焦卡片（用于体检/快捷搜索跳转滚动定位）
+  const [mechanicsActivePanel, setMechanicsActivePanel] = useState<MechanicsPanelKey>('metrics');
+  const [mechanicsFocusNonce, setMechanicsFocusNonce] = useState(0);
+  const [openingDrawerResetNonce, setOpeningDrawerResetNonce] = useState(0);
+  const [configExpandTarget, setConfigExpandTarget] = useState<{
+    section: 'appearance' | 'writing';
+    nonce: number;
+  } | null>(null);
+  const [regionAssetsDraft, setRegionAssetsDraft] = useState<Record<string, string>>({});
 
   // 抽屉态：试演台 & 扩展微件宽幅工作台
   const [simulatorOpen, setSimulatorOpen] = useState(false);
@@ -262,7 +258,6 @@ export const WorldPackStudio: React.FC<Props> = ({
   useEffect(() => {
     setMobileEntityView('list');
     setMobileRelationView('index');
-    setMobileMechanicsView('list');
   }, [selectedWpId]);
 
   useEffect(() => {
@@ -272,7 +267,6 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
     setMobileEntityView('list');
     setMobileRelationView('index');
-    setMobileMechanicsView('list');
   }, [tab]);
 
   useEffect(() => {
@@ -313,6 +307,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       if (!fallback) {
         setDetail(null);
         setMetaDraft(null);
+        setRegionAssetsDraft({});
         setInitialStateDraft(null);
         setEntityDraft(null);
         setOpeningDraft(null);
@@ -458,15 +453,45 @@ export const WorldPackStudio: React.FC<Props> = ({
       setSelectedWpId(jumpIntent.worldPackId);
       onSelectedWorldPackChange?.(jumpIntent.worldPackId);
     }
-    if (jumpIntent.worldTab) {
-      setTab(jumpIntent.worldTab);
+    const rawTab = jumpIntent.worldTab as string | undefined;
+    const rawSub = jumpIntent.mechanicsSub as string | undefined;
+    const normalizedTab: WorldPackStudioTab | undefined =
+      rawTab === 'appearance'
+        ? 'config'
+        : rawTab === 'config' || rawTab === 'opening' || rawTab === 'entities' || rawTab === 'relations' || rawTab === 'mechanics'
+          ? rawTab
+          : undefined;
+    const finalTab: WorldPackStudioTab | undefined =
+      normalizedTab === 'config' && jumpIntent.openingId ? 'opening' : normalizedTab;
+    if (finalTab) setTab(finalTab);
+    const rawExpand =
+      rawTab === 'appearance'
+        ? 'appearance'
+        : jumpIntent.configExpand === 'appearance' || jumpIntent.configExpand === 'writing'
+          ? jumpIntent.configExpand
+          : undefined;
+    if (rawExpand) {
+      setConfigExpandTarget({ section: rawExpand, nonce: jumpIntent.nonce });
     }
-    if (jumpIntent.mechanicsSub) {
-      setMechanicsActivePanel(jumpIntent.mechanicsSub);
-      if (isMobile) {
-        skipMobileResetRef.current = true;
-        setMobileMechanicsView('detail');
-      }
+    const validSubKeys: MechanicsPanelKey[] = [
+      'metrics',
+      'time_world',
+      'world_entities',
+      'directives',
+      'skills',
+      'modules',
+      'rules',
+      'widgets',
+    ];
+    const normalizedSub: MechanicsPanelKey | undefined =
+      rawSub === 'caps'
+        ? 'metrics'
+        : rawSub && validSubKeys.includes(rawSub as MechanicsPanelKey)
+          ? (rawSub as MechanicsPanelKey)
+          : undefined;
+    if (normalizedSub) {
+      setMechanicsActivePanel(normalizedSub);
+      setMechanicsFocusNonce((n) => n + 1);
     }
     if (jumpIntent.openingId) {
       setOpeningDrawerIntent({
@@ -602,6 +627,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         setDetail(res);
         setOpeningOrderDraft(res.openings.map((opening) => opening.id));
         setMetaDraft(structuredClone(res.meta));
+        setRegionAssetsDraft(res.meta.uiConfig?.regionAssets ? { ...res.meta.uiConfig.regionAssets } : {});
         setInitialStateDraft(structuredClone(res.initialState));
         setRelEditing(null);
         setRelIsNew(false);
@@ -653,6 +679,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         if (!preserveSelection || detailRef.current?.meta.id !== wpId) {
           setDetail(null);
           setMetaDraft(null);
+          setRegionAssetsDraft({});
           setInitialStateDraft(null);
           setSelectedEntityId(null);
           setEntityDraft(null);
@@ -718,12 +745,6 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
     return [...set];
   }, [detail, metaDraft?.regions]);
-
-  const visualRegions = useMemo(() => {
-    const effectiveMeta = metaDraft || detail?.meta;
-    if (!effectiveMeta || !resolveWorldCapabilities(effectiveMeta).regions) return [];
-    return allRegions.filter((r) => r && r !== '通用').sort();
-  }, [allRegions, metaDraft, detail?.meta]);
 
   const declaredRegions = useMemo(
     () => (metaDraft?.regions || detail?.meta.regions || []).map((region) => region.name).filter(Boolean),
@@ -878,6 +899,11 @@ export const WorldPackStudio: React.FC<Props> = ({
     return JSON.stringify(extractConfigMetaSlice(metaDraft)) !== JSON.stringify(extractConfigMetaSlice(detail.meta));
   }, [metaDraft, detail]);
 
+  const openingMetaDirty = useMemo(() => {
+    if (!metaDraft || !detail) return false;
+    return JSON.stringify(extractOpeningMetaSlice(metaDraft)) !== JSON.stringify(extractOpeningMetaSlice(detail.meta));
+  }, [metaDraft, detail]);
+
   const mechanicsMetaDirty = useMemo(() => {
     if (!metaDraft || !detail) return false;
     return (
@@ -885,14 +911,22 @@ export const WorldPackStudio: React.FC<Props> = ({
     );
   }, [metaDraft, detail]);
 
-  const appearanceMetaDirty = useMemo(() => {
-    if (!metaDraft || !detail) return false;
-    return (
-      JSON.stringify(extractAppearanceMetaSlice(metaDraft)) !== JSON.stringify(extractAppearanceMetaSlice(detail.meta))
-    );
-  }, [metaDraft, detail]);
+  const regionAssetsDirty = useMemo(() => {
+    if (!detail) return false;
+    const serializeRecord = (raw?: Record<string, string>) => {
+      const normalized: Record<string, string> = {};
+      for (const [key, value] of Object.entries(raw || {})) {
+        if (key.trim() && value.trim()) normalized[key.trim()] = value.trim();
+      }
+      return JSON.stringify(
+        Object.entries(normalized).sort(([a], [b]) => a.localeCompare(b)),
+      );
+    };
+    return serializeRecord(regionAssetsDraft) !== serializeRecord(detail.meta.uiConfig?.regionAssets);
+  }, [regionAssetsDraft, detail]);
 
-  const metaDirty = configMetaDirty || mechanicsMetaDirty || appearanceMetaDirty;
+  const mechanicsCombinedDirty = mechanicsMetaDirty || regionAssetsDirty;
+  const metaDirty = configMetaDirty || openingMetaDirty || mechanicsCombinedDirty;
 
   const initialStateDirty = useMemo(() => {
     if (!initialStateDraft || !detail) return false;
@@ -901,10 +935,12 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const currentMetaTabDirty =
     tab === 'mechanics'
-      ? mechanicsMetaDirty
-      : tab === 'appearance'
-        ? appearanceMetaDirty
-        : (configMetaDirty || initialStateDirty || openingOrderDirty);
+      ? mechanicsCombinedDirty
+      : tab === 'opening'
+        ? openingMetaDirty || initialStateDirty || openingOrderDirty
+        : tab === 'config'
+          ? configMetaDirty
+          : false;
 
   const hasAnyDirtyDraft = entityDirty || openingDirty || openingOrderDirty || relDirty || widgetDirty || metaDirty || initialStateDirty;
   const dirtyLabel = entityDirty
@@ -919,10 +955,10 @@ export const WorldPackStudio: React.FC<Props> = ({
           ? '自定义微件'
           : configMetaDirty
             ? '作品档案'
-            : mechanicsMetaDirty
-              ? '玩法与规则'
-              : appearanceMetaDirty
-                ? '外观与界面'
+            : openingMetaDirty
+              ? '主角与开局'
+              : mechanicsCombinedDirty
+                ? '玩法与规则'
                 : initialStateDirty
                   ? '开局初始状态'
                   : null;
@@ -935,6 +971,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   }, [registerDirtyCheck]);
 
   const handleDiscardOpening = useCallback(() => {
+    setOpeningDrawerResetNonce((n) => n + 1);
     if (openingIsNew) {
       setOpeningDraft(null);
       setOpeningIsNew(false);
@@ -1456,10 +1493,12 @@ export const WorldPackStudio: React.FC<Props> = ({
     const seq = wpLoadSeqRef.current;
     setSavingOpening(true);
     try {
+      const normalizedOverrides = normalizeOpeningInitialStateOverrides(openingDraft.initialStateOverrides);
       const openingPayload = {
         ...openingDraft,
         initialLocation: openingDraft.initialLocation?.trim() ? openingDraft.initialLocation.trim() : null,
         initialWeather: openingDraft.initialWeather?.trim() ? openingDraft.initialWeather.trim() : null,
+        initialStateOverrides: normalizedOverrides ?? null,
       };
       const preLint = await runLintCheck(targetWpId, {
         ...(metaDirty && metaDraft ? { meta: extractMetaFormSlice(metaDraft) } : {}),
@@ -1467,6 +1506,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           ...openingDraft,
           initialLocation: openingPayload.initialLocation || undefined,
           initialWeather: openingPayload.initialWeather || undefined,
+          initialStateOverrides: normalizedOverrides,
         },
       });
       if (seq !== wpLoadSeqRef.current) return;
@@ -1647,109 +1687,38 @@ export const WorldPackStudio: React.FC<Props> = ({
   const handleSaveMeta = async (options?: {
     saveInitialState?: boolean;
     silent?: boolean;
-    scope?: 'all' | 'config' | 'mechanics' | 'appearance';
+    scope?: 'config' | 'opening' | 'mechanics';
   }): Promise<boolean> => {
     if (!metaDraft || !detail) return false;
-    const scope = options?.scope ?? 'all';
+    const scope = options?.scope ?? 'config';
     const targetWpId = resolveActiveTargetWpId();
     if (!targetWpId) {
       rejectUnverifiedTarget();
       return false;
     }
     if (scope === 'mechanics') {
-      if (!mechanicsMetaDirty) return false;
-    } else if (scope === 'appearance') {
-      if (!appearanceMetaDirty) return false;
+      if (!mechanicsCombinedDirty) return false;
     } else if (scope === 'config') {
-      if (!configMetaDirty && !initialStateDirty && !openingOrderDirty && !options?.saveInitialState) return false;
-    } else if (!metaDirty && !initialStateDirty && !openingOrderDirty && !options?.saveInitialState) {
-      return false;
-    }
-    const isConfigScope = scope === 'config' || scope === 'all';
-    const oldProtName = isConfigScope ? detail.meta.protagonistName.trim() : '';
-    const metaProtName = isConfigScope ? metaDraft.protagonistName.trim() : '';
-    const initialStateProtName = isConfigScope ? initialStateDraft?.protagonist.name.trim() || '' : '';
-    const metaRename = Boolean(isConfigScope && oldProtName && metaProtName && metaProtName !== oldProtName);
-    const initialStateRename = Boolean(
-      isConfigScope && !metaRename && oldProtName && initialStateProtName && initialStateProtName !== oldProtName,
-    );
-    const nextProtName = isConfigScope
-      ? (metaRename ? metaProtName : initialStateRename ? initialStateProtName : metaProtName)
-      : '';
-    if (isConfigScope && !nextProtName) {
-      pushError('作品配置', '主角名不能为空', '请填写主角名后再保存');
-      return false;
+      if (!configMetaDirty) return false;
+    } else if (scope === 'opening') {
+      if (!openingMetaDirty && !initialStateDirty && !openingOrderDirty && !options?.saveInitialState) return false;
     }
     const prevDefaultPresetId = detail.meta.defaultPresetId || '';
     const seq = wpLoadSeqRef.current;
     setSavingMeta(true);
     try {
-      const slicePatch: Partial<WorldPackMeta> = scope === 'mechanics'
-        ? extractMechanicsMetaSlice(metaDraft) as Partial<WorldPackMeta>
-        : scope === 'appearance'
-          ? extractAppearanceMetaSlice(metaDraft) as unknown as Partial<WorldPackMeta>
-          : scope === 'config'
-            ? {
-                ...(extractConfigMetaSlice(metaDraft) as unknown as Partial<WorldPackMeta>),
-                protagonistName: nextProtName,
-              }
-            : { ...extractMetaFormSlice(metaDraft), protagonistName: nextProtName };
-
-      const protagonistRename =
-        isConfigScope && oldProtName && oldProtName !== nextProtName
-          ? { from: oldProtName, to: nextProtName }
-          : null;
-      const previewInitialState = initialStateDraft
-        ? structuredClone(initialStateDraft)
-        : structuredClone(detail.initialState);
-
-      if (protagonistRename) {
-        const impact = scanProtagonistRenameReferences({
-          meta: metaDraft,
-          initialState: previewInitialState,
-          entities: detail.entities,
-          relations: detail.relations,
-          openings: detail.openings,
-          from: protagonistRename.from,
-          to: protagonistRename.to,
-        });
-        const confirmed = await confirm({
-          title: `主角名将改为「${protagonistRename.to}」`,
-          description: [
-            '将自动同步：',
-            ...impact.structural.map((item) => `• ${item}`),
-            '',
-            '以下位置仍含旧名，请逐项核对（不会自动改写）：',
-            ...(impact.literal.length > 0 ? impact.literal.map((item) => `• ${item}`) : ['• 未发现结构化字面引用']),
-            '',
-            '作者正文、字面条件、触发效果、人物档案和已建存档均保持原样。新增触发效果的默认物主将使用新主角名。',
-          ].join('\n'),
-          confirmText: '确认改名并保存',
-          cancelText: '取消',
-        });
-        if (!confirmed || seq !== wpLoadSeqRef.current) return false;
-      }
-
-      let nextInitialState = initialStateDraft
-        ? structuredClone(initialStateDraft)
-        : structuredClone(detail.initialState);
-      const shouldSaveInitialState = isConfigScope && (initialStateDirty || Boolean(options?.saveInitialState && initialStateDirty));
-
-      if (protagonistRename && shouldSaveInitialState && nextInitialState.protagonist.name === protagonistRename.from) {
-        nextInitialState = syncInitialStateProtagonist(nextInitialState, protagonistRename.from, nextProtName);
-      }
-
-      const shouldSaveMeta =
-        scope === 'mechanics' || scope === 'appearance'
-          ? true
-          : configMetaDirty || mechanicsMetaDirty || appearanceMetaDirty || Boolean(protagonistRename);
       let warningCount = 0;
-      let latestMeta = metaDraft;
-      if (shouldSaveMeta) {
+      let savedLabel = '作品档案';
+      let metaSaved = false;
+      let initialStateSaved = false;
+      let orderSaved = false;
+
+      if (scope === 'config') {
+        const slicePatch = extractConfigMetaSlice(metaDraft) as unknown as Partial<WorldPackMeta>;
         const preLint = await runLintCheck(targetWpId, { meta: slicePatch });
         if (seq !== wpLoadSeqRef.current) return false;
         if (!preLint) return false;
-        if (preLint && !preLint.ok) {
+        if (!preLint.ok) {
           setLintPanelOpen(true);
           pushError(
             '保存前体检拦截',
@@ -1758,90 +1727,182 @@ export const WorldPackStudio: React.FC<Props> = ({
           );
           return false;
         }
-        warningCount = preLint?.warnings.length || 0;
+        warningCount = preLint.warnings.length || 0;
         const { meta: savedMeta } = await api.updateWorldPackMeta(targetWpId, slicePatch);
         if (seq !== wpLoadSeqRef.current) return false;
-        latestMeta = savedMeta;
-        setDetail((prev) => {
-          if (!prev || prev.meta.id !== targetWpId) return prev;
-          const syncedInitial =
-            protagonistRename && prev.initialState.protagonist.name === protagonistRename.from
-              ? syncInitialStateProtagonist(prev.initialState, protagonistRename.from, savedMeta.protagonistName)
-              : prev.initialState;
-          return { ...prev, meta: savedMeta, initialState: syncedInitial };
-        });
-        if (!shouldSaveInitialState && protagonistRename) {
-          setInitialStateDraft((prev) =>
-            prev ? syncInitialStateProtagonist(prev, protagonistRename.from, savedMeta.protagonistName) : prev,
-          );
+        metaSaved = true;
+        setDetail((prev) => (prev && prev.meta.id === targetWpId ? { ...prev, meta: savedMeta } : prev));
+        setMetaDraft((prev) => (prev ? replaceConfigMetaSlice(prev, savedMeta) : structuredClone(savedMeta)));
+        savedLabel = '作品档案';
+      } else if (scope === 'opening') {
+        const oldProtName = detail.meta.protagonistName.trim();
+        const metaProtName = metaDraft.protagonistName.trim();
+        const initialStateProtName = initialStateDraft?.protagonist.name.trim() || '';
+        const metaRename = Boolean(oldProtName && metaProtName && metaProtName !== oldProtName);
+        const initialStateRename = Boolean(!metaRename && oldProtName && initialStateProtName && initialStateProtName !== oldProtName);
+        const nextProtName = metaRename ? metaProtName : initialStateRename ? initialStateProtName : metaProtName;
+        if (!nextProtName) {
+          pushError('主角与开局', '主角名不能为空', '请填写主角名后再保存');
+          return false;
         }
-        setMetaDraft((prev) => {
-          if (scope === 'mechanics') {
-            return prev ? replaceMechanicsMetaSlice(prev, savedMeta) : structuredClone(savedMeta);
-          }
-          if (scope === 'appearance') {
-            return prev ? replaceAppearanceMetaSlice(prev, savedMeta) : structuredClone(savedMeta);
-          }
-          if (scope === 'config') {
-            return prev ? replaceConfigMetaSlice(prev, savedMeta) : structuredClone(savedMeta);
-          }
-          return structuredClone(savedMeta);
-        });
-      }
+        const protagonistRename =
+          oldProtName && oldProtName !== nextProtName
+            ? { from: oldProtName, to: nextProtName }
+            : null;
+        const previewInitialState = initialStateDraft
+          ? structuredClone(initialStateDraft)
+          : structuredClone(detail.initialState);
 
-      if (shouldSaveInitialState) {
-        setSavingInitialState(true);
-        const { initialState: savedInitialState, meta: syncedMeta } = await api.updateWorldPackInitialState(
-          targetWpId,
-          buildInitialStatePatchPayload(nextInitialState),
-        );
-        if (seq !== wpLoadSeqRef.current) return false;
-        latestMeta = syncedMeta;
-        setInitialStateDraft(structuredClone(savedInitialState));
-        setDetail((prev) =>
-          prev && prev.meta.id === targetWpId
-            ? { ...prev, initialState: savedInitialState, meta: syncedMeta }
-            : prev,
-        );
-        setMetaDraft((prev) =>
-          scope === 'config' && prev
-            ? replaceConfigMetaSlice(prev, syncedMeta)
-            : structuredClone(syncedMeta),
-        );
-      }
-      void latestMeta;
+        if (protagonistRename) {
+          const impact = scanProtagonistRenameReferences({
+            meta: metaDraft,
+            initialState: previewInitialState,
+            entities: detail.entities,
+            relations: detail.relations,
+            openings: detail.openings,
+            from: protagonistRename.from,
+            to: protagonistRename.to,
+          });
+          const confirmed = await confirm({
+            title: `主角名将改为「${protagonistRename.to}」`,
+            description: [
+              '将自动同步：',
+              ...impact.structural.map((item) => `• ${item}`),
+              '',
+              '以下位置仍含旧名，请逐项核对（不会自动改写）：',
+              ...(impact.literal.length > 0 ? impact.literal.map((item) => `• ${item}`) : ['• 未发现结构化字面引用']),
+              '',
+              '作者正文、字面条件、触发效果、人物档案和已建存档均保持原样。新增触发效果的默认物主将使用新主角名。',
+            ].join('\n'),
+            confirmText: '确认改名并保存',
+            cancelText: '取消',
+          });
+          if (!confirmed || seq !== wpLoadSeqRef.current) return false;
+        }
 
-      const shouldSaveOpeningOrder = isConfigScope && openingOrderDirty;
-      if (shouldSaveOpeningOrder) {
-        const { openings } = await api.reorderWorldPackOpenings(targetWpId, effectiveOpeningOrderIds);
+        let nextInitialState = initialStateDraft
+          ? structuredClone(initialStateDraft)
+          : structuredClone(detail.initialState);
+        const shouldSaveMeta = openingMetaDirty || Boolean(protagonistRename);
+        const shouldSaveInitialState = initialStateDirty || Boolean(options?.saveInitialState && initialStateDirty);
+        if (protagonistRename && shouldSaveInitialState && nextInitialState.protagonist.name === protagonistRename.from) {
+          nextInitialState = syncInitialStateProtagonist(nextInitialState, protagonistRename.from, nextProtName);
+        }
+
+        if (shouldSaveMeta) {
+          const slicePatch = { protagonistName: nextProtName } as Partial<WorldPackMeta>;
+          const preLint = await runLintCheck(targetWpId, { meta: slicePatch });
+          if (seq !== wpLoadSeqRef.current) return false;
+          if (!preLint) return false;
+          if (!preLint.ok) {
+            setLintPanelOpen(true);
+            pushError(
+              '保存前体检拦截',
+              `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
+              preLint.errors.map((issue) => issue.message).join('；'),
+            );
+            return false;
+          }
+          warningCount = preLint.warnings.length || 0;
+          const { meta: savedMeta } = await api.updateWorldPackMeta(targetWpId, slicePatch);
+          if (seq !== wpLoadSeqRef.current) return false;
+          metaSaved = true;
+          setDetail((prev) => {
+            if (!prev || prev.meta.id !== targetWpId) return prev;
+            const syncedInitial =
+              protagonistRename && prev.initialState.protagonist.name === protagonistRename.from
+                ? syncInitialStateProtagonist(prev.initialState, protagonistRename.from, savedMeta.protagonistName)
+                : prev.initialState;
+            return { ...prev, meta: savedMeta, initialState: syncedInitial };
+          });
+          if (!shouldSaveInitialState && protagonistRename) {
+            setInitialStateDraft((prev) =>
+              prev ? syncInitialStateProtagonist(prev, protagonistRename.from, savedMeta.protagonistName) : prev,
+            );
+          }
+          setMetaDraft((prev) => (prev ? replaceOpeningMetaSlice(prev, savedMeta) : structuredClone(savedMeta)));
+        }
+
+        if (shouldSaveInitialState) {
+          setSavingInitialState(true);
+          const { initialState: savedInitialState, meta: syncedMeta } = await api.updateWorldPackInitialState(
+            targetWpId,
+            buildInitialStatePatchPayload(nextInitialState),
+          );
+          if (seq !== wpLoadSeqRef.current) return false;
+          initialStateSaved = true;
+          setInitialStateDraft(structuredClone(savedInitialState));
+          setDetail((prev) =>
+            prev && prev.meta.id === targetWpId
+              ? { ...prev, initialState: savedInitialState, meta: syncedMeta }
+              : prev,
+          );
+          setMetaDraft((prev) => (prev ? replaceOpeningMetaSlice(prev, syncedMeta) : structuredClone(syncedMeta)));
+        }
+
+        if (openingOrderDirty) {
+          const { openings } = await api.reorderWorldPackOpenings(targetWpId, effectiveOpeningOrderIds);
+          if (seq !== wpLoadSeqRef.current) return false;
+          orderSaved = true;
+          setDetail((prev) => (prev && prev.meta.id === targetWpId ? { ...prev, openings } : prev));
+          setOpeningOrderDraft(openings.map((opening) => opening.id));
+        }
+
+        const parts: string[] = [];
+        if (metaSaved) parts.push('主角与开局');
+        if (initialStateSaved) parts.push('开局初始状态');
+        if (orderSaved) parts.push('开场白排序');
+        savedLabel = parts.join('与') || '主角与开局';
+      } else {
+        const baseSlice = extractMechanicsMetaSlice(metaDraft) as unknown as Record<string, unknown>;
+        const uiConfigPatch: Record<string, unknown> = {
+          ...((baseSlice.uiConfig as Record<string, unknown> | undefined) || {}),
+        };
+        if (regionAssetsDirty) {
+          const cleanedAssets: Record<string, string> = {};
+          for (const [key, value] of Object.entries(regionAssetsDraft)) {
+            const cleanKey = key.trim();
+            const cleanValue = value.trim();
+            if (cleanKey && cleanValue) cleanedAssets[cleanKey] = cleanValue;
+          }
+          uiConfigPatch.regionAssets = cleanedAssets;
+        }
+        const slicePatch = { ...baseSlice, uiConfig: uiConfigPatch } as unknown as Partial<WorldPackMeta>;
+        const preLint = await runLintCheck(targetWpId, { meta: slicePatch as Partial<WorldPackMeta> });
         if (seq !== wpLoadSeqRef.current) return false;
-        setDetail((prev) =>
-          prev && prev.meta.id === targetWpId ? { ...prev, openings } : prev,
-        );
-        setOpeningOrderDraft(openings.map((opening) => opening.id));
+        if (!preLint) return false;
+        if (!preLint.ok) {
+          setLintPanelOpen(true);
+          pushError(
+            '保存前体检拦截',
+            `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
+            preLint.errors.map((issue) => issue.message).join('；'),
+          );
+          return false;
+        }
+        warningCount = preLint.warnings.length || 0;
+        const { meta: savedMeta } = await api.updateWorldPackMeta(targetWpId, slicePatch);
+        if (seq !== wpLoadSeqRef.current) return false;
+        metaSaved = true;
+        setDetail((prev) => (prev && prev.meta.id === targetWpId ? { ...prev, meta: savedMeta } : prev));
+        setMetaDraft((prev) => (prev ? replaceMechanicsMetaSlice(prev, savedMeta) : structuredClone(savedMeta)));
+        setRegionAssetsDraft(savedMeta.uiConfig?.regionAssets ? { ...savedMeta.uiConfig.regionAssets } : {});
+        savedLabel = '玩法与规则';
       }
 
       await onWorldPackChanged();
       if (seq !== wpLoadSeqRef.current) return false;
-      if (isConfigScope && (latestMeta.defaultPresetId || '') !== prevDefaultPresetId) {
-        await onPresetsRefresh?.();
-        if (seq !== wpLoadSeqRef.current) return false;
+      if (scope === 'config' && metaSaved) {
+        const latestMeta = detailRef.current?.meta;
+        void latestMeta;
+        if ((prevDefaultPresetId || '') !== (metaDraft.defaultPresetId || '')) {
+          await onPresetsRefresh?.();
+          if (seq !== wpLoadSeqRef.current) return false;
+        }
       }
       if (!options?.silent) {
         const warnSuffix = warningCount > 0 ? `（另有 ${warningCount} 条体检建议）` : '';
-        const label =
-          scope === 'mechanics'
-            ? '玩法与规则'
-            : scope === 'appearance'
-              ? '外观与界面'
-              : shouldSaveMeta && shouldSaveInitialState
-                ? '作品档案与开局初始状态'
-                : shouldSaveMeta
-                  ? '作品档案'
-                  : shouldSaveInitialState
-                    ? '开局初始状态'
-                    : '开场白排序';
-        showToast(`已保存${label}${warnSuffix}`);
+        showToast(`已保存${savedLabel}${warnSuffix}`);
       }
       return true;
     } catch (err) {
@@ -1856,38 +1917,25 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   };
 
-  const handleDiscardMeta = () => {
+  const handleDiscardConfig = () => {
     if (!detail) return;
     setMetaDraft((prev) => (prev ? replaceConfigMetaSlice(prev, detail.meta) : prev));
+    showToast('已放弃未保存的作品档案改动');
+  };
+
+  const handleDiscardOpeningPanel = () => {
+    if (!detail) return;
+    setMetaDraft((prev) => (prev ? replaceOpeningMetaSlice(prev, detail.meta) : prev));
     if (initialStateDirty) setInitialStateDraft(structuredClone(detail.initialState));
     if (openingOrderDirty) discardOpeningOrderDraft();
-    showToast('已放弃未保存的作品档案改动');
+    showToast('已放弃未保存的主角与开局改动');
   };
 
   const handleDiscardMechanics = () => {
     if (!detail) return;
     setMetaDraft((prev) => (prev ? replaceMechanicsMetaSlice(prev, detail.meta) : prev));
+    setRegionAssetsDraft(detail.meta.uiConfig?.regionAssets ? { ...detail.meta.uiConfig.regionAssets } : {});
     showToast('已放弃未保存的玩法与规则改动');
-  };
-
-  const handleDiscardAppearance = () => {
-    if (!detail) return;
-    setMetaDraft((prev) => (prev ? replaceAppearanceMetaSlice(prev, detail.meta) : prev));
-    showToast('已放弃未保存的外观与界面改动');
-  };
-
-  const handleMobileMechanicsBack = async () => {
-    if (mechanicsMetaDirty) {
-      const confirmed = await confirm({
-        title: '放弃玩法机制修改？',
-        description: '当前玩法机制有未保存修改，确认放弃并返回列表？',
-        confirmText: '放弃并返回',
-        tone: 'danger',
-      });
-      if (!confirmed) return;
-      handleDiscardMechanics();
-    }
-    setMobileMechanicsView('list');
   };
 
   const persistUiExtensions = async (
@@ -2104,11 +2152,11 @@ export const WorldPackStudio: React.FC<Props> = ({
     count?: number;
     dirty?: boolean;
   }> = [
-    { id: 'config', label: UI_DOMAIN_TERMS.work + '档案', shortLabel: '档案', icon: BookOpen, count: detail?.openings.length, dirty: configMetaDirty || initialStateDirty || openingOrderDirty },
+    { id: 'config', label: UI_DOMAIN_TERMS.work + '档案', shortLabel: '档案', icon: BookOpen, dirty: configMetaDirty },
+    { id: 'opening', label: '主角与开局', shortLabel: '开局', icon: User, count: detail?.openings.length, dirty: openingMetaDirty || initialStateDirty || openingOrderDirty },
     { id: 'entities', label: UI_DOMAIN_TERMS.entity, shortLabel: '词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
     { id: 'relations', label: '人物关系', shortLabel: '关系', icon: GitFork, count: detail?.relations.length, dirty: relDirty },
-    { id: 'mechanics', label: '玩法与规则', shortLabel: '玩法', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
-    { id: 'appearance', label: '外观与界面', shortLabel: '外观', icon: Palette, dirty: appearanceMetaDirty },
+    { id: 'mechanics', label: '玩法与规则', shortLabel: '玩法', icon: Sliders, dirty: mechanicsCombinedDirty || widgetDirty },
   ];
 
   const activeTabDirtyLabel =
@@ -2118,17 +2166,17 @@ export const WorldPackStudio: React.FC<Props> = ({
         ? '人物关系'
         : tab === 'config' && configMetaDirty
           ? '作品档案'
-          : tab === 'config' && initialStateDirty
-            ? '开局初始状态'
-            : tab === 'config' && openingOrderDirty
-              ? '开场白排序'
-              : tab === 'mechanics' && mechanicsMetaDirty
-              ? '玩法与规则'
-              : tab === 'mechanics' && widgetDirty
-                ? '自定义微件'
-                : tab === 'appearance' && appearanceMetaDirty
-                  ? '外观与界面'
-                  : null;
+          : tab === 'opening' && openingMetaDirty
+            ? '主角名'
+            : tab === 'opening' && initialStateDirty
+              ? '开局初始状态'
+              : tab === 'opening' && openingOrderDirty
+                ? '开场白排序'
+                : tab === 'mechanics' && mechanicsCombinedDirty
+                  ? '玩法与规则'
+                  : tab === 'mechanics' && widgetDirty
+                    ? '自定义微件'
+                    : null;
 
   const handleSwitchTab = async (next: WorldPackStudioTab) => {
     if (next === tab) return;
@@ -2203,7 +2251,6 @@ export const WorldPackStudio: React.FC<Props> = ({
         skipMobileResetRef.current = true;
         setMobileEntityView('detail');
         setMobileRelationView('index');
-        setMobileMechanicsView('list');
       }
       setTab('entities');
       return;
@@ -2221,14 +2268,16 @@ export const WorldPackStudio: React.FC<Props> = ({
           skipMobileResetRef.current = true;
           setMobileEntityView('list');
           setMobileRelationView('detail');
-          setMobileMechanicsView('list');
         }
         setTab('relations');
         return;
       }
     }
 
-    if (issue.code === 'OPENING_REGION_UNMATCHED') {
+    if (
+      issue.code === 'OPENING_REGION_UNMATCHED' ||
+      (issue.code === 'CAPABILITY_CONFIG_MISMATCH' && detail.openings.some((item) => item.id === issue.targetId))
+    ) {
       const opening = detail.openings.find((item) => item.id === issue.targetId);
       if (opening) {
         if ((selectedOpeningId !== opening.id || openingIsNew) && openingDirty) {
@@ -2241,7 +2290,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           if (!confirmed) return;
           handleDiscardOpening();
         }
-        setTab('config');
+        setTab('opening');
         setOpeningDrawerIntent({ worldPackId: detail.meta.id, openingId: opening.id, nonce: Date.now() });
         return;
       }
@@ -2289,11 +2338,11 @@ export const WorldPackStudio: React.FC<Props> = ({
       (issue.code === 'DUPLICATE_ID' && issue.targetId === '账本桶(buckets)')
     ) {
       setMechanicsActivePanel('modules');
+      setMechanicsFocusNonce((n) => n + 1);
       if (isMobile) {
         skipMobileResetRef.current = true;
         setMobileEntityView('list');
         setMobileRelationView('index');
-        setMobileMechanicsView('detail');
       }
       setTab('mechanics');
       focusEditor('data-module-editor-id', issue.targetId);
@@ -2305,11 +2354,11 @@ export const WorldPackStudio: React.FC<Props> = ({
       (issue.code === 'DUPLICATE_ID' && issue.targetId === '剧情指令(storyDirectives)')
     ) {
       setMechanicsActivePanel('directives');
+      setMechanicsFocusNonce((n) => n + 1);
       if (isMobile) {
         skipMobileResetRef.current = true;
         setMobileEntityView('list');
         setMobileRelationView('index');
-        setMobileMechanicsView('detail');
       }
       setTab('mechanics');
       focusEditor('data-directive-editor-id', issue.targetId);
@@ -2324,12 +2373,23 @@ export const WorldPackStudio: React.FC<Props> = ({
       (issue.code === 'DUPLICATE_ID' && matchMeter) ||
       (issue.code === 'DUPLICATE_ID' && issue.targetId.includes('指标'))
     ) {
-      setMechanicsActivePanel('caps');
+      const capTarget: MechanicsPanelKey =
+        issue.code === 'DANGLING_SCENE_ENTRY' || issue.code === 'UNKNOWN_REGION'
+          ? 'time_world'
+          : issue.code === 'CAPABILITY_CONFIG_MISMATCH' &&
+              /regions|storyPhases|calendarAging|referenceTimeline/.test(issue.targetId)
+            ? 'time_world'
+            : issue.code === 'CAPABILITY_CONFIG_MISMATCH' && /worldEntities/.test(issue.targetId)
+              ? 'world_entities'
+              : issue.code === 'CAPABILITY_CONFIG_MISMATCH' && /directives/.test(issue.targetId)
+                ? 'directives'
+                : 'metrics';
+      setMechanicsActivePanel(capTarget);
+      setMechanicsFocusNonce((n) => n + 1);
       if (isMobile) {
         skipMobileResetRef.current = true;
         setMobileEntityView('list');
         setMobileRelationView('index');
-        setMobileMechanicsView('detail');
       }
       setTab('mechanics');
       return;
@@ -2376,12 +2436,10 @@ export const WorldPackStudio: React.FC<Props> = ({
       entityDraft.category !== 'character' &&
       (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always',
   );
-  const enabledCapsCount = metaDraft ? countEnabledCapabilities(metaDraft) : 0;
   const resolvedCaps = metaDraft ? resolveWorldCapabilities(metaDraft) : null;
   const mobileSubViewActive = isMobile && (
     (tab === 'entities' && mobileEntityView === 'detail') ||
     (tab === 'relations' && mobileRelationView === 'detail') ||
-    (tab === 'mechanics' && mobileMechanicsView === 'detail') ||
     Boolean(relEditing) ||
     openingDrawerOpen ||
     widgetDrawerOpen ||
@@ -2407,7 +2465,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           value: wp.id,
           label: wp.title,
           badge: `${wp.entityCount}条`,
-          description: `${(wp.tags && wp.tags[0]) || wp.genre || '互动叙事'} · ${wp.relationCount}条关系`,
+          description: `${(wp.tags && wp.tags[0]) || (wp.description || '').slice(0, 18) || '互动叙事'} · ${wp.relationCount}条关系`,
         }))}
       />
       {hasAnyDirtyDraft && (
@@ -2759,7 +2817,6 @@ export const WorldPackStudio: React.FC<Props> = ({
                 if (isMobile) {
                   skipMobileResetRef.current = true;
                   setMobileEntityView('list');
-                  setMobileMechanicsView('list');
                   setMobileRelationView('detail');
                 }
                 setTab('relations');
@@ -2781,7 +2838,6 @@ export const WorldPackStudio: React.FC<Props> = ({
                 if (isMobile) {
                   skipMobileResetRef.current = true;
                   setMobileEntityView('list');
-                  setMobileMechanicsView('list');
                   setMobileRelationView('detail');
                 }
                 setTab('relations');
@@ -2829,37 +2885,15 @@ export const WorldPackStudio: React.FC<Props> = ({
         />
       )}
 
-      {/* ==================== TAB 1: 作品档案（基本信息 + 默认预设 + 开局设置与开场白） ==================== */}
-      {tab === 'config' && detail && metaDraft && initialStateDraft && (
+      {/* ==================== TAB 1: 作品档案（基本信息 + 默认预设 + 外观/写作约定折叠） ==================== */}
+      {tab === 'config' && detail && metaDraft && (
         <WorldPackConfigPanel
           detail={detail}
           metaDraft={metaDraft}
           onMetaChange={setMetaDraft}
-          initialStateDraft={initialStateDraft}
-          onInitialStateChange={setInitialStateDraft}
-          initialStateDirty={initialStateDirty}
           presets={presets}
           onPresetsRefresh={onPresetsRefresh || (async () => {})}
           onEditPreset={onEditPreset}
-          onOpenOpeningDrawer={(opening) => void handleSelectOpening(opening)}
-          onCreateNewOpening={() => void startNewOpening()}
-          openingOrderIds={effectiveOpeningOrderIds}
-          openingOrderDirty={openingOrderDirty}
-          onReorderOpenings={handleReorderOpenings}
-          onDeleteOpening={(openingId) => void handleDeleteOpening(openingId)}
-          onError={pushError}
-          onToast={showToast}
-        />
-      )}
-
-      {/* ==================== TAB 4: 玩法与规则 ==================== */}
-      {tab === 'mechanics' && detail && metaDraft && (
-        <WorldPackMechanicsPanel
-          detail={detail}
-          meta={metaDraft}
-          savedRegionAssets={detail.meta.uiConfig?.regionAssets}
-          jevConfigured={jevConfigured}
-          onChange={setMetaDraft}
           onVisualAssetsSaved={async (updatedMeta) => {
             const nextVisualPatch = {
               coverAsset: updatedMeta.uiConfig?.coverAsset,
@@ -2874,19 +2908,78 @@ export const WorldPackStudio: React.FC<Props> = ({
             setMetaDraft((prev) =>
               prev ? { ...prev, uiConfig: { ...(prev.uiConfig || {}), ...nextVisualPatch } } : prev,
             );
+            if (updatedMeta.uiConfig?.regionAssets) {
+              setRegionAssetsDraft({ ...updatedMeta.uiConfig.regionAssets });
+            }
             await onWorldPackChanged();
           }}
           onError={pushError}
-          enabledCapsCount={enabledCapsCount}
+          onToast={showToast}
+          expandSection={configExpandTarget?.section || null}
+          expandNonce={configExpandTarget?.nonce}
+        />
+      )}
+
+      {/* ==================== TAB 2: 主角与开局（主角名 + 默认初始状态 + 开场白列表） ==================== */}
+      {tab === 'opening' && detail && metaDraft && initialStateDraft && (
+        <WorldPackOpeningPanel
+          detail={detail}
+          metaDraft={metaDraft}
+          onMetaChange={setMetaDraft}
+          initialStateDraft={initialStateDraft}
+          onInitialStateChange={setInitialStateDraft}
+          initialStateDirty={initialStateDirty}
+          onOpenOpeningDrawer={(opening) => void handleSelectOpening(opening)}
+          onCreateNewOpening={() => void startNewOpening()}
+          openingOrderIds={effectiveOpeningOrderIds}
+          openingOrderDirty={openingOrderDirty}
+          onReorderOpenings={handleReorderOpenings}
+          onDeleteOpening={(openingId) => void handleDeleteOpening(openingId)}
+        />
+      )}
+
+      {/* ==================== TAB 4: 玩法与规则（开关合卡 + 进阶折叠） ==================== */}
+      {tab === 'mechanics' && detail && metaDraft && (
+        <WorldPackMechanicsPanel
+          detail={detail}
+          meta={metaDraft}
+          savedRegionAssets={detail.meta.uiConfig?.regionAssets}
+          regionAssetsDraft={regionAssetsDraft}
+          onRegionAssetsDraftChange={setRegionAssetsDraft}
+          jevConfigured={jevConfigured}
+          onChange={setMetaDraft}
+          onVisualAssetsSaved={async (updatedMeta, draftSync) => {
+            const nextVisualPatch = {
+              coverAsset: updatedMeta.uiConfig?.coverAsset,
+              ambientAsset: updatedMeta.uiConfig?.ambientAsset,
+              regionAssets: updatedMeta.uiConfig?.regionAssets,
+            };
+            setDetail((prev) =>
+              prev && prev.meta.id === updatedMeta.id
+                ? { ...prev, meta: { ...prev.meta, uiConfig: { ...(prev.meta.uiConfig || {}), ...nextVisualPatch } } }
+                : prev,
+            );
+            setMetaDraft((prev) =>
+              prev ? { ...prev, uiConfig: { ...(prev.uiConfig || {}), ...nextVisualPatch } } : prev,
+            );
+            if (draftSync && 'replaceAll' in draftSync) {
+              setRegionAssetsDraft({ ...draftSync.replaceAll });
+            } else if (draftSync && 'key' in draftSync) {
+              setRegionAssetsDraft((prev) => {
+                const next = { ...prev };
+                if (draftSync.value) next[draftSync.key] = draftSync.value;
+                else delete next[draftSync.key];
+                return next;
+              });
+            } else {
+              setRegionAssetsDraft(updatedMeta.uiConfig?.regionAssets ? { ...updatedMeta.uiConfig.regionAssets } : {});
+            }
+            await onWorldPackChanged();
+          }}
+          onError={pushError}
           activePanel={mechanicsActivePanel}
-          onActivePanelChange={setMechanicsActivePanel}
-          isMobile={isMobile}
-          mobileView={mobileMechanicsView}
-          onMobileViewChange={setMobileMechanicsView}
-          dirty={mechanicsMetaDirty}
-          saving={savingMeta || savingInitialState}
-          onSave={() => void handleSaveMeta({ scope: 'mechanics' })}
-          onDiscard={() => void handleMobileMechanicsBack()}
+          focusNonce={mechanicsFocusNonce}
+          onOpenSimulator={() => setSimulatorOpen(true)}
           onOpenWidgetEditor={async (extension) => {
             if (await openWidgetEditor(extension)) {
               setMechanicsActivePanel('widgets');
@@ -2894,38 +2987,6 @@ export const WorldPackStudio: React.FC<Props> = ({
           }}
           onDeleteWidget={(id) => void handleDeleteWidget(id)}
           onOpenTextRules={onOpenTextRules}
-          onToast={showToast}
-        />
-      )}
-
-      {/* ==================== TAB 5: 外观与界面 ==================== */}
-      {tab === 'appearance' && detail && metaDraft && (
-        <WorldPackAppearancePanel
-          meta={metaDraft}
-          savedUiConfig={detail.meta.uiConfig}
-          visualRegions={visualRegions}
-          onChange={setMetaDraft}
-          onVisualAssetsSaved={async (updatedMeta) => {
-            const nextVisualPatch = {
-              coverAsset: updatedMeta.uiConfig?.coverAsset,
-              ambientAsset: updatedMeta.uiConfig?.ambientAsset,
-              regionAssets: updatedMeta.uiConfig?.regionAssets,
-            };
-            setDetail((prev) =>
-              prev && prev.meta.id === updatedMeta.id
-                ? { ...prev, meta: { ...prev.meta, uiConfig: { ...(prev.meta.uiConfig || {}), ...nextVisualPatch } } }
-                : prev,
-            );
-            setMetaDraft((prev) =>
-              prev ? { ...prev, uiConfig: { ...(prev.uiConfig || {}), ...nextVisualPatch } } : prev,
-            );
-            await onWorldPackChanged();
-          }}
-          onJumpToWidgets={() => {
-            setMechanicsActivePanel('widgets');
-            setTab('mechanics');
-          }}
-          onError={pushError}
           onToast={showToast}
         />
       )}
@@ -2952,8 +3013,12 @@ export const WorldPackStudio: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 统一 metaDraft 吸底保存条（三切片严格隔离） */}
-      {!mobileSubViewActive && (tab === 'config' || tab === 'mechanics' || tab === 'appearance' || openingOrderDirty) && (metaDirty || initialStateDirty || openingOrderDirty) && metaDraft && detail && (
+      {/* 统一 metaDraft 吸底保存条（三切片严格隔离：单页签只提交对应切片） */}
+      {!mobileSubViewActive && metaDraft && detail && (
+        (tab === 'config' && configMetaDirty) ||
+        (tab === 'opening' && (openingMetaDirty || initialStateDirty || openingOrderDirty)) ||
+        (tab === 'mechanics' && mechanicsCombinedDirty)
+      ) && (
         <div
           data-testid="worldpack-meta-savebar"
           className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
@@ -2964,11 +3029,11 @@ export const WorldPackStudio: React.FC<Props> = ({
             <span className="font-medium" style={{ color: 'var(--text-main)' }}>
               已修改：
               {[
-                configMetaDirty ? '作品档案' : '',
-                openingOrderDirty ? '开场白排序' : '',
-                initialStateDirty ? '开局初始状态' : '',
-                mechanicsMetaDirty ? '玩法与规则' : '',
-                appearanceMetaDirty ? '外观与界面' : '',
+                tab === 'config' && configMetaDirty ? '作品档案' : '',
+                tab === 'opening' && openingMetaDirty ? '主角名' : '',
+                tab === 'opening' && initialStateDirty ? '开局初始状态' : '',
+                tab === 'opening' && openingOrderDirty ? '开场白排序' : '',
+                tab === 'mechanics' && mechanicsCombinedDirty ? '玩法与规则' : '',
               ]
                 .filter(Boolean)
                 .join('、')}
@@ -2981,9 +3046,9 @@ export const WorldPackStudio: React.FC<Props> = ({
               onClick={
                 tab === 'mechanics'
                   ? handleDiscardMechanics
-                  : tab === 'appearance'
-                    ? handleDiscardAppearance
-                    : handleDiscardMeta
+                  : tab === 'opening'
+                    ? handleDiscardOpeningPanel
+                    : handleDiscardConfig
               }
               title={!currentMetaTabDirty ? '当前页签无未保存改动' : undefined}
               className="df-btn h-8 px-3 text-xs"
@@ -2993,8 +3058,12 @@ export const WorldPackStudio: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              disabled={savingMeta || savingInitialState}
-              onClick={() => void handleSaveMeta({ saveInitialState: initialStateDirty })}
+              disabled={savingMeta || savingInitialState || !currentMetaTabDirty}
+              onClick={() => {
+                if (tab === 'mechanics') void handleSaveMeta({ scope: 'mechanics' });
+                else if (tab === 'opening') void handleSaveMeta({ scope: 'opening', saveInitialState: initialStateDirty });
+                else void handleSaveMeta({ scope: 'config' });
+              }}
               className="df-btn-primary h-8 px-4 text-xs"
             >
               <Save className="h-3.5 w-3.5" />
@@ -3010,6 +3079,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           open={openingDrawerOpen}
           openingDraft={openingDraft}
           isNew={openingIsNew}
+          resetNonce={openingDrawerResetNonce}
           dirty={openingDirty}
           saving={savingOpening}
           canDelete={detail.openings.length > 1}

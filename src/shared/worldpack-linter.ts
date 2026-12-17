@@ -12,6 +12,7 @@ import {
   hasVolatileCondition,
   resolveWorldCapabilities,
 } from './world-capabilities.js';
+import { normalizeOpeningInitialStateOverrides } from './opening-state.js';
 
 export type WorldPackLintSeverity = 'error' | 'warn' | 'info';
 
@@ -964,10 +965,37 @@ export function lintWorldPack(input: {
     }
   }
 
-  // 7. OPENING_REGION_UNMATCHED (warn)
-  if (isMultiRegion) {
-    const fallbackLoc = initialState.world.location || '';
-    for (const op of openings) {
+  // 7. OPENING_REGION_UNMATCHED (warn) + 开场白稀疏覆盖校验（phase 须已声明，多区地点匹配兼容）
+  const fallbackLoc = initialState.world.location || '';
+  const phaseKeys = Object.keys(meta.phaseNames || {});
+  for (const op of openings) {
+    const rawPhase = (op.initialStateOverrides as { phase?: unknown } | undefined)?.phase;
+    if (
+      rawPhase !== undefined &&
+      rawPhase !== null &&
+      (typeof rawPhase !== 'number' || !Number.isInteger(rawPhase) || rawPhase < 1 || rawPhase > 20)
+    ) {
+      pushIssue({
+        code: 'CAPABILITY_CONFIG_MISMATCH',
+        severity: 'warn',
+        targetId: op.id,
+        targetLabel: op.title,
+        message: `开场白「${op.title}」覆盖的开局阶段 phase=${String(rawPhase)} 超出 1..20 合法范围`,
+      });
+    }
+    const overrides = normalizeOpeningInitialStateOverrides(op.initialStateOverrides);
+    if (overrides?.phase !== undefined) {
+      if (phaseKeys.length > 0 && !(overrides.phase in meta.phaseNames)) {
+        pushIssue({
+          code: 'CAPABILITY_CONFIG_MISMATCH',
+          severity: 'warn',
+          targetId: op.id,
+          targetLabel: op.title,
+          message: `开场白「${op.title}」覆盖的开局阶段 phase=${overrides.phase} 未在 meta.phaseNames 中声明`,
+        });
+      }
+    }
+    if (isMultiRegion) {
       const loc = (op.initialLocation || fallbackLoc).trim();
       const matched = matchRegionByMetaAndEntities(loc, meta, entityRegions);
       if (!matched) {

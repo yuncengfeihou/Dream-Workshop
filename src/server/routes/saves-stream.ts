@@ -1,15 +1,44 @@
 import { streamSSE } from 'hono/streaming';
-import type { DirectorMode } from '../../shared/types.js';
+import type { DirectorMode, LiveWorldState, WorldPackEntity, WorldPackMeta } from '../../shared/types.js';
 import { applyTextRules, mergeTextRules } from '../../shared/text-rules.js';
 import { getGlobalTextRules } from '../config.js';
 import { RevisionConflictError } from '../db/save-store.js';
 import { validateAndNormalizeActionIntent } from '../engine/context/user-state-validation.js';
+import {
+  evaluateEntityAccess,
+  isEntityRegionCompatible,
+  resolveStickyCurrentRegion,
+} from '../engine/context/entity-gate.js';
 import { getSaveRuntimeWorldPackMeta } from '../engine/opening-state.js';
 import { SaveBusyError, TurnAbortedError } from '../engine/orchestrator.js';
 import { repairProseWithCritic } from '../engine/pass3-aftermath.js';
 import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
 import { log } from '../logger.js';
 import type { SaveStreamRouteDeps } from './route-deps.js';
+
+/**
+ * 护栏精修专属准入：从全量词条中筛出当回可用（阶段/触发/生死/大区兼容）的常驻词条，
+ * 供 repairProseWithCritic 提取 always + category === 'rule' 红线参考。
+ * 仅作用于 /repair 路由，不改变 Pass 0–2 / Copilot 既有的 constant 准入语义。
+ */
+export function collectAdmittedCriticConstantEntities(params: {
+  entities: WorldPackEntity[];
+  state: LiveWorldState;
+  currentRegion: string;
+  meta: WorldPackMeta;
+}): WorldPackEntity[] {
+  const { entities, state, currentRegion, meta } = params;
+  return entities.filter((entity) => {
+    const access = evaluateEntityAccess(entity, state, currentRegion, {
+      purpose: 'constant',
+      meta,
+      allEntities: entities,
+    });
+    if (!access.allowed) return false;
+    if (!isEntityRegionCompatible(entity, state, currentRegion, meta, entities)) return false;
+    return true;
+  });
+}
 
 export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
   const { app, lifecycle, presetEngine, openWorldPack } = deps;
@@ -184,17 +213,36 @@ export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
           worldPackDefaultPresetId: wp.getMeta().defaultPresetId,
         })?.preset;
         if (!preset) throw new SaveLifecycleHttpError('Preset not found', 404);
-        const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), turn.id);
-        return { turn, preset, wpMeta };
+        const allEntities = wp.listEntities();
+        const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), allEntities, turn.id);
+        const stateAtTurn = store.projectStateAt(turn.id, {
+          meta: wpMeta,
+          allEntities,
+        });
+        const currentRegion = resolveStickyCurrentRegion({
+          currentLocation: stateAtTurn.world.location,
+          currentWorldRegion: stateAtTurn.world.region,
+          meta: wpMeta,
+          allEntities,
+          worldEntities: stateAtTurn.worldEntities,
+        }).region;
+        const constantEntities = collectAdmittedCriticConstantEntities({
+          entities: allEntities,
+          state: stateAtTurn,
+          currentRegion,
+          meta: wpMeta,
+        });
+        return { turn, preset, wpMeta, constantEntities };
       },
       run: async (store, meta, validated) => {
-        const { turn, preset, wpMeta } = validated;
+        const { turn, preset, wpMeta, constantEntities } = validated;
         const repaired = await repairProseWithCritic({
           meta: wpMeta,
           preset,
           presetEngine,
           proseText: turn.proseText,
           alerts: turn.guardrailAlerts,
+          constantEntities,
         });
         const textRules = mergeTextRules(getGlobalTextRules(), preset.textRules, wpMeta.textRules);
         const cleanRepaired = applyTextRules(repaired, textRules, 'on_store');

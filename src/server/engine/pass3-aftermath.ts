@@ -633,10 +633,7 @@ export async function runChroniclerAndOptions(params: {
   const cleanProseText = sanitizeProseForPrompt(proseText, textRules ?? getGlobalTextRules());
   const presetVars = { protagonist: protagonistName };
   const optionsPreset = presetEngine.compileForAgent(preset, 'options', presetVars);
-  const dims =
-    meta.narrativeGuidance.optionDimensions.length > 0
-      ? meta.narrativeGuidance.optionDimensions
-      : ['积极破局', '情感互动', '暗中探查', '借势应对', '稳健蓄力'];
+  const dims = ['积极破局', '情感互动', '暗中探查', '借势应对', '稳健蓄力'];
 
   const protectedProtMeters = new Map<string, CustomMeterDef>(
     meta.meters.filter((m) => m.allowChroniclerDecrease === false).map((m) => [m.key, m]),
@@ -2078,6 +2075,40 @@ export async function resyncTurnAftermath(params: {
   };
 }
 
+const CRITIC_RULE_REFERENCE_MAX_CHARS = 1200;
+
+/**
+ * 从已准入的常驻词条中提取 Critic 红线参考：
+ * 仅采纳 `always` 且 `category === 'rule'` 的词条，按 priority DESC, id ASC 排序，最多 1200 字。
+ */
+export function extractCriticRuleReference(constantEntities?: WorldPackEntity[]): string {
+  if (!Array.isArray(constantEntities)) return '';
+  const rules = constantEntities
+    .filter(
+      (entity) =>
+        entity &&
+        entity.category === 'rule' &&
+        (entity.activationPolicy === 'always' || entity.constant === true),
+    )
+    .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
+  const parts: string[] = [];
+  let total = 0;
+  for (const entity of rules) {
+    const body = (entity.content || '').trim();
+    if (!body) continue;
+    const title = (entity.comment || entity.id || '').trim();
+    const piece = title ? `【${title}】${body}` : body;
+    if (total >= CRITIC_RULE_REFERENCE_MAX_CHARS) break;
+    const remaining = CRITIC_RULE_REFERENCE_MAX_CHARS - total;
+    const slice = piece.length > remaining ? piece.slice(0, remaining) : piece;
+    if (!slice) continue;
+    parts.push(slice);
+    total += slice.length + (parts.length > 1 ? 1 : 0);
+    if (slice.length < piece.length) break;
+  }
+  return parts.join('\n').slice(0, CRITIC_RULE_REFERENCE_MAX_CHARS);
+}
+
 /**
  * 护栏告警一键外科手术精修：仅修正被 Jev 标出的瑕疵，完整保留原剧情、字数与文笔
  */
@@ -2087,13 +2118,15 @@ export async function repairProseWithCritic(params: {
   presetEngine: PresetEngine;
   proseText: string;
   alerts: GuardrailAlert[];
+  constantEntities?: WorldPackEntity[];
 }): Promise<string> {
   const cfg = getEngineConfig();
   const criticPreset = params.presetEngine.compileForAgent(params.preset, 'critic', {
     protagonist: params.meta.protagonistName,
   });
   const alertText = params.alerts.map((a) => `- [${a.label}]（置信度 ${Math.round(a.score * 100)}%）`).join('\n');
-  const nails = params.meta.narrativeGuidance.safetyNailsDefault.join('；');
+  const ruleReference = extractCriticRuleReference(params.constantEntities);
+  const nails = ruleReference || '严守设定与知情隔离';
 
   const criticGuidance = [
     criticPreset.beforeHistoryText,
@@ -2110,7 +2143,7 @@ export async function repairProseWithCritic(params: {
         text: `你是「造梦工坊」的【外科手术级终审精修编辑（Critic）】。
 你的任务是针对质检护栏抓出的极少数红线瑕疵，对原文做**最小侵入式精准修改**：
 1. 完整保留原剧情走向、段落结构、文风与字数；
-2. 彻底清除被标记的违规瑕疵（本世界观红线参考：${nails || '严守设定与知情隔离'}）；
+2. 彻底清除被标记的违规瑕疵（本世界观红线参考：${nails}）；
 3. 直接输出修正后的完整纯小说正文，不要加任何前言、说明或 XML 标签。${criticGuidance ? `\n\n${criticGuidance}` : ''}`,
       },
     ],

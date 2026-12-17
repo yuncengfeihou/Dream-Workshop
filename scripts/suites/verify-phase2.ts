@@ -65,7 +65,7 @@ async function main() {
   const allEntities = wp.listEntities();
   const allRelations = wp.listRelations();
 
-  assert.equal(meta.schemaVersion, 4, 'WorldPack schemaVersion 应为 4');
+  assert.equal(meta.schemaVersion, 5, 'WorldPack schemaVersion 应为 5');
   assert.ok((meta.regions?.length || 0) >= 5, '应声明完整大区清单');
   assert.ok((meta.storyDirectives?.length || 0) >= 4, '应包含既定日程 storyDirectives');
   assert.ok(meta.capabilities?.regions === true && meta.capabilities?.worldEntities?.enabled === true, '应开启对应 WorldPack 能力开关');
@@ -406,12 +406,11 @@ async function main() {
   const origSavePath = path.join(liveTempDir, `${origSaveId}.sqlite`);
 
   const origMeta: WorldPackMeta = {
-    schemaVersion: 3,
+    schemaVersion: 5,
     id: origWpId,
     title: '霓虹雨夜·义体侦探社（纯原创零分卷测试卡）',
-    subtitle: '纯原创单区赛博侦探设定集 · 验证引擎零改码通用性',
+    description: '纯原创单区赛博侦探设定集 · 验证引擎零改码通用性',
     author: '造梦工坊 Phase 2 自动化验证',
-    genre: '赛博朋克悬疑',
     workKind: 'original',
     protagonistName: '陈默',
     headerFormatHint: '〔2099-11-04 · 地点 · 天气〕',
@@ -445,8 +444,6 @@ async function main() {
       },
     ],
     narrativeGuidance: {
-      safetyNailsDefault: ['保持赛博都市现代语言风格，绝不混入古代官职或古风措辞'],
-      optionDimensions: ['现场勘查', '搭档商议', '黑市套话', '技术骇入', '暂避风头'],
     },
     phaseNames: { 1: '自由探索' },
     sceneChoicesByPhase: {},

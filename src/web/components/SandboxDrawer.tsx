@@ -167,8 +167,10 @@ export const SandboxDrawer: React.FC<Props> = ({
 
   const caps = useMemo(() => resolveWorldCapabilities(worldPackMeta), [worldPackMeta]);
   const age = computeAgeReport(state, worldPackMeta.calendarConfig);
-  const layout = worldPackMeta.uiConfig?.sidebarLayout;
-  const hiddenSet = useMemo(() => new Set(layout?.hiddenSections || []), [layout?.hiddenSections]);
+  const hiddenSet = useMemo(
+    () => new Set(worldPackMeta.uiConfig?.sidebarLayout?.hiddenSections || []),
+    [worldPackMeta.uiConfig?.sidebarLayout?.hiddenSections],
+  );
   const effectiveRegion = (currentRegion || state.world.region || '').trim();
   const staticCharSet = useMemo(
     () => new Set(staticEntityKeys?.characters || []),
@@ -191,9 +193,9 @@ export const SandboxDrawer: React.FC<Props> = ({
     () => resolveVisibleSandboxTabs(
       hasReferenceCanon ? ['overview', 'characters', 'memory', 'canon'] : ['overview', 'characters', 'memory'],
       sidebarExtensions.map((ext) => ext.id),
-      layout?.hiddenSections,
+      [...hiddenSet],
     ),
-    [hasReferenceCanon, sidebarExtensions, layout?.hiddenSections],
+    [hasReferenceCanon, sidebarExtensions, hiddenSet],
   );
 
   useEffect(() => {
@@ -442,8 +444,7 @@ export const SandboxDrawer: React.FC<Props> = ({
     }
   };
 
-  const showMetersInHeader = layout?.showMetersInHeader !== false;
-  const showAgeCard = caps.calendarAging && layout?.showAgeClock !== false && !hiddenSet.has('age');
+  const showAgeCard = caps.calendarAging;
   const visibleProtagonistMeters = caps.protagonistMetrics ? worldPackMeta.meters : [];
   const topMetricsCount = (showAgeCard ? 1 : 0) + visibleProtagonistMeters.length;
   const gridColsClass =
@@ -511,7 +512,7 @@ export const SandboxDrawer: React.FC<Props> = ({
               : ''}
         </div>
 
-        {showMetersInHeader && topMetricsCount > 0 && (
+        {topMetricsCount > 0 && (
           <div className={`mt-3.5 grid gap-1.5 ${gridColsClass}`}>
             {showAgeCard && (
               <div className="df-surface flex flex-col justify-between px-2 py-2.5 text-center">
@@ -695,7 +696,7 @@ export const SandboxDrawer: React.FC<Props> = ({
         {visibleTabs.length === 0 && (
           <div className="df-surface space-y-2 p-4 text-center text-[11.5px]" role="status">
             <div className="font-medium" style={{ color: 'var(--text-main)' }}>侧边沙盘的内建页签已全部隐藏</div>
-            <div style={{ color: 'var(--text-muted)' }}>可在「外观与界面」重新勾选需要显示的页签或区块。</div>
+            <div style={{ color: 'var(--text-muted)' }}>可在「玩法与规则 → 进阶扩展 → 自定义界面微件」重新勾选需要显示的页签或区块。</div>
           </div>
         )}
 
@@ -805,7 +806,7 @@ export const SandboxDrawer: React.FC<Props> = ({
               )}
             </section>
 
-            {caps.calendarAging && layout?.showAgeClock !== false && !hiddenSet.has('age') && age.benchmarksText && (
+            {showAgeCard && age.benchmarksText && (
               <section>
                 <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
                   <Clock className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />

@@ -115,7 +115,7 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           subtitle: opening.description || opening.content.slice(0, 72),
           badge: opening.initialLocation || opening.id,
           searchText: `${opening.title} ${opening.id} ${opening.description || ''} ${opening.initialLocation || ''} ${opening.content}`.toLowerCase(),
-          jump: { section: 'world', worldPackId: wpId, worldTab: 'config', openingId: opening.id },
+          jump: { section: 'world', worldPackId: wpId, worldTab: 'opening', openingId: opening.id },
         });
       }
 
@@ -167,18 +167,6 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
         });
       }
 
-      for (const [idx, nail] of (wpDetail.meta.narrativeGuidance?.safetyNailsDefault || []).entries()) {
-        items.push({
-          key: `nail:${idx}`,
-          group: 'mechanics',
-          title: `常驻导演纸条 #${idx + 1}`,
-          subtitle: nail.slice(0, 76),
-          badge: '深谋导演',
-          searchText: `常驻导演纸条 safetyNails ${nail}`.toLowerCase(),
-          jump: { section: 'world', worldPackId: wpId, worldTab: 'mechanics', mechanicsSub: 'rules' },
-        });
-      }
-
       if (wpDetail.meta.narrativeGuidance?.chroniclerExtraRules?.trim()) {
         items.push({
           key: 'wp-rule:chronicler',
@@ -199,7 +187,7 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           subtitle: wpDetail.meta.headerFormatHint.slice(0, 72),
           badge: '场记 / 主笔',
           searchText: `headerFormatHint 场景状态栏 ${wpDetail.meta.headerFormatHint}`.toLowerCase(),
-          jump: { section: 'world', worldPackId: wpId, worldTab: 'mechanics', mechanicsSub: 'rules' },
+          jump: { section: 'world', worldPackId: wpId, worldTab: 'config', configExpand: 'writing' },
         });
       }
     }

@@ -19,7 +19,7 @@ export interface WorldPackTemplateDescriptor {
   name: string;
   tagline: string;
   description: string;
-  defaultGenre: string;
+  defaultDescription: string;
   defaultTags: string[];
   capabilityBadges: string[];
 }
@@ -30,7 +30,7 @@ export const WORLDPACK_TEMPLATES: WorldPackTemplateDescriptor[] = [
     name: '极简空白自由',
     tagline: '从空白开始，自由搭建故事',
     description: '保留基础叙事、记忆与人物关系，不预置数值、大区或复杂规则，适合纯文学与自由创作。',
-    defaultGenre: '原创自由',
+    defaultDescription: '造梦工坊原生原创世界包',
     defaultTags: ['原创', '自由'],
     capabilityBadges: ['基础叙事'],
   },
@@ -39,7 +39,7 @@ export const WORLDPACK_TEMPLATES: WorldPackTemplateDescriptor[] = [
     name: '恋爱养成多结局',
     tagline: '好感变化、多阶段情感线与多种结局',
     description: '预置角色好感与信任、纪念模块、阶段变化和可选结局，适合围绕关系推进的故事。',
-    defaultGenre: '恋爱养成',
+    defaultDescription: '情感推进、角色羁绊与多结局分支脚手架',
     defaultTags: ['恋爱', '多结局', '原创'],
     capabilityBadges: ['多阶段', '角色数值', '纪念模块', '条件与结局'],
   },
@@ -48,7 +48,7 @@ export const WORLDPACK_TEMPLATES: WorldPackTemplateDescriptor[] = [
     name: '自由群像权谋',
     tagline: '多地区势力争斗、据点变化与长时间跨度',
     description: '预置多个地区、动态据点与势力、实力和声望、议事局势以及纪年变化，适合群像与权谋故事。',
-    defaultGenre: '群像权谋',
+    defaultDescription: '多大区权谋、动态势力博弈与长周期演进脚手架',
     defaultTags: ['群像', '权谋', '沙盒'],
     capabilityBadges: ['多阶段', '纪年变化', '多地区', '据点与势力', '势力数值', '条件规则'],
   },
@@ -57,7 +57,7 @@ export const WORLDPACK_TEMPLATES: WorldPackTemplateDescriptor[] = [
     name: 'RPG 跑团冒险',
     tagline: '角色属性、道具背包、技能与委托任务',
     description: '预置生命、体力、金币、队友默契、据点、道具、技能和委托，适合冒险与跑团式推进。',
-    defaultGenre: '奇幻跑团',
+    defaultDescription: '跑团属性、队友默契、道具与委托核销脚手架',
     defaultTags: ['RPG', '冒险', '跑团'],
     capabilityBadges: ['多阶段', '多地区', '据点与道具', '角色数值', '技能模块', '任务规则'],
   },
@@ -66,7 +66,7 @@ export const WORLDPACK_TEMPLATES: WorldPackTemplateDescriptor[] = [
     name: '规则怪谈与无限流副本',
     tagline: '独立副本空间、明确守则与理智值变化',
     description: '预置中转大厅与多个副本地区、守则、道具、规则、理智与污染值，以及离开副本后自动停用的专属模块。',
-    defaultGenre: '规则怪谈',
+    defaultDescription: '中转基地 + 独立副本大区隔离 + 明文守则与理智阈值脚手架',
     defaultTags: ['规则怪谈', '无限流', '悬疑'],
     capabilityBadges: ['副本地区', '道具与规则', '理智与污染', '副本模块', '通关条件'],
   },
@@ -108,19 +108,17 @@ function sanitizeTags(raw?: string[], fallback: string[] = []): string[] {
 function baseMeta(params: {
   id: string;
   title: string;
-  subtitle: string;
-  genre: string;
+  description: string;
   tags: string[];
   protagonistName: string;
   capabilities: WorldPackCapabilities;
 }): WorldPackMeta {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: params.id,
     title: params.title,
-    subtitle: params.subtitle,
+    description: params.description,
     author: '',
-    genre: params.genre,
     ...(params.tags.length > 0 ? { tags: params.tags } : {}),
     createdAt: Date.now(),
     workKind: 'original',
@@ -135,10 +133,7 @@ function baseMeta(params: {
     meters: [],
     buckets: [],
     explicitSkills: [],
-    narrativeGuidance: {
-      safetyNailsDefault: [],
-      optionDimensions: ['试探', '交涉', '行动', '旁观'],
-    },
+    narrativeGuidance: {},
     phaseNames: { 1: '初始阶段' },
     sceneChoicesByPhase: {},
     guardrailRules: [],
@@ -244,8 +239,7 @@ export function buildWorldPackBundleFromTemplate(params: {
   templateId?: WorldPackTemplateId;
   id: string;
   title: string;
-  subtitle?: string;
-  genre?: string;
+  description?: string;
   tags?: string[];
   protagonistName?: string;
 }): BuiltWorldPackTemplateBundle {
@@ -255,15 +249,14 @@ export function buildWorldPackBundleFromTemplate(params: {
   const desc = WORLDPACK_TEMPLATES.find((t) => t.id === templateId) || WORLDPACK_TEMPLATES[0];
   const nowTitle = params.title.trim() || '未命名作品';
   const protagonistName = params.protagonistName?.trim() || '主角';
-  const genre = params.genre?.trim() || (templateId === 'blank' ? '未分类' : desc.defaultGenre);
+  const description = params.description?.trim() || desc.defaultDescription;
   const tags = sanitizeTags(params.tags, templateId === 'blank' ? [] : desc.defaultTags);
 
   if (templateId === 'blank') {
     const meta = baseMeta({
       id: params.id,
       title: nowTitle,
-      subtitle: params.subtitle?.trim() || '造梦工坊原生原创世界包',
-      genre,
+      description,
       tags,
       protagonistName,
       capabilities: {},
@@ -285,8 +278,7 @@ export function buildWorldPackBundleFromTemplate(params: {
     const meta = baseMeta({
       id: params.id,
       title: nowTitle,
-      subtitle: params.subtitle?.trim() || '情感推进、角色羁绊与多结局分支脚手架',
-      genre,
+      description,
       tags,
       protagonistName,
       capabilities: {
@@ -389,11 +381,9 @@ export function buildWorldPackBundleFromTemplate(params: {
         instruction: `两人虽有心动却仍存未解芥蒂：推进一段温柔而克制的留白收束，由玩家决定是否尝试弥补或体面告别。`,
       },
     ];
-    meta.narrativeGuidance.optionDimensions = ['坦诚倾诉', '试探心意', '细致照料', '保持距离'];
     meta.uiConfig = {
       themePreset: 'modern_neutral',
       defaultColorMode: 'light',
-      sidebarLayout: { showAgeClock: false },
     };
 
     const initialState = baseState(protagonistName);
@@ -464,8 +454,7 @@ export function buildWorldPackBundleFromTemplate(params: {
     const meta = baseMeta({
       id: params.id,
       title: nowTitle,
-      subtitle: params.subtitle?.trim() || '多大区权谋、动态势力博弈与长周期演进脚手架',
-      genre,
+      description,
       tags,
       protagonistName,
       capabilities: {
@@ -551,7 +540,6 @@ export function buildWorldPackBundleFromTemplate(params: {
         { minElapsedYears: 1, prompt: '距开局已满 {elapsed} 年，请自然体现岁时更替与局势沉淀。' },
       ],
     };
-    meta.narrativeGuidance.optionDimensions = ['合纵连横', '暗查情报', '布局据点', '静观其变'];
     meta.uiConfig = {
       themePreset: 'classic_ink',
       defaultColorMode: 'dark',
@@ -653,8 +641,7 @@ export function buildWorldPackBundleFromTemplate(params: {
     const meta = baseMeta({
       id: params.id,
       title: nowTitle,
-      subtitle: params.subtitle?.trim() || '跑团属性、队友默契、道具与委托核销脚手架',
-      genre,
+      description,
       tags,
       protagonistName,
       capabilities: {
@@ -731,12 +718,10 @@ export function buildWorldPackBundleFromTemplate(params: {
         instruction: '灰石镇工会的悬赏仍在进行中：商队失落于沉雾林地的「旧铜星灯」尚未寻回，沿途可投放蛛丝马迹与线索。',
       },
     ];
-    meta.narrativeGuidance.optionDimensions = ['探索搜查', '交涉打探', '整备行动', '谨慎戒备'];
     meta.uiConfig = {
       themePreset: 'classic_ink',
       defaultColorMode: 'dark',
       terminology: { turnUnit: '幕', submitAction: '掷行', saveUnit: '冒险志', sandboxTitle: '冒险面板' },
-      sidebarLayout: { showAgeClock: false },
     };
 
     const initialState = baseState(protagonistName);
@@ -857,8 +842,7 @@ export function buildWorldPackBundleFromTemplate(params: {
   const meta = baseMeta({
     id: params.id,
     title: nowTitle,
-    subtitle: params.subtitle?.trim() || '中转基地 + 独立副本大区隔离 + 明文守则与理智阈值脚手架',
-    genre,
+    description,
     tags,
     protagonistName,
     capabilities: {
@@ -945,12 +929,10 @@ export function buildWorldPackBundleFromTemplate(params: {
       instruction: '在零号病房副本中，须严格遵循值班守则撑过凌晨巡房，并取得「黎明通行卡」方可返回中转大厅。',
     },
   ];
-  meta.narrativeGuidance.optionDimensions = ['查验守则', '排查线索', '谨慎试探', '固守自保'];
   meta.uiConfig = {
     themePreset: 'cyber_terminal',
     defaultColorMode: 'dark',
     terminology: { turnUnit: '节', submitAction: '执行', saveUnit: '档案', sandboxTitle: '异常监测' },
-    sidebarLayout: { showAgeClock: false },
   };
 
   const initialState = baseState(protagonistName);

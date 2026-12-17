@@ -14,6 +14,7 @@ import {
 import { SchemaVersionError, WORLDPACK_SCHEMA_VERSION } from '../db/schema-version.js';
 import { WorldPackStore } from '../db/worldpack.js';
 import { alignInitialStateWithMeta } from '../engine/opening-state.js';
+import { normalizeOpeningInitialStateOverrides } from '../../shared/opening-state.js';
 import { isPresetUsableByWorldPack } from '../preset/preset-engine.js';
 import { dropUiStateForWorldPack } from '../ui-state.js';
 import type { WorldPackCrudRouteDeps } from './route-deps.js';
@@ -103,8 +104,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     const body = (await c.req.json().catch(() => ({}))) as {
       templateId?: WorldPackTemplateId;
       title?: string;
-      subtitle?: string;
-      genre?: string;
+      description?: string;
       tags?: string[];
       protagonistName?: string;
     };
@@ -112,12 +112,12 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     const templateId: WorldPackTemplateId = isWorldPackTemplateId(body.templateId)
       ? body.templateId
       : 'blank';
+    const description = String(body.description || '').trim().slice(0, 2000);
     const bundle = buildWorldPackBundleFromTemplate({
       templateId,
       id,
       title: String(body.title || ''),
-      subtitle: String(body.subtitle || ''),
-      genre: String(body.genre || ''),
+      description,
       tags: Array.isArray(body.tags) ? sanitizeWorkTags(body.tags) : undefined,
       protagonistName: String(body.protagonistName || ''),
     });
@@ -225,7 +225,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     }
     const payload = {
       format: 'dreamforge-worldpack-json',
-      version: 3,
+      version: 4,
       exportedAt: Date.now(),
       meta,
       initialState: wp.getInitialState(),
@@ -305,11 +305,16 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
       triggers: entity.triggers ?? undefined,
       physiologyAnchor: entity.physiologyAnchor?.trim() || undefined,
     }));
-    const openings: WorldPackOpening[] = data.openings.map((opening) => ({
-      ...opening,
-      initialLocation: opening.initialLocation?.trim() || undefined,
-      initialWeather: opening.initialWeather?.trim() || undefined,
-    }));
+    const openings: WorldPackOpening[] = data.openings.map((opening) => {
+      const { initialStateOverrides: rawOverrides, ...restOpening } = opening;
+      const initialStateOverrides = normalizeOpeningInitialStateOverrides(rawOverrides);
+      return {
+        ...restOpening,
+        initialLocation: opening.initialLocation?.trim() || undefined,
+        initialWeather: opening.initialWeather?.trim() || undefined,
+        ...(initialStateOverrides ? { initialStateOverrides } : {}),
+      };
+    });
     const report = lintWorldPack({
       meta,
       initialState,
@@ -581,9 +586,8 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
           {
             id: meta.id,
             title: meta.title,
-            subtitle: meta.subtitle,
+            ...(meta.description ? { description: meta.description } : {}),
             author: meta.author,
-            genre: meta.genre,
             tags: Array.isArray(meta.tags) ? meta.tags : [],
             tagsExplicit: Array.isArray(meta.tags),
             createdAt,
@@ -601,6 +605,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
               content: o.content,
               initialLocation: o.initialLocation,
               initialWeather: o.initialWeather,
+              ...(o.initialStateOverrides ? { initialStateOverrides: o.initialStateOverrides } : {}),
             })),
           },
         ];

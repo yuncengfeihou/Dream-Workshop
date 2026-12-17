@@ -74,8 +74,7 @@ interface DreamForgeWidgetSnapshot {
   worldPack: {
     id: string;
     title: string;
-    subtitle: string;
-    genre: string;
+    description?: string;
     protagonistName: string;
     companionName?: string;
     capabilities?: WorldPackCapabilities;

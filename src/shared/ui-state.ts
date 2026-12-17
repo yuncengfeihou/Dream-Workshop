@@ -52,6 +52,8 @@ export interface UiInputSettings {
   scrollMode: UiScrollMode;
   /** 是否在输入区上方展开建议行动选项 */
   showActionOptions: boolean;
+  /** 桌面端冷启动默认展开侧边沙盘（移动端始终收起） */
+  sidebarDefaultOpen: boolean;
 }
 
 export interface DirectorQuickChip {
@@ -186,6 +188,7 @@ export const DEFAULT_UI_INPUT: UiInputSettings = {
   enterToSend: false,
   scrollMode: 'lock_turn_start',
   showActionOptions: true,
+  sidebarDefaultOpen: true,
 };
 
 export const DEFAULT_UI_SHELF: UiShelfSettings = {
@@ -299,6 +302,7 @@ function sanitizeInput(raw: unknown): UiInputSettings {
     enterToSend: src.enterToSend === true,
     scrollMode,
     showActionOptions: src.showActionOptions !== false,
+    sidebarDefaultOpen: src.sidebarDefaultOpen !== false,
   };
 }
 
@@ -544,6 +548,9 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
     }
     if (src.input.showActionOptions !== undefined) {
       next.input.showActionOptions = src.input.showActionOptions !== false;
+    }
+    if (src.input.sidebarDefaultOpen !== undefined) {
+      next.input.sidebarDefaultOpen = src.input.sidebarDefaultOpen !== false;
     }
   }
 

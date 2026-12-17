@@ -17,6 +17,7 @@ import type {
   LiveWorldState,
   MemoryRerankMode,
   NarrativeSpec,
+  OpeningInitialStateOverrides,
   OpenLoopItem,
   PipelineNotice,
   PresetDocument,
@@ -56,9 +57,8 @@ import type { SaveUiStatePatch, SaveUiStateRecord, UiStateDocument, UiStatePatch
 export interface WorldPackListItem {
   id: string;
   title: string;
-  subtitle: string;
+  description?: string;
   author: string;
-  genre: string;
   tags: string[];
   tagsExplicit?: boolean;
   createdAt: number;
@@ -76,6 +76,7 @@ export interface WorldPackListItem {
     content: string;
     initialLocation?: string;
     initialWeather?: string;
+    initialStateOverrides?: OpeningInitialStateOverrides;
   }>;
 }
 
@@ -604,9 +605,10 @@ export const api = {
     ),
   createWorldPackOpening: (
     id: string,
-    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather'>> & {
+    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather' | 'initialStateOverrides'>> & {
       initialLocation?: string | null;
       initialWeather?: string | null;
+      initialStateOverrides?: OpeningInitialStateOverrides | null;
     },
   ) =>
     req<{ opening: WorldPackOpening }>(`/api/worldpacks/${encodeURIComponent(id)}/openings`, {
@@ -616,9 +618,10 @@ export const api = {
   updateWorldPackOpening: (
     id: string,
     openingId: string,
-    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather'>> & {
+    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather' | 'initialStateOverrides'>> & {
       initialLocation?: string | null;
       initialWeather?: string | null;
+      initialStateOverrides?: OpeningInitialStateOverrides | null;
     },
   ) =>
     req<{ opening: WorldPackOpening }>(
@@ -646,8 +649,7 @@ export const api = {
   createWorldPack: (body: {
     templateId?: WorldPackTemplateId;
     title?: string;
-    subtitle?: string;
-    genre?: string;
+    description?: string;
     tags?: string[];
     protagonistName?: string;
     }) =>
@@ -713,6 +715,7 @@ export const api = {
           novel?: string | null;
           dialogue?: string | null;
         } | null;
+        injectCadencePrompt?: boolean | null;
         actionRepeatBlacklist?: string[];
       };
       moduleStates?: Array<{
@@ -747,6 +750,7 @@ export const api = {
         novel?: string | null;
         dialogue?: string | null;
       } | null;
+      injectCadencePrompt?: boolean | null;
       actionRepeatBlacklist?: string[];
     },
   ) =>
@@ -821,6 +825,9 @@ export const api = {
       lengthVars: PresetLengthVars;
       effectiveCadence: 'novel' | 'dialogue';
       cadencePromptInjected?: boolean;
+      injectCadencePrompt?: boolean;
+      cadenceReason?: string;
+      directorSummary?: string;
       cadencePromptText: string;
       cadencePrompts?: { novel?: string; dialogue?: string };
       modulesBySlot?: Record<PresetSlot, PresetSlotModulePreview[]>;
@@ -835,7 +842,6 @@ export const api = {
         constantLoreText: string;
         constantLoreCount: number;
         constantLoreEstTokens: number;
-        antiComplianceDefault: string;
         storyPhasesEnabled: boolean;
         constantEntities?: Array<{
           id: string;
@@ -845,15 +851,11 @@ export const api = {
           estTokens: number;
           preview: string;
         }>;
-        safetyNailsDefault?: string[];
         backgroundRules?: {
           headerFormatHint: string;
-          safetyNailsDefault: string[];
           chroniclerExtraRules: string;
-          optionDimensions: string[];
           guardrailEnabled: boolean;
           guardrailRulesCount: number;
-          antiComplianceDefault: string;
         };
       } | null;
     }>(`/api/presets/${encodeURIComponent(presetId)}/preview${suffix}`);

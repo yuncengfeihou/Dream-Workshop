@@ -11,6 +11,7 @@ import {
 } from '../../shared/worldpack-schemas.js';
 import { mergeWorldPackMetaPatch } from '../db/worldpack.js';
 import { alignInitialStateRename } from '../engine/opening-state.js';
+import { normalizeOpeningInitialStateOverrides } from '../../shared/opening-state.js';
 import type { WorldPackEditorRouteDeps } from './route-deps.js';
 
 export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): void {
@@ -307,6 +308,7 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
       return c.json({ error: '开场白格式不正确', issues: formatZodIssues(parsed.error) }, 400);
     }
     const body = parsed.data;
+    const initialStateOverrides = normalizeOpeningInitialStateOverrides(body.initialStateOverrides);
     const opening: WorldPackOpening = {
       id: body.id?.trim() || `opening_${crypto.randomBytes(4).toString('hex')}`,
       title: body.title.trim(),
@@ -314,6 +316,7 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
       content: body.content,
       initialLocation: body.initialLocation?.trim() || undefined,
       initialWeather: body.initialWeather?.trim() || undefined,
+      ...(initialStateOverrides ? { initialStateOverrides } : {}),
     };
     return c.json({ opening: wp.upsertOpening(opening) }, 201);
   });
@@ -329,6 +332,7 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
       return c.json({ error: '开场白格式不正确', issues: formatZodIssues(parsed.error) }, 400);
     }
     const body = parsed.data;
+    const initialStateOverrides = normalizeOpeningInitialStateOverrides(body.initialStateOverrides);
     const opening: WorldPackOpening = {
       id: openingId,
       title: body.title.trim(),
@@ -336,6 +340,7 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
       content: body.content,
       initialLocation: body.initialLocation?.trim() || undefined,
       initialWeather: body.initialWeather?.trim() || undefined,
+      ...(initialStateOverrides ? { initialStateOverrides } : {}),
     };
     return c.json({ opening: wp.upsertOpening(opening) });
   });

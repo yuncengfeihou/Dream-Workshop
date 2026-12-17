@@ -263,13 +263,8 @@ export async function runPass1Director(params: {
   const targetMinChars = charBounds.minChars;
   const targetMaxChars = charBounds.maxChars;
 
-  const defaultAntiCompliance = meta.narrativeGuidance.antiComplianceDefault?.trim()
-    ? [meta.narrativeGuidance.antiComplianceDefault.trim()]
-    : [];
-  const defaultSafetyNails = [
-    ...compiled.overusedMotifs,
-    ...(meta.narrativeGuidance.safetyNailsDefault || []),
-  ];
+  const defaultAntiCompliance: string[] = [];
+  const defaultSafetyNails = [...compiled.overusedMotifs];
   const directorPacket = params.directorPacket || stepDirectorOnTurn({
     stateBefore: state,
     parentTurnEvents: params.parentTurnEvents || [],
@@ -317,10 +312,7 @@ export async function runPass1Director(params: {
   const directorRulesList: string[] = [
     '1. **绝不代写文学正文或完整对话**！只规划 2～3 个连续递进小幕的戏剧目标、冲突转折、人物隐藏算计、反顺从底线与留钩交权点。',
   ];
-  const antiComplianceRule = meta.narrativeGuidance.antiComplianceDefault?.trim();
-  const axiomRuleText = antiComplianceRule
-    ? `${antiComplianceRule}；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`
-    : `以常驻词条与安全钉子为准；安全钉子：${meta.narrativeGuidance.safetyNailsDefault.join('；')}。`;
+  const axiomRuleText = '以常驻词条区（constant_lore）中的世界公理、核心规则与角色底线为准。';
   if (hasExplicitSkills) {
     directorRulesList.push(
       `2. **硬核技能前置裁决**：严格遵守【确定性技能裁决结果】——allowed 为 false 时：${forbidSummary || '严禁触发任何付费技能或扣减受保护资源'}。`,

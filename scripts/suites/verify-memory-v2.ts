@@ -71,12 +71,11 @@ function createTempDir(): string {
 
 function makeTestMeta(): WorldPackMeta {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     id: 'test_wp_v2',
     title: '苍穹测试世界包',
-    subtitle: '通用奇幻测试',
+    description: '通用奇幻测试',
     author: 'Tester',
-    genre: '奇幻',
     workKind: 'original',
     protagonistName: '沈砚',
     headerFormatHint: '〔日期 · 地点 · 天气〕',
@@ -94,8 +93,6 @@ function makeTestMeta(): WorldPackMeta {
     ],
     explicitSkills: [],
     narrativeGuidance: {
-      safetyNailsDefault: [],
-      optionDimensions: ['调查', '交涉'],
     },
     phaseNames: { 1: '第一阶段' },
     sceneChoicesByPhase: {},

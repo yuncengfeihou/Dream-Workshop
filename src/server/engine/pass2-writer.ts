@@ -1,5 +1,5 @@
 import { computeMemoryPartition, filterL2VolumesBeforeWindow } from '../../shared/memory-partition.js';
-import { resolveEffectiveCadencePrompt } from '../../shared/cadence-prompts.js';
+import { resolveEffectiveCadencePrompt, shouldInjectCadencePrompt } from '../../shared/cadence-prompts.js';
 import { resolveEffectiveNarrativeCadence } from './context/story-director.js';
 import {
   applyTextRules,
@@ -187,11 +187,8 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
   if (constantLoreText) coldSections.push(wrapXmlSection('constant_lore', constantLoreText));
 
   const effectiveCadence = resolveEffectiveNarrativeCadence(meta, preset);
-  const explicitCadence =
-    preset.spec?.narrativeCadence === 'novel' || preset.spec?.narrativeCadence === 'dialogue';
-  const customCadencePrompt = preset.spec?.cadencePrompts?.[effectiveCadence]?.trim();
   let beforeHistoryText = writerPreset.beforeHistoryText;
-  if (explicitCadence || customCadencePrompt) {
+  if (shouldInjectCadencePrompt(preset.spec, effectiveCadence)) {
     const cadencePrompt = resolveEffectiveCadencePrompt(effectiveCadence, preset.spec);
     const cadenceModule = `<module name="叙事形态">\n${cadencePrompt}\n</module>`;
     beforeHistoryText = beforeHistoryText
@@ -328,8 +325,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
       ? wrapXmlSection('hot_perturbations', hotPerturbationParts.join('\n\n'))
       : '';
 
-  const antiComplianceLine =
-    directorSheet.antiComplianceNotes.join('；') || meta.narrativeGuidance.antiComplianceDefault?.trim() || '';
+  const antiComplianceLine = directorSheet.antiComplianceNotes.join('；');
   const directorBlock = wrapXmlSection(
     'director_beats',
     renderDirectorBeatsSection(

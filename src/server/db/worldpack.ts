@@ -17,6 +17,7 @@ import type {
 } from '../../shared/types.js';
 import { runSchemaInitWithVersionGuard, WORLDPACK_SCHEMA_VERSION } from './schema-version.js';
 import { alignInitialStateRename } from '../engine/opening-state.js';
+import { normalizeOpeningInitialStateOverrides } from '../../shared/opening-state.js';
 
 function safeParseJsonArray<T = string>(raw: unknown): T[] {
   if (typeof raw !== 'string' || !raw.trim()) return [];
@@ -68,6 +69,30 @@ function cleanNullableRecord(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
+const ALLOWED_HIDDEN_SECTIONS = ['overview', 'characters', 'memory', 'canon'] as const;
+
+function normalizeHiddenSections(raw: unknown): Array<(typeof ALLOWED_HIDDEN_SECTIONS)[number]> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<(typeof ALLOWED_HIDDEN_SECTIONS)[number]> = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    if (!(ALLOWED_HIDDEN_SECTIONS as readonly string[]).includes(item) || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item as (typeof ALLOWED_HIDDEN_SECTIONS)[number]);
+  }
+  return out;
+}
+
+function parseOpeningOverridesJson(raw: unknown) {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    return normalizeOpeningInitialStateOverrides(JSON.parse(raw));
+  } catch {
+    return undefined;
+  }
+}
+
 function normalizeMeterTurnLimits(defs: CustomMeterDef[]): CustomMeterDef[] {
   return defs.map((def) => {
     const raw = def as unknown as Record<string, unknown>;
@@ -101,6 +126,7 @@ export function mergeWorldPackMetaPatch(
       : cur.tags;
 
   let nextUiConfig = cur.uiConfig;
+  const rawUiPatch = patch.uiConfig as Record<string, unknown> | undefined;
   if (patch.uiConfig !== undefined) {
     const mergedUi: NonNullable<WorldPackMeta['uiConfig']> = {
       ...(cur.uiConfig || {}),
@@ -121,10 +147,23 @@ export function mergeWorldPackMetaPatch(
     else delete mergedUi.paletteOverrides;
 
     if (patch.uiConfig.sidebarLayout !== undefined) {
-      mergedUi.sidebarLayout = {
-        ...(cur.uiConfig?.sidebarLayout || {}),
-        ...patch.uiConfig.sidebarLayout,
-      };
+      const hiddenSections = normalizeHiddenSections(patch.uiConfig.sidebarLayout?.hiddenSections);
+      if (hiddenSections.length > 0) mergedUi.sidebarLayout = { hiddenSections };
+      else delete mergedUi.sidebarLayout;
+    }
+    if (rawUiPatch && 'regionAssets' in rawUiPatch) {
+      const rawAssets = rawUiPatch.regionAssets;
+      const cleanedAssets: Record<string, string> = {};
+      if (rawAssets && typeof rawAssets === 'object' && !Array.isArray(rawAssets)) {
+        for (const [rawKey, rawValue] of Object.entries(rawAssets as Record<string, unknown>)) {
+          const key = String(rawKey).trim();
+          const value = typeof rawValue === 'string' ? rawValue.trim() : '';
+          if (!key || !value) continue;
+          cleanedAssets[key] = value;
+        }
+      }
+      if (Object.keys(cleanedAssets).length > 0) mergedUi.regionAssets = cleanedAssets;
+      else delete mergedUi.regionAssets;
     }
     nextUiConfig = mergedUi;
   }
@@ -171,11 +210,6 @@ export function mergeWorldPackMetaPatch(
     nextCalendarConfig = mergedCal as unknown as WorldPackMeta['calendarConfig'];
   }
 
-  const normalizeStringList = (raw: unknown): string[] =>
-    Array.isArray(raw)
-      ? raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
-      : [];
-
   let nextNarrativeGuidance = cur.narrativeGuidance;
   if (patch.narrativeGuidance) {
     const rawGuidancePatch = patch.narrativeGuidance as unknown as Record<string, unknown>;
@@ -183,15 +217,11 @@ export function mergeWorldPackMetaPatch(
       ...(cur.narrativeGuidance || {}),
       ...rawGuidancePatch,
     };
-    if ('safetyNailsDefault' in rawGuidancePatch) {
-      mergedGuidance.safetyNailsDefault = normalizeStringList(rawGuidancePatch.safetyNailsDefault);
-    }
-    if ('optionDimensions' in rawGuidancePatch) {
-      mergedGuidance.optionDimensions = normalizeStringList(rawGuidancePatch.optionDimensions);
-    }
     delete mergedGuidance.narrativeCadence;
+    delete mergedGuidance.antiComplianceDefault;
+    delete mergedGuidance.safetyNailsDefault;
+    delete mergedGuidance.optionDimensions;
     for (const key of [
-      'antiComplianceDefault',
       'chroniclerExtraRules',
       'oocPlaceholder',
       'actionPlaceholder',
@@ -207,6 +237,14 @@ export function mergeWorldPackMetaPatch(
     }
     nextNarrativeGuidance = mergedGuidance as unknown as WorldPackMeta['narrativeGuidance'];
   }
+
+  const descriptionRaw = 'description' in patch
+    ? (patch as { description?: string | null }).description
+    : undefined;
+  const cleanedDescription =
+    descriptionRaw === null || descriptionRaw === undefined
+      ? ''
+      : String(descriptionRaw).trim().slice(0, 2000);
 
   let nextDefaultPresetId = cur.defaultPresetId;
   if ('defaultPresetId' in patch) {
@@ -262,6 +300,34 @@ export function mergeWorldPackMetaPatch(
   if (!nextDefaultPresetId) {
     delete merged.defaultPresetId;
   }
+  if ('description' in patch) {
+    if (cleanedDescription) merged.description = cleanedDescription;
+    else delete merged.description;
+  }
+  if ('headerFormatHint' in patch) {
+    const rawHint = (patch as { headerFormatHint?: unknown }).headerFormatHint;
+    merged.headerFormatHint = typeof rawHint === 'string' ? rawHint.trim() : '';
+  }
+  const legacyCarrier = merged as unknown as Record<string, unknown>;
+  delete legacyCarrier.subtitle;
+  delete legacyCarrier.genre;
+
+  if (patch.regions !== undefined && merged.uiConfig?.regionAssets) {
+    const allowedRegionNames = new Set(
+      (merged.regions || []).map((region) => (region.name || '').trim()).filter(Boolean),
+    );
+    const cleanedAssets: Record<string, string> = {};
+    for (const [key, value] of Object.entries(merged.uiConfig.regionAssets)) {
+      const cleanKey = key.trim();
+      const cleanValue = typeof value === 'string' ? value.trim() : '';
+      if (!cleanKey || !cleanValue || !allowedRegionNames.has(cleanKey)) continue;
+      cleanedAssets[cleanKey] = cleanValue;
+    }
+    const nextUiConfig = { ...merged.uiConfig };
+    if (Object.keys(cleanedAssets).length > 0) nextUiConfig.regionAssets = cleanedAssets;
+    else delete nextUiConfig.regionAssets;
+    merged.uiConfig = nextUiConfig;
+  }
 
   return merged;
 }
@@ -316,7 +382,8 @@ export class WorldPackStore {
         description TEXT NOT NULL,
         content TEXT NOT NULL,
         initial_location TEXT,
-        initial_weather TEXT
+        initial_weather TEXT,
+        initial_state_overrides_json TEXT
       );
 
       CREATE TABLE IF NOT EXISTS entities (
@@ -382,9 +449,10 @@ export class WorldPackStore {
       this.db.exec('DELETE FROM openings; DELETE FROM entities; DELETE FROM entities_fts; DELETE FROM entity_relations;');
 
       const insOpening = this.db.prepare(
-        'INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather, initial_state_overrides_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       );
       bundle.openings.forEach((o, i) => {
+        const overrides = normalizeOpeningInitialStateOverrides(o.initialStateOverrides);
         insOpening.run(
           o.id,
           i,
@@ -393,6 +461,7 @@ export class WorldPackStore {
           o.content,
           o.initialLocation?.trim() || null,
           o.initialWeather?.trim() || null,
+          overrides ? JSON.stringify(overrides) : null,
         );
       });
 
@@ -605,16 +674,22 @@ export class WorldPackStore {
 
   public listOpenings(): WorldPackOpening[] {
     const rows = this.db
-      .prepare('SELECT id, title, description, content, initial_location, initial_weather FROM openings ORDER BY seq ASC')
+      .prepare(
+        'SELECT id, title, description, content, initial_location, initial_weather, initial_state_overrides_json FROM openings ORDER BY seq ASC',
+      )
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      title: String(r.title),
-      description: String(r.description),
-      content: String(r.content),
-      initialLocation: r.initial_location ? String(r.initial_location) : undefined,
-      initialWeather: r.initial_weather ? String(r.initial_weather) : undefined,
-    }));
+    return rows.map((r) => {
+      const initialStateOverrides = parseOpeningOverridesJson(r.initial_state_overrides_json);
+      return {
+        id: String(r.id),
+        title: String(r.title),
+        description: String(r.description),
+        content: String(r.content),
+        initialLocation: r.initial_location ? String(r.initial_location) : undefined,
+        initialWeather: r.initial_weather ? String(r.initial_weather) : undefined,
+        ...(initialStateOverrides ? { initialStateOverrides } : {}),
+      };
+    });
   }
 
   public upsertOpening(opening: WorldPackOpening): WorldPackOpening {
@@ -626,16 +701,18 @@ export class WorldPackStore {
       const maxRow = this.db.prepare('SELECT COALESCE(MAX(seq), -1) as m FROM openings').get() as { m: number };
       seq = Number(maxRow?.m ?? -1) + 1;
     }
+    const overrides = normalizeOpeningInitialStateOverrides(opening.initialStateOverrides);
     this.db
       .prepare(
-        `INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather, initial_state_overrides_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            description = excluded.description,
            content = excluded.content,
            initial_location = excluded.initial_location,
-           initial_weather = excluded.initial_weather`,
+           initial_weather = excluded.initial_weather,
+           initial_state_overrides_json = excluded.initial_state_overrides_json`,
       )
       .run(
         opening.id,
@@ -645,6 +722,7 @@ export class WorldPackStore {
         opening.content,
         opening.initialLocation?.trim() || null,
         opening.initialWeather?.trim() || null,
+        overrides ? JSON.stringify(overrides) : null,
       );
     return this.listOpenings().find((o) => o.id === opening.id)!;
   }

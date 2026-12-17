@@ -108,12 +108,11 @@ function makeTempDirs() {
 
 function makeMeta(): WorldPackMeta {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     id: 'wp_harden_test',
     title: '生命周期加固通用世界',
-    subtitle: '通用奇幻',
+    description: '通用奇幻',
     author: 'HardeningTester',
-    genre: '奇幻',
     workKind: 'original',
     protagonistName: '沈砚',
     headerFormatHint: '〔日期 · 地点 · 天气〕',
@@ -134,8 +133,6 @@ function makeMeta(): WorldPackMeta {
     ],
     explicitSkills: [],
     narrativeGuidance: {
-      safetyNailsDefault: [],
-      optionDimensions: ['探查'],
     },
     phaseNames: { 1: '阶段一', 2: '阶段二' },
     sceneChoicesByPhase: {},

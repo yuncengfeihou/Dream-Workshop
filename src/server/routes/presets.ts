@@ -5,8 +5,11 @@ import type { PresetModule, PresetSlot } from '../../shared/types.js';
 import { hasVolatileCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { TextTransformRuleSchema } from '../../shared/worldpack-schemas.js';
 import { renderConstantLore } from '../engine/context/entity-renderer.js';
-import { resolveEffectiveNarrativeCadence } from '../engine/context/story-director.js';
-import { resolveEffectiveCadencePrompt } from '../../shared/cadence-prompts.js';
+import {
+  describeCadenceDecision,
+  resolveEffectiveCadencePrompt,
+  shouldInjectCadencePrompt,
+} from '../../shared/cadence-prompts.js';
 import { buildPass2WriterRulesText } from '../engine/pass2-writer.js';
 import { estimateTokens } from '../llm/retrieval.js';
 import {
@@ -52,6 +55,7 @@ const PresetSpecPatchSchema = z.object({
     .strict()
     .nullable()
     .optional(),
+  injectCadencePrompt: z.boolean().nullable().optional(),
   actionRepeatBlacklist: z.array(z.string()).optional(),
 }).strict();
 const PresetBatchPatchSchema = PresetMetaPatchSchema.extend({
@@ -261,7 +265,6 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       constantLoreText: string;
       constantLoreCount: number;
       constantLoreEstTokens: number;
-      antiComplianceDefault: string;
       storyPhasesEnabled: boolean;
       constantEntities: Array<{
         id: string;
@@ -271,15 +274,11 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
         estTokens: number;
         preview: string;
       }>;
-      safetyNailsDefault: string[];
       backgroundRules: {
         headerFormatHint: string;
-        safetyNailsDefault: string[];
         chroniclerExtraRules: string;
-        optionDimensions: string[];
         guardrailEnabled: boolean;
         guardrailRulesCount: number;
-        antiComplianceDefault: string;
       };
     } | undefined;
     let protagonist = c.req.query('protagonist') || '主角';
@@ -294,10 +293,7 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
         protagonist = c.req.query('protagonist') || meta.protagonistName || '主角';
         const writerRulesText = buildPass2WriterRulesText(meta);
         const constantLoreText = renderConstantLore(constantList);
-        const safetyNailsDefault = meta.narrativeGuidance?.safetyNailsDefault || [];
-        const antiComplianceDefault = meta.narrativeGuidance?.antiComplianceDefault?.trim() || '';
         const chroniclerExtraRules = meta.narrativeGuidance?.chroniclerExtraRules?.trim() || '';
-        const optionDimensions = meta.narrativeGuidance?.optionDimensions || [];
         worldContextPreview = {
           worldPackId: meta.id,
           worldPackTitle: meta.title,
@@ -307,7 +303,6 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
           constantLoreText,
           constantLoreCount: constantList.length,
           constantLoreEstTokens: estimateTokens(constantLoreText),
-          antiComplianceDefault,
           storyPhasesEnabled: resolveWorldCapabilities(meta).storyPhases,
           constantEntities: constantList.map((e) => ({
             id: e.id,
@@ -317,15 +312,11 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
             estTokens: estimateTokens(`### ${e.comment}\n${e.content}`),
             preview: e.content.slice(0, 140),
           })),
-          safetyNailsDefault,
           backgroundRules: {
             headerFormatHint: meta.headerFormatHint?.trim() || '',
-            safetyNailsDefault,
             chroniclerExtraRules,
-            optionDimensions,
             guardrailEnabled: meta.guardrailEnabled !== false,
             guardrailRulesCount: (meta.guardrailRules || []).length,
-            antiComplianceDefault,
           },
         };
       } catch {
@@ -383,11 +374,10 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       afterHistoryEstTokens: estimateTokens(item.afterHistoryText),
       postActionEstTokens: estimateTokens(item.postActionText),
     });
-    const effectiveCadence = resolveEffectiveNarrativeCadence(null, doc);
-    const explicitCadence =
-      doc.spec?.narrativeCadence === 'novel' || doc.spec?.narrativeCadence === 'dialogue';
-    const customCadencePrompt = doc.spec?.cadencePrompts?.[effectiveCadence]?.trim();
-    const cadencePromptInjected = Boolean(explicitCadence || customCadencePrompt);
+    const cadenceDecision = describeCadenceDecision(doc.spec);
+    const effectiveCadence = cadenceDecision.effectiveCadence;
+    const injectCadencePrompt = shouldInjectCadencePrompt(doc.spec, effectiveCadence);
+    const cadencePromptInjected = injectCadencePrompt;
     const cadencePromptText = resolveEffectiveCadencePrompt(effectiveCadence, doc.spec);
     return c.json({
       presetId: doc.id,
@@ -395,6 +385,9 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       lengthVars: compiled.writer.lengthVars,
       effectiveCadence,
       cadencePromptInjected,
+      injectCadencePrompt,
+      cadenceReason: cadenceDecision.reason,
+      directorSummary: cadenceDecision.directorSummary,
       cadencePromptText,
       cadencePrompts: doc.spec?.cadencePrompts ?? {},
       ...(worldContextPreview ? { worldContextPreview } : {}),
