@@ -1,5 +1,6 @@
-import type { ThemePresetId, UiColorMode } from './types.js';
+import type { CopilotPersona, ThemePresetId, UiColorMode } from './types.js';
 import type { ProseScalePreset, ReadingFontOverride } from './themes.js';
+import { COPILOT_PERSONA_IDS, isCopilotPersona } from './copilot-personas.js';
 
 export interface UiThemePref {
   themePreset: ThemePresetId | 'auto';
@@ -82,6 +83,16 @@ export interface UiShelfSettings {
   groups: UiShelfGroup[];
 }
 
+export interface CopilotUiPrefs {
+  persona?: CopilotPersona;
+  customRolePrompts?: Partial<Record<CopilotPersona, string>>;
+}
+
+export interface CopilotUiPrefsPatch {
+  persona?: CopilotPersona;
+  customRolePrompts?: Partial<Record<CopilotPersona, string | null>> | null;
+}
+
 export interface UiStateDocument {
   version: 2;
   /** 上次打开的存档；启动时优先恢复，失效时回退到最近存档 */
@@ -92,6 +103,7 @@ export interface UiStateDocument {
   shelf: UiShelfSettings;
   directorQuickChips?: DirectorQuickChip[];
   saveDirectorPrefs?: Record<string, SaveDirectorPref>;
+  copilotPrefs?: CopilotUiPrefs;
   updatedAt: number;
 }
 
@@ -108,6 +120,7 @@ export interface UiStatePatch {
   shelf?: Partial<UiShelfSettings>;
   directorQuickChips?: DirectorQuickChip[] | null;
   saveDirectorPrefs?: Record<string, SaveDirectorPref | null> | null;
+  copilotPrefs?: CopilotUiPrefsPatch | null;
 }
 
 export const THEME_PRESET_IDS: ThemePresetId[] = [
@@ -369,8 +382,68 @@ function sanitizeSaveDirectorPrefs(raw: unknown): Record<string, SaveDirectorPre
   return out;
 }
 
+function sanitizeCopilotPrefs(raw: unknown): CopilotUiPrefs | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: CopilotUiPrefs = {};
+  if (isCopilotPersona(src.persona)) out.persona = src.persona;
+  if (
+    src.customRolePrompts &&
+    typeof src.customRolePrompts === 'object' &&
+    !Array.isArray(src.customRolePrompts)
+  ) {
+    const customSrc = src.customRolePrompts as Record<string, unknown>;
+    const custom: Partial<Record<CopilotPersona, string>> = {};
+    for (const persona of COPILOT_PERSONA_IDS) {
+      const value = customSrc[persona];
+      if (typeof value !== 'string') continue;
+      const clean = value.trim().slice(0, 2000);
+      if (clean) custom[persona] = clean;
+    }
+    if (Object.keys(custom).length > 0) out.customRolePrompts = custom;
+  }
+  return out.persona || out.customRolePrompts ? out : undefined;
+}
+
+export function validateCopilotPrefsPatch(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return 'copilotPrefs 必须为对象或 null';
+  }
+  const rec = raw as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    if (key !== 'persona' && key !== 'customRolePrompts') {
+      return `copilotPrefs 不支持字段：${key}`;
+    }
+  }
+  if (rec.persona !== undefined && !isCopilotPersona(rec.persona)) {
+    return 'persona 仅支持 companion、playful 或 archivist';
+  }
+  if (rec.customRolePrompts !== undefined && rec.customRolePrompts !== null) {
+    if (typeof rec.customRolePrompts !== 'object' || Array.isArray(rec.customRolePrompts)) {
+      return 'customRolePrompts 必须为对象或 null';
+    }
+    for (const [persona, value] of Object.entries(
+      rec.customRolePrompts as Record<string, unknown>,
+    )) {
+      if (!(COPILOT_PERSONA_IDS as readonly string[]).includes(persona)) {
+        return `customRolePrompts 不支持人格：${persona}`;
+      }
+      if (value === null) continue;
+      if (typeof value !== 'string') {
+        return 'customRolePrompts 的值必须为字符串或 null';
+      }
+      if (value.length > 2000) {
+        return '自定义人格提示词不能超过 2000 字';
+      }
+    }
+  }
+  return null;
+}
+
 export function sanitizeUiState(raw: unknown): UiStateDocument {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const copilotPrefs = sanitizeCopilotPrefs(src.copilotPrefs);
   return {
     version: 2,
     activeSaveId: sanitizeActiveSaveId(src.activeSaveId),
@@ -382,6 +455,7 @@ export function sanitizeUiState(raw: unknown): UiStateDocument {
       ? DEFAULT_DIRECTOR_QUICK_CHIPS.map((chip) => ({ ...chip }))
       : sanitizeDirectorChips(src.directorQuickChips),
     saveDirectorPrefs: sanitizeSaveDirectorPrefs(src.saveDirectorPrefs),
+    ...(copilotPrefs ? { copilotPrefs } : {}),
     updatedAt: clampInt(src.updatedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
   };
 }
@@ -404,6 +478,16 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
     },
     directorQuickChips: current.directorQuickChips?.map((chip) => ({ ...chip })) || [],
     saveDirectorPrefs: { ...(current.saveDirectorPrefs || {}) },
+    ...(current.copilotPrefs
+      ? {
+          copilotPrefs: {
+            ...current.copilotPrefs,
+            ...(current.copilotPrefs.customRolePrompts
+              ? { customRolePrompts: { ...current.copilotPrefs.customRolePrompts } }
+              : {}),
+          },
+        }
+      : {}),
     updatedAt: now,
   };
 
@@ -497,6 +581,43 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
         else mergedPrefs[saveId] = { ...(intensity ? { intensity } : {}), ...(pinnedNote ? { pinnedNote } : {}) };
       }
       next.saveDirectorPrefs = Object.fromEntries(Object.entries(mergedPrefs).slice(0, UI_STATE_MAX_SAVE_ENTRIES));
+    }
+  }
+
+  if (src.copilotPrefs !== undefined) {
+    if (src.copilotPrefs === null) {
+      delete next.copilotPrefs;
+    } else if (src.copilotPrefs && typeof src.copilotPrefs === 'object') {
+      const prev = next.copilotPrefs || {};
+      let persona = prev.persona;
+      if (src.copilotPrefs.persona !== undefined && isCopilotPersona(src.copilotPrefs.persona)) {
+        persona = src.copilotPrefs.persona;
+      }
+      const custom: Partial<Record<CopilotPersona, string>> = {
+        ...(prev.customRolePrompts || {}),
+      };
+      if (src.copilotPrefs.customRolePrompts === null) {
+        for (const id of COPILOT_PERSONA_IDS) delete custom[id];
+      } else if (
+        src.copilotPrefs.customRolePrompts &&
+        typeof src.copilotPrefs.customRolePrompts === 'object'
+      ) {
+        for (const [key, value] of Object.entries(src.copilotPrefs.customRolePrompts)) {
+          if (!isCopilotPersona(key)) continue;
+          if (value === null) {
+            delete custom[key];
+          } else if (typeof value === 'string') {
+            const clean = value.trim().slice(0, 2000);
+            if (clean) custom[key] = clean;
+            else delete custom[key];
+          }
+        }
+      }
+      const nextPrefs: CopilotUiPrefs = {};
+      if (persona) nextPrefs.persona = persona;
+      if (Object.keys(custom).length > 0) nextPrefs.customRolePrompts = custom;
+      if (nextPrefs.persona || nextPrefs.customRolePrompts) next.copilotPrefs = nextPrefs;
+      else delete next.copilotPrefs;
     }
   }
 

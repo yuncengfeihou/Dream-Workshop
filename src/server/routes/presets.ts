@@ -5,6 +5,8 @@ import type { PresetModule, PresetSlot } from '../../shared/types.js';
 import { hasVolatileCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { TextTransformRuleSchema } from '../../shared/worldpack-schemas.js';
 import { renderConstantLore } from '../engine/context/entity-renderer.js';
+import { resolveEffectiveNarrativeCadence } from '../engine/context/story-director.js';
+import { resolveEffectiveCadencePrompt } from '../../shared/cadence-prompts.js';
 import { buildPass2WriterRulesText } from '../engine/pass2-writer.js';
 import { estimateTokens } from '../llm/retrieval.js';
 import {
@@ -42,8 +44,29 @@ const PresetSpecPatchSchema = z.object({
   targetMinChars: z.number().finite().min(50).max(50000).optional(),
   targetMaxChars: z.number().finite().min(50).max(100000).nullable().optional(),
   narrativeCadence: z.enum(['auto', 'novel', 'dialogue']).nullable().optional(),
+  cadencePrompts: z
+    .object({
+      novel: z.string().max(4000).nullable().optional(),
+      dialogue: z.string().max(4000).nullable().optional(),
+    })
+    .strict()
+    .nullable()
+    .optional(),
   actionRepeatBlacklist: z.array(z.string()).optional(),
-});
+}).strict();
+const PresetBatchPatchSchema = PresetMetaPatchSchema.extend({
+  spec: PresetSpecPatchSchema.optional(),
+  moduleStates: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        enabled: z.boolean().optional(),
+        syncToDirector: z.boolean().optional(),
+      }).strict(),
+    )
+    .optional(),
+  orderedModuleIds: z.array(z.string().min(1)).optional(),
+}).strict();
 const PresetReorderSchema = z.object({ orderedModuleIds: z.array(z.string().min(1)) });
 const PresetCopySchema = z.object({
   sourcePresetId: z.string().trim().min(1),
@@ -181,10 +204,16 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
   });
 
   app.patch('/api/presets/:id', async (c) => {
-    const parsed = PresetMetaPatchSchema.safeParse(await c.req.json().catch(() => null));
+    const parsed = PresetBatchPatchSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: '预设格式不正确', issues: formatZodIssues(parsed.error) }, 400);
-    const updated = presetEngine.patchMeta(c.req.param('id'), parsed.data);
-    return c.json({ preset: updated });
+    try {
+      const updated = presetEngine.applyBatchDraft(c.req.param('id'), parsed.data);
+      return c.json({ preset: updated });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith('Preset not found:')) return c.json({ error: 'Preset not found' }, 404);
+      return c.json({ error: msg }, 400);
+    }
   });
 
   app.delete('/api/presets/:id', (c) => {
@@ -329,6 +358,10 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       protagonist,
       targetMinCharsOverride: compiled.writer.lengthVars.targetMinChars,
       targetMaxCharsOverride: compiled.writer.lengthVars.targetMaxChars,
+      actionRepeatBlacklist:
+        doc.modules.find((item) => item.id === 'native_post_no_motif_loop')?.enabled === false
+          ? []
+          : doc.spec?.actionRepeatBlacklist,
     };
     for (const item of [...doc.modules].sort((a, b) => a.order - b.order)) {
       const rendered = interpolatePresetText(item.content, moduleInterpVars);
@@ -350,10 +383,20 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       afterHistoryEstTokens: estimateTokens(item.afterHistoryText),
       postActionEstTokens: estimateTokens(item.postActionText),
     });
+    const effectiveCadence = resolveEffectiveNarrativeCadence(null, doc);
+    const explicitCadence =
+      doc.spec?.narrativeCadence === 'novel' || doc.spec?.narrativeCadence === 'dialogue';
+    const customCadencePrompt = doc.spec?.cadencePrompts?.[effectiveCadence]?.trim();
+    const cadencePromptInjected = Boolean(explicitCadence || customCadencePrompt);
+    const cadencePromptText = resolveEffectiveCadencePrompt(effectiveCadence, doc.spec);
     return c.json({
       presetId: doc.id,
       vars: { protagonist },
       lengthVars: compiled.writer.lengthVars,
+      effectiveCadence,
+      cadencePromptInjected,
+      cadencePromptText,
+      cadencePrompts: doc.spec?.cadencePrompts ?? {},
       ...(worldContextPreview ? { worldContextPreview } : {}),
       modulesBySlot,
       slots: {

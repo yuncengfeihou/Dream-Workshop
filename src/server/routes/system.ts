@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { TEXT_LLM_PROTOCOLS, type ReasoningEffort, type TextTransformRule } from '../../shared/types.js';
-import { ASSET_EXT_MIME, ASSET_MAX_BYTES, ASSET_MIME_EXT } from '../../shared/ui-state.js';
+import { ASSET_EXT_MIME, ASSET_MAX_BYTES, ASSET_MIME_EXT, validateCopilotPrefsPatch } from '../../shared/ui-state.js';
 import { TextTransformRuleSchema } from '../../shared/worldpack-schemas.js';
 import {
   SettingsValidationError,
@@ -276,6 +276,10 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
 
   app.put('/api/ui-state', async (c) => {
     const body = await c.req.json().catch(() => ({}));
+    if (body && typeof body === 'object' && !Array.isArray(body) && 'copilotPrefs' in body) {
+      const error = validateCopilotPrefsPatch((body as Record<string, unknown>).copilotPrefs);
+      if (error) return c.json({ error }, 400);
+    }
     return c.json(patchUiState(body));
   });
 

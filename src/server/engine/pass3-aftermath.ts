@@ -669,7 +669,7 @@ export async function runChroniclerAndOptions(params: {
   });
 
   const optionsIntro = `\n三、**5 个差异化行动选项 nextOptions**（供玩家下一轮点选，参考维度：${dims.join('、')}）。`;
-  const optionsSchemaBlock = `,\n  "nextOptions": [\n    { "dimension": "${dims[0]}", "label": "8-15字标题", "actionText": "25-55字第一人称行动(不擅自触发扣分付费技能)", "hint": "可选，≤30字走向或风险提示" }\n  ]`;
+  const optionsSchemaBlock = `,\n  "nextOptions": [\n    { "dimension": "${dims[0]}", "label": "8-15字标题", "actionText": "按<options_guidance>要求生成正文对应人称行动(不擅自触发扣分付费技能)", "hint": "可选，≤30字走向或风险提示" }\n  ]`;
   const optionsTailHint = '，nextOptions 输出 5 个不同维度的精选行动选项。';
   const cueSchemaBlock = params.directorCueContext?.shouldPlanCue
     ? `,\n  "nextDirectorCue": { "pace":"zoom_in|advance|breathe|spark", "spark":{ "id":"spark_xxx", "source":"context_director", "title":"短标题", "triggerSource":"open_loop|npc_agenda|epistemic|world|custom", "setup":"具体局势", "occupyTurns":2, "severity":"ordinary|major", "reincorporates":["旧细节"], "blind":false }, "spotlightLoopIds":["loop_xxx"], "note":"可选" }`
@@ -768,7 +768,7 @@ export async function runChroniclerAndOptions(params: {
 9. **物理在场 0 号铁律**：回忆、书信、通话或口头提及的人物一律只进 \`mentionedEntities\`，绝不进 \`presentEntities\`；只有此刻真实同处现场、可直接观察或互动的人物才能记为在场。
 
 【events 各类型精确字段规范（严格按字段名输出，未用可选字段直接省略勿写 null）】
-${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGuidance.slice(0, 1200)}\n</options_guidance>` : ''}`;
+${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGuidance.slice(0, 3000)}\n</options_guidance>` : ''}`;
 
   const metersSnap = caps.protagonistMetrics
     ? meta.meters

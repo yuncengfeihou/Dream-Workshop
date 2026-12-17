@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
-> **架构状态**：当前已实现 **`DreamForge v0.12.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 4` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`；零 SQLite Schema 变更；在 v0.11.0 底座之上完成**父子回合缓存前缀断点诊断与主笔窗口上限观测**、**可溯源 L2 阶段卷宗（`[第N回]` 锚点 + 抹除/滑窗统一过滤 + 头尾目录保底）**、**Pass 0 逃生舱精准历史取证与首轮已选低分回合精确点读提权**、**Copilot 有界多跳 agentgrep（≤3 跳，4 回去重直读配额与 >6000 字显式截断）**，以及窄屏透视单一滚动/缓存诊断默认收起/跨存档切档隔离修复）。
+> **架构状态**：当前已实现 **`DreamForge v0.13.0`**（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 4` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`；零 SQLite Schema 变更、零新增 HTTP 路由；在 v0.12.0 底座之上完成**目录/收藏/检索三合一全档抽屉与顶栏作品切换器**、**Copilot 三人格与 `<copilot_action_draft>` 草稿协议**、**遥测直显缓存率与透视镜缓存诊断第 6 页签**、**术语统一（预设/正则/正文主笔/剧情规划/后台辅助）**，以及**预设工坊全量草稿手动保存、叙事形态 `cadencePrompts` L0 注入、行动选项五风格单选组与防复读独立条目**）。
 > **体验第一性原理**：**`记忆力 > 生成速度（请求到正文落完，后台不算） >> 缓存率`**；千轮长会话总上下文控制在 **`≤ 300K tokens`** 均可接受（宁给高信号证据留足空间，绝不为省几千 Token 饿死记忆力）。
 
 ---
@@ -14,7 +14,7 @@
 flowchart TB
     subgraph Assets["1. 资产层（创作者声明 · 0硬编码通用）"]
         WP["WorldPack v4 (.worldpack.sqlite)\n世界公理 + 常驻主角团/核心据点 + 实体关系图谱\n7项 capabilities + ConditionSpec + StoryDirective + 自定义模块 + 技能/护栏 + 3套主题/微件 + defaultPresetId"]
-        PR["PresetDocument v5 (.preset.json)\n七槽写作预设 + NarrativeSpec 单一真源（字数/叙事节奏/动作防复读词表）+ 可选 ownerWorldPackId"]
+        PR["PresetDocument v5 (.preset.json)\n七槽写作预设 + NarrativeSpec 单一真源（字数/叙事形态与 cadencePrompts/动作防复读词表）+ 行动选项5风格单选组 + 可选 ownerWorldPackId"]
         TR["TextTransformRules\n三作用域清洗与美化管线（落盘/回灌/展示 + 去重合并溯源 + 串联三段沙盒）"]
     end
 
@@ -30,7 +30,7 @@ flowchart TB
     end
 
     subgraph Studio["4. 全透视工作台前端（工坊4分区/作品5页签 + 单调状态机 + 3套主题）"]
-        UI["Library 作品书架 | Play 游玩台 | Studio 创作工坊（作品5页签·写作预设·文本规则·1.5层上下文总览 + Ctrl+K搜索） | Memory & 档案室 | Settings（折叠6模型卡+3协议草稿探测·3层记忆与Diff重置）"]
+        UI["Library 作品书架 | Play 游玩台 | Studio 创作工坊（作品5页签·预设·正则·1.5层上下文总览 + Ctrl+K搜索） | Memory & 档案室 | Settings（折叠6模型卡+3协议草稿探测·3层记忆与Diff重置）"]
         EXT["双层 UI：90% 声明式主题/术语/组件 + 10% 沙盒 iframe 微件槽 SDK + saveStateReducer"]
     end
 
@@ -109,6 +109,7 @@ flowchart TB
 ## 四、延伸文档索引
 
 * **上下文生命周期与世界包核心契约（SSOT）**：[./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
+* **v0.13 全站交互打磨、灵感提示词升维与预设工坊重构施工方案（Batch 1–6 & T69–T73 / 独立复核与返工复检已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md)
 * **v0.12 缓存诊断、可溯源卷宗与精准历史取证施工方案（含独立复核 01–09 / 补-01–04 / S1–S6 已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md)
 * **v0.11 创作体验、工坊架构与多协议引擎优化施工方案（Batch 1–6 & R1–R3 / V1–V3 已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md)
 * **v0.10 创作体验、上下文与架构优化方案（Batch 1–4 & T56–T62 已验收）**：[./docs/design/archive/[已完成]造梦工坊创作体验、上下文与架构优化施工方案.md](./docs/design/archive/[已完成]造梦工坊创作体验、上下文与架构优化施工方案.md)

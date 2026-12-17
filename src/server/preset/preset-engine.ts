@@ -10,11 +10,13 @@ import type {
   TextTransformRule,
 } from '../../shared/types.js';
 import { BundledPresetDocumentSchema } from '../../shared/worldpack-schemas.js';
+import { normalizeCadencePrompts, type CadencePrompts } from '../../shared/cadence-prompts.js';
 import { PRESETS_DIR } from '../config.js';
 import { escapeXmlAttr } from '../llm/retrieval.js';
 
 export const DEFAULT_NATIVE_PRESET_ID = 'dreamforge-native';
 export const PRESET_SCHEMA_VERSION = 5;
+export { normalizeCadencePrompts };
 
 export type PresetCompileAgent = 'writer' | 'director' | 'options' | 'critic';
 
@@ -22,6 +24,31 @@ export interface PresetInterpolationVars {
   protagonist?: string;
   targetMinCharsOverride?: number;
   targetMaxCharsOverride?: number;
+  actionRepeatBlacklist?: string[];
+}
+
+export interface PresetSpecPatch {
+  targetMinChars?: number;
+  targetMaxChars?: number | null;
+  narrativeCadence?: 'auto' | 'novel' | 'dialogue' | null;
+  cadencePrompts?: {
+    novel?: string | null;
+    dialogue?: string | null;
+  } | null;
+  actionRepeatBlacklist?: string[];
+}
+
+export interface PresetBatchDraft {
+  name?: string;
+  description?: string;
+  textRules?: TextTransformRule[];
+  spec?: PresetSpecPatch;
+  moduleStates?: Array<{
+    id: string;
+    enabled?: boolean;
+    syncToDirector?: boolean;
+  }>;
+  orderedModuleIds?: string[];
 }
 
 export interface PresetLengthVars {
@@ -94,6 +121,10 @@ const ImportedSpecSchema = z.object({
   targetMinChars: z.number().finite().min(50, 'targetMinChars 至少为 50').max(50000, 'targetMinChars 过高'),
   targetMaxChars: z.number().finite().min(50).max(100000).optional(),
   narrativeCadence: z.enum(['novel', 'dialogue']).optional(),
+  cadencePrompts: z.object({
+    novel: z.string().max(4000).optional(),
+    dialogue: z.string().max(4000).optional(),
+  }).optional(),
   actionRepeatBlacklist: z.array(z.string().trim().min(1)).optional(),
 }).refine((spec) => spec.targetMaxChars === undefined || spec.targetMaxChars >= spec.targetMinChars, 'targetMaxChars 不得小于 targetMinChars');
 
@@ -131,8 +162,11 @@ function resolveLengthVars(spec: NarrativeSpec | undefined, vars?: PresetInterpo
 export function interpolatePresetText(text: string, vars?: PresetInterpolationVars): string {
   const protagonist = vars?.protagonist?.trim() || '主角';
   const length = resolveLengthVars(undefined, vars);
+  const blacklistText =
+    (vars?.actionRepeatBlacklist || []).map((item) => item.trim()).filter(Boolean).join('、') ||
+    '（未额外限定）';
   return text.replace(
-    /(即便是亲近的\s*)?\{\{(protagonist|user|companion|char|target_min_chars|target_max_chars|length_range_text)\}\}/gi,
+    /(即便是亲近的\s*)?\{\{(protagonist|user|companion|char|target_min_chars|target_max_chars|length_range_text|action_repeat_blacklist)\}\}/gi,
     (_match, intimatePrefix: string | undefined, key: string) => {
       const normalized = key.toLowerCase();
       if (intimatePrefix && (normalized === 'companion' || normalized === 'char')) return '即便是亲近之人';
@@ -140,6 +174,7 @@ export function interpolatePresetText(text: string, vars?: PresetInterpolationVa
       if (normalized === 'companion' || normalized === 'char') return `${intimatePrefix || ''}重要互动角色`;
       if (normalized === 'target_min_chars') return String(length.targetMinChars);
       if (normalized === 'target_max_chars') return length.targetMaxChars ? String(length.targetMaxChars) : '';
+      if (normalized === 'action_repeat_blacklist') return blacklistText;
       return length.lengthRangeText;
     },
   );
@@ -878,14 +913,14 @@ export function buildDefaultNativePreset(): PresetDocument {
     }),
     module({
       id: 'native_post_no_motif_loop',
-      name: '禁止跨回合复读招牌动作与口癖',
+      name: '高频动作防复读词表',
       group: '篇幅与去 AI 味校准',
       kind: 'toggle',
       enabled: true,
       slot: 'post_action',
       order: 830,
       content:
-        '严禁跨回合反复复读同一招牌动作、固定神态或口癖（参照上方高频动作黑名单）；每轮结合当前器物、光影与站位长出新鲜自然的动作细节。',
+        '严禁跨回合反复复读同一招牌动作、固定神态或口癖。当前重点防复读词表：{{action_repeat_blacklist}}。\n每轮请结合当下器物、光影与站位长出新鲜自然的动作细节。',
     }),
     module({
       id: 'native_ending_adaptive_handoff',
@@ -965,15 +1000,64 @@ export function buildDefaultNativePreset(): PresetDocument {
         '策划三幕递进小节拍时，优先从角色各自利害算计、未尽线索与场景物理阻力中自然生发冲突；避免机械每回强插突发刺杀或巧合路人，确保结尾交权钩子具体落在一个可即刻回应的动作或抉择上。',
     }),
     module({
-      id: 'native_backend_options',
-      name: '行动选项生成风格',
+      id: 'native_options_balanced',
+      name: '均衡正剧流',
       group: '后台辅助指令',
-      kind: 'toggle',
+      kind: 'radio',
+      radioGroup: '行动选项风格',
       enabled: true,
       slot: 'options',
       order: 910,
       content:
-        '候选行动必须严格贴合 {{protagonist}} 的人设、说话腔调与当下处境，覆盖破局、关系互动、信息探查、借势应对与节奏推进等差异化维度；不擅自触发消耗受保护资源的付费技能，不编造违背世界观与边界的 OOC 选项。',
+        '为 {{protagonist}} 生成 5 个紧扣当前局势的行动选项，严格覆盖「稳健破局 / 试探套话 / 关系交锋 / 暗手借势 / 切景推进」五个维度；每条 label 8–15 字，actionText 25–55 字使用正文对应人称直接描写 {{protagonist}} 的动作与对白（严禁替其他角色写反应），贴合人设且不擅自触发消耗受保护资源的付费技能，hint 简明点出潜在风险或走向（≤30 字）。',
+    }),
+    module({
+      id: 'native_options_nuanced',
+      name: '细腻情感流',
+      group: '后台辅助指令',
+      kind: 'radio',
+      radioGroup: '行动选项风格',
+      enabled: false,
+      slot: 'options',
+      order: 911,
+      content:
+        '为 {{protagonist}} 生成 5 个注重情绪纹理与心理推拉的行动选项，优先覆盖「本真第一反应 / 放慢感官细节 / 关系推拉试探 / 主动破冰或退守 / 偏离惯性的反预期选择」；每条 actionText 35–75 字，要求同时写出具体微动作、呼吸/视线停顿与一句自然口语台词或内声（仅写 {{protagonist}} 自身，严禁替他人反应），绝不油腻或越级恋爱脑。',
+    }),
+    module({
+      id: 'native_options_immersive',
+      name: '饱满小说代入流',
+      group: '后台辅助指令',
+      kind: 'radio',
+      radioGroup: '行动选项风格',
+      enabled: false,
+      slot: 'options',
+      order: 912,
+      content:
+        '为 {{protagonist}} 生成 5 个高代入感的小说级行动草稿，覆盖「日常烟火 / 明面博弈 / 情感试探 / 暗线布局 / 转场切入」五个方向；每条 actionText 60–110 字，直接写成一段完整可读的动作+神态+台词草稿，方便玩家点击即用并接出高质量长回复；严禁替其他角色写回响，不擅自扣减付费技能资源。',
+    }),
+    module({
+      id: 'native_options_wildcard',
+      name: '戏剧反转与整活流',
+      group: '后台辅助指令',
+      kind: 'radio',
+      radioGroup: '行动选项风格',
+      enabled: false,
+      slot: 'options',
+      order: 913,
+      content:
+        '为 {{protagonist}} 生成 5 个富有戏剧张力与新鲜感的行动选项：保留 2 条稳健推进，另 3 条须包含大胆试探底线、借势反将军或带点冷幽默/反套路的奇招；允许加入鲜活口语台词；label 简洁抓人，hint 可用戏外吐槽口吻提示“这招可能会翻车/对方大概率会炸毛”（≤30 字）；仍严禁OOC破坏核心人设或擅用付费技能。',
+    }),
+    module({
+      id: 'native_options_intimate',
+      name: '亲密升温与拉扯流',
+      group: '后台辅助指令',
+      kind: 'radio',
+      radioGroup: '行动选项风格',
+      enabled: false,
+      slot: 'options',
+      order: 914,
+      content:
+        '为 {{protagonist}} 生成 5 个面向关系升温或暧昧拉扯场景的行动选项，覆盖「温柔试探 / 主动拉近距离 / 口是心非或矜持退半步 / 放慢感官捕捉温度与呼吸 / 大胆越界」；重在情绪与触感张力，严禁粗暴强迫套话或医疗解剖词，绝不替对方写反应，日常正剧场景自动转为克制含蓄的关心与试探。',
     }),
     module({
       id: 'native_backend_critic',
@@ -1014,6 +1098,66 @@ function normalizeBlacklist(raw: string[] | undefined): string[] | undefined {
   return out;
 }
 
+function applySpecPatchToDoc(doc: PresetDocument, patch: PresetSpecPatch): void {
+  const currentMin = doc.spec?.targetMinChars ?? 2200;
+  const nextMin =
+    patch.targetMinChars !== undefined && Number.isFinite(Number(patch.targetMinChars))
+      ? Math.max(50, Math.round(Number(patch.targetMinChars)))
+      : currentMin;
+  let nextMax = doc.spec?.targetMaxChars;
+  if ('targetMaxChars' in patch) {
+    const raw = patch.targetMaxChars;
+    if (raw === null || raw === undefined || !Number.isFinite(Number(raw)) || Number(raw) <= 0) {
+      nextMax = undefined;
+    } else {
+      nextMax = Math.round(Number(raw));
+    }
+  }
+  if (nextMax !== undefined && nextMax < nextMin) {
+    throw new Error('targetMaxChars 不得小于 targetMinChars');
+  }
+  let nextCadence = doc.spec?.narrativeCadence;
+  if ('narrativeCadence' in patch) {
+    nextCadence =
+      patch.narrativeCadence === 'novel' || patch.narrativeCadence === 'dialogue'
+        ? patch.narrativeCadence
+        : undefined;
+  }
+  const nextBlacklist =
+    'actionRepeatBlacklist' in patch
+      ? normalizeBlacklist(patch.actionRepeatBlacklist)
+      : doc.spec?.actionRepeatBlacklist;
+  let nextCadencePrompts: CadencePrompts = doc.spec?.cadencePrompts
+    ? { ...doc.spec.cadencePrompts }
+    : {};
+  if ('cadencePrompts' in patch) {
+    const cadencePatch = patch.cadencePrompts;
+    if (cadencePatch === null) {
+      nextCadencePrompts = {};
+    } else if (cadencePatch && typeof cadencePatch === 'object') {
+      for (const key of ['novel', 'dialogue'] as const) {
+        if (!(key in cadencePatch)) continue;
+        const value = cadencePatch[key];
+        if (value === null || value === undefined) {
+          delete nextCadencePrompts[key];
+        } else if (typeof value === 'string') {
+          const clean = value.trim().slice(0, 4000);
+          if (clean) nextCadencePrompts[key] = clean;
+          else delete nextCadencePrompts[key];
+        }
+      }
+    }
+  }
+  const cadencePrompts = normalizeCadencePrompts(nextCadencePrompts);
+  doc.spec = {
+    targetMinChars: nextMin,
+    ...(nextMax !== undefined ? { targetMaxChars: nextMax } : {}),
+    ...(nextCadence ? { narrativeCadence: nextCadence } : {}),
+    ...(cadencePrompts ? { cadencePrompts } : {}),
+    ...(nextBlacklist !== undefined ? { actionRepeatBlacklist: nextBlacklist } : {}),
+  };
+}
+
 export function normalizePresetDocument(raw: unknown): PresetDocument | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const parsed = ImportedPresetDocumentSchema.safeParse(raw);
@@ -1049,10 +1193,12 @@ export function normalizePresetDocument(raw: unknown): PresetDocument | null {
   let normalizedSpec: NarrativeSpec | undefined;
   if (data.spec) {
     const blacklist = normalizeBlacklist(data.spec.actionRepeatBlacklist);
+    const cadencePrompts = normalizeCadencePrompts(data.spec.cadencePrompts);
     normalizedSpec = {
       targetMinChars: Math.round(data.spec.targetMinChars),
       ...(data.spec.targetMaxChars !== undefined ? { targetMaxChars: Math.round(data.spec.targetMaxChars) } : {}),
       ...(data.spec.narrativeCadence ? { narrativeCadence: data.spec.narrativeCadence } : {}),
+      ...(cadencePrompts ? { cadencePrompts } : {}),
       ...(blacklist !== undefined ? { actionRepeatBlacklist: blacklist } : {}),
     };
   }
@@ -1214,8 +1360,22 @@ export class PresetEngine {
     const addedModuleIds: string[] = [];
     for (const builtin of buildDefaultNativePreset().modules) {
       if (existingIds.has(builtin.id)) continue;
+      const next = { ...structuredClone(builtin), order: 0 };
+      if (next.enabled && next.kind === 'radio' && next.radioGroup) {
+        const groupAlreadyEnabled = preset.modules.some(
+          (item) => item.enabled && item.kind === 'radio' && item.radioGroup === next.radioGroup,
+        );
+        if (groupAlreadyEnabled) next.enabled = false;
+      }
+      if (
+        next.enabled &&
+        next.radioGroup === '行动选项风格' &&
+        preset.modules.some((item) => item.id === 'native_backend_options' && item.enabled)
+      ) {
+        next.enabled = false;
+      }
       maxOrder += 10;
-      preset.modules.push({ ...structuredClone(builtin), order: maxOrder });
+      preset.modules.push({ ...next, order: maxOrder });
       existingIds.add(builtin.id);
       addedModuleIds.push(builtin.id);
     }
@@ -1381,57 +1541,78 @@ export class PresetEngine {
     return this.save(doc);
   }
 
-  public patchSpec(
-    presetId: string,
-    patch: {
-      targetMinChars?: number;
-      targetMaxChars?: number | null;
-      narrativeCadence?: 'auto' | 'novel' | 'dialogue' | null;
-      actionRepeatBlacklist?: string[];
-    },
-  ): PresetDocument {
+  public patchSpec(presetId: string, patch: PresetSpecPatch): PresetDocument {
     const doc = this.get(presetId);
     if (!doc) throw new Error(`Preset not found: ${presetId}`);
-    const currentMin = doc.spec?.targetMinChars ?? 2200;
-    const nextMin = patch.targetMinChars !== undefined && Number.isFinite(Number(patch.targetMinChars))
-      ? Math.max(50, Math.round(Number(patch.targetMinChars)))
-      : currentMin;
-    let nextMax = doc.spec?.targetMaxChars;
-    if ('targetMaxChars' in patch) {
-      const raw = patch.targetMaxChars;
-      if (raw === null || raw === undefined || !Number.isFinite(Number(raw)) || Number(raw) <= 0) {
-        nextMax = undefined;
-      } else {
-        nextMax = Math.round(Number(raw));
+    applySpecPatchToDoc(doc, patch);
+    return this.save(doc);
+  }
+
+  public applyBatchDraft(presetId: string, draft: PresetBatchDraft): PresetDocument {
+    const doc = this.get(presetId);
+    if (!doc) throw new Error(`Preset not found: ${presetId}`);
+    if (draft.name !== undefined) doc.name = draft.name.trim() || doc.name;
+    if (draft.description !== undefined) doc.description = draft.description;
+    if (draft.textRules !== undefined) doc.textRules = draft.textRules;
+    if (draft.spec !== undefined) applySpecPatchToDoc(doc, draft.spec);
+    if (draft.moduleStates !== undefined) {
+      for (const state of draft.moduleStates) {
+        const target = doc.modules.find((item) => item.id === state.id);
+        if (!target) throw new Error(`Module not found: ${state.id}`);
+        if (state.enabled !== undefined) {
+          if (state.enabled && target.kind === 'radio' && target.radioGroup) {
+            for (const item of doc.modules) {
+              if (item.id !== target.id && item.radioGroup === target.radioGroup) {
+                item.enabled = false;
+              }
+            }
+          }
+          target.enabled = state.enabled;
+        }
+        if (state.syncToDirector !== undefined) {
+          if (!isMainPresetSlot(target.slot)) delete target.syncToDirector;
+          else if (state.syncToDirector) target.syncToDirector = true;
+          else delete target.syncToDirector;
+        }
+      }
+      for (const item of doc.modules) {
+        if (!isMainPresetSlot(item.slot)) delete item.syncToDirector;
       }
     }
-    if (nextMax !== undefined && nextMax < nextMin) {
-      throw new Error('targetMaxChars 不得小于 targetMinChars');
+    if (draft.orderedModuleIds !== undefined) {
+      const byId = new Map(doc.modules.map((item) => [item.id, item]));
+      const next: PresetModule[] = [];
+      const seen = new Set<string>();
+      for (const id of draft.orderedModuleIds) {
+        const item = byId.get(id);
+        if (item && !seen.has(id)) {
+          seen.add(id);
+          next.push(item);
+        }
+      }
+      for (const item of [...doc.modules].sort((a, b) => a.order - b.order)) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          next.push(item);
+        }
+      }
+      next.forEach((item, index) => {
+        item.order = (index + 1) * 10;
+      });
+      doc.modules = next;
     }
-    let nextCadence = doc.spec?.narrativeCadence;
-    if ('narrativeCadence' in patch) {
-      nextCadence = patch.narrativeCadence === 'novel' || patch.narrativeCadence === 'dialogue'
-        ? patch.narrativeCadence
-        : undefined;
-    }
-    const nextBlacklist = 'actionRepeatBlacklist' in patch
-      ? normalizeBlacklist(patch.actionRepeatBlacklist)
-      : doc.spec?.actionRepeatBlacklist;
-    doc.spec = {
-      targetMinChars: nextMin,
-      ...(nextMax !== undefined ? { targetMaxChars: nextMax } : {}),
-      ...(nextCadence ? { narrativeCadence: nextCadence } : {}),
-      ...(nextBlacklist !== undefined ? { actionRepeatBlacklist: nextBlacklist } : {}),
-    };
     return this.save(doc);
   }
 
   public compileForAgent(preset: PresetDocument, agent: PresetCompileAgent, vars?: PresetInterpolationVars): CompiledAgentPreset {
     const lengthVars = resolveLengthVars(preset.spec, vars);
+    const motifModule = preset.modules.find((item) => item.id === 'native_post_no_motif_loop');
     const interpolationVars: PresetInterpolationVars = {
       ...vars,
       targetMinCharsOverride: lengthVars.targetMinChars,
       targetMaxCharsOverride: lengthVars.targetMaxChars,
+      actionRepeatBlacklist:
+        motifModule && !motifModule.enabled ? [] : preset.spec?.actionRepeatBlacklist,
     };
     const active = preset.modules.filter((item) => {
       if (!item.enabled) return false;

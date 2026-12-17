@@ -562,6 +562,10 @@ export const BundledPresetDocumentSchema = z.object({
     targetMinChars: finiteNumber.min(50, 'targetMinChars 至少为 50').max(50000, 'targetMinChars 过高'),
     targetMaxChars: finiteNumber.min(50).max(100000).optional(),
     narrativeCadence: z.enum(['novel', 'dialogue']).optional(),
+    cadencePrompts: z.object({
+      novel: z.string().max(4000).optional(),
+      dialogue: z.string().max(4000).optional(),
+    }).optional(),
     actionRepeatBlacklist: z.array(z.string().trim().min(1)).optional(),
   }).refine((spec) => spec.targetMaxChars === undefined || spec.targetMaxChars >= spec.targetMinChars, 'targetMaxChars 不得小于 targetMinChars').optional(),
   textRules: z.array(TextTransformRuleSchema).optional(),

@@ -1621,6 +1621,20 @@ export interface SaveMeta {
 
 // ==================== Batch 6A 全文检索 & 6B 档内收藏 ====================
 
+export interface SaveTocEntry {
+  turnId: string;
+  turnIndex: number;
+  userInputPreview: string;
+  prosePreview: string;
+  summary?: string;
+  arcTag?: string;
+  eraDate?: string;
+  location?: string;
+  bookmarked: boolean;
+  hasDeath?: boolean;
+  aftermathStatus: TurnAftermathStatus;
+}
+
 export interface ProseSearchHit {
   turnId: string;
   turnIndex: number;
@@ -1655,7 +1669,7 @@ export interface BookmarkListEntry extends BookmarkRecord {
 // ==================== Batch 6C 外置大脑（纯第三方陪聊搭子 · 单向只读） ====================
 
 export type CopilotMessageRole = 'user' | 'assistant' | 'error';
-export type CopilotPersona = 'companion' | 'archivist';
+export type CopilotPersona = 'companion' | 'playful' | 'archivist';
 
 /** 外置大脑对话历史滑窗：最近 16 条有效消息（约 8 轮问答；error 消息不计入） */
 export const COPILOT_HISTORY_WINDOW = 16;
@@ -1741,6 +1755,10 @@ export interface NarrativeSpec {
   targetMinChars: number;
   targetMaxChars?: number;
   narrativeCadence?: 'novel' | 'dialogue';
+  cadencePrompts?: {
+    novel?: string;
+    dialogue?: string;
+  };
   actionRepeatBlacklist?: string[];
 }
 

@@ -1,6 +1,6 @@
 /**
  * DreamForge 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T68：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断与 Copilot 有界多跳回归。
+ * 覆盖 T1–T73：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13 交互契约回归。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -74,6 +74,7 @@ import {
   updateEngineSettings,
   updateGlobalTextRules,
   updateRetrievalConfig,
+  UI_STATE_PATH,
   WORLDPACKS_DIR,
 } from '../../src/server/config.js';
 import { createAppContext } from '../../src/server/index.js';
@@ -177,6 +178,17 @@ import {
 } from '../../src/server/engine/copilot-deep-probe.js';
 import { cosineSimilarity } from '../../src/server/llm/embedding.js';
 import { extractJsonFromText } from '../../src/server/llm/anthropic.js';
+import {
+  buildCopilotSystemRolePrompt,
+  COPILOT_CORE_GUARDRAILS,
+  COPILOT_PERSONA_IDS,
+  DEFAULT_COPILOT_PERSONAS,
+} from '../../src/shared/copilot-personas.js';
+import {
+  DEFAULT_CADENCE_PROMPTS,
+  normalizeCadencePrompts,
+  resolveEffectiveCadencePrompt,
+} from '../../src/shared/cadence-prompts.js';
 import { rewriteMemoryQueryWithFastLlm, shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
 import {
   formatFloorMemoryForRerank,
@@ -189,6 +201,7 @@ import { LocalGraphFtsRouterProvider } from '../../src/server/llm/router-provide
 import {
   buildDefaultNativePreset,
   DEFAULT_NATIVE_PRESET_ID,
+  interpolatePresetText,
   normalizePresetDocument,
   parseImportedNativePreset,
   PresetEngine,
@@ -593,7 +606,7 @@ function moduleItemsOf(state: LiveWorldState, moduleId: string): Array<{ name: s
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.12.0 不变量与资产契约对抗测试（T1–T68）...\n');
+    console.log('🛡️ 启动 DreamForge v0.13.0 不变量与资产契约对抗测试（T1–T73）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -11143,7 +11156,7 @@ async function runTests() {
           engine: string;
           models: { writer: { contextWindowTokens?: number } };
         };
-        assert.ok(health68.engine.includes('v0.12.0'), 'T68: 引擎版本必须收口到 v0.12.0');
+        assert.ok(health68.engine.includes('v0.13.0'), 'T68: 引擎版本必须收口到 v0.13.0');
         assert.equal(health68.models.writer.contextWindowTokens, 200000, 'T68: /api/health 必须暴露当前窗口上限');
 
         const inspect68 = await request68(`/api/saves/${created68.meta.id}/turns/${t2.id}/inspect`);
@@ -11261,7 +11274,614 @@ async function runTests() {
       }
     }
 
-    console.log('\n🎉 DreamForge v0.12.0 全站缺陷修复与上下文契约对抗套件（T1–T68）全部通过！');
+    // ==================== T69: 全档目录线性血统隔离、软删脱敏检索与收藏过滤 ====================
+    {
+      const store69 = new SaveStore(path.join(tmpDir, 't69.sqlite'));
+      openStores.push(store69);
+      const { rootTurn } = store69.initNewSave({
+        id: 't69',
+        title: 'T69 目录检索',
+        worldPackId: meta.id,
+        presetId: preset.id,
+        openingId: 'op_1',
+        openingProse: '序幕文本。',
+        initialState: initState,
+      });
+      const t69a = store69.appendTurn({
+        parentId: rootTurn.id,
+        userInput: '暗号甲只写在输入里',
+        actionIntent: null,
+        proseText: '普通正文一。',
+        directorSheet: null,
+        activatedLoreIds: [],
+        metrics: {},
+      });
+      const t69b = store69.appendTurn({
+        parentId: t69a.id,
+        userInput: '普通行动二',
+        actionIntent: null,
+        proseText: '暗号甲在正文里，抹除秘密正文独有词。',
+        directorSheet: null,
+        activatedLoreIds: [],
+        metrics: {},
+      });
+      store69.upsertFloorMemory({
+        turnId: t69a.id,
+        turnIndex: t69a.turnIndex,
+        eraDate: '新历元年',
+        elapsedDays: 1,
+        location: '北境·雪原驿',
+        summary: '第一条摘要。',
+        presentEntities: ['沈砚'],
+        mentionedEntities: [],
+        locations: [],
+        keyActions: [],
+        exactQuotes: [],
+        commitments: [],
+        infoTransfers: [],
+      });
+      const mem69b = store69.upsertFloorMemory({
+        turnId: t69b.id,
+        turnIndex: t69b.turnIndex,
+        eraDate: '新历元年',
+        elapsedDays: 2,
+        location: '北境·雪原驿',
+        summary: '包含抹除秘密摘要。',
+        presentEntities: ['沈砚'],
+        mentionedEntities: [],
+        locations: [],
+        keyActions: [],
+        exactQuotes: [],
+        commitments: [],
+        infoTransfers: [],
+      });
+      const tocBefore69 = store69.getLineageTocEntries(t69a.id);
+      assert.equal(
+        tocBefore69.some((entry) => entry.turnId === t69b.id),
+        false,
+        'T69: getLineageTocEntries 必须锁定目标回合血统，绝不泄露后续未来回合',
+      );
+      const userHit69 = store69.searchProse({
+        q: '暗号甲',
+        scope: 'lineage',
+        limit: 30,
+        matchIn: 'user',
+      });
+      assert.deepEqual(
+        userHit69.hits.map((hit) => hit.turnId),
+        [t69a.id],
+        'T69: searchProse matchIn=user 只匹配玩家输入',
+      );
+      assert.equal(userHit69.hits[0]?.matchSource, 'user', 'T69: matchIn=user 命中来源必须为 user');
+      const proseHit69 = store69.searchProse({
+        q: '暗号甲',
+        scope: 'lineage',
+        limit: 30,
+        matchIn: 'prose',
+      });
+      assert.deepEqual(
+        proseHit69.hits.map((hit) => hit.turnId),
+        [t69b.id],
+        'T69: searchProse matchIn=prose 只匹配正文',
+      );
+      assert.equal(proseHit69.hits[0]?.matchSource, 'prose', 'T69: matchIn=prose 命中来源必须为 prose');
+      store69.createBookmark(t69b.id, '收藏标记', ['T69']);
+      const bookmarkHit69 = store69.searchProse({
+        q: '暗号甲',
+        scope: 'lineage',
+        limit: 30,
+        bookmarkedOnly: true,
+      });
+      assert.deepEqual(
+        bookmarkHit69.hits.map((hit) => hit.turnId),
+        [t69b.id],
+        'T69: searchProse bookmarkedOnly 必须只返回已收藏回合',
+      );
+      const tocWithBookmark69 = store69.getLineageTocEntries(t69b.id);
+      assert.equal(
+        tocWithBookmark69.find((entry) => entry.turnId === t69b.id)?.bookmarked,
+        true,
+        'T69: 目录摘要必须同步收藏态',
+      );
+      assert.equal(store69.deleteFloorMemory(mem69b.id, 'suppress'), true);
+      const tocDeleted69 = store69.getLineageTocEntries(t69b.id);
+      const deletedEntry69 = tocDeleted69.find((entry) => entry.turnId === t69b.id);
+      assert.ok(deletedEntry69, 'T69: 软删记忆的回合仍应保留目录占位');
+      assert.equal(deletedEntry69.prosePreview, '', 'T69: user_deleted 回合不得在目录泄露正文');
+      assert.ok(deletedEntry69.summary?.includes('已抹除'), 'T69: user_deleted 回合目录摘要必须脱敏');
+      assert.equal(
+        store69.searchProse({
+          q: '抹除秘密正文独有词',
+          scope: 'lineage',
+          limit: 30,
+          matchIn: 'prose',
+        }).hits.length,
+        0,
+        'T69: user_deleted 回合不得被 searchProse 检索泄露',
+      );
+      assert.equal(
+        store69.searchProse({ q: '抹除秘密摘要', scope: 'lineage', limit: 30 }).hits.length,
+        0,
+        'T69: user_deleted 摘要不得进入检索结果',
+      );
+
+      // 260+ 行长档：matchIn='user' 与 bookmarkedOnly 不得先被 FTS candidateLimit 截断后漏检
+      let longParentId = t69b.id;
+      let longTargetId = '';
+      for (let i = 0; i < 280; i += 1) {
+        const isTarget = i === 0;
+        const longTurn = store69.appendTurn({
+          parentId: longParentId,
+          userInput: isTarget ? '长档频词' : `普通长档行动 ${i}`,
+          actionIntent: null,
+          proseText: isTarget
+            ? `长档频词${'无关内容'.repeat(1500)}`
+            : `${'长档频词'.repeat(40)}正文${i}`,
+          directorSheet: null,
+          activatedLoreIds: [],
+          metrics: {},
+        });
+        if (isTarget) longTargetId = longTurn.id;
+        longParentId = longTurn.id;
+      }
+      assert.ok(longTargetId, 'T69: 长档夹具目标回合必须创建成功');
+      store69.createBookmark(longTargetId, '长档收藏', ['T69-long']);
+      const longBookmarkHit = store69.searchProse({
+        q: '长档频词',
+        scope: 'lineage',
+        limit: 10,
+        bookmarkedOnly: true,
+      });
+      assert.deepEqual(
+        longBookmarkHit.hits.map((hit) => hit.turnId),
+        [longTargetId],
+        'T69: 280+ 行长档 bookmarkedOnly 必须绕过 FTS candidateLimit 并返回收藏回合',
+      );
+      const longUserHit = store69.searchProse({
+        q: '长档频词',
+        scope: 'lineage',
+        limit: 10,
+        matchIn: 'user',
+      });
+      assert.deepEqual(
+        longUserHit.hits.map((hit) => hit.turnId),
+        [longTargetId],
+        'T69: 280+ 行长档 matchIn=user 必须绕过候选截断且只返回 user 命中回合',
+      );
+      assert.equal(longUserHit.hits[0]?.matchSource, 'user', 'T69: 长档 user 检索命中来源必须为 user');
+      console.log('✅ T69 全档目录线性血统隔离 / user_deleted 零正文泄露 / matchIn 精确过滤 / bookmarkedOnly / 280+ 行长档候选保护 PASSED');
+    }
+
+    // ==================== T70: Copilot 三人格提示词护栏、自定义覆盖与 copilotPrefs 持久化 ====================
+    {
+      const prompts70 = COPILOT_PERSONA_IDS.map((persona) =>
+        buildCopilotSystemRolePrompt(persona, false),
+      );
+      assert.equal(new Set(prompts70).size, COPILOT_PERSONA_IDS.length, 'T70: 三人格默认提示词必须互不相同');
+      for (const persona of COPILOT_PERSONA_IDS) {
+        const prompt = buildCopilotSystemRolePrompt(persona, false);
+        assert.ok(prompt.includes(DEFAULT_COPILOT_PERSONAS[persona].defaultPrompt), `T70: ${persona} 必须包含默认人格提示词`);
+        assert.ok(prompt.includes(COPILOT_CORE_GUARDRAILS), `T70: ${persona} 必须强制拼接核心护栏`);
+      }
+      const overwritten70 = buildCopilotSystemRolePrompt(
+        'archivist',
+        true,
+        '自定义人格覆盖：只做简短回答',
+      );
+      assert.ok(overwritten70.includes('自定义人格覆盖：只做简短回答'), 'T70: 自定义人格提示词必须生效');
+      assert.ok(overwritten70.includes(COPILOT_CORE_GUARDRAILS), 'T70: 自定义提示词绝不可覆盖核心护栏');
+      assert.ok(!overwritten70.includes(DEFAULT_COPILOT_PERSONAS.archivist.defaultPrompt), 'T70: 自定义提示词应替换默认人格文案');
+      assert.ok(overwritten70.includes('考据天眼已开启'), 'T70: 解锁剧透标记仍应生效');
+      assert.ok(
+        buildCopilotSystemRolePrompt('companion', false, '自定义').includes('陪聊搭子'),
+        'T70: 必须保留兼容旧视图标签与核心护栏',
+      );
+
+      const state70Start = createDefaultUiState();
+      const state70Prefs = mergeUiStatePatch(state70Start, {
+        copilotPrefs: {
+          persona: 'playful',
+          customRolePrompts: { playful: '  自定义戏精人格  ', archivist: '自定义审校人格' },
+        },
+      });
+      assert.equal(state70Prefs.copilotPrefs?.persona, 'playful', 'T70: ui-state 必须持久化 persona');
+      assert.equal(state70Prefs.copilotPrefs?.customRolePrompts?.playful, '自定义戏精人格', 'T70: 自定义人格提示词必须 trim 后保存');
+      const state70ClearedOne = mergeUiStatePatch(state70Prefs, {
+        copilotPrefs: { customRolePrompts: { playful: '' } },
+      });
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(state70ClearedOne.copilotPrefs?.customRolePrompts || {}, 'playful'),
+        false,
+        'T70: 空字符串必须删除对应自定义人格子键',
+      );
+      assert.equal(state70ClearedOne.copilotPrefs?.customRolePrompts?.archivist, '自定义审校人格', 'T70: 其他自定义人格不得被连带删除');
+      const state70ClearedAll = mergeUiStatePatch(state70ClearedOne, { copilotPrefs: null });
+      assert.equal(state70ClearedAll.copilotPrefs, undefined, 'T70: copilotPrefs=null 必须整体重置');
+
+      const root70 = path.join(tmpDir, 't70_app');
+      const dirs70 = ['worldpacks', 'saves', 'presets', 'assets', 'tmp'].map((name) => path.join(root70, name));
+      for (const dir of dirs70) fs.mkdirSync(dir, { recursive: true });
+      const uiStateExisted70 = fs.existsSync(UI_STATE_PATH);
+      const previousUiState70 = uiStateExisted70 ? fs.readFileSync(UI_STATE_PATH) : null;
+      const ctx70 = createAppContext({
+        savesDir: dirs70[1],
+        worldPacksDir: dirs70[0],
+        presetsDir: dirs70[2],
+        assetsDir: dirs70[3],
+        tmpDir: dirs70[4],
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      try {
+        const putPrefs70 = await ctx70.app.request('/api/ui-state', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            copilotPrefs: {
+              persona: 'archivist',
+              customRolePrompts: { archivist: '持久化自定义审校' },
+            },
+          }),
+        });
+        assert.equal(putPrefs70.status, 200, 'T70: PUT /api/ui-state 必须保存 copilotPrefs');
+        const readPrefs70 = (await (await ctx70.app.request('/api/ui-state')).json()) as {
+          copilotPrefs?: { persona?: string; customRolePrompts?: Record<string, string> };
+        };
+        assert.equal(readPrefs70.copilotPrefs?.persona, 'archivist', 'T70: copilotPrefs.persona 必须可回读');
+        assert.equal(
+          readPrefs70.copilotPrefs?.customRolePrompts?.archivist,
+          '持久化自定义审校',
+          'T70: copilotPrefs.customRolePrompts 必须可回读',
+        );
+        const clearPrefs70 = await ctx70.app.request('/api/ui-state', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ copilotPrefs: null }),
+        });
+        assert.equal(clearPrefs70.status, 200, 'T70: PUT /api/ui-state 清空 copilotPrefs 必须成功');
+        const cleared70 = (await clearPrefs70.json()) as { copilotPrefs?: unknown };
+        assert.equal(cleared70.copilotPrefs, undefined, 'T70: copilotPrefs=null 必须删除持久化偏好');
+      } finally {
+        ctx70.closeAll();
+        if (previousUiState70) fs.writeFileSync(UI_STATE_PATH, previousUiState70);
+        else fs.rmSync(UI_STATE_PATH, { force: true });
+      }
+      console.log('✅ T70 Copilot 三人格提示词 / 核心护栏不可覆盖 / copilotPrefs 持久化与清空 PASSED');
+    }
+
+    // ==================== T71: 行动选项 5 风格单选、旧预设同步防双开与 pass3 约束放宽 ====================
+    {
+      const preset71 = buildDefaultNativePreset();
+      const optionModules71 = preset71.modules.filter((m) => m.id.startsWith('native_options_'));
+      assert.deepEqual(
+        optionModules71.map((m) => m.id),
+        [
+          'native_options_balanced',
+          'native_options_nuanced',
+          'native_options_immersive',
+          'native_options_wildcard',
+          'native_options_intimate',
+        ],
+        'T71: 必须内置 5 个行动选项风格单选模块',
+      );
+      assert.ok(optionModules71.every((m) => m.kind === 'radio' && m.radioGroup === '行动选项风格'), 'T71: 5 风格必须同属行动选项风格单选组');
+      assert.deepEqual(
+        optionModules71.filter((m) => m.enabled).map((m) => m.id),
+        ['native_options_balanced'],
+        'T71: 默认仅均衡正剧流 enabled=true',
+      );
+
+      const pe71 = new PresetEngine(path.join(tmpDir, 't71_presets'));
+      const legacy71 = structuredClone(preset71);
+      legacy71.id = 't71_legacy';
+      legacy71.name = 'T71 旧预设';
+      legacy71.modules = legacy71.modules
+        .filter((m) => !m.id.startsWith('native_options_'))
+        .concat({
+          id: 'native_backend_options',
+          name: '旧版行动选项生成风格',
+          group: '后台辅助指令',
+          kind: 'toggle',
+          enabled: true,
+          slot: 'options',
+          order: 910,
+          content: '旧版提示词',
+        });
+      pe71.save(legacy71);
+      const synced71 = pe71.syncBuiltinModules(legacy71.id);
+      assert.ok(synced71.addedModuleIds.includes('native_options_balanced'), 'T71: 旧预设必须补齐 5 风格模块');
+      const legacyAfter71 = synced71.preset;
+      const oldToggle71 = legacyAfter71.modules.find((m) => m.id === 'native_backend_options');
+      assert.equal(oldToggle71?.enabled, true, 'T71: 旧预设已启用旧选项开关时不得被静默关闭');
+      assert.equal(
+        legacyAfter71.modules.filter(
+          (m) => m.radioGroup === '行动选项风格' && m.enabled,
+        ).length,
+        0,
+        'T71: 旧选项开关启用时同步的新单选组不得双开',
+      );
+
+      const pass3Source71 = fs.readFileSync(
+        path.join(process.cwd(), 'src/server/engine/pass3-aftermath.ts'),
+        'utf8',
+      );
+      assert.ok(pass3Source71.includes('optionsGuidance.slice(0, 3000)'), 'T71: options_guidance 截断必须放宽到 3000 字');
+      assert.ok(
+        pass3Source71.includes('按<options_guidance>要求生成正文对应人称行动'),
+        'T71: 行动选项 schema 必须去除 25-55 字写死限制',
+      );
+      assert.ok(!pass3Source71.includes('25-55字第一人称行动'), 'T71: pass3 不得残留 25-55 字硬编码');
+      console.log('✅ T71 行动选项 5 风格单选组 / 旧预设同步防双开 / pass3 1200→3000 与去字数硬编码 PASSED');
+    }
+
+    // ==================== T72: 防复读宏插值、开关联动、cadencePrompts 归一化与 L0 稳定注入 ====================
+    {
+      assert.ok(
+        interpolatePresetText('词表={{action_repeat_blacklist}}', {
+          actionRepeatBlacklist: ['指尖微蜷', '轻笑一声'],
+        }).includes('指尖微蜷、轻笑一声'),
+        'T72: action_repeat_blacklist 宏必须展开为顿号词表',
+      );
+      assert.ok(
+        interpolatePresetText('词表={{action_repeat_blacklist}}', { actionRepeatBlacklist: [] }).includes(
+          '（未额外限定）',
+        ),
+        'T72: 空词表宏必须展开为（未额外限定）',
+      );
+      assert.ok(interpolatePresetText('词表={{action_repeat_blacklist}}').includes('（未额外限定）'));
+
+      const pe72 = new PresetEngine(path.join(tmpDir, 't72_presets'));
+      const doc72 = buildDefaultNativePreset();
+      doc72.id = 't72_preset';
+      doc72.name = 'T72 预设';
+      doc72.spec = {
+        targetMinChars: 1200,
+        cadencePrompts: { novel: '  自定义小说形态  ', dialogue: '   ' },
+      };
+      assert.deepEqual(normalizeCadencePrompts(doc72.spec.cadencePrompts), { novel: '自定义小说形态' }, 'T72: 空字符串子键必须被删除');
+      const normalized72 = normalizePresetDocument(doc72);
+      assert.deepEqual(normalized72?.spec?.cadencePrompts, { novel: '自定义小说形态' }, 'T72: normalizePresetDocument 必须归一化 cadencePrompts');
+      pe72.save(normalized72!);
+      const cleared72 = pe72.patchSpec('t72_preset', { cadencePrompts: { novel: '' } });
+      assert.equal(cleared72.spec?.cadencePrompts, undefined, 'T72: 清空最后一个 cadencePrompts 子键必须删除 spec.cadencePrompts');
+      pe72.patchSpec('t72_preset', {
+        narrativeCadence: 'dialogue',
+        cadencePrompts: { dialogue: '自定义对话形态T72' },
+      });
+      const saved72 = pe72.get('t72_preset');
+      assert.equal(saved72?.spec?.cadencePrompts?.dialogue, '自定义对话形态T72', 'T72: cadencePrompts 应可写入回读');
+      assert.equal(
+        resolveEffectiveCadencePrompt('dialogue', saved72?.spec),
+        '自定义对话形态T72',
+        'T72: 自定义形态提示词必须优先于默认文案',
+      );
+      assert.equal(
+        resolveEffectiveCadencePrompt('novel', saved72?.spec),
+        DEFAULT_CADENCE_PROMPTS.novel,
+        'T72: 未自定义的形态必须回退默认文案',
+      );
+
+      const noMotif72 = structuredClone(preset);
+      const motif72 = noMotif72.modules.find((m) => m.id === 'native_post_no_motif_loop');
+      if (motif72) motif72.enabled = false;
+      noMotif72.spec = {
+        targetMinChars: noMotif72.spec?.targetMinChars ?? 2200,
+        ...noMotif72.spec,
+        actionRepeatBlacklist: ['旧动作'],
+      };
+      noMotif72.modules.push({
+        id: 't72_macro_probe',
+        name: 'T72 宏探针',
+        group: 'T72 测试',
+        kind: 'toggle',
+        enabled: true,
+        slot: 'post_action',
+        order: 9999,
+        content: '词表={{action_repeat_blacklist}}',
+      });
+      const compiledOff72 = presetEngine.compileForAgent(noMotif72, 'writer', { protagonist: '沈砚' });
+      assert.ok(
+        compiledOff72.postActionText.includes('词表=（未额外限定）'),
+        'T72: 停用防复读条目后必须将 actionRepeatBlacklist 传递为空',
+      );
+      const motifOn72 = structuredClone(noMotif72);
+      const onModule72 = motifOn72.modules.find((m) => m.id === 'native_post_no_motif_loop');
+      if (onModule72) onModule72.enabled = true;
+      const compiledOn72 = presetEngine.compileForAgent(motifOn72, 'writer', { protagonist: '沈砚' });
+      assert.ok(compiledOn72.postActionText.includes('词表=旧动作'), 'T72: 启用防复读条目时词表宏必须正常展开');
+      const orchestratorSource72 = fs.readFileSync(
+        path.join(process.cwd(), 'src/server/engine/orchestrator.ts'),
+        'utf8',
+      );
+      assert.ok(
+        /motifLoopModule && motifLoopModule\.enabled === false\s*\?\s*\[\]/.test(orchestratorSource72) &&
+          orchestratorSource72.includes('actionRepeatBlacklist: effectiveActionRepeatBlacklist'),
+        'T72: orchestrator 必须在 native_post_no_motif_loop 停用时传递空防复读词表',
+      );
+
+      const s72 = new SaveStore(path.join(tmpDir, 't72.sqlite'));
+      openStores.push(s72);
+      const { rootTurn: root72 } = s72.initNewSave({
+        id: 't72',
+        title: 'T72 叙事形态',
+        worldPackId: meta.id,
+        presetId: preset.id,
+        openingId: 'op_1',
+        openingProse: '序幕文本。',
+        initialState: initState,
+      });
+      const compiled72 = await runPass0Compiler({
+        worldPack: wp,
+        meta,
+        saveStore: s72,
+        state: initState,
+        lineageTurns: [root72],
+        actionIntent: { text: '继续' },
+        l1WindowTurnIds: new Set([root72.id]),
+        routerProviderOverride: 'local_graph_fts',
+        queryRewriteModeOverride: 'off',
+      });
+      const cadencePreset72 = structuredClone(preset);
+      cadencePreset72.spec = {
+        targetMinChars: cadencePreset72.spec?.targetMinChars ?? 2200,
+        ...cadencePreset72.spec,
+        narrativeCadence: 'dialogue',
+        cadencePrompts: { dialogue: 'T72 条件注入的叙事形态' },
+      };
+      const pass2Params72 = {
+        meta,
+        constantEntities: [],
+        preset: cadencePreset72,
+        presetEngine,
+        state: initState,
+        l2Volumes: [] as MemoryL2Volume[],
+        windowTurns: [root72],
+        compiled: compiled72,
+        directorSheet: {
+          generatedBy: 'turbo_deterministic' as const,
+          sceneSummary: 's',
+          presentCharacters: ['沈砚'],
+          beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
+          skillDecision: { allowed: false, skillId: null, cost: 0 },
+          antiComplianceNotes: [],
+          safetyNails: [],
+          handoffHook: 'h',
+          targetMinChars: 1200,
+        },
+        actionIntent: { text: '继续' },
+      };
+      const assembled72a = assemblePass2WriterPrompt(pass2Params72);
+      const assembled72b = assemblePass2WriterPrompt(pass2Params72);
+      assert.ok(
+        assembled72a.systemBlocks[0]?.text.includes(
+          '<module name="叙事形态">\nT72 条件注入的叙事形态\n</module>',
+        ),
+        'T72: pass2 L0_cold 必须附加叙事形态模块',
+      );
+      assert.equal(
+        assembled72a.systemBlocks[0]?.text,
+        assembled72b.systemBlocks[0]?.text,
+        'T72: 叙事形态模块必须归于 L0 极冷前缀并保持逐字节缓存稳定',
+      );
+      const withoutExplicit72 = structuredClone(preset);
+      const assembledDefault72 = assemblePass2WriterPrompt({
+        ...pass2Params72,
+        preset: withoutExplicit72,
+      });
+      assert.ok(
+        !assembledDefault72.systemBlocks[0]?.text.includes('<module name="叙事形态">'),
+        'T72: 未显式指定形态且无自定义文案时不得注入叙事形态模块',
+      );
+      console.log('✅ T72 防复读宏 / 条目停用传递 / cadencePrompts 归一化清空 / L0 稳定注入 PASSED');
+    }
+
+    // ==================== T73: PATCH /api/presets/:id 批量原子草稿与负例 ====================
+    {
+      const root73 = path.join(tmpDir, 't73_app');
+      const dirs73 = ['worldpacks', 'saves', 'presets', 'assets', 'tmp'].map((name) => path.join(root73, name));
+      for (const dir of dirs73) fs.mkdirSync(dir, { recursive: true });
+      const ctx73 = createAppContext({
+        savesDir: dirs73[1],
+        worldPacksDir: dirs73[0],
+        presetsDir: dirs73[2],
+        assetsDir: dirs73[3],
+        tmpDir: dirs73[4],
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      try {
+        const before73 = ctx73.presetEngine.get(DEFAULT_NATIVE_PRESET_ID);
+        assert.ok(before73, 'T73: 默认预设必须存在');
+        const ordered73 = [
+          ...before73.modules.slice(-1).map((m) => m.id),
+          ...before73.modules.slice(0, -1).map((m) => m.id),
+        ];
+        const patch73 = await ctx73.app.request(`/api/presets/${DEFAULT_NATIVE_PRESET_ID}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            name: 'T73 批量草稿预设',
+            spec: {
+              targetMinChars: 888,
+              targetMaxChars: null,
+              narrativeCadence: 'novel',
+              cadencePrompts: { novel: 'T73 批量叙事形态' },
+              actionRepeatBlacklist: ['转笔', '摸下巴'],
+            },
+            moduleStates: [
+              { id: 'native_options_balanced', enabled: false },
+              { id: 'native_options_nuanced', enabled: true },
+              { id: 'native_post_no_motif_loop', syncToDirector: true },
+            ],
+            orderedModuleIds: ordered73,
+          }),
+        });
+        assert.equal(patch73.status, 200, 'T73: PATCH /api/presets/:id 批量草稿必须返回 200');
+        const patchBody73 = (await patch73.json()) as { preset: PresetDocument };
+        assert.equal(patchBody73.preset.name, 'T73 批量草稿预设');
+        assert.equal(patchBody73.preset.spec?.targetMinChars, 888);
+        assert.equal('targetMaxChars' in (patchBody73.preset.spec || {}), false, 'T73: targetMaxChars=null 必须删键');
+        assert.equal(patchBody73.preset.spec?.cadencePrompts?.novel, 'T73 批量叙事形态');
+        assert.deepEqual(patchBody73.preset.spec?.actionRepeatBlacklist, ['转笔', '摸下巴']);
+        assert.equal(patchBody73.preset.modules[0]?.id, ordered73[0], 'T73: orderedModuleIds 必须原子生效');
+        const radioEnabled73 = patchBody73.preset.modules.filter(
+          (m) => m.radioGroup === '行动选项风格' && m.enabled,
+        );
+        assert.deepEqual(
+          radioEnabled73.map((m) => m.id),
+          ['native_options_nuanced'],
+          'T73: moduleStates 单选组必须保持互斥',
+        );
+        assert.equal(
+          patchBody73.preset.modules.find((m) => m.id === 'native_post_no_motif_loop')?.syncToDirector,
+          true,
+          'T73: moduleStates syncToDirector 必须生效',
+        );
+
+        const beforeInvalid73 = JSON.stringify(ctx73.presetEngine.get(DEFAULT_NATIVE_PRESET_ID));
+        const badSpec73 = await ctx73.app.request(`/api/presets/${DEFAULT_NATIVE_PRESET_ID}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ spec: { targetMinChars: 2000, targetMaxChars: 100 } }),
+        });
+        assert.equal(badSpec73.status, 400, 'T73: targetMaxChars<targetMinChars 必须返回 400');
+        assert.equal(
+          JSON.stringify(ctx73.presetEngine.get(DEFAULT_NATIVE_PRESET_ID)),
+          beforeInvalid73,
+          'T73: 非法 spec 必须整单回滚不留半写盘',
+        );
+        const badField73 = await ctx73.app.request(`/api/presets/${DEFAULT_NATIVE_PRESET_ID}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ bogusField: true }),
+        });
+        assert.equal(badField73.status, 400, 'T73: 非法字段必须返回 400');
+        const badModule73 = await ctx73.app.request(`/api/presets/${DEFAULT_NATIVE_PRESET_ID}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ moduleStates: [{ id: 'missing_module_t73', enabled: true }] }),
+        });
+        assert.equal(badModule73.status, 400, 'T73: 非法模块 id 必须返回 400 且不写盘');
+        assert.equal(
+          JSON.stringify(ctx73.presetEngine.get(DEFAULT_NATIVE_PRESET_ID)),
+          beforeInvalid73,
+          'T73: 非法模块状态必须保持整单原子不变',
+        );
+        const missingPreset73 = await ctx73.app.request('/api/presets/no_such_preset_t73', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name: '不存在的预设' }),
+        });
+        assert.equal(missingPreset73.status, 404, 'T73: 不存在的预设必须返回 404');
+        console.log('✅ T73 PATCH /api/presets/:id 批量原子更新 / 单选互斥 / 400 回滚 / 404 PASSED');
+      } finally {
+        ctx73.closeAll();
+      }
+    }
+
+    console.log('\n🎉 DreamForge v0.13.0 全站交互打磨与契约对抗套件（T1–T73）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

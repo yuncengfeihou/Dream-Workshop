@@ -326,7 +326,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                     实时阅读排版效果预览
                   </span>
                   <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    已叠加全局与本作品文本规则
+                    已叠加全局与本作品正则
                   </span>
                 </div>
                 <div className="min-h-[260px] flex-1 overflow-y-auto">

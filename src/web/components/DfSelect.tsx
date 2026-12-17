@@ -40,6 +40,8 @@ export interface DfSelectProps {
     opt: DfSelectOption,
     helpers: { closeMenu: () => void },
   ) => React.ReactNode;
+  /** 可选覆盖触发按钮显示文案（当 options 为分组/聚合视图时保留当前选择显示） */
+  selectedLabel?: string;
   /** 可选整行自定义渲染（如行内重命名编辑态）；返回非 null 时替代默认选项行 */
   renderOptionRow?: (
     opt: DfSelectOption,
@@ -77,6 +79,7 @@ export const DfSelect: React.FC<DfSelectProps> = ({
   onOpenChange,
   renderOptionAction,
   renderOptionRow,
+  selectedLabel,
 }) => {
   const [open, setOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState<number>(-1);
@@ -252,11 +255,11 @@ export const DfSelect: React.FC<DfSelectProps> = ({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        title={title || selectedOption?.label}
+        title={title || selectedOption?.label || selectedLabel || placeholder}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
-        aria-label={title || selectedOption?.label || placeholder}
+        aria-label={title || selectedOption?.label || selectedLabel || placeholder}
         data-open={open ? 'true' : 'false'}
         data-variant={variant}
         onClick={() => !disabled && setOpen((v) => !v)}
@@ -271,9 +274,9 @@ export const DfSelect: React.FC<DfSelectProps> = ({
           )}
           <span
             className="truncate leading-none"
-            style={{ color: selectedOption ? 'var(--text-main)' : 'var(--text-muted)' }}
+            style={{ color: selectedOption || selectedLabel ? 'var(--text-main)' : 'var(--text-muted)' }}
           >
-            {selectedOption ? selectedOption.label : placeholder}
+            {selectedOption ? selectedOption.label : selectedLabel || placeholder}
           </span>
         </span>
         {showIndicator && (

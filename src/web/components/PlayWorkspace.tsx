@@ -50,7 +50,7 @@ import { AmbientBackdrop } from './AmbientBackdrop.js';
 import { CopilotDrawer } from './CopilotDrawer.js';
 import { ConfirmDialog, useEscapeKey } from './DialogModal.js';
 import type { WorkspaceId } from './NavRail.js';
-import { BookmarkPanel, SearchPanel } from './PlayAuxPanels.js';
+import { DirectoryDrawerPanel } from './PlayAuxPanels.js';
 import { ProseRenderer } from './ProseRenderer.js';
 import { SandboxDrawer } from './SandboxDrawer.js';
 import { formatEventBadge } from '../domainLabels.js';
@@ -305,7 +305,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   const flashTimerRef = useRef<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TurnRecord | null>(null);
   const [deletingTurn, setDeletingTurn] = useState(false);
-  const [tocJump, setTocJump] = useState('');
+  const [searchFocusNonce, setSearchFocusNonce] = useState(0);
   const readingAnchorTimerRef = useRef<number | null>(null);
   const scrollTargetRafRef = useRef<number | null>(null);
 
@@ -316,6 +316,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
 
   const openSearchPanel = useCallback(() => {
     onSidePanelChange('search');
+    setSearchFocusNonce((n) => n + 1);
   }, [onSidePanelChange]);
 
   const flashTurn = useCallback((turnId: string) => {
@@ -335,6 +336,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   useEffect(() => {
     if (!active) return;
     const onKey = (ev: KeyboardEvent) => {
+      if (streaming) return;
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'f') {
         ev.preventDefault();
         openSearchPanel();
@@ -342,11 +344,12 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [active, openSearchPanel]);
+  }, [active, openSearchPanel, streaming]);
 
   useEffect(() => {
     if (!active) return;
     const onKey = (ev: KeyboardEvent) => {
+      if (streaming) return;
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'b') {
         ev.preventDefault();
         onToggleCopilot();
@@ -354,7 +357,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [active, onToggleCopilot]);
+  }, [active, onToggleCopilot, streaming]);
 
   const handleCopilotFillNote = useCallback((note: string) => {
     draftNonceRef.current += 1;
@@ -364,6 +367,19 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       appendDirectorNote: true,
       openNote: true,
       toast: '灵感助手已把建议填入导演纸条草稿（已有草稿自动换行追加）',
+    });
+  }, []);
+
+  const handleCopilotFillAction = useCallback((actionText: string) => {
+    const clean = actionText.trim();
+    if (!clean) return;
+    draftNonceRef.current += 1;
+    setExternalDraft({
+      nonce: draftNonceRef.current,
+      text: clean,
+      appendText: true,
+      openNote: false,
+      toast: '灵感助手已把行动草案追加到主输入框（未发送）',
     });
   }, []);
 
@@ -1058,237 +1074,40 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     ],
   );
 
-  const tocVolumes = useMemo(
-    () => [...activeSave.l2Volumes].sort((a, b) => b.volumeIndex - a.volumeIndex),
-    [activeSave.l2Volumes],
-  );
-
   const streamingCardMinHeight =
     streaming && scrollMode === 'lock_turn_start'
       ? Math.max(360, (mainScrollRef.current?.clientHeight ?? 620) - 48)
       : undefined;
 
   const renderAuxPanelBody = () => (
-    <>
-      {(sidePanel === 'toc' || sidePanel === 'bookmarks') && (
-        <div className="mb-2.5 flex items-center justify-between px-0.5">
-          <div className="df-segmented">
-            <button
-              type="button"
-              data-active={sidePanel === 'toc'}
-              onClick={() => onSidePanelChange('toc')}
-              className="df-segmented-item h-7 px-3 text-[11.5px]"
-              style={{
-                color: sidePanel === 'toc' ? 'var(--text-main)' : 'var(--text-muted)',
-                fontWeight: sidePanel === 'toc' ? 600 : 400,
-              }}
-            >
-              目录
-            </button>
-            <button
-              type="button"
-              data-active={sidePanel === 'bookmarks'}
-              onClick={() => onSidePanelChange('bookmarks')}
-              className="df-segmented-item h-7 px-3 text-[11.5px]"
-              style={{
-                color: sidePanel === 'bookmarks' ? 'var(--text-main)' : 'var(--text-muted)',
-                fontWeight: sidePanel === 'bookmarks' ? 600 : 400,
-              }}
-            >
-              收藏{bookmarks.length > 0 ? ` ${bookmarks.length}` : ''}
-            </button>
-            {isMobile && (
-              <button
-                type="button"
-                data-active={false}
-                onClick={() => onSidePanelChange('search')}
-                className="df-segmented-item h-7 px-3 text-[11.5px]"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                检索
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => onSidePanelChange(null)}
-            className="df-btn-ghost h-7 px-2 text-[11px]"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            收起
-          </button>
-        </div>
-      )}
-
-      {isMobile && sidePanel === 'search' && (
-        <div className="mb-2.5 flex items-center justify-between px-0.5">
-          <div className="df-segmented">
-            <button
-              type="button"
-              data-active={false}
-              onClick={() => onSidePanelChange('toc')}
-              className="df-segmented-item h-7 px-3 text-[11.5px]"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              目录
-            </button>
-            <button
-              type="button"
-              data-active={false}
-              onClick={() => onSidePanelChange('bookmarks')}
-              className="df-segmented-item h-7 px-3 text-[11.5px]"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              收藏{bookmarks.length > 0 ? ` ${bookmarks.length}` : ''}
-            </button>
-            <button
-              type="button"
-              data-active
-              onClick={() => onSidePanelChange('search')}
-              className="df-segmented-item h-7 px-3 text-[11.5px]"
-              style={{ color: 'var(--text-main)', fontWeight: 600 }}
-            >
-              检索
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => onSidePanelChange(null)}
-            className="df-btn-ghost h-7 px-2 text-[11px]"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            收起
-          </button>
-        </div>
-      )}
-
-      {sidePanel === 'toc' && (
-        <div>
-          <div className="mb-2 px-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-            当前窗口：第 {activeSave.oldestLoadedTurnIndex} –{' '}
-            {activeSave.newestLoadedTurnIndex} {terminology.turnUnit}（共 {activeSave.totalTurns}）
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              onJumpToTurn(activeSave.totalTurns);
-              onSidePanelChange(null);
-            }}
-            className="df-surface-interactive mb-1 flex w-full items-center justify-between px-2.5 py-2 text-left"
-          >
-            <span style={{ color: 'var(--accent-primary)' }}>最新章节</span>
-            <span className="df-tabular text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              第 {activeSave.totalTurns} {terminology.turnUnit}
-            </span>
-          </button>
-          <div className="mb-2 flex items-center gap-1.5 px-1">
-            <input
-              value={tocJump}
-              onChange={(event) => setTocJump(event.target.value.replace(/[^0-9]/g, ''))}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' || !tocJump.trim()) return;
-                const index = Number(tocJump);
-                if (index < 1 || index > activeSave.totalTurns) return;
-                onJumpToTurn(index);
-                onSidePanelChange(null);
-              }}
-              placeholder="输入回号快速跳转"
-              className="df-input h-8 min-w-0 flex-1 px-2.5 text-[11px]"
-            />
-            <button
-              type="button"
-              disabled={!tocJump.trim() || Number(tocJump) < 1 || Number(tocJump) > activeSave.totalTurns}
-              onClick={() => {
-                const index = Number(tocJump);
-                if (index < 1 || index > activeSave.totalTurns) return;
-                onJumpToTurn(index);
-                onSidePanelChange(null);
-              }}
-              className="df-btn h-8 shrink-0 px-2.5 text-[11px]"
-            >
-              跳转
-            </button>
-          </div>
-          <div className="mb-2 max-h-56 space-y-1 overflow-y-auto px-1">
-            {activeSave.turns.filter((turn) => turn.turnIndex > 0).map((turn) => (
-              <button
-                key={turn.id}
-                type="button"
-                onClick={() => {
-                  onJumpToTurn(turn.turnIndex);
-                  onSidePanelChange(null);
-                }}
-                className="df-surface-interactive flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left"
-              >
-                <span className="truncate text-[11px]" style={{ color: 'var(--text-main)' }}>{turn.userInput || '（无输入）'}</span>
-                <span className="df-tabular shrink-0 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>第 {turn.turnIndex} 回</span>
-              </button>
-            ))}
-          </div>
-          {tocVolumes.length === 0 ? (
-            <div className="px-1 py-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              暂无已归档的阶段卷宗，可在长档游玩后自动生成。
-            </div>
-          ) : (
-            tocVolumes.map((v) => (
-              <button
-                key={v.id}
-                type="button"
-                onClick={() => {
-                  onJumpToTurn(v.fromTurnIndex);
-                  onSidePanelChange(null);
-                }}
-                className="df-surface-interactive mb-1 w-full px-2.5 py-2 text-left"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate" style={{ color: 'var(--text-main)' }}>
-                    {v.title}
-                  </span>
-                  <span
-                    className="df-tabular shrink-0 text-[10.5px]"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    {v.fromTurnIndex}–{v.toTurnIndex}
-                  </span>
-                </div>
-                <div
-                  className="mt-0.5 line-clamp-1 text-[10.5px]"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {v.summaryText}
-                </div>
-              </button>
-            ))
-          )}
-        </div>
-      )}
-
-      {sidePanel === 'bookmarks' && (
-        <BookmarkPanel
-          saveId={activeSave.meta.id}
-          bookmarks={bookmarks}
-          onOpenBookmark={(entry) => {
-            onOpenBookmark(entry);
-            flashTurn(entry.turnId);
-          }}
-          onUpdateBookmark={onUpdateBookmark}
-          onDeleteBookmark={onDeleteBookmark}
-          onClose={() => onSidePanelChange(null)}
-        />
-      )}
-
-      {sidePanel === 'search' && (
-        <SearchPanel
-          saveId={activeSave.meta.id}
-          onOpenHit={(hit) => {
-            onOpenSearchHit(hit);
-            flashTurn(hit.turnId);
-          }}
-          onNotice={onNotice}
-          onClose={() => onSidePanelChange(null)}
-        />
-      )}
-    </>
+    <DirectoryDrawerPanel
+      saveId={activeSave.meta.id}
+      totalTurns={activeSave.totalTurns}
+      timelineRevision={activeSave.meta.timelineRevision}
+      contentRevision={activeSave.meta.contentRevision}
+      volumes={activeSave.l2Volumes}
+      bookmarks={bookmarks}
+      initialTab={sidePanel === 'bookmarks' ? 'bookmarks' : 'toc'}
+      focusSearch={sidePanel === 'search'}
+      focusSearchNonce={searchFocusNonce}
+      onJumpToTurnByIndex={(turnIndex) => onJumpToTurn(turnIndex)}
+      onJumpToTocEntry={(entry) => {
+        onJumpToTurn(entry.turnIndex);
+        flashTurn(entry.turnId);
+      }}
+      onOpenBookmark={(entry) => {
+        onOpenBookmark(entry);
+        flashTurn(entry.turnId);
+      }}
+      onOpenSearchHit={(hit) => {
+        onOpenSearchHit(hit);
+        flashTurn(hit.turnId);
+      }}
+      onUpdateBookmark={onUpdateBookmark}
+      onDeleteBookmark={onDeleteBookmark}
+      onNotice={onNotice}
+      onClose={() => onSidePanelChange(null)}
+    />
   );
 
   return (
@@ -1321,7 +1140,10 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
               className="absolute inset-0 z-20 cursor-default"
               onClick={() => onSidePanelChange(null)}
             />
-            <div className="df-popover df-popover-in absolute right-4 top-2 z-30 max-h-[62vh] w-[340px] overflow-y-auto p-3 text-xs">
+            <div
+              className="df-popover df-popover-in absolute right-0 top-0 z-30 flex h-full w-[380px] max-w-full flex-col overflow-hidden border-l p-3 text-xs shadow-2xl"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
               {renderAuxPanelBody()}
             </div>
           </>
@@ -1330,6 +1152,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         {/* 移动端 Bottom Sheet 阅读工具箱（Portal 挂载于 body，彻底避免被底部导航栏遮挡） */}
         {isMobile &&
           sidePanel &&
+          !streaming &&
           createPortal(
             <div
               className="fixed inset-0 z-[70] flex flex-col justify-end bg-black/50 backdrop-blur-[1px]"
@@ -1345,7 +1168,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                     style={{ background: 'var(--border-strong)', opacity: 0.5 }}
                   />
                 </div>
-                <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-3 pt-1 text-xs">
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3.5 pb-3 pt-1 text-xs">
                   {renderAuxPanelBody()}
                 </div>
                 <div
@@ -1769,6 +1592,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 onNotice={onNotice}
                 onRevisionConflict={onRevisionConflict}
                 onFillDirectorNote={handleCopilotFillNote}
+                onFillActionText={handleCopilotFillAction}
                 onApplyStateEvents={onApplyStateEvents}
               />,
               document.body,
@@ -1787,6 +1611,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 onNotice={onNotice}
                 onRevisionConflict={onRevisionConflict}
                 onFillDirectorNote={handleCopilotFillNote}
+                onFillActionText={handleCopilotFillAction}
                 onApplyStateEvents={onApplyStateEvents}
               />
             ))}

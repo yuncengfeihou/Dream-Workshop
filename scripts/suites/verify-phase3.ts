@@ -1261,6 +1261,8 @@ async function main() {
     assert.ok(addedMod);
     assert.equal(addedMod.slot, 'before_history', 'v4 模块必须使用一维 slot');
     const previewRes = await reqJson<{
+      effectiveCadence: string;
+      cadencePromptInjected: boolean;
       lengthVars: { lengthRangeText: string };
       slots: Record<string, string>;
       agents: {
@@ -1271,6 +1273,7 @@ async function main() {
     }>(
       `${baseUrl}/api/presets/${createdPresetId}/preview?protagonist=${encodeURIComponent('林栖')}`,
     );
+    assert.equal(previewRes.cadencePromptInjected, false, '未设显式形态且无自定义文案时 preview 必须标记 cadencePromptInjected=false');
     assert.ok(
       previewRes.agents.writer.beforeHistoryText.includes('林栖') &&
         !previewRes.agents.writer.beforeHistoryText.includes('{{protagonist}}'),
@@ -1283,6 +1286,76 @@ async function main() {
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}/modules/${addedMod.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}`, { method: 'DELETE' });
     createdPresetId = '';
+
+    // v0.13：PATCH /api/presets/:id 批量草稿、cadencePrompts 与 400/404 负例
+    const batchPresetRes = await reqJson<{ preset: { id: string } }>(`${baseUrl}/api/presets`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'P3 批量草稿预设' }),
+    });
+    const batchPresetId = batchPresetRes.preset.id;
+    const batchPatchRes = await reqJson<{
+      preset: {
+        spec?: {
+          targetMinChars?: number;
+          targetMaxChars?: number;
+          narrativeCadence?: string;
+          cadencePrompts?: { novel?: string; dialogue?: string };
+          actionRepeatBlacklist?: string[];
+        };
+      };
+    }>(`${baseUrl}/api/presets/${batchPresetId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name: 'P3 批量草稿预设（改）',
+        spec: {
+          targetMinChars: 600,
+          targetMaxChars: null,
+          narrativeCadence: 'auto',
+          cadencePrompts: { novel: 'P3 批量叙事形态' },
+          actionRepeatBlacklist: ['旧动作'],
+        },
+        moduleStates: [],
+        orderedModuleIds: [],
+      }),
+    });
+    assert.equal(batchPatchRes.preset.spec?.targetMinChars, 600, 'PATCH 批量 spec.targetMinChars 必须生效');
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(batchPatchRes.preset.spec || {}, 'targetMaxChars'),
+      false,
+      'PATCH 批量 targetMaxChars=null 必须删键',
+    );
+    assert.equal(batchPatchRes.preset.spec?.narrativeCadence, undefined, 'PATCH 批量 narrativeCadence=auto 必须删键');
+    assert.equal(batchPatchRes.preset.spec?.cadencePrompts?.novel, 'P3 批量叙事形态');
+    assert.deepEqual(batchPatchRes.preset.spec?.actionRepeatBlacklist, ['旧动作']);
+    const batchPreviewRes = await reqJson<{ effectiveCadence: string; cadencePromptInjected: boolean; cadencePromptText: string }>(
+      `${baseUrl}/api/presets/${batchPresetId}/preview?protagonist=${encodeURIComponent('林栖')}`,
+    );
+    assert.equal(batchPreviewRes.effectiveCadence, 'novel', 'preview 必须透出有效叙事形态');
+    assert.equal(batchPreviewRes.cadencePromptInjected, true, '自定义形态提示词存在时 preview 必须标记 cadencePromptInjected=true');
+    assert.equal(batchPreviewRes.cadencePromptText, 'P3 批量叙事形态', 'preview 必须透出形态提示词正文');
+    const badBatchSpecRes = await fetch(`${baseUrl}/api/presets/${batchPresetId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ spec: { targetMinChars: 900, targetMaxChars: 100 } }),
+    });
+    assert.equal(badBatchSpecRes.status, 400, 'PATCH 批量非法 spec 必须返回 400');
+    const badBatchFieldRes = await fetch(`${baseUrl}/api/presets/${batchPresetId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ unknownField: true }),
+    });
+    assert.equal(badBatchFieldRes.status, 400, 'PATCH 批量非法字段必须返回 400');
+    const missingBatchRes = await fetch(`${baseUrl}/api/presets/no_such_p3_batch_preset`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '不存在' }),
+    });
+    assert.equal(missingBatchRes.status, 404, 'PATCH 批量不存在预设必须返回 404');
+    const rereadBatchPreset = await reqJson<{ preset: { spec?: { targetMinChars?: number } } }>(
+      `${baseUrl}/api/presets/${batchPresetId}`,
+    );
+    assert.equal(rereadBatchPreset.preset.spec?.targetMinChars, 600, '批量非法请求不得留下半写盘');
+    await reqJson(`${baseUrl}/api/presets/${batchPresetId}`, { method: 'DELETE' });
 
     // 3.4 Saves CRUD (Create, Rename, OpenLoops Create & Patch, FloorMemory CRUD, Inspect List, Delete)
     const createdSave = await reqJson<{
@@ -1460,6 +1533,43 @@ async function main() {
       `${baseUrl}/api/saves/${createdSaveId}/tree`,
     );
     assert.equal(treeRes.totalNodes, 2);
+    const treeTocRes = await reqJson<{
+      tocItems: Array<{ turnId: string; turnIndex: number; bookmarked: boolean; prosePreview: string }>;
+    }>(`${baseUrl}/api/saves/${createdSaveId}/tree?toc=1`);
+    assert.equal(treeTocRes.tocItems.length, treeRes.totalNodes, 'GET /tree?toc=1 必须返回完整血统目录条目');
+    assert.ok(treeTocRes.tocItems.some((item) => item.turnId === t1.id), '目录必须覆盖真实血统回合');
+    const searchProseRes = await reqJson<{ hits: Array<{ turnId: string; matchSource: string }> }>(
+      `${baseUrl}/api/saves/${createdSaveId}/search?q=${encodeURIComponent('加密账本')}&matchIn=prose`,
+    );
+    assert.ok(searchProseRes.hits.length >= 1 && searchProseRes.hits.every((hit) => hit.matchSource === 'prose'), 'GET /search matchIn=prose 必须只匹配正文');
+    const searchUserRes = await reqJson<{ hits: Array<{ turnId: string; matchSource: string }> }>(
+      `${baseUrl}/api/saves/${createdSaveId}/search?q=${encodeURIComponent('加密账本')}&matchIn=user`,
+    );
+    assert.equal(searchUserRes.hits.length, 0, 'GET /search matchIn=user 不得命中仅存在于正文的关键词');
+    const invalidMatchIn = await fetch(
+      `${baseUrl}/api/saves/${createdSaveId}/search?q=${encodeURIComponent('加密账本')}&matchIn=bogus`,
+    );
+    assert.equal(invalidMatchIn.status, 400, 'GET /search 非法 matchIn 必须返回 400');
+    const createdBookmark = await reqJson<{ bookmark: { id: string; turnId: string } }>(
+      `${baseUrl}/api/saves/${createdSaveId}/bookmarks`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ turnId: t1.id, note: 'TOC 收藏验证', tags: ['P3'] }),
+      },
+    );
+    assert.ok(createdBookmark.bookmark.id);
+    const searchBookmarkRes = await reqJson<{ hits: Array<{ turnId: string }> }>(
+      `${baseUrl}/api/saves/${createdSaveId}/search?q=${encodeURIComponent('加密账本')}&matchIn=prose&bookmarkedOnly=1`,
+    );
+    assert.ok(searchBookmarkRes.hits.some((hit) => hit.turnId === t1.id), 'GET /search bookmarkedOnly=1 必须只返回已收藏回合');
+    const treeTocAfterBookmark = await reqJson<{ tocItems: Array<{ turnId: string; bookmarked: boolean }> }>(
+      `${baseUrl}/api/saves/${createdSaveId}/tree?toc=1`,
+    );
+    assert.equal(
+      treeTocAfterBookmark.tocItems.find((item) => item.turnId === t1.id)?.bookmarked,
+      true,
+      '目录 toc 条目必须同步收藏态',
+    );
 
     const eventsRes = await reqJson<{ events: unknown[]; total: number; hasMore: boolean }>(
       `${baseUrl}/api/saves/${createdSaveId}/events?limit=10&offset=0`,

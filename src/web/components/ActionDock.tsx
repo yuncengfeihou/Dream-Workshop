@@ -64,6 +64,8 @@ export interface ExternalActionDraft {
   text?: string;
   /** 为 true 且非 forceReplace 时，仅在当前输入框为空时才写入 text（用于 stageTurnPayload 默认 overwriteText=false） */
   onlyIfEmpty?: boolean;
+  /** 为 true 时将 text 换行追加到主输入框已有草稿末尾（灵感助手行动草案直填） */
+  appendText?: boolean;
   /** 外部通道（灵感助手等）填入导演纸条草稿 */
   directorNote?: string;
   /** true（默认）时在已有纸条后换行追加，false 时覆盖 */
@@ -200,6 +202,7 @@ export const ActionDock: React.FC<Props> = ({
   const [mountedPopoverIds, setMountedPopoverIds] = useState<string[]>([]);
   const [popoverMenuOpen, setPopoverMenuOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [sparkControlOpen, setSparkControlOpen] = useState(false);
   const [noteFocused, setNoteFocused] = useState(false);
   const [directorNote, setDirectorNote] = useState('');
   const [notePinned, setNotePinned] = useState(false);
@@ -289,7 +292,7 @@ export const ActionDock: React.FC<Props> = ({
         }
       }
     } catch (err) {
-      if (saveIdRef.current === saveId) setBridgeToast(`现构火花失败：${err instanceof Error ? err.message : String(err)}`);
+      if (saveIdRef.current === saveId) setBridgeToast(`临时加个变故失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setGeneratingSparks(false);
     }
@@ -506,7 +509,22 @@ export const ActionDock: React.FC<Props> = ({
         if (externalDraft.openNote !== false) setNoteOpen(true);
       }
       if (externalDraft.text !== undefined) {
-        if (!externalDraft.onlyIfEmpty || !textRef.current.trim()) {
+        if (externalDraft.appendText) {
+          const incoming = externalDraft.text.trim();
+          if (incoming) {
+            const currentText = textRef.current.trim();
+            const nextText = !currentText
+              ? externalDraft.text
+              : currentText.includes(incoming)
+                ? textRef.current
+                : `${textRef.current.replace(/\s+$/, '')}\n${externalDraft.text}`;
+            if (nextText !== textRef.current) {
+              textRef.current = nextText;
+              setText(nextText);
+              onDraftChange?.({ text: nextText, directorNote: nextNote });
+            }
+          }
+        } else if (!externalDraft.onlyIfEmpty || !textRef.current.trim()) {
           textRef.current = externalDraft.text;
           setText(externalDraft.text);
           onDraftChange?.({ text: externalDraft.text, directorNote: nextNote });
@@ -989,14 +1007,14 @@ export const ActionDock: React.FC<Props> = ({
                 borderTopRightRadius: activeSkill ? 0 : 'inherit',
               }}
             >
-              <div className="space-y-3">
+              <div className="flex flex-col gap-3">
                 {/* 顶栏 */}
                 <div className="flex items-center justify-between gap-2 text-[11.5px]">
                   <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold" style={{ color: 'var(--accent-primary)' }}>
                     <StickyNote className="h-3.5 w-3.5 shrink-0" />
-                    <span className="shrink-0">幕后导演台</span>
+                    <span className="shrink-0">导演纸条</span>
                     <span className="truncate text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                      · 平时自动推进，按需手动控场
+                      · 悄悄递给导演的幕后要求，不直接进正文对话
                     </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1">
@@ -1023,191 +1041,7 @@ export const ActionDock: React.FC<Props> = ({
                   </span>
                 </div>
 
-                {/* 分区一：自动剧情节奏控场卡 */}
-                <div
-                  className="space-y-2.5 rounded-xl border px-3 py-2.5"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    background: 'var(--bg-page)',
-                  }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2" data-director-control-row="true">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        剧情节奏
-                      </span>
-                      <span
-                        className="inline-flex rounded-lg p-0.5"
-                        style={{ background: 'var(--bg-elevated)' }}
-                      >
-                        {([
-                          ['off', '关闭', '关闭后台自动加戏，仅按玩家行动自然推演'],
-                          ['balanced', '自然', '默认自动推进节奏，不写纸条也会生效'],
-                          ['dramatic', '强戏剧', '更高频地自动触发伏笔与局势冲突'],
-                        ] as const).map(([value, label, tip]) => {
-                          const active = directorIntensity === value;
-                          return (
-                            <button
-                              key={value}
-                              type="button"
-                              title={tip}
-                              onClick={() => updateDirectorIntensity(value)}
-                              className="h-6 rounded-md px-2.5 text-[11px] font-medium transition-all"
-                              style={{
-                                background: active ? 'var(--bg-page)' : 'transparent',
-                                color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
-                                boxShadow: active ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined,
-                              }}
-                            >
-                              {label}
-                            </button>
-                          );
-                        })}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSuppressSpark((value) => !value)}
-                        className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors"
-                        style={{
-                          background: suppressSpark ? 'var(--accent-primary-soft)' : 'transparent',
-                          borderColor: suppressSpark ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                          color: suppressSpark ? 'var(--accent-primary)' : 'var(--text-secondary)',
-                        }}
-                        title="本轮不让后台自动插入新事件，把舞台全留给你的动作"
-                      >
-                        {suppressSpark && <Check className="h-3 w-3 shrink-0" />}
-                        <span>{suppressSpark ? '已暂缓本轮' : '本轮暂缓'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleGenerateSparks()}
-                        disabled={streaming || aftermathPending || generatingSparks}
-                        className="inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors disabled:opacity-40"
-                        style={{
-                          background: 'var(--accent-primary-soft)',
-                          borderColor: 'color-mix(in srgb, var(--accent-primary) 35%, transparent)',
-                          color: 'var(--accent-primary)',
-                        }}
-                        title="临时想加戏？根据当前局势即时构思 3 条可选变故或盲盒"
-                      >
-                        {generatingSparks ? (
-                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                        ) : (
-                          <Dices className="h-3.5 w-3.5 shrink-0" />
-                        )}
-                        <span>{generatingSparks ? '构思中…' : '现构火花'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {((directorPacing?.phase === 'occupied' || directorPacing?.phase === 'breathe') || manualSpark || sparkCandidates.length > 0) && (
-                    <div className="space-y-2 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                      {(directorPacing?.phase === 'occupied' || directorPacing?.phase === 'breathe') && (
-                        <div
-                          className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px]"
-                          style={{
-                            background: endActiveSpark ? 'var(--accent-danger-soft)' : 'var(--accent-secondary-soft)',
-                            color: endActiveSpark ? 'var(--accent-danger)' : 'var(--accent-secondary)',
-                          }}
-                        >
-                          <span className="min-w-0 truncate font-medium">
-                            {directorPacing.phase === 'breathe'
-                              ? '余韵留白期 · 本轮自然消化上一轮余波'
-                              : `正在推进「${directorPacing.activeSpark?.title || '局势火花'}」（余 ${directorPacing.activeSpark?.turnsLeft ?? 0} 拍）`}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setEndActiveSpark((value) => !value)}
-                            className="shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-opacity hover:opacity-80"
-                            style={{ background: 'var(--bg-page)', color: endActiveSpark ? 'var(--accent-danger)' : 'var(--accent-secondary)' }}
-                            title="点击切换是否在本轮提前结束当前节奏"
-                          >
-                            {endActiveSpark ? '已标定提前结束' : '提前结束'}
-                          </button>
-                        </div>
-                      )}
-
-                      {manualSpark && (
-                        <div
-                          className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]"
-                          style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
-                            {manualSpark.blind ? <Dices className="h-3.5 w-3.5 shrink-0" /> : <Sparkles className="h-3.5 w-3.5 shrink-0" />}
-                            <span className="truncate">
-                              {manualSpark.blind ? '盲盒火花已挂入 · 出字时揭晓' : `已挂入火花：${manualSpark.title}`}
-                            </span>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setManualSpark(null)}
-                            className="shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-opacity hover:opacity-80"
-                            style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}
-                          >
-                            撤销
-                          </button>
-                        </div>
-                      )}
-
-                      {sparkCandidates.length > 0 && (
-                        <div className="space-y-1.5" data-director-spark-candidates="true">
-                          <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            <span>选一条挂入本轮（也可盲盒隐藏剧透）</span>
-                            <button
-                              type="button"
-                              onClick={() => setSparkCandidates([])}
-                              className="df-btn-ghost h-5 px-1.5 text-[10.5px]"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
-                              收起
-                            </button>
-                          </div>
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                            {sparkCandidates.map((spark) => (
-                              <div
-                                key={spark.id}
-                                className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border p-2.5"
-                                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}
-                              >
-                                <div className="min-w-0">
-                                  <div className="truncate text-[12px] font-medium" style={{ color: 'var(--text-main)' }}>
-                                    {spark.title}
-                                  </div>
-                                  <div className="mt-1 line-clamp-2 text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                                    {spark.setup}
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => stageSpark(spark, false)}
-                                    className="df-btn h-6 flex-1 px-2 text-[10.5px] font-medium"
-                                  >
-                                    挂入
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => stageSpark(spark, true)}
-                                    className="df-btn h-6 flex-1 gap-1 px-2 text-[10.5px] font-medium"
-                                    style={{ color: 'var(--accent-primary)' }}
-                                  >
-                                    <Dices className="h-3 w-3 shrink-0" />
-                                    <span>盲盒</span>
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* 分区二：可选导演纸条区 */}
+                {/* 第一屏：核心导演纸条区（置顶） */}
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span
@@ -1240,9 +1074,9 @@ export const ActionDock: React.FC<Props> = ({
                         }}
                       >
                         <Pin className="h-3 w-3 shrink-0" />
-                        <span>常驻基调</span>
+                        <span>常驻每轮生效</span>
                         {!notePinned && Boolean(pinnedNote.trim()) && (
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} title="已保存常驻基调" />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} title="已保存常驻纸条" />
                         )}
                       </button>
                     </span>
@@ -1254,7 +1088,7 @@ export const ActionDock: React.FC<Props> = ({
                       style={{ color: editingChips ? 'var(--accent-primary)' : 'var(--text-muted)' }}
                     >
                       <Pencil className="h-3 w-3 shrink-0" />
-                      <span>{editingChips ? '完成编辑' : '自定义芯片'}</span>
+                      <span>{editingChips ? '完成编辑' : '自定义词条'}</span>
                     </button>
                   </div>
 
@@ -1274,7 +1108,7 @@ export const ActionDock: React.FC<Props> = ({
                       rows={2}
                       placeholder={
                         notePinned
-                          ? '输入跨轮常驻的导演基调（与单轮纸条独立保存，写完每轮自动生效）……'
+                          ? '输入常驻每轮生效的导演纸条（与单轮纸条独立保存，发出后每轮自动生效）……'
                           : (worldPackMeta.narrativeGuidance.oocPlaceholder || '（可选）输入仅本轮生效的节奏、伏笔或互动指引……')
                       }
                       className="w-full resize-none bg-transparent text-[12.5px] leading-relaxed outline-none"
@@ -1283,6 +1117,9 @@ export const ActionDock: React.FC<Props> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5" data-director-note-chips="true">
+                    <span className="mr-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      常用词条
+                    </span>
                     {quickChips.map((chip) => {
                       const active = activeNote.includes(chip.snippet);
                       return (
@@ -1326,19 +1163,19 @@ export const ActionDock: React.FC<Props> = ({
                             value={chip.label}
                             onChange={(e) => updateQuickChips(quickChips.map((item) => item.id === chip.id ? { ...item, label: e.target.value } : item))}
                             className="df-input h-7 w-24 px-2 text-[11px] sm:w-28"
-                            placeholder="标签"
+                            placeholder="词条名"
                           />
                           <input
                             value={chip.snippet}
                             onChange={(e) => updateQuickChips(quickChips.map((item) => item.id === chip.id ? { ...item, snippet: e.target.value } : item))}
                             className="df-input h-7 min-w-0 flex-1 px-2 text-[11px]"
-                            placeholder="点击芯片后填入的导演指令文本"
+                            placeholder="点击词条后填入的导演纸条文本"
                           />
                           <button
                             type="button"
                             onClick={() => updateQuickChips(quickChips.filter((item) => item.id !== chip.id))}
                             className="df-btn-ghost h-7 w-7 shrink-0 p-0"
-                            title="删除芯片"
+                            title="删除词条"
                           >
                             <X className="h-3.5 w-3.5" />
                           </button>
@@ -1349,10 +1186,10 @@ export const ActionDock: React.FC<Props> = ({
                           <button
                             type="button"
                             disabled={quickChips.length >= 16}
-                            onClick={() => updateQuickChips([...quickChips, { id: `chip_${Date.now().toString(36)}`, label: '新芯片', snippet: '新的导演风味指引' }])}
+                            onClick={() => updateQuickChips([...quickChips, { id: `chip_${Date.now().toString(36)}`, label: '新词条', snippet: '新的导演纸条指引' }])}
                             className="df-btn h-6 px-2.5 text-[11px] disabled:opacity-40"
                           >
-                            + 添加芯片
+                            + 添加词条
                           </button>
                           <button
                             type="button"
@@ -1367,6 +1204,253 @@ export const ActionDock: React.FC<Props> = ({
                         </span>
                       </div>
                     </div>
+                  )}
+                </div>
+
+                {/* 第二屏：默认折叠的「自动加戏与节奏控制」折叠条 */}
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    aria-expanded={sparkControlOpen}
+                    onClick={() => setSparkControlOpen((value) => !value)}
+                    className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      background: 'var(--bg-page)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <span className="text-[11.5px] font-medium">自动加戏与节奏控制</span>
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      {manualSpark && (
+                        <span
+                          className="df-badge h-5 px-1.5 text-[10px]"
+                          style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                        >
+                          {manualSpark.blind ? '已设隐藏变故' : '已设本轮变故'}
+                        </span>
+                      )}
+                      {directorPacing?.phase === 'occupied' && (
+                        <span
+                          className="df-badge h-5 px-1.5 text-[10px]"
+                          style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
+                        >
+                          正在推进剧情线
+                        </span>
+                      )}
+                      {directorPacing?.phase === 'breathe' && (
+                        <span
+                          className="df-badge h-5 px-1.5 text-[10px]"
+                          style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                        >
+                          消化余波中
+                        </span>
+                      )}
+                      {directorIntensity === 'off' && (
+                        <span
+                          className="df-badge h-5 px-1.5 text-[10px]"
+                          style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                        >
+                          不加戏
+                        </span>
+                      )}
+                      {directorIntensity === 'dramatic' && (
+                        <span
+                          className="df-badge h-5 px-1.5 text-[10px]"
+                          style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                        >
+                          紧凑多戏
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 shrink-0 transition-transform ${sparkControlOpen ? 'rotate-180' : ''}`}
+                        style={{ color: 'var(--text-muted)' }}
+                      />
+                    </span>
+                  </button>
+                  {sparkControlOpen && (
+                  <div
+                    className="space-y-2.5 rounded-xl border px-3 py-2.5"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      background: 'var(--bg-page)',
+                    }}
+                  >
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2" data-director-control-row="true">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        自动加戏频率
+                      </span>
+                      <span
+                        className="inline-flex rounded-lg p-0.5"
+                        style={{ background: 'var(--bg-elevated)' }}
+                      >
+                        {([
+                          ['off', '不加戏', '关闭后台自动加戏，仅按玩家行动自然推演'],
+                          ['balanced', '自然', '默认自动推进节奏，不写纸条也会生效'],
+                          ['dramatic', '紧凑多戏', '更高频地自动触发伏笔与局势冲突'],
+                        ] as const).map(([value, label, tip]) => {
+                          const active = directorIntensity === value;
+                          return (
+                            <button
+                              key={value}
+                              type="button"
+                              title={tip}
+                              onClick={() => updateDirectorIntensity(value)}
+                              className="h-6 rounded-md px-2.5 text-[11px] font-medium transition-all"
+                              style={{
+                                background: active ? 'var(--bg-page)' : 'transparent',
+                                color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                boxShadow: active ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined,
+                              }}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSuppressSpark((value) => !value)}
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors"
+                        style={{
+                          background: suppressSpark ? 'var(--accent-primary-soft)' : 'transparent',
+                          borderColor: suppressSpark ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                          color: suppressSpark ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                        }}
+                        title="本轮不让后台自动插入新事件，把舞台全留给你的动作"
+                      >
+                        {suppressSpark && <Check className="h-3 w-3 shrink-0" />}
+                        <span>本轮不插入意外</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateSparks()}
+                        disabled={streaming || aftermathPending || generatingSparks}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors disabled:opacity-40"
+                        style={{
+                          background: 'var(--accent-primary-soft)',
+                          borderColor: 'color-mix(in srgb, var(--accent-primary) 35%, transparent)',
+                          color: 'var(--accent-primary)',
+                        }}
+                        title="临时想加个变故？根据当前局势即时构思 3 条可选转折或隐藏剧透"
+                      >
+                        {generatingSparks ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                        ) : (
+                          <Dices className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{generatingSparks ? '构思中…' : '临时加个变故'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {((directorPacing?.phase === 'occupied' || directorPacing?.phase === 'breathe') || manualSpark || sparkCandidates.length > 0) && (
+                    <div className="space-y-2 border-t pt-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                      {(directorPacing?.phase === 'occupied' || directorPacing?.phase === 'breathe') && (
+                        <div
+                          className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px]"
+                          style={{
+                            background: endActiveSpark ? 'var(--accent-danger-soft)' : 'var(--accent-secondary-soft)',
+                            color: endActiveSpark ? 'var(--accent-danger)' : 'var(--accent-secondary)',
+                          }}
+                        >
+                          <span className="min-w-0 truncate font-medium">
+                            {directorPacing.phase === 'breathe'
+                              ? '消化余波中（本轮不塞新意外）'
+                              : `正在推进剧情线「${directorPacing.activeSpark?.title || '当前剧情线'}」（还剩 ${directorPacing.activeSpark?.turnsLeft ?? 0} 回）`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setEndActiveSpark((value) => !value)}
+                            className="shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-opacity hover:opacity-80"
+                            style={{ background: 'var(--bg-page)', color: endActiveSpark ? 'var(--accent-danger)' : 'var(--accent-secondary)' }}
+                            title="点击切换是否在本轮提前结束当前节奏"
+                          >
+                            {endActiveSpark ? '已标定提前结束' : '提前结束'}
+                          </button>
+                        </div>
+                      )}
+
+                      {manualSpark && (
+                        <div
+                          className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]"
+                          style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                            {manualSpark.blind ? <Dices className="h-3.5 w-3.5 shrink-0" /> : <Sparkles className="h-3.5 w-3.5 shrink-0" />}
+                            <span className="truncate">
+                              {manualSpark.blind ? '隐藏剧透已设为本轮 · 出字时揭晓' : `已设本轮变故：${manualSpark.title}`}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setManualSpark(null)}
+                            className="shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-opacity hover:opacity-80"
+                            style={{ background: 'var(--bg-page)', color: 'var(--accent-primary)' }}
+                          >
+                            撤销
+                          </button>
+                        </div>
+                      )}
+
+                      {sparkCandidates.length > 0 && (
+                        <div className="space-y-1.5" data-director-spark-candidates="true">
+                          <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            <span>选一条设为本轮（也可隐藏剧透）</span>
+                            <button
+                              type="button"
+                              onClick={() => setSparkCandidates([])}
+                              className="df-btn-ghost h-5 px-1.5 text-[10.5px]"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              收起
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            {sparkCandidates.map((spark) => (
+                              <div
+                                key={spark.id}
+                                className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border p-2.5"
+                                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate text-[12px] font-medium" style={{ color: 'var(--text-main)' }}>
+                                    {spark.title}
+                                  </div>
+                                  <div className="mt-1 line-clamp-2 text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                    {spark.setup}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => stageSpark(spark, false)}
+                                    className="df-btn h-6 flex-1 px-2 text-[10.5px] font-medium"
+                                  >
+                                    设为本轮
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => stageSpark(spark, true)}
+                                    className="df-btn h-6 flex-1 gap-1 px-2 text-[10.5px] font-medium"
+                                    style={{ color: 'var(--accent-primary)' }}
+                                  >
+                                    <Dices className="h-3 w-3 shrink-0" />
+                                    <span>隐藏剧透</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
                   )}
                 </div>
               </div>
@@ -1572,6 +1656,12 @@ export const ActionDock: React.FC<Props> = ({
                     <span className="hidden sm:inline">
                       {/tok$/i.test(telemetry.compactLabel) ? ' tok' : ''}
                     </span>
+                    {telemetry.cacheHitPct !== null && (
+                      <>
+                        <span className="hidden sm:inline"> · 缓 {telemetry.cacheHitPct}%</span>
+                        <span className="sm:hidden"> · {telemetry.cacheHitPct}%</span>
+                      </>
+                    )}
                   </span>
                 </button>
               )}
@@ -1846,22 +1936,41 @@ export const ActionDock: React.FC<Props> = ({
               ref={telemetryPopoverRef}
               className="df-popover df-popover-in absolute bottom-full left-0 z-30 mb-2 w-[min(440px,100%)] p-3 text-xs"
             >
-              <div className="mb-2 flex items-center justify-between">
+              <div className="mb-2 flex items-center justify-between gap-2">
                 <span
-                  className="flex items-center gap-1.5 text-[11.5px] font-semibold"
+                  className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-semibold"
                   style={{ color: 'var(--text-main)' }}
                 >
-                  <Activity className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
+                  <Activity className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
                   最新回合上下文与生成详情
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setTelemetryOpen(false)}
-                  className="df-btn-ghost h-6 w-6 p-0"
-                  title="收起"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <span
+                    className="df-badge h-5 px-2 text-[10.5px] font-medium"
+                    style={{
+                      background:
+                        telemetry.cacheHitPct !== null
+                          ? 'var(--accent-primary-soft)'
+                          : 'var(--bg-elevated)',
+                      color:
+                        telemetry.cacheHitPct !== null
+                          ? 'var(--accent-primary)'
+                          : 'var(--text-muted)',
+                    }}
+                  >
+                    {telemetry.cacheHitPct !== null
+                      ? `缓存命中 ${telemetry.cacheHitPct}%`
+                      : '未报缓存'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTelemetryOpen(false)}
+                    className="df-btn-ghost h-6 w-6 p-0"
+                    title="收起"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </span>
               </div>
               <TelemetryPopoverContent
                 data={telemetry}

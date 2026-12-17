@@ -231,6 +231,9 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
   app.get('/api/saves/:id/tree', (c) => {
     const store = openSave(c.req.param('id'));
     const tree = store.getAllTurnsTree();
+    if (c.req.query('toc') === '1') {
+      return c.json({ tree, totalNodes: tree.length, tocItems: store.getLineageTocEntries() });
+    }
     return c.json({ tree, totalNodes: tree.length });
   });
 
@@ -249,10 +252,17 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const store = openSave(c.req.param('id'));
     const q = (c.req.query('q') || '').trim();
     if (!q) return c.json({ error: '请输入检索关键词' }, 400);
+    const rawMatchIn = c.req.query('matchIn');
+    if (rawMatchIn !== undefined && rawMatchIn !== 'all' && rawMatchIn !== 'prose' && rawMatchIn !== 'user') {
+      return c.json({ error: 'matchIn 仅支持 all、prose 或 user' }, 400);
+    }
+    const matchIn: 'all' | 'prose' | 'user' = rawMatchIn === 'prose' || rawMatchIn === 'user' ? rawMatchIn : 'all';
+    const rawBookmarkedOnly = c.req.query('bookmarkedOnly');
+    const bookmarkedOnly = rawBookmarkedOnly === '1' || rawBookmarkedOnly === 'true';
     const scope = c.req.query('scope') === 'all' ? 'all' : 'lineage';
     const rawLimit = Number(c.req.query('limit') ?? 30);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 30;
-    return c.json(store.searchProse({ q, scope, limit }));
+    return c.json(store.searchProse({ q, scope, limit, matchIn, bookmarkedOnly }));
   });
 
   app.get('/api/saves/:id/bookmarks', (c) => {

@@ -2,9 +2,7 @@ import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useSt
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
-  ArrowDown,
   ArrowLeft,
-  ArrowUp,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -45,10 +43,12 @@ import {
   type PresetUsageInfo,
   type WorldPackListItem,
 } from '../api.js';
-import { CsvTextInput } from './CsvTextInput.js';
+import { splitCsvValues } from './CsvTextInput.js';
 import { DfSelect } from './DfSelect.js';
 import { DfSwitch } from './DfSwitch.js';
-import { ConfirmDialog, PromptDialog, useConfirmDialog, useEscapeKey } from './DialogModal.js';
+import { ConfirmDialog, DialogModal, PromptDialog, useConfirmDialog, useEscapeKey } from './DialogModal.js';
+import { DEFAULT_CADENCE_PROMPTS } from '../../shared/cadence-prompts.js';
+import { useDragReorder } from './useDragReorder.js';
 import type { StudioJumpRequest } from './StudioWorkspace.js';
 
 type PipelineView = 'writer' | 'director' | 'backend';
@@ -155,7 +155,7 @@ const SECTION_ORDER: Array<{
     key: 'backendGuidance',
     title: '独立流水线（Pass 1 / Pass 3）',
     shortTitle: '独立流水线',
-    shortHint: '分别发给 Pass 1 深谋导演、Pass 3 行动选项或成文校对模型，不占主笔上下文槽位',
+    shortHint: '分别交给剧情规划、行动选项或成文校对模型处理，不占正文主笔槽位',
     dotColor: 'var(--text-muted)',
     defaultSlot: 'options',
   },
@@ -330,15 +330,18 @@ function formatRadioOptionLabel(rawName: string, radioGroup: string): { primary:
   return { primary: cleaned };
 }
 
-function buildGroupActiveSummary(bucket: SemanticGroupBucket): string {
+function buildGroupActiveSummary(
+  bucket: SemanticGroupBucket,
+  isEnabled: (module: PresetModule) => boolean = (module) => module.enabled,
+): string {
   const labels: string[] = [];
   for (const item of bucket.items) {
     if (item.kind === 'radio_group') {
-      const picked = item.modules.find((m) => m.enabled);
+      const picked = item.modules.find((m) => isEnabled(m));
       if (picked) {
         labels.push(formatRadioOptionLabel(picked.name, item.group).primary);
       }
-    } else if (item.module.enabled) {
+    } else if (isEnabled(item.module)) {
       labels.push(formatRadioOptionLabel(item.module.name, '').primary);
     }
   }
@@ -486,7 +489,19 @@ export const PresetsWorkspace: React.FC<Props> = ({
   const [minCharsText, setMinCharsText] = useState('2200');
   const [maxCharsText, setMaxCharsText] = useState('');
   const [cadenceDraft, setCadenceDraft] = useState<CadenceOption>('auto');
-  const [blacklistDraft, setBlacklistDraft] = useState<string[]>([]);
+  const [cadencePromptsDraft, setCadencePromptsDraft] = useState<{ novel: string; dialogue: string }>({
+    novel: '',
+    dialogue: '',
+  });
+  const [cadencePromptsOpen, setCadencePromptsOpen] = useState(false);
+  const [draftModuleStates, setDraftModuleStates] = useState<
+    Record<string, { enabled: boolean; syncToDirector: boolean }>
+  >({});
+  const [draftModuleOrder, setDraftModuleOrder] = useState<string[]>([]);
+  const [draftGate, setDraftGate] = useState<{
+    description: string;
+    resolve: (choice: 'save' | 'discard' | 'cancel') => void;
+  } | null>(null);
   const [savingSpec, setSavingSpec] = useState(false);
 
   const [pipelineView, setPipelineView] = useState<PipelineView>('writer');
@@ -498,6 +513,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
   // Slide-over module editor / creator drawer
   const [editingModId, setEditingModId] = useState<string | null>(null);
   const [modDraft, setModDraft] = useState<ModuleEditDraft | null>(null);
+  const [moduleBlacklistText, setModuleBlacklistText] = useState('');
   const [savingMod, setSavingMod] = useState(false);
   const [addingModule, setAddingModule] = useState(false);
   const [newMod, setNewMod] = useState<{
@@ -532,6 +548,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewAgent, setPreviewAgent] = useState<PresetPreviewAgent>('writer');
   const [previewData, setPreviewData] = useState<Record<PresetPreviewAgent, PresetAgentPreview> | null>(null);
+  const [previewCadencePromptInjected, setPreviewCadencePromptInjected] = useState(false);
+  const [previewCadencePromptText, setPreviewCadencePromptText] = useState('');
   const [worldContextPreview, setWorldContextPreview] = useState<WorldContextPreviewState | null>(null);
   const [previewHighlight, setPreviewHighlight] = useState<
     'world_rules' | 'system_top' | 'constant_lore' | 'before' | 'after' | 'post' | null
@@ -652,11 +670,72 @@ export const PresetsWorkspace: React.FC<Props> = ({
       ...(currentPreset?.spec?.narrativeCadence
         ? { narrativeCadence: currentPreset.spec.narrativeCadence }
         : {}),
-      ...(currentPreset?.spec?.actionRepeatBlacklist !== undefined
-        ? { actionRepeatBlacklist: currentPreset.spec.actionRepeatBlacklist }
-        : {}),
+      cadencePrompts: {
+        novel: currentPreset?.spec?.cadencePrompts?.novel?.trim() || '',
+        dialogue: currentPreset?.spec?.cadencePrompts?.dialogue?.trim() || '',
+      },
     }),
     [currentPreset?.spec],
+  );
+
+  const savedModuleStates = useMemo(() => {
+    const map: Record<string, { enabled: boolean; syncToDirector: boolean }> = {};
+    for (const m of currentPreset?.modules || []) {
+      map[m.id] = { enabled: m.enabled, syncToDirector: m.syncToDirector === true };
+    }
+    return map;
+  }, [currentPreset?.modules]);
+
+  const savedModuleOrder = useMemo(
+    () =>
+      [...(currentPreset?.modules || [])]
+        .sort((a, b) => a.order - b.order)
+        .map((m) => m.id),
+    [currentPreset?.modules],
+  );
+
+  const effectiveDraftModuleOrder = useMemo(() => {
+    const known = new Set((currentPreset?.modules || []).map((m) => m.id));
+    const next = draftModuleOrder.filter((id) => known.has(id));
+    for (const id of savedModuleOrder) {
+      if (!next.includes(id)) next.push(id);
+    }
+    return next;
+  }, [draftModuleOrder, currentPreset?.modules, savedModuleOrder]);
+
+  const draftOrderedModules = useMemo(() => {
+    const byId = new Map((currentPreset?.modules || []).map((m) => [m.id, m]));
+    return effectiveDraftModuleOrder
+      .map((id) => byId.get(id))
+      .filter((m): m is PresetModule => Boolean(m));
+  }, [currentPreset?.modules, effectiveDraftModuleOrder]);
+
+  const resetAllDraftsFromPreset = useCallback((preset: PresetDocument | null) => {
+    const spec = preset?.spec;
+    setMinCharsText(String(spec?.targetMinChars ?? 2200));
+    setMaxCharsText(spec?.targetMaxChars !== undefined ? String(spec.targetMaxChars) : '');
+    setCadenceDraft(spec?.narrativeCadence || 'auto');
+    setCadencePromptsDraft({
+      novel: spec?.cadencePrompts?.novel?.trim() || '',
+      dialogue: spec?.cadencePrompts?.dialogue?.trim() || '',
+    });
+    const states: Record<string, { enabled: boolean; syncToDirector: boolean }> = {};
+    for (const m of preset?.modules || []) {
+      states[m.id] = { enabled: m.enabled, syncToDirector: m.syncToDirector === true };
+    }
+    setDraftModuleStates(states);
+    setDraftModuleOrder(
+      [...(preset?.modules || [])].sort((a, b) => a.order - b.order).map((m) => m.id),
+    );
+  }, []);
+
+  const getDraftModuleEnabled = useCallback(
+    (m: PresetModule) => draftModuleStates[m.id]?.enabled ?? m.enabled,
+    [draftModuleStates],
+  );
+  const getDraftModuleSync = useCallback(
+    (m: PresetModule) => draftModuleStates[m.id]?.syncToDirector ?? (m.syncToDirector === true),
+    [draftModuleStates],
   );
 
   const specValidationError = useMemo(() => {
@@ -685,18 +764,68 @@ export const PresetsWorkspace: React.FC<Props> = ({
       Math.round(minNum) !== savedSpecBaseline.targetMinChars ||
       (maxNum !== undefined ? Math.round(maxNum) : undefined) !== savedSpecBaseline.targetMaxChars ||
       cadenceDraft !== baseCadence ||
-      !sameStringArray(blacklistDraft, savedSpecBaseline.actionRepeatBlacklist)
+      cadencePromptsDraft.novel.trim() !== savedSpecBaseline.cadencePrompts.novel ||
+      cadencePromptsDraft.dialogue.trim() !== savedSpecBaseline.cadencePrompts.dialogue
     );
-  }, [currentPreset, minCharsText, maxCharsText, cadenceDraft, blacklistDraft, savedSpecBaseline]);
+  }, [
+    currentPreset,
+    minCharsText,
+    maxCharsText,
+    cadenceDraft,
+    cadencePromptsDraft,
+    savedSpecBaseline,
+  ]);
+
+  const moduleStatesDirty = useMemo(() => {
+    if (!currentPreset) return false;
+    return currentPreset.modules.some((m) => {
+      const state = draftModuleStates[m.id];
+      const enabled = state ? state.enabled : m.enabled;
+      const sync = state ? state.syncToDirector : m.syncToDirector === true;
+      return enabled !== m.enabled || sync !== (m.syncToDirector === true);
+    });
+  }, [currentPreset, draftModuleStates]);
+
+  const moduleOrderDirty = useMemo(
+    () => effectiveDraftModuleOrder.join('\u0000') !== savedModuleOrder.join('\u0000'),
+    [effectiveDraftModuleOrder, savedModuleOrder],
+  );
+
+  const listDraftDirty = specDirty || moduleStatesDirty || moduleOrderDirty;
+
+  const draftChangeCount = useMemo(() => {
+    if (!currentPreset) return 0;
+    let count = 0;
+    const minNum = Number(minCharsText.trim());
+    const maxNum = maxCharsText.trim() ? Number(maxCharsText.trim()) : undefined;
+    if (Math.round(minNum) !== savedSpecBaseline.targetMinChars) count += 1;
+    if ((maxNum !== undefined ? Math.round(maxNum) : undefined) !== savedSpecBaseline.targetMaxChars) count += 1;
+    if (cadenceDraft !== (savedSpecBaseline.narrativeCadence || 'auto')) count += 1;
+    if (cadencePromptsDraft.novel.trim() !== savedSpecBaseline.cadencePrompts.novel) count += 1;
+    if (cadencePromptsDraft.dialogue.trim() !== savedSpecBaseline.cadencePrompts.dialogue) count += 1;
+    for (const m of currentPreset.modules) {
+      const state = draftModuleStates[m.id];
+      const enabled = state ? state.enabled : m.enabled;
+      const sync = state ? state.syncToDirector : m.syncToDirector === true;
+      if (enabled !== m.enabled) count += 1;
+      if (sync !== (m.syncToDirector === true)) count += 1;
+    }
+    if (moduleOrderDirty) count += 1;
+    return count;
+  }, [
+    currentPreset,
+    minCharsText,
+    maxCharsText,
+    cadenceDraft,
+    cadencePromptsDraft,
+    draftModuleStates,
+    moduleOrderDirty,
+    savedSpecBaseline,
+  ]);
 
   const syncSpecDraftFromBaseline = useCallback(() => {
-    setMinCharsText(String(savedSpecBaseline.targetMinChars));
-    setMaxCharsText(
-      savedSpecBaseline.targetMaxChars !== undefined ? String(savedSpecBaseline.targetMaxChars) : '',
-    );
-    setCadenceDraft(savedSpecBaseline.narrativeCadence || 'auto');
-    setBlacklistDraft([...(savedSpecBaseline.actionRepeatBlacklist || [])]);
-  }, [savedSpecBaseline]);
+    resetAllDraftsFromPreset(currentPreset);
+  }, [currentPreset, resetAllDraftsFromPreset]);
 
   const editingModule = useMemo(
     () => (currentPreset && editingModId ? currentPreset.modules.find((m) => m.id === editingModId) || null : null),
@@ -712,8 +841,13 @@ export const PresetsWorkspace: React.FC<Props> = ({
       .sort((a, b) => a.order - b.order);
   }, [currentPreset, editingModule]);
 
+  const motifBlacklistDraft = useMemo(() => splitCsvValues(moduleBlacklistText), [moduleBlacklistText]);
+
   const modDirty = useMemo(() => {
     if (!editingModule || !modDraft) return false;
+    const motifBlacklistDirty =
+      editingModule.id === 'native_post_no_motif_loop' &&
+      !sameStringArray(motifBlacklistDraft, currentPreset?.spec?.actionRepeatBlacklist || []);
     return (
       editingModule.name !== modDraft.name ||
       (editingModule.group || '自定义模块') !== modDraft.group ||
@@ -721,15 +855,17 @@ export const PresetsWorkspace: React.FC<Props> = ({
       (editingModule.radioGroup || '') !== (modDraft.kind === 'radio' ? modDraft.radioGroup : '') ||
       editingModule.slot !== modDraft.slot ||
       (editingModule.syncToDirector === true) !== modDraft.syncToDirector ||
-      editingModule.content !== modDraft.content
+      editingModule.content !== modDraft.content ||
+      motifBlacklistDirty
     );
-  }, [editingModule, modDraft]);
+  }, [editingModule, modDraft, motifBlacklistDraft, currentPreset?.spec?.actionRepeatBlacklist]);
 
   useEffect(() => {
     if (currentPreset) {
       syncSpecDraftFromBaseline();
       setEditingModId(null);
       setModDraft(null);
+      setModuleBlacklistText('');
       setAddingModule(false);
       setModuleSearch('');
       setSubGroupOpenMap({});
@@ -768,6 +904,11 @@ export const PresetsWorkspace: React.FC<Props> = ({
           setAddingModule(false);
           setEditingModId(targetMod.id);
           setModDraft(makeModuleDraft(targetMod));
+          setModuleBlacklistText(
+            targetMod.id === 'native_post_no_motif_loop'
+              ? (targetPreset.spec?.actionRepeatBlacklist || []).join('\n')
+              : '',
+          );
         }
       }
     }
@@ -777,19 +918,30 @@ export const PresetsWorkspace: React.FC<Props> = ({
   jumpGuardRef.current = async (req: StudioJumpRequest) => {
     if (req.section !== 'presets') return true;
     const switchingPreset = Boolean(req.presetId && req.presetId !== selectedPresetId);
-    if (switchingPreset && (specDirty || modDirty || newModDirty)) {
+    if (switchingPreset && (listDraftDirty || modDirty || newModDirty)) {
       const confirmed = await confirm({
         title: '放弃未保存修改？',
-        description: '当前写作预设存在未保存修改，确认放弃并切换预设？',
+        description: '当前预设存在未保存修改，确认放弃并切换预设？',
         confirmText: '放弃并切换',
         tone: 'danger',
       });
       if (!confirmed) return false;
-      syncSpecDraftFromBaseline();
+      resetAllDraftsFromPreset(currentPreset);
       setEditingModId(null);
       setModDraft(null);
+      setModuleBlacklistText('');
       setAddingModule(false);
       return true;
+    }
+    if (!switchingPreset && req.moduleId && listDraftDirty) {
+      const confirmed = await confirm({
+        title: '放弃未保存修改？',
+        description: '当前预设有未保存修改，确认放弃并跳转到目标模块？',
+        confirmText: '放弃并跳转',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+      resetAllDraftsFromPreset(currentPreset);
     }
     if ((modDirty || newModDirty) && req.moduleId && (addingModule || req.moduleId !== editingModId)) {
       const confirmed = await confirm({
@@ -801,6 +953,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
       if (!confirmed) return false;
       setEditingModId(null);
       setModDraft(null);
+      setModuleBlacklistText('');
       setAddingModule(false);
     }
     return true;
@@ -822,6 +975,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     }
     setEditingModId(null);
     setModDraft(null);
+    setModuleBlacklistText('');
     setAddingModule(false);
   }, [modDirty, newModDirty, confirm]);
 
@@ -843,6 +997,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
         });
         if (seq !== previewSeqRef.current) return;
         setPreviewData(res.agents);
+        setPreviewCadencePromptInjected(res.cadencePromptInjected === true);
+        setPreviewCadencePromptText(res.cadencePromptText || '');
         setWorldContextPreview(res.worldContextPreview ?? null);
       } catch {
         // ignore
@@ -857,44 +1013,93 @@ export const PresetsWorkspace: React.FC<Props> = ({
     }
   }, [currentPreset?.id, currentPreset?.updatedAt, selectedWpId, previewOpen, refreshCompilePreview]);
 
-  const handleSaveSpec = async () => {
-    if (!currentPreset || specValidationError) return;
+  const settleDraftGate = (choice: 'save' | 'discard' | 'cancel') => {
+    const gate = draftGate;
+    setDraftGate(null);
+    gate?.resolve(choice);
+  };
+
+  const ensureListDraftsResolved = async (
+    actionLabel: string,
+  ): Promise<{ ok: boolean; preset?: PresetDocument }> => {
+    if (!currentPreset) return { ok: false };
+    if (!listDraftDirty) return { ok: true, preset: currentPreset };
+    const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
+      setDraftGate({
+        description: `当前预设有未保存修改，需先保存或放弃后再${actionLabel}。`,
+        resolve,
+      });
+    });
+    if (choice === 'cancel') return { ok: false };
+    if (choice === 'discard') {
+      resetAllDraftsFromPreset(currentPreset);
+      return { ok: true, preset: currentPreset };
+    }
+    const saved = await handleSaveAllDrafts();
+    return saved ? { ok: true, preset: saved } : { ok: false };
+  };
+
+  const handleSaveAllDrafts = async (): Promise<PresetDocument | null> => {
+    if (!currentPreset || specValidationError) return null;
     setSavingSpec(true);
     try {
-      if (!lengthModule) {
-        await api.addPresetModule(currentPreset.id, {
-          name: '单回篇幅要求',
-          group: '写前重点强调',
-          kind: 'toggle',
-          enabled: true,
-          slot: 'post_action',
-          content: '本轮正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。',
-        });
-      }
       const nextMin = Math.round(Number(minCharsText.trim()));
       const nextMax = maxCharsText.trim() ? Math.round(Number(maxCharsText.trim())) : null;
-      const { preset: updatedSpecPreset } = await api.patchPresetSpec(currentPreset.id, {
-        targetMinChars: nextMin,
-        targetMaxChars: nextMax,
-        narrativeCadence: cadenceDraft,
-        actionRepeatBlacklist: blacklistDraft,
+      const moduleStates = currentPreset.modules.map((m) => {
+        const state = draftModuleStates[m.id] ?? {
+          enabled: m.enabled,
+          syncToDirector: m.syncToDirector === true,
+        };
+        return {
+          id: m.id,
+          enabled: state.enabled,
+          syncToDirector: isMainPresetSlot(m.slot) ? state.syncToDirector : false,
+        };
       });
+      const { preset: updated } = await api.patchPresetMeta(currentPreset.id, {
+        spec: {
+          targetMinChars: nextMin,
+          targetMaxChars: nextMax,
+          narrativeCadence: cadenceDraft,
+          cadencePrompts: {
+            novel: cadencePromptsDraft.novel.trim() || null,
+            dialogue: cadencePromptsDraft.dialogue.trim() || null,
+          },
+        },
+        moduleStates,
+        orderedModuleIds: effectiveDraftModuleOrder,
+      });
+      resetAllDraftsFromPreset(updated);
       await onPresetsRefresh();
-      const s = updatedSpecPreset.spec;
-      setMinCharsText(String(s?.targetMinChars ?? nextMin));
-      setMaxCharsText(s?.targetMaxChars !== undefined ? String(s.targetMaxChars) : '');
-      setCadenceDraft(s?.narrativeCadence || 'auto');
-      setBlacklistDraft([...(s?.actionRepeatBlacklist || [])]);
-      showToast('已保存篇幅与叙事规格');
+      showToast('已保存预设更改');
+      return updated;
     } catch (err) {
-      pushError('写作预设', '保存篇幅与叙事规格失败', err);
+      pushError('预设', '保存预设更改失败', err);
+      return null;
     } finally {
       setSavingSpec(false);
     }
   };
 
-  const handleCreatePreset = (cloneFromId?: string) => {
-    setPresetPrompt({ cloneFromId, defaultName: cloneFromId ? `${currentPreset?.name || '预设'} 副本` : '新建写作预设' });
+  const handleCreatePreset = async (cloneFromId?: string) => {
+    const resolved = await ensureListDraftsResolved(cloneFromId ? '复制预设' : '新建预设');
+    if (!resolved.ok) return;
+    if (modDirty || newModDirty) {
+      const confirmed = await confirm({
+        title: '放弃模块修改？',
+        description: cloneFromId
+          ? '当前模块有未保存改动，确认放弃并复制预设？'
+          : '当前模块有未保存改动，确认放弃并新建预设？',
+        confirmText: cloneFromId ? '放弃并复制' : '放弃并新建',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+      setEditingModId(null);
+      setModDraft(null);
+      setModuleBlacklistText('');
+      setAddingModule(false);
+    }
+    setPresetPrompt({ cloneFromId, defaultName: cloneFromId ? `${currentPreset?.name || '预设'} 副本` : '新建预设' });
   };
 
   const confirmCreatePreset = async (name: string) => {
@@ -907,14 +1112,14 @@ export const PresetsWorkspace: React.FC<Props> = ({
       showToast(`已创建预设「${preset.name}」`);
       setPresetPrompt(null);
     } catch (err) {
-      pushError('写作预设', '创建预设失败', err);
+      pushError('预设', '创建预设失败', err);
     }
   };
 
   const handleDeletePreset = async () => {
     if (!currentPreset) return;
     const confirmed = await confirm({
-      title: '删除写作预设？',
+      title: '删除预设？',
       description: `确认删除预设「${currentPreset.name}」？此操作不可撤销。`,
       confirmText: '确认删除',
       tone: 'danger',
@@ -943,7 +1148,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
         });
         return;
       }
-      pushError('写作预设', '删除预设失败', err);
+      pushError('预设', '删除预设失败', err);
     }
   };
 
@@ -961,7 +1166,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
       }
       showToast('已强制删除预设，并清除关联作品默认预设绑定');
     } catch (err) {
-      pushError('写作预设', '强制删除预设失败', err);
+      pushError('预设', '强制删除预设失败', err);
     }
   };
 
@@ -989,9 +1194,11 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
   const handleSyncBuiltinModules = async () => {
     if (!currentPreset || syncingBuiltinModules) return;
+    if (!(await ensureListDraftsResolved('补齐官方模块')).ok) return;
     setSyncingBuiltinModules(true);
     try {
       const { preset, addedModuleIds } = await api.syncPresetBuiltinModules(currentPreset.id);
+      resetAllDraftsFromPreset(preset);
       await onPresetsRefresh();
       const names = addedModuleIds.map((id) => preset.modules.find((item) => item.id === id)?.name || id);
       showToast(names.length > 0 ? `已补齐 ${names.length} 个官方模块：${names.join('、')}` : '已是最新，无需补齐模块');
@@ -1005,6 +1212,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
   const handleImportNativeJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!(await ensureListDraftsResolved('导入预设')).ok) {
+      e.target.value = '';
+      return;
+    }
     setImporting(true);
     try {
       const rawJson = JSON.parse(await file.text());
@@ -1025,6 +1236,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     preferredSlot?: PresetSlot,
     defaults?: { group?: string; kind?: 'toggle' | 'radio'; radioGroup?: string },
   ): Promise<boolean> => {
+    if (!(await ensureListDraftsResolved('新增模块')).ok) return false;
     if (modDirty) {
       const confirmed = await confirm({
         title: '放弃模块修改？',
@@ -1036,6 +1248,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     }
     setEditingModId(null);
     setModDraft(null);
+    setModuleBlacklistText('');
     const draft = {
       name: '',
       group: defaults?.group || '自定义模块',
@@ -1057,7 +1270,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     const targetSection = derivePresetUiSection({ slot: newMod.slot });
     const allowMain = isMainPresetSlot(newMod.slot);
     try {
-      await api.addPresetModule(currentPreset.id, {
+      const { preset: updatedPreset } = await api.addPresetModule(currentPreset.id, {
         name: newMod.name.trim(),
         group: targetGroup,
         kind: newMod.kind,
@@ -1067,6 +1280,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
         ...(newMod.syncToDirector && allowMain ? { syncToDirector: true } : {}),
         content: newMod.content,
       });
+      resetAllDraftsFromPreset(updatedPreset);
       await onPresetsRefresh();
       setModuleSearch('');
       setSubGroupOpenMap((prev) => ({ ...prev, [`${targetSection}::${targetGroup}`]: true }));
@@ -1077,46 +1291,88 @@ export const PresetsWorkspace: React.FC<Props> = ({
     }
   };
 
-  const handleMoveModule = async (moduleId: string, direction: 'up' | 'down', siblingIds: string[]) => {
-    if (!currentPreset) return;
-    const idx = siblingIds.indexOf(moduleId);
-    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-    if (idx < 0 || swapIdx < 0 || swapIdx >= siblingIds.length) return;
-    const targetSiblingId = siblingIds[swapIdx];
-    const allSorted = [...currentPreset.modules].sort((a, b) => a.order - b.order).map((m) => m.id);
-    const posA = allSorted.indexOf(moduleId);
-    const posB = allSorted.indexOf(targetSiblingId);
-    if (posA < 0 || posB < 0) return;
-    [allSorted[posA], allSorted[posB]] = [allSorted[posB], allSorted[posA]];
-    try {
-      await api.reorderPresetModules(currentPreset.id, allSorted);
-      await onPresetsRefresh();
-      showToast('已更新模块顺序');
-    } catch (err) {
-      pushError('预设模块', '调整模块顺序失败', err);
-    }
-  };
-
-  const handleRadioGroupChange = async (modules: PresetModule[], nextId: string) => {
-    if (!currentPreset) return;
-    const active = modules.find((module) => module.enabled) || null;
-    if ((nextId || null) === (active?.id || null)) return;
-    try {
-      if (!nextId && active) {
-        await api.patchPresetModule(currentPreset.id, active.id, { enabled: false });
-      } else if (nextId) {
-        const target = modules.find((module) => module.id === nextId);
-        if (!target || target.enabled) return;
-        await api.patchPresetModule(currentPreset.id, target.id, { enabled: true });
+  const handleRadioGroupChange = (modules: PresetModule[], nextId: string) => {
+    setDraftModuleStates((prev) => {
+      const next = { ...prev };
+      for (const m of modules) {
+        const base = prev[m.id] ?? {
+          enabled: m.enabled,
+          syncToDirector: m.syncToDirector === true,
+        };
+        next[m.id] = { ...base, enabled: nextId ? m.id === nextId : false };
       }
-      await onPresetsRefresh();
-      showToast(nextId ? '已切换预设选项' : '已关闭单选组，交由作品决定');
-    } catch (err) {
-      pushError('预设模块', '切换单选模块失败', err);
-    }
+      return next;
+    });
   };
 
-  const openStitchModal = () => {
+  const reorderToggleModules = (
+    draggedId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ) => {
+    if (!currentPreset) return;
+    const mods = new Map(currentPreset.modules.map((m) => [m.id, m]));
+    const dragged = mods.get(draggedId);
+    const target = mods.get(targetId);
+    if (!dragged || !target || dragged.kind === 'radio' || target.kind === 'radio') return;
+    const draggedGroup = dragged.group || '自定义模块';
+    const targetGroup = target.group || '自定义模块';
+    if (dragged.slot !== target.slot || draggedGroup !== targetGroup) return;
+    const isEligible = (id: string) => {
+      const m = mods.get(id);
+      return Boolean(
+        m &&
+          m.kind !== 'radio' &&
+          m.slot === dragged.slot &&
+          (m.group || '自定义模块') === draggedGroup,
+      );
+    };
+    const baseOrder = effectiveDraftModuleOrder;
+    const groupIds = baseOrder.filter(isEligible);
+    const nextGroup = groupIds.filter((id) => id !== draggedId);
+    const targetIdx = nextGroup.indexOf(targetId);
+    if (targetIdx < 0) return;
+    nextGroup.splice(position === 'before' ? targetIdx : targetIdx + 1, 0, draggedId);
+    let groupCursor = 0;
+    const nextOrder = baseOrder.map((id) => (isEligible(id) ? nextGroup[groupCursor++] : id));
+    setDraftModuleOrder(nextOrder);
+  };
+
+  const dragReorder = useDragReorder<PresetModule>({
+    items: draftOrderedModules,
+    getId: (m) => m.id,
+    getLabel: (m) => `拖拽排序：${m.name}`,
+    canReorderPair: (draggedId, targetId, items) => {
+      const a = items.find((item) => item.id === draggedId);
+      const b = items.find((item) => item.id === targetId);
+      return Boolean(
+        a &&
+          b &&
+          a.kind !== 'radio' &&
+          b.kind !== 'radio' &&
+          a.slot === b.slot &&
+          (a.group || '自定义模块') === (b.group || '自定义模块'),
+      );
+    },
+    findNeighbor: (id, direction, items) => {
+      const cur = items.find((item) => item.id === id);
+      if (!cur) return null;
+      const siblings = items.filter(
+        (item) =>
+          item.kind !== 'radio' &&
+          item.slot === cur.slot &&
+          (item.group || '自定义模块') === (cur.group || '自定义模块'),
+      );
+      const idx = siblings.findIndex((item) => item.id === id);
+      if (idx < 0) return null;
+      return siblings[idx + direction]?.id ?? null;
+    },
+    onReorder: (draggedId, targetId, position) =>
+      reorderToggleModules(draggedId, targetId, position),
+  });
+
+  const openStitchModal = async () => {
+    if (!(await ensureListDraftsResolved('导入其他预设模块')).ok) return;
     const defaultSrc = otherPresets[0]?.id || currentPreset?.id || '';
     setStitchSourceId(defaultSrc);
     setStitchSearch('');
@@ -1136,6 +1392,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
         ...(stitchTargetGroup.trim() ? { targetGroup: stitchTargetGroup.trim() } : {}),
         ...(stitchTargetSlot ? { targetSlot: stitchTargetSlot } : {}),
       });
+      resetAllDraftsFromPreset(res.preset);
       await onPresetsRefresh();
       const copiedSet = new Set(res.copiedIds);
       const copiedMods = res.preset.modules.filter((m) => copiedSet.has(m.id));
@@ -1158,8 +1415,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
     }
   };
 
-  const hasAnyDirtyDraft = specDirty || modDirty;
-  const dirtyLabel = specDirty ? '篇幅与叙事规格' : modDirty ? '预设模块' : null;
+  const hasAnyDirtyDraft = listDraftDirty || modDirty || newModDirty;
+  const dirtyLabel = listDraftDirty ? '预设' : modDirty || newModDirty ? '预设模块' : null;
   const dirtyRef = useRef<string | null>(dirtyLabel);
   dirtyRef.current = dirtyLabel;
 
@@ -1170,14 +1427,19 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
   const handleSwitchPreset = async (nextId: string) => {
     if (nextId === selectedPresetId) return;
-    if (specDirty || modDirty) {
+    if (listDraftDirty || modDirty || newModDirty) {
       const confirmed = await confirm({
-        title: '放弃预设修改？',
-        description: '当前预设有未保存的篇幅规格或模块修改，确认放弃并切换预设？',
+        title: '放弃未保存修改？',
+        description: '当前预设有未保存修改，确认放弃并切换预设？',
         confirmText: '放弃并切换',
         tone: 'danger',
       });
       if (!confirmed) return;
+      resetAllDraftsFromPreset(currentPreset);
+      setEditingModId(null);
+      setModDraft(null);
+      setModuleBlacklistText('');
+      setAddingModule(false);
     }
     setSelectedPresetId(nextId);
     onSelectedPresetChange?.(nextId);
@@ -1187,11 +1449,11 @@ export const PresetsWorkspace: React.FC<Props> = ({
     const map = new Map<PresetUiSectionKey, PresetModule[]>();
     for (const s of SECTION_ORDER) map.set(s.key, []);
     if (!currentPreset) return map;
-    for (const m of [...currentPreset.modules].sort((a, b) => a.order - b.order)) {
+    for (const m of draftOrderedModules) {
       map.get(derivePresetUiSection(m))!.push(m);
     }
     return map;
-  }, [currentPreset]);
+  }, [currentPreset, draftOrderedModules]);
 
   const groupsBySection = useMemo(() => {
     const map = new Map<PresetUiSectionKey, SemanticGroupBucket[]>();
@@ -1212,7 +1474,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     let hasThoughtchain = false;
     let hasActiveLengthMacro = false;
     for (const m of currentPreset.modules) {
-      if (!m.enabled) continue;
+      if (!getDraftModuleEnabled(m)) continue;
       if (!isMainPresetSlot(m.slot)) continue;
       const tok = estimateTokens(m.name) + estimateTokens(m.content) + 8;
       if (m.slot === 'system_top') topTok += tok;
@@ -1232,14 +1494,16 @@ export const PresetsWorkspace: React.FC<Props> = ({
       hasThoughtchain,
       hasActiveLengthMacro,
     };
-  }, [currentPreset]);
+  }, [currentPreset, getDraftModuleEnabled]);
 
   const handleRepairLengthMacro = async () => {
     if (!currentPreset) return;
+    if (!(await ensureListDraftsResolved('修复篇幅要求模块')).ok) return;
     try {
+      let updatedPreset: PresetDocument | null = null;
       if (lengthModule) {
         const hasMacro = /\{\{(?:length_range_text|target_min_chars)\}\}/i.test(lengthModule.content);
-        await api.patchPresetModule(currentPreset.id, lengthModule.id, {
+        const { preset } = await api.patchPresetModule(currentPreset.id, lengthModule.id, {
           enabled: true,
           ...(!hasMacro
             ? {
@@ -1247,8 +1511,9 @@ export const PresetsWorkspace: React.FC<Props> = ({
               }
             : {}),
         });
+        updatedPreset = preset;
       } else {
-        await api.addPresetModule(currentPreset.id, {
+        const { preset } = await api.addPresetModule(currentPreset.id, {
           id: 'native_core_length',
           name: '单回篇幅要求',
           group: '写前重点强调',
@@ -1258,20 +1523,22 @@ export const PresetsWorkspace: React.FC<Props> = ({
           order: 900,
           content: '本轮正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。',
         });
+        updatedPreset = preset;
       }
+      if (updatedPreset) resetAllDraftsFromPreset(updatedPreset);
       await onPresetsRefresh();
       showToast('已启用并恢复篇幅约束宏 {{length_range_text}}');
     } catch (err) {
-      pushError('写作预设', '修复篇幅要求模块失败', err);
+      pushError('预设', '修复篇幅要求模块失败', err);
     }
   };
 
   const presetOverview = useMemo(() => {
     const totalModules = currentPreset?.modules.length || 0;
-    const enabledModules = currentPreset?.modules.filter((m) => m.enabled).length || 0;
+    const enabledModules = currentPreset?.modules.filter(getDraftModuleEnabled).length || 0;
     const totalTokens = coldHotTokenStats.coldTok + coldHotTokenStats.hotTok;
     return { totalModules, enabledModules, totalTokens };
-  }, [currentPreset, coldHotTokenStats]);
+  }, [currentPreset, coldHotTokenStats, getDraftModuleEnabled]);
 
   const normalizedQuery = deferredModuleSearch.trim().toLowerCase();
   const isFocusedFilter = normalizedQuery.length > 0;
@@ -1304,10 +1571,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
         sectionDef,
         buckets: filteredBuckets,
         stageTotal: allStageMods.length,
-        stageEnabled: allStageMods.filter((m) => m.enabled).length,
+        stageEnabled: allStageMods.filter(getDraftModuleEnabled).length,
       };
     }).filter((x): x is NonNullable<typeof x> => x !== null);
-  }, [groupsBySection, modulesBySection, normalizedQuery]);
+  }, [groupsBySection, modulesBySection, normalizedQuery, getDraftModuleEnabled]);
 
   const isGroupOpen = useCallback(
     (sectionKey: PresetUiSectionKey, groupName: string, _bucketIndex: number, mods: PresetModule[]): boolean => {
@@ -1349,7 +1616,12 @@ export const PresetsWorkspace: React.FC<Props> = ({
   const isCurrentPresetActive = Boolean(hasActiveSave && currentPreset && currentPreset.id === activePresetId);
 
   const openModuleEditor = async (m: PresetModule) => {
-    if (editingModId !== m.id && modDirty) {
+    const resolved = await ensureListDraftsResolved('编辑模块内容');
+    if (!resolved.ok) return;
+    const sourcePreset = resolved.preset || currentPreset;
+    const freshModule = sourcePreset?.modules.find((item) => item.id === m.id);
+    if (!freshModule) return;
+    if (editingModId !== freshModule.id && modDirty) {
       const confirmed = await confirm({
         title: '放弃模块修改？',
         description: '当前模块有未保存改动，确认放弃并切换编辑另一条模块？',
@@ -1359,8 +1631,13 @@ export const PresetsWorkspace: React.FC<Props> = ({
       if (!confirmed) return;
     }
     setAddingModule(false);
-    setEditingModId(m.id);
-    setModDraft(makeModuleDraft(m));
+    setEditingModId(freshModule.id);
+    setModDraft(makeModuleDraft(freshModule));
+    setModuleBlacklistText(
+      freshModule.id === 'native_post_no_motif_loop'
+        ? (sourcePreset?.spec?.actionRepeatBlacklist || []).join('\n')
+        : '',
+    );
   };
 
   const handleSaveModuleDraft = async () => {
@@ -1372,7 +1649,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     setSavingMod(true);
     const allowMain = isMainPresetSlot(modDraft.slot);
     try {
-      await api.patchPresetModule(currentPreset.id, editingModule.id, {
+      const { preset: moduleUpdatedPreset } = await api.patchPresetModule(currentPreset.id, editingModule.id, {
         name: modDraft.name.trim(),
         group: modDraft.group.trim() || '自定义模块',
         kind: modDraft.kind,
@@ -1381,9 +1658,21 @@ export const PresetsWorkspace: React.FC<Props> = ({
         syncToDirector: modDraft.syncToDirector && allowMain,
         content: modDraft.content,
       });
+      let updatedPreset = moduleUpdatedPreset;
+      if (
+        editingModule.id === 'native_post_no_motif_loop' &&
+        !sameStringArray(motifBlacklistDraft, currentPreset.spec?.actionRepeatBlacklist || [])
+      ) {
+        const { preset: specUpdatedPreset } = await api.patchPresetSpec(currentPreset.id, {
+          actionRepeatBlacklist: motifBlacklistDraft,
+        });
+        updatedPreset = specUpdatedPreset;
+      }
+      resetAllDraftsFromPreset(updatedPreset);
       await onPresetsRefresh();
       setEditingModId(null);
       setModDraft(null);
+      setModuleBlacklistText('');
       showToast('已保存模块改动');
     } catch (err) {
       pushError('预设模块', '保存模块改动失败', err);
@@ -1394,6 +1683,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
   const handleDeleteEditingModule = async () => {
     if (!currentPreset || !editingModule) return;
+    if (!(await ensureListDraftsResolved('删除模块')).ok) return;
     const confirmed = await confirm({
       title: '删除预设模块？',
       description: `确认删除模块「${editingModule.name}」？此操作不可撤销。`,
@@ -1402,10 +1692,12 @@ export const PresetsWorkspace: React.FC<Props> = ({
     });
     if (!confirmed) return;
     try {
-      await api.deletePresetModule(currentPreset.id, editingModule.id);
+      const { preset: updatedPreset } = await api.deletePresetModule(currentPreset.id, editingModule.id);
+      resetAllDraftsFromPreset(updatedPreset);
       await onPresetsRefresh();
       setEditingModId(null);
       setModDraft(null);
+      setModuleBlacklistText('');
       showToast('已删除模块');
     } catch (err) {
       pushError('预设模块', '删除模块失败', err);
@@ -1446,9 +1738,9 @@ export const PresetsWorkspace: React.FC<Props> = ({
       <div className="space-y-3">
         {buckets.map((bucket, bucketIndex) => {
           const open = isGroupOpen(sectionKey, bucket.groupName, bucketIndex, bucket.modules);
-          const subEnabled = bucket.modules.filter((m) => m.enabled).length;
-          const hasDirector = bucket.modules.some((m) => m.syncToDirector);
-          const activeSummary = !open ? buildGroupActiveSummary(bucket) : '';
+          const subEnabled = bucket.modules.filter((m) => getDraftModuleEnabled(m)).length;
+          const hasDirector = bucket.modules.some((m) => getDraftModuleSync(m));
+          const activeSummary = !open ? buildGroupActiveSummary(bucket, getDraftModuleEnabled) : '';
           const toggleSiblingIds = bucket.items
             .filter((it): it is { kind: 'module'; module: PresetModule } => it.kind === 'module')
             .map((it) => it.module.id);
@@ -1510,7 +1802,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                 <div className="df-preset-group-body">
                   {bucket.items.map((entry) => {
                     if (entry.kind === 'radio_group') {
-                      const activeRadio = entry.modules.find((m) => m.enabled) || null;
+                      const activeRadio = entry.modules.find((m) => getDraftModuleEnabled(m)) || null;
                       const defaultEditTarget = activeRadio || entry.modules[0];
 
                       return (
@@ -1557,34 +1849,49 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
                     const m = entry.module;
                     const isEditingThis = editingModId === m.id;
-                    const sibIdx = toggleSiblingIds.indexOf(m.id);
                     const supportsSync = isMainPresetSlot(m.slot);
+                    const draftEnabled = getDraftModuleEnabled(m);
+                    const draftSync = getDraftModuleSync(m);
                     return (
                       <div
                         key={m.id}
+                        {...dragReorder.getRowProps(m)}
                         className="df-preset-toggle-row flex-wrap sm:flex-nowrap"
                         data-editing={isEditingThis ? 'true' : 'false'}
                         data-preset-module={m.id}
                       >
                         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+                          {toggleSiblingIds.length > 1 ? (
+                            <button
+                              type="button"
+                              {...dragReorder.getHandleProps(m)}
+                              className="df-btn-ghost h-6 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
+                              style={{ color: 'var(--text-muted)' }}
+                              title="拖拽排序（≡，Alt+↑/↓ 微调）"
+                            >
+                              <span aria-hidden="true">≡</span>
+                            </button>
+                          ) : (
+                            <span className="h-6 w-6 shrink-0" aria-hidden="true" />
+                          )}
                           <DfSwitch
-                            checked={m.enabled}
+                            checked={draftEnabled}
                             ariaLabel={`启用模块 ${m.name}`}
-                            onChange={async (checked) => {
-                              try {
-                                await api.patchPresetModule(currentPreset.id, m.id, { enabled: checked });
-                                await onPresetsRefresh();
-                                showToast('已自动保存');
-                              } catch (err) {
-                                pushError('预设模块', '切换模块启用状态失败', err);
-                              }
-                            }}
+                            onChange={(checked) =>
+                              setDraftModuleStates((prev) => {
+                                const base = prev[m.id] ?? {
+                                  enabled: m.enabled,
+                                  syncToDirector: m.syncToDirector === true,
+                                };
+                                return { ...prev, [m.id]: { ...base, enabled: checked } };
+                              })
+                            }
                           />
                           <button
                             type="button"
                             onClick={() => openModuleEditor(m)}
                             className="flex min-w-0 items-center gap-2 text-left"
-                            style={{ opacity: m.enabled || isEditingThis ? 1 : 0.56 }}
+                            style={{ opacity: draftEnabled || isEditingThis ? 1 : 0.56 }}
                           >
                             <span className="truncate text-[12.5px] font-medium" style={{ color: 'var(--text-main)' }}>
                               {m.name}
@@ -1596,21 +1903,24 @@ export const PresetsWorkspace: React.FC<Props> = ({
                           {supportsSync && (
                             <button
                               type="button"
-                              onClick={async (e) => {
+                              onClick={(e) => {
                                 e.stopPropagation();
-                                try {
-                                  await api.patchPresetModule(currentPreset.id, m.id, { syncToDirector: !m.syncToDirector });
-                                  await onPresetsRefresh();
-                                  showToast(m.syncToDirector ? '已取消同步给剧情导演' : '已设为同步给剧情导演');
-                                } catch (err) {
-                                  pushError('预设模块', '切换导演同步失败', err);
-                                }
+                                setDraftModuleStates((prev) => {
+                                  const base = prev[m.id] ?? {
+                                    enabled: m.enabled,
+                                    syncToDirector: m.syncToDirector === true,
+                                  };
+                                  return {
+                                    ...prev,
+                                    [m.id]: { ...base, syncToDirector: !draftSync },
+                                  };
+                                });
                               }}
                               className="hidden shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors sm:inline-flex"
                               style={{
-                                background: m.syncToDirector ? 'var(--accent-secondary-soft)' : 'transparent',
-                                color: m.syncToDirector ? 'var(--accent-secondary)' : 'var(--text-muted)',
-                                opacity: m.syncToDirector ? 1 : 0.55,
+                                background: draftSync ? 'var(--accent-secondary-soft)' : 'transparent',
+                                color: draftSync ? 'var(--accent-secondary)' : 'var(--text-muted)',
+                                opacity: draftSync ? 1 : 0.55,
                               }}
                               title="开启后，剧情导演在策划分镜时也会参考这条规则"
                             >
@@ -1620,38 +1930,15 @@ export const PresetsWorkspace: React.FC<Props> = ({
                           <span className="df-tabular mr-1 hidden font-mono text-[10.5px] sm:inline" style={{ color: 'var(--text-muted)' }}>
                             ~{formatTokens(estimateTokens(m.content))}
                           </span>
-                          {toggleSiblingIds.length > 1 && (
-                            <div className="df-preset-row-reorder">
-                              <button
-                                type="button"
-                                disabled={sibIdx <= 0}
-                                onClick={() => void handleMoveModule(m.id, 'up', toggleSiblingIds)}
-                                className="df-btn-ghost h-6 w-6 p-0 disabled:opacity-25"
-                                title="上移排序"
-                                aria-label={`上移 ${m.name}`}
-                              >
-                                <ArrowUp className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={sibIdx < 0 || sibIdx >= toggleSiblingIds.length - 1}
-                                onClick={() => void handleMoveModule(m.id, 'down', toggleSiblingIds)}
-                                className="df-btn-ghost h-6 w-6 p-0 disabled:opacity-25"
-                                title="下移排序"
-                                aria-label={`下移 ${m.name}`}
-                              >
-                                <ArrowDown className="h-3 w-3" />
-                              </button>
-                            </div>
-                          )}
                           <button
                             type="button"
                             onClick={() => openModuleEditor(m)}
-                            className="df-btn-ghost h-7 gap-1 px-2 text-[11px]"
+                            className="df-btn-ghost h-7 w-7 p-0"
                             style={{ color: isEditingThis ? 'var(--accent-primary)' : 'var(--text-muted)' }}
+                            title={`编辑 ${m.name}`}
+                            aria-label={`编辑 ${m.name}`}
                           >
                             <Pencil className="h-3 w-3" />
-                            <span className="hidden sm:inline">编辑</span>
                           </button>
                         </div>
                       </div>
@@ -1813,7 +2100,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                 style={{ color: 'var(--text-main)' }}
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>新建写作预设</span>
+                <span>新建预设</span>
               </button>
               {currentPreset && (
                 <button
@@ -1921,9 +2208,9 @@ export const PresetsWorkspace: React.FC<Props> = ({
       >
         {(
           [
-            ['writer', isMobile ? 'Pass 2 主笔' : 'Pass 2 主笔上下文'],
-            ['director', isMobile ? 'Pass 1 导演' : 'Pass 1 导演上下文'],
-            ['backend', isMobile ? 'Pass 3 后台' : 'Pass 3 后台辅助'],
+            ['writer', '正文主笔'],
+            ['director', '剧情规划'],
+            ['backend', '后台辅助'],
           ] as const
         ).map(([viewKey, label]) => (
           <button
@@ -2074,7 +2361,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
                   </div>
                 )}
 
-              {/* 单一真源：单回篇幅与叙事规格卡片 */}
+              {/* 单一真源：单回篇幅与叙事规格卡片（仅正文主笔视角） */}
+              {pipelineView === 'writer' && (
               <section
                 className="df-card space-y-3 p-4"
                 data-testid="preset-spec-bar"
@@ -2085,7 +2373,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       单回篇幅与叙事规格（唯一生效来源）
                     </div>
                     <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      统一控制主笔与终审精修的字数区间、叙事形态与动作防复读词表，不再由作品配置重复覆盖
+                      统一控制正文主笔与终审精修的字数区间与叙事形态，不再由作品配置重复覆盖
                     </p>
                   </div>
                   {specDirty && (
@@ -2100,9 +2388,24 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
-                    <span className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      单回目标字数范围
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        单回目标字数范围
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (lengthModule) void openModuleEditor(lengthModule);
+                          else void handleRepairLengthMacro();
+                        }}
+                        className="df-btn-ghost h-6 w-6 shrink-0 p-0"
+                        style={{ color: 'var(--text-muted)' }}
+                        title="查看/编辑篇幅提示词"
+                        aria-label="编辑篇幅提示词"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    </div>
                     <div className="flex items-center gap-1.5">
                       <input
                         type="number"
@@ -2133,9 +2436,22 @@ export const PresetsWorkspace: React.FC<Props> = ({
                   </div>
 
                   <div className="space-y-1">
-                    <span className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      叙事形态偏置
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        叙事形态偏置
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCadencePromptsOpen((value) => !value)}
+                        className="df-btn-ghost h-6 w-6 shrink-0 p-0"
+                        style={{ color: cadencePromptsOpen ? 'var(--accent-primary)' : 'var(--text-muted)' }}
+                        title="查看/编辑形态提示词"
+                        aria-label="查看/编辑形态提示词"
+                        aria-expanded={cadencePromptsOpen}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    </div>
                     <div className="df-segmented grid w-full grid-cols-3 text-[11px]" role="radiogroup" aria-label="叙事形态偏置">
                       {(
                         [
@@ -2163,17 +2479,51 @@ export const PresetsWorkspace: React.FC<Props> = ({
                   </div>
                 </div>
 
-                <div className="space-y-1">
-                  <span className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    高频动作防复读词表（逗号或换行分隔，留空则不额外约束）
-                  </span>
-                  <CsvTextInput
-                    values={blacklistDraft}
-                    onCommit={(next) => setBlacklistDraft(next || [])}
-                    placeholder="例如：指尖微蜷, 喉结滚动, 垂眸, 轻笑一声"
-                    className="df-input h-8 w-full px-3 text-xs"
-                  />
-                </div>
+                {cadencePromptsOpen && (
+                  <div
+                    className="space-y-2.5 rounded-xl border px-3 py-2.5"
+                    style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-page)' }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        叙事形态提示词（留空即恢复默认，修改会并入当前预设草稿）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCadencePromptsOpen(false)}
+                        className="df-btn-ghost h-6 px-2 text-[10.5px]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        收起
+                      </button>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      {(['novel', 'dialogue'] as const).map((cadenceKey) => (
+                        <label key={cadenceKey} className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            {cadenceKey === 'novel' ? '小说叙事' : '对话节奏'}
+                          </span>
+                          <textarea
+                            value={cadencePromptsDraft[cadenceKey]}
+                            onChange={(e) =>
+                              setCadencePromptsDraft((prev) => ({
+                                ...prev,
+                                [cadenceKey]: e.target.value,
+                              }))
+                            }
+                            rows={4}
+                            maxLength={4000}
+                            placeholder={DEFAULT_CADENCE_PROMPTS[cadenceKey]}
+                            className="df-input w-full resize-y p-2 text-[11px] leading-relaxed"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                      留空保存即删除该形态自定义文本、回退内置默认；仅当明确选择叙事形态或存在自定义文本时，才会注入正文主笔的 L0 极冷前缀。
+                    </div>
+                  </div>
+                )}
 
                 {specValidationError && (
                   <div className="text-[11px]" style={{ color: 'var(--accent-danger)' }}>
@@ -2181,6 +2531,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                   </div>
                 )}
               </section>
+              )}
 
               {/* 按需轻量告警条 */}
               {pipelineView === 'writer' &&
@@ -2281,7 +2632,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                   <button
                     type="button"
                     data-testid="preset-stitch-btn"
-                    onClick={openStitchModal}
+                    onClick={() => void openStitchModal()}
                     className="df-btn h-8 shrink-0 px-2.5 text-xs"
                     title="从其他预设挑选模块复制到当前预设"
                   >
@@ -2317,7 +2668,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       style={{ color: 'var(--text-muted)' }}
                     >
                       <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        {`未找到匹配「${moduleSearch.trim()}」的主笔上下文模块`}
+                        {`未找到匹配「${moduleSearch.trim()}」的正文主笔模块`}
                       </div>
                       <button
                         type="button"
@@ -2438,9 +2789,13 @@ export const PresetsWorkspace: React.FC<Props> = ({
                           m.name.toLowerCase().includes(normalizedQuery) ||
                           (m.group || '').toLowerCase().includes(normalizedQuery) ||
                           m.content.toLowerCase().includes(normalizedQuery);
-                        return matchQ && (m.slot === 'director' || (isMainPresetSlot(m.slot) && m.syncToDirector === true));
+                        return matchQ && (m.slot === 'director' || (isMainPresetSlot(m.slot) && getDraftModuleSync(m)));
                       })
-                      .sort((a, b) => a.order - b.order);
+                      .sort(
+                        (a, b) =>
+                          effectiveDraftModuleOrder.indexOf(a.id) -
+                          effectiveDraftModuleOrder.indexOf(b.id),
+                      );
                     const buckets = groupSectionBySemanticGroup(syncedMods);
                     return (
                       <section className="df-preset-stage">
@@ -2472,7 +2827,11 @@ export const PresetsWorkspace: React.FC<Props> = ({
                   ).map(([slotKey, emptyLabel]) => {
                     const slotMods = [...currentPreset.modules]
                       .filter((m) => m.slot === slotKey)
-                      .sort((a, b) => a.order - b.order);
+                      .sort(
+                        (a, b) =>
+                          effectiveDraftModuleOrder.indexOf(a.id) -
+                          effectiveDraftModuleOrder.indexOf(b.id),
+                      );
                     const filteredSlotMods = normalizedQuery
                       ? slotMods.filter(
                           (m) =>
@@ -2493,7 +2852,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
             </div>
           </div>
 
-          {specDirty && (
+          {listDraftDirty && (
             <div
               data-testid="preset-spec-savebar"
               className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-xs sm:px-6"
@@ -2501,13 +2860,13 @@ export const PresetsWorkspace: React.FC<Props> = ({
             >
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full" style={{ background: 'var(--log-warn)' }} />
-                <span className="font-medium">篇幅与叙事规格有未保存修改</span>
+                <span className="font-medium">有未保存修改（{draftChangeCount} 项改动）</span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={savingSpec}
-                  onClick={syncSpecDraftFromBaseline}
+                  onClick={() => resetAllDraftsFromPreset(currentPreset)}
                   className="df-btn h-7 px-3 text-xs"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -2516,11 +2875,11 @@ export const PresetsWorkspace: React.FC<Props> = ({
                 <button
                   type="button"
                   disabled={savingSpec || Boolean(specValidationError)}
-                  onClick={() => void handleSaveSpec()}
+                  onClick={() => void handleSaveAllDrafts()}
                   className="df-btn-primary h-7 px-3.5 text-xs"
                 >
                   <Save className="h-3.5 w-3.5" />
-                  <span>{savingSpec ? '保存中…' : '保存规格'}</span>
+                  <span>{savingSpec ? '保存中…' : '保存更改'}</span>
                 </button>
               </div>
             </div>
@@ -2743,7 +3102,12 @@ export const PresetsWorkspace: React.FC<Props> = ({
                           ariaLabel={`启用模块 ${editingModule.name}`}
                           onChange={async (checked) => {
                             try {
-                              await api.patchPresetModule(currentPreset.id, editingModule.id, { enabled: checked });
+                              const { preset: updatedPreset } = await api.patchPresetModule(
+                                currentPreset.id,
+                                editingModule.id,
+                                { enabled: checked },
+                              );
+                              resetAllDraftsFromPreset(updatedPreset);
                               await onPresetsRefresh();
                               showToast('已自动保存');
                             } catch (err) {
@@ -2938,6 +3302,43 @@ export const PresetsWorkspace: React.FC<Props> = ({
                         className="df-input min-h-[220px] w-full flex-1 resize-y p-3 font-mono text-xs leading-relaxed"
                       />
                     </label>
+
+                    {editingModule?.id === 'native_post_no_motif_loop' && (
+                      <div
+                        className="space-y-2 rounded-xl border px-3 py-2.5"
+                        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-page)' }}
+                      >
+                        <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                          防复读词表（逗号、顿号或换行分隔）
+                        </div>
+                        <textarea
+                          value={moduleBlacklistText}
+                          onChange={(e) => setModuleBlacklistText(e.target.value)}
+                          onBlur={() => setModuleBlacklistText(splitCsvValues(moduleBlacklistText).join('\n'))}
+                          rows={3}
+                          placeholder="例如：指尖微蜷, 喉结滚动, 垂眸, 轻笑一声"
+                          className="df-input min-h-[76px] w-full resize-y px-3 py-2 text-xs leading-relaxed"
+                        />
+                        <div className="text-[10.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                          <code className="font-mono">
+                            {'{{action_repeat_blacklist}}'}
+                          </code>{' '}
+                          → {motifBlacklistDraft.length > 0 ? motifBlacklistDraft.join('、') : '（未额外限定）'}
+                        </div>
+                        <div
+                          className="max-h-24 overflow-y-auto whitespace-pre-wrap rounded-lg px-2.5 py-2 font-mono text-[10.5px] leading-relaxed"
+                          style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                        >
+                          {modDraft.content.replace(
+                            /\{\{\s*action_repeat_blacklist\s*\}\}/gi,
+                            motifBlacklistDraft.length > 0 ? motifBlacklistDraft.join('、') : '（未额外限定）',
+                          )}
+                        </div>
+                        <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          词表修改并入当前模块草稿，点「保存模块」统一落盘；点「取消/关闭」会丢弃本次词表修改。
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div
@@ -3031,7 +3432,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                         color: previewAgent === ag ? 'var(--accent-primary)' : 'var(--text-muted)',
                       }}
                     >
-                      {ag === 'writer' ? '写作' : ag === 'director' ? '剧情规划' : ag === 'options' ? '行动选项' : '成文校对'}
+                      {ag === 'writer' ? '正文主笔' : ag === 'director' ? '剧情规划' : ag === 'options' ? '行动选项' : '成文校对'}
                     </button>
                   ))}
                 </div>
@@ -3083,12 +3484,39 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       <div className="flex items-center justify-between text-[11px] font-semibold">
                         <span>{previewAgent === 'writer' ? '冷区规则（before_history）' : `${previewAgent} 主提示`}</span>
                         <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                          ~{formatTokens(previewData[previewAgent].beforeHistoryEstTokens)} tok
+                          ~{formatTokens(
+                            previewData[previewAgent].beforeHistoryEstTokens +
+                              (previewAgent === 'writer' && previewCadencePromptInjected && previewCadencePromptText
+                                ? estimateTokens(`<module name="叙事形态">\n${previewCadencePromptText}\n</module>`)
+                                : 0),
+                          )}{' '}
+                          tok
                         </span>
                       </div>
                       <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                         {previewData[previewAgent].beforeHistoryText || '（未启用模块）'}
                       </pre>
+                      {previewAgent === 'writer' && (
+                        <div className="border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                          {previewCadencePromptInjected && previewCadencePromptText ? (
+                            <>
+                              <div className="flex items-center justify-between text-[10.5px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                                <span>叙事形态提示词（L0 极冷 · 已注入）</span>
+                                <span className="font-mono font-normal" style={{ color: 'var(--text-muted)' }}>
+                                  ~{formatTokens(estimateTokens(previewCadencePromptText))} tok
+                                </span>
+                              </div>
+                              <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                {previewCadencePromptText}
+                              </pre>
+                            </>
+                          ) : (
+                            <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                              叙事形态：当前为「自动判断」且未填写自定义文案，L0 极冷不额外注入。
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                     {previewAgent === 'writer' && (
                       <>
@@ -3329,11 +3757,46 @@ export const PresetsWorkspace: React.FC<Props> = ({
         onConfirm={() => void confirmForceDeletePreset()}
       />
 
+      <DialogModal
+        open={Boolean(draftGate)}
+        onClose={() => settleDraftGate('cancel')}
+        title="当前预设有未保存修改"
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="df-btn h-9 px-3 text-xs" onClick={() => settleDraftGate('cancel')}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="df-btn h-9 px-3 text-xs"
+              style={{ color: 'var(--accent-danger)' }}
+              disabled={savingSpec}
+              onClick={() => settleDraftGate('discard')}
+            >
+              放弃修改并继续
+            </button>
+            <button
+              type="button"
+              className="df-btn-primary h-9 px-3 text-xs"
+              disabled={savingSpec || Boolean(specValidationError)}
+              onClick={() => settleDraftGate('save')}
+            >
+              {savingSpec ? '保存中…' : '保存并继续'}
+            </button>
+          </>
+        }
+      >
+        <p className="whitespace-pre-wrap text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+          {draftGate?.description}
+        </p>
+      </DialogModal>
+
       {confirmDialog}
 
       <PromptDialog
         open={Boolean(presetPrompt)}
-        title={presetPrompt?.cloneFromId ? '复制写作预设' : '新建写作预设'}
+        title={presetPrompt?.cloneFromId ? '复制预设' : '新建预设'}
         label="预设名称"
         defaultValue={presetPrompt?.defaultName}
         onClose={() => setPresetPrompt(null)}

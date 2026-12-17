@@ -241,8 +241,8 @@ export const StudioWorkspace: React.FC<Props> = ({
       {(
         [
           ['world', Compass, '作品', '作品'],
-          ['presets', Sliders, '写作预设', '预设'],
-          ['rules', Code2, '文本规则', '规则'],
+          ['presets', Sliders, '预设', '预设'],
+          ['rules', Code2, '正则', '正则'],
           ['context', Layers, '上下文总览', '总览'],
         ] as const
       ).map(([key, Icon, label, shortLabel]) => {

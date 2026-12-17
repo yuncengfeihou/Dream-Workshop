@@ -611,6 +611,12 @@ async function generateTurnFromParent(
   } = frame;
   const effectiveDirectorMode = normalizeDirectorMode(actionIntent.directorMode);
 
+  const motifLoopModule = preset.modules.find((item) => item.id === 'native_post_no_motif_loop');
+  const effectiveActionRepeatBlacklist =
+    motifLoopModule && motifLoopModule.enabled === false
+      ? []
+      : preset.spec?.actionRepeatBlacklist;
+
   // ==================== Pass 0（确定性状态 + Jev 图谱路由 + 游玩历史记忆精排） ====================
   const compiled = await runPass0Compiler({
     worldPack,
@@ -622,7 +628,7 @@ async function generateTurnFromParent(
     l1WindowTurnIds: windowTurnIds,
     routerProviderOverride,
     textRules,
-    actionRepeatBlacklist: preset.spec?.actionRepeatBlacklist,
+    actionRepeatBlacklist: effectiveActionRepeatBlacklist,
     signal,
     trace,
   });

@@ -1561,7 +1561,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                                   onChange={(event) => updateDraft({ contextWindowTokens: event.target.value })}
                                   inputMode="numeric"
                                   placeholder="留空表示不设上限"
-                                  aria-label="主笔上下文窗口上限（tokens）"
+                                  aria-label="正文主笔窗口上限（tokens）"
                                   data-testid="writer-context-window-input"
                                   className="df-input h-8 min-w-0 flex-1 px-2.5 font-mono text-[11px]"
                                 />

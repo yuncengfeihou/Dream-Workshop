@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import type { CopilotMessageRecord, CopilotPersona, SaveMeta } from '../../shared/types.js';
+import { isCopilotPersona } from '../../shared/copilot-personas.js';
 import { RevisionConflictError, type SaveStore } from '../db/save-store.js';
 import { runCopilotTurn } from '../engine/copilot-chat.js';
 import { log } from '../logger.js';
@@ -13,6 +14,7 @@ interface CopilotSseParams {
   history: CopilotMessageRecord[];
   persona: CopilotPersona;
   unlockHiddenLore: boolean;
+  customRolePrompt?: string;
   deepPass0: boolean;
   expectedRevision?: number;
   userMessage?: CopilotMessageRecord | null;
@@ -28,7 +30,13 @@ interface CopilotSseParams {
 }
 
 function readCopilotPersona(raw: unknown): CopilotPersona {
-  return raw === 'archivist' ? 'archivist' : 'companion';
+  return isCopilotPersona(raw) ? raw : 'companion';
+}
+
+function readCustomPersonaPrompt(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().slice(0, 2000);
+  return clean || undefined;
 }
 
 function readCopilotQuestion(raw: unknown): string {
@@ -121,6 +129,7 @@ export function registerCopilotRoutes(deps: CopilotRouteDeps): void {
               history: effectiveHistory,
               persona: params.persona,
               unlockHiddenLore: params.unlockHiddenLore,
+              customRolePrompt: params.customRolePrompt,
               deepPass0: params.deepPass0,
               expectedRevision: effectiveExpectedRevision,
               signal: abortController.signal,
@@ -278,6 +287,7 @@ export function registerCopilotRoutes(deps: CopilotRouteDeps): void {
       history: [],
       persona: readCopilotPersona(body.persona),
       unlockHiddenLore: body.unlockHiddenLore === true,
+      customRolePrompt: readCustomPersonaPrompt(body.customPersonaPrompt),
       deepPass0: body.deepPass0 !== false,
       expectedRevision: meta.timelineRevision,
       beforeStream: ({ store: s, meta: latestMeta }) => {
@@ -347,6 +357,7 @@ export function registerCopilotRoutes(deps: CopilotRouteDeps): void {
       history: preCheckList.slice(0, preLastUserIdx).filter((m) => m.role !== 'error'),
       persona: readCopilotPersona(body.persona),
       unlockHiddenLore: body.unlockHiddenLore === true,
+      customRolePrompt: readCustomPersonaPrompt(body.customPersonaPrompt),
       deepPass0: body.deepPass0 !== false,
       expectedRevision: meta.timelineRevision,
       beforeStream: ({ store: s, meta: latestMeta }) => {
@@ -411,6 +422,7 @@ export function registerCopilotRoutes(deps: CopilotRouteDeps): void {
       history: [],
       persona: readCopilotPersona(body.persona),
       unlockHiddenLore: body.unlockHiddenLore === true,
+      customRolePrompt: readCustomPersonaPrompt(body.customPersonaPrompt),
       deepPass0: body.deepPass0 !== false,
       expectedRevision: meta.timelineRevision,
       beforeStream: ({ store: s, meta: latestMeta }) => {

@@ -50,6 +50,7 @@ export interface CopilotTurnParams {
   history: CopilotMessageRecord[];
   persona: CopilotPersona;
   unlockHiddenLore: boolean;
+  customRolePrompt?: string;
   deepPass0: boolean;
   expectedRevision?: number;
   signal: AbortSignal;
@@ -271,6 +272,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
       question,
       persona: params.persona,
       unlockHiddenLore: params.unlockHiddenLore,
+      customRolePrompt: params.customRolePrompt,
       textRules,
     });
 

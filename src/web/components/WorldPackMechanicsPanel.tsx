@@ -304,7 +304,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
                 后台场记状态结算补充规则
               </div>
               <span className="df-pill h-5 px-2 text-[10px]" style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}>
-                作用对象：仅后台场记（不占主笔上下文）
+                作用对象：仅后台场记（不占正文主笔槽位）
               </span>
             </div>
             <textarea
@@ -414,10 +414,10 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
 
           {onOpenTextRules && (
             <div className="df-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[11px]">
-              <span style={{ color: 'var(--text-muted)' }}>作品专属的正则清洗与阅读排版规则位于工坊顶栏「文本规则」。</span>
+              <span style={{ color: 'var(--text-muted)' }}>作品专属的正则清洗与阅读排版规则位于工坊顶栏「正则」。</span>
               <button type="button" onClick={onOpenTextRules} className="df-btn h-7 gap-1 px-2.5 text-[11px]">
                 <ExternalLink className="h-3 w-3" />
-                <span>前往文本规则</span>
+                <span>前往正则</span>
               </button>
             </div>
           )}

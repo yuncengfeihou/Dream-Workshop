@@ -542,7 +542,7 @@ function verifyM21DirectSliceBaseline(
     'handleDeleteRelation',
     'handleSaveOpening',
     'handleDeleteOpening',
-    'handleReorderOpening',
+    'handleSaveOpeningOrder',
     'handleSaveMeta',
     'persistUiExtensions',
     'handleManualLintClick',
@@ -1339,7 +1339,7 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     'v0.12: Prompt 分段必须显示缓存状态徽章',
   );
   assert.ok(
-    turnInspectSource.includes('主笔上下文窗口占用') && turnInspectSource.includes('writerContextWindowTokens'),
+    turnInspectSource.includes('正文主笔窗口占用') && turnInspectSource.includes('writerContextWindowTokens'),
     'v0.12: 透视镜必须显示可选主笔窗口占比条',
   );
   assert.ok(
@@ -1472,11 +1472,14 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
       delete (globalThis as unknown as { window?: unknown }).window;
       const markupNoWindow = renderToStaticMarkup(React.createElement(TurnInspectContent, {
         snapshot: renderSnapshot4,
-        initialTab: 'prompt',
+        initialTab: 'cache',
         cacheDiff: abnormalDiff,
       }));
-      assert.ok(markupNoWindow.includes('缓存前缀诊断'), 'S4: SSR 无 window 也必须渲染缓存诊断卡');
-      assert.ok(!/<details[^>]*\bopen\b/.test(markupNoWindow), 'S4: 无 window / 移动端默认不得展开诊断 details');
+      assert.ok(markupNoWindow.includes('缓存前缀诊断'), 'S4: SSR 无 window 也必须渲染缓存诊断页签内容');
+      for (const label of ['实报缓存命中率', '本地估算命中率', '实报命中率较上回', '估算命中 / 断层 / 级联 / 新增']) {
+        assert.ok(markupNoWindow.includes(label), `S4: 缓存诊断页签必须直接展示四格指标「${label}」`);
+      }
+      assert.ok(!markupNoWindow.includes('<details'), 'S4: 缓存诊断页签不得默认折叠');
 
       (globalThis as unknown as { window?: unknown }).window = {
         matchMedia: (query: string) => ({
@@ -1487,23 +1490,28 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
       };
       const markupAbnormal = renderToStaticMarkup(React.createElement(TurnInspectContent, {
         snapshot: renderSnapshot4,
-        initialTab: 'prompt',
+        initialTab: 'cache',
         cacheDiff: abnormalDiff,
       }));
+      assert.ok(markupAbnormal.includes('缓存诊断'), 'S4: 必须渲染独立第 6 页签「缓存诊断」');
       assert.ok(markupAbnormal.includes('L0 极冷前缀变更'), 'S4: 异常冷区断层必须渲染分类标签');
       assert.ok(markupAbnormal.includes('&lt;constant_lore&gt;'), 'S4: 断层弹窗必须展示 subSection 定位');
       assert.ok(markupAbnormal.includes('旧设定') && markupAbnormal.includes('新设定'), 'S4: L0 断层必须渲染紧凑行级 Diff');
-      assert.ok(/<details[^>]*\bopen\b/.test(markupAbnormal), 'S4: 桌面端异常断层诊断卡必须默认展开');
+      assert.ok(!markupAbnormal.includes('<details'), 'S4: 缓存诊断页签直接展示完整内容，不再依赖 details 折叠');
 
       const markupHealthy = renderToStaticMarkup(React.createElement(TurnInspectContent, {
         snapshot: renderSnapshot4,
-        initialTab: 'prompt',
+        initialTab: 'cache',
         cacheDiff: healthyDiff,
         writerContextWindowTokens: 2400,
       }));
       assert.ok(markupHealthy.includes('正常续写（前缀命中）'), 'S4: 健康续写必须渲染 normal_append 标签');
       assert.ok(markupHealthy.includes('已超过 85% 提醒线'), 'S4: 窗口占比 87.5% 必须显示 85% 提醒');
-      assert.ok(!/<details[^>]*\bopen\b/.test(markupHealthy), 'S4: 健康续写诊断卡默认必须收起');
+      for (const label of ['实报缓存命中率', '本地估算命中率', '实报命中率较上回', '估算命中 / 断层 / 级联 / 新增']) {
+        assert.ok(markupHealthy.includes(label), `S4: 健康续写也必须直接展示四格指标「${label}」`);
+      }
+      assert.ok(!markupHealthy.includes('<details'), 'S4: 健康续写诊断卡也必须直接展示，不默认收起');
+      assert.ok(markupHealthy.includes('全阶段耗时分布'), 'S4: 缓存诊断页签必须收拢全阶段耗时分布');
 
       const markupAlert95 = renderToStaticMarkup(React.createElement(TurnInspectContent, {
         snapshot: renderSnapshot4,
@@ -1512,13 +1520,18 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
         writerContextWindowTokens: 2200,
       }));
       assert.ok(markupAlert95.includes('已接近或超过设定窗口上限'), 'S4: 窗口占比 95.5% 必须显示 95% 告警');
+      assert.ok(!markupAlert95.includes('缓存前缀诊断'), 'S4: 概览 prompt 页签不得堆叠缓存诊断卡');
 
       const markupNoCacheDiff = renderToStaticMarkup(React.createElement(TurnInspectContent, {
         snapshot: renderSnapshot4,
         initialTab: 'prompt',
         cacheDiff: null,
       }));
-      assert.ok(!markupNoCacheDiff.includes('缓存前缀诊断'), 'S4: cacheDiff=null 时不得渲染缓存诊断卡');
+      assert.ok(!markupNoCacheDiff.includes('缓存前缀诊断'), 'S4: 概览 prompt 页签不得堆叠缓存诊断卡');
+      assert.ok(
+        markupNoCacheDiff.includes('耗时') && markupNoCacheDiff.includes('上下文估算与窗口'),
+        'S4: 概览区必须保留 4 格摘要卡',
+      );
     } finally {
       if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
       else (globalThis as unknown as { window?: unknown }).window = prevWindow;
@@ -1551,6 +1564,82 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     webStorageViolations.length,
     0,
     `v0.12: 浏览器业务存储红线被触碰：\n${webStorageViolations.join('\n')}`,
+  );
+
+  // v0.13：全站术语统一、正则页去系统内置独立页签与折叠态、拖拽与全量草稿源码防线
+  assert.equal(UI_DOMAIN_TERMS.textRules, '正则', 'v0.13: 术语表必须将 textRules 统一为「正则」');
+  const forbiddenUiTerms = ['写作预设', '文本规则', '主笔上下文', '导演上下文', 'Pass 3 后台辅助'];
+  const terminologyViolations: string[] = [];
+  for (const fp of walkTsFiles(path.join(PROJECT_ROOT, 'src/web'))) {
+    const content = fs.readFileSync(fp, 'utf8');
+    for (const term of forbiddenUiTerms) {
+      if (content.includes(term)) terminologyViolations.push(`${path.relative(PROJECT_ROOT, fp)} → ${term}`);
+    }
+  }
+  assert.equal(
+    terminologyViolations.length,
+    0,
+    `v0.13: 前端可见术语尚未统一：\n${terminologyViolations.join('\n')}`,
+  );
+  assert.ok(
+    rulesSource.includes('系统内置正则（只读，全局生效') &&
+      rulesSource.includes('builtinGroupExpanded') &&
+      !rulesSource.includes("['builtin', '系统内置']") &&
+      !rulesSource.includes('新增写入目标') &&
+      rulesSource.includes("filterTier !== 'all'"),
+    'v0.13: 正则页必须移除系统内置独立页签与新增写入目标，系统内置必须默认折叠且仅在可写页签展示新增/模板',
+  );
+  const dragHookSource = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/useDragReorder.ts'),
+    'utf8',
+  );
+  assert.ok(
+    dragHookSource.includes('altKey') && dragHookSource.includes('dataTransfer') && dragHookSource.includes('data-drag-over'),
+    'v0.13: useDragReorder 必须支持 HTML5 拖拽与 Alt+方向键键盘排序',
+  );
+  const presetsSource13 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/PresetsWorkspace.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    presetsSource13.includes("pipelineView === 'writer' &&") &&
+      presetsSource13.includes('handleSaveAllDrafts') &&
+      presetsSource13.includes('有未保存修改（') &&
+      presetsSource13.includes('保存并继续'),
+    'v0.13: PresetsWorkspace 必须落实正文主笔视图限定与全量草稿保存条',
+  );
+  assert.ok(
+    presetsSource13.includes('cadencePromptsDraft') &&
+      presetsSource13.includes('draftModuleStates') &&
+      presetsSource13.includes('useDragReorder') &&
+      presetsSource13.includes('当前预设有未保存修改'),
+    'v0.13: PresetsWorkspace 必须实现规格/开关/排序全量草稿与未保存确认',
+  );
+  const wpConfigSource13 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/WorldPackConfigPanel.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    !wpConfigSource13.includes('保存排序') &&
+      !wpConfigSource13.includes('放弃排序修改') &&
+      wpConfigSource13.includes('开场白顺序有未保存修改') &&
+      wpConfigSource13.includes('useDragReorder') &&
+      wpConfigSource13.includes('≡'),
+    'v0.13: 开场白列表必须保留 ≡ 拖拽排序，但重复行内保存条必须移除并直达统一底栏',
+  );
+  const wpStudioSource13 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/WorldPackStudio.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    wpStudioSource13.includes('openingOrderDraft') &&
+      wpStudioSource13.includes('handleSaveOpeningOrder') &&
+      wpStudioSource13.includes('ensureOpeningOrderResolved') &&
+      wpStudioSource13.includes('openingOrderDirty') &&
+      wpStudioSource13.includes('保存排序并继续') &&
+      wpStudioSource13.includes('放弃排序并继续') &&
+      wpStudioSource13.includes("title: '放弃未保存修改？'"),
+    'v0.13: WorldPackStudio 必须将开场白排序纳入统一底栏草稿、确认弹窗与保存/放弃后继续',
   );
   const sandboxDrawerSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src/web/components/SandboxDrawer.tsx'), 'utf8');
   assert.ok(sandboxDrawerSource.includes('外观与界面'), 'R-13: 隐藏页签空态必须指向外观与界面');

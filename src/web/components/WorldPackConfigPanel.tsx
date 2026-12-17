@@ -1,8 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   BookOpen,
   CheckCircle2,
   ChevronDown,
@@ -25,6 +23,7 @@ import { api, type WorldPackDetailPayload } from '../api.js';
 import { CsvTextInput } from './CsvTextInput.js';
 import { DfSelect } from './DfSelect.js';
 import { WorldPackInitialStateEditor } from './WorldPackInitialStateEditor.js';
+import { useDragReorder } from './useDragReorder.js';
 
 interface Props {
   detail: WorldPackDetailPayload;
@@ -38,9 +37,10 @@ interface Props {
   onEditPreset?: (presetId: string) => void;
   onOpenOpeningDrawer: (opening: WorldPackOpening) => void;
   onCreateNewOpening: () => void;
-  onReorderOpening: (openingId: string, direction: -1 | 1) => void;
+  openingOrderIds?: string[];
+  openingOrderDirty?: boolean;
+  onReorderOpenings: (orderedIds: string[]) => void;
   onDeleteOpening: (openingId: string) => void;
-  reorderingOpening?: boolean;
   onError: (stage: string, title: string, err: unknown) => void;
   onToast: (message: string) => void;
 }
@@ -57,14 +57,43 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
   onEditPreset,
   onOpenOpeningDrawer,
   onCreateNewOpening,
-  onReorderOpening,
+  openingOrderIds,
+  openingOrderDirty = false,
+  onReorderOpenings,
   onDeleteOpening,
-  reorderingOpening = false,
   onError,
   onToast,
 }) => {
   const [initialExpanded, setInitialExpanded] = useState(false);
   const [cloningExclusive, setCloningExclusive] = useState(false);
+
+  const orderedOpenings = useMemo(() => {
+    if (!openingOrderIds) return detail.openings;
+    const byId = new Map(detail.openings.map((opening) => [opening.id, opening]));
+    const ordered = openingOrderIds
+      .map((id) => byId.get(id))
+      .filter((opening): opening is WorldPackOpening => Boolean(opening));
+    for (const opening of detail.openings) {
+      if (!ordered.some((item) => item.id === opening.id)) ordered.push(opening);
+    }
+    return ordered;
+  }, [detail.openings, openingOrderIds]);
+
+  const openingDrag = useDragReorder<WorldPackOpening>({
+    items: orderedOpenings,
+    getId: (opening) => opening.id,
+    getLabel: (opening) => `拖拽排序开场白：${opening.title}`,
+    onReorder: (draggedId, targetId, position) => {
+      const ids = orderedOpenings.map((opening) => opening.id);
+      const from = ids.indexOf(draggedId);
+      if (from < 0) return;
+      const [moved] = ids.splice(from, 1);
+      const targetIdx = ids.indexOf(targetId);
+      if (targetIdx < 0) return;
+      ids.splice(position === 'before' ? targetIdx : targetIdx + 1, 0, moved);
+      onReorderOpenings(ids);
+    },
+  });
 
   const allowedPresets = useMemo(
     () => presets.filter((p) => !p.ownerWorldPackId || p.ownerWorldPackId === metaDraft.id),
@@ -97,7 +126,7 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
       onMetaChange({ ...metaDraft, defaultPresetId: preset.id });
       onToast(`已创建专属预设「${preset.name}」并填入默认绑定，请点击底部「校验并保存」落盘`);
     } catch (err) {
-      onError('写作预设', '复制为专属预设失败', err);
+      onError('预设', '复制为专属预设失败', err);
     } finally {
       setCloningExclusive(false);
     }
@@ -172,12 +201,12 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
           </label>
         </section>
 
-        {/* 2. 默认写作预设 */}
+        {/* 2. 默认预设 */}
         <section className="df-card space-y-3 p-4 sm:p-5" data-testid="worldpack-default-preset-card">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
               <Sliders className="h-4 w-4" />
-              默认写作预设
+              默认预设
             </div>
             <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
               新建存档时自动带入；字数、叙事形态与动作去重词表统一由该预设控制
@@ -302,9 +331,18 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
             )}
           </div>
 
-          {/* 嵌入式开场白列表 */}
+          {openingOrderDirty && (
+            <div
+              className="rounded-xl border px-3 py-2 text-[11px]"
+              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-page)', color: 'var(--log-warn)' }}
+            >
+              开场白顺序有未保存修改，请使用底部统一保存栏「校验并保存 / 放弃更改」处理。
+            </div>
+          )}
+
+          {/* 嵌入式开场白列表（拖拽草稿态，由统一底栏显式保存） */}
           <div className="space-y-2" data-testid="worldpack-openings-list">
-            {detail.openings.map((op, index) => {
+            {orderedOpenings.map((op, index) => {
               const eff = resolveEffectiveOpeningPreview({
                 meta: metaDraft,
                 initialState: initialStateDraft,
@@ -314,9 +352,20 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
               return (
                 <div
                   key={op.id}
+                  {...openingDrag.getRowProps(op)}
                   data-opening-row={op.id}
-                  className="df-surface flex items-center gap-2 p-3 transition-colors hover:border-[var(--border-strong)]"
+                  className="df-opening-row df-surface flex items-center gap-2 p-3 transition-colors hover:border-[var(--border-strong)]"
                 >
+                  <button
+                    type="button"
+                    {...openingDrag.getHandleProps(op)}
+                    onClick={(event) => event.stopPropagation()}
+                    className="df-btn-ghost h-7 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
+                    style={{ color: 'var(--text-muted)' }}
+                    title="拖拽排序（≡，Alt+↑/↓ 微调）"
+                  >
+                    <span aria-hidden="true">≡</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => onOpenOpeningDrawer(op)}
@@ -365,32 +414,13 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
                   <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
-                      disabled={index === 0 || reorderingOpening}
-                      onClick={() => onReorderOpening(op.id, -1)}
-                      className="df-btn-ghost h-7 w-7 p-0 disabled:opacity-30"
-                      title="上移开场白"
-                      aria-label={`上移开场白 ${op.title}`}
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={index === detail.openings.length - 1 || reorderingOpening}
-                      onClick={() => onReorderOpening(op.id, 1)}
-                      className="df-btn-ghost h-7 w-7 p-0 disabled:opacity-30"
-                      title="下移开场白"
-                      aria-label={`下移开场白 ${op.title}`}
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => onOpenOpeningDrawer(op)}
-                      className="df-btn-ghost h-7 gap-1 px-2 text-[11px]"
+                      className="df-btn-ghost h-7 w-7 p-0"
                       style={{ color: 'var(--accent-primary)' }}
+                      title={`编辑开场白 ${op.title}`}
+                      aria-label={`编辑开场白 ${op.title}`}
                     >
                       <Pencil className="h-3 w-3" />
-                      <span className="hidden sm:inline">编辑</span>
                     </button>
                     {detail.openings.length > 1 && (
                       <button

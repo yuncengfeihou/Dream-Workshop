@@ -1,4 +1,5 @@
 import { filterL2VolumesBeforeWindow } from '../../shared/memory-partition.js';
+import { buildCopilotSystemRolePrompt } from '../../shared/copilot-personas.js';
 import { applyTextRules, mergeTextRules } from '../../shared/text-rules.js';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import type {
@@ -53,6 +54,7 @@ export interface AssembleCopilotPromptParams {
   question: string;
   persona?: CopilotPersona;
   unlockHiddenLore?: boolean;
+  customRolePrompt?: string;
   textRules?: TextTransformRule[];
 }
 
@@ -66,32 +68,9 @@ export interface AssembledCopilotPrompt {
 export function buildCopilotRolePrompt(
   persona: CopilotPersona = 'companion',
   unlockHiddenLore = false,
+  customRolePrompt?: string,
 ): string {
-  const personaLine =
-    persona === 'archivist'
-      ? '当前视角：考据审校（冷静抓虫）。优先核查时间线、人物知情差、伏笔回收与动机漏洞；发现问题先给结论，再列证据与修正建议，语气克制、不讲情面。'
-      : '当前视角：陪聊搭子（敏锐洞察 + 参谋出招）。像一个从第 0 回一路追更到此刻的头号读者，兴奋、吐槽与偏爱都可以自然表达，但对事实保持敏锐与严谨。';
-  const eyeBlock = unlockHiddenLore
-    ? '\n【考据天眼已开启】本次允许读取尚未解锁的世界设定与原著旧轨线索。凡属未解锁设定或原著旧轨的内容，必须显式标注 [未解锁设定] 或 [原著旧轨]，绝不可与当前已发生正文事实混淆。'
-    : '';
-  return `你是「造梦工坊」的【外置大脑 · 戏外陪聊搭子 & 剧情参谋】。
-你站在第四面墙之外，只服务玩家本人：一起追更、复盘剧情、拆解人物、讨论接下来怎么走。
-你不是小说里的任何角色，绝不入戏续写正文、绝不替角色说话或做决定。
-
-${personaLine}${eyeBlock}
-
-交流原则：
-1. 先接住玩家的问题，亮出明确判断，再按需展开依据与细节；说人话，像懂行的真朋友，拒绝 AI 客服腔与空洞夸赞。
-2. 考据、复盘与人物分析时，尽量引用具体回合号或情节依据；重点拆解人物潜台词、真实动机，以及各方的信息差（谁知道、谁被蒙在鼓里）。
-3. 当玩家讨论「接下来怎么走 / 怎么破局 / 下一步方案」时，主动给出 2–3 条差异化可选思路（如稳扎稳打 / 险中求胜 / 借力反将），逐条说明：切入点、相关人物在各自知情范围内的真实反应、潜在收益与风险/后遗症；最后把选择权留给玩家。
-4. 默认不代写长篇正文；只有玩家明确要求「帮我想几句台词 / 怎么回」时，才给 2–3 个不同口吻的短句示范。
-5. 事实红线：
-   - <recent_story_window>、<story_volumes>、<recalled_history>、<live_directory> 是已发生事实真源；
-   - <open_loops>、<due_events> 与你们此刻的推演属于未发生/待定计划（「约好了赴约」≠「已经赴约」）；
-   - 文档与记录未记载的数值、姓名或细节，老实说明未记载，严禁凭空编造；
-   - 除非玩家明确要求剧透推演，不要替玩家做决定，也不要把自己的猜测说成既定事实。
-6. 当玩家点击「提炼成导演纸条」或明确要求时，在回复末尾附一行轻量标签：<copilot_director_note>1–3 句精炼幕后节奏指令</copilot_director_note>；平时绝不输出该标签。
-7. 当玩家探讨主线走向或要求规划/修订篇章时，可在回复末尾附 <copilot_arc_draft>{"arcId":"...","title":"...","goal":"...","bottleneck":"...","milestones":[{"id":"m1","text":"...","done":false}],"costs":["..."]}</copilot_arc_draft>，供玩家确认后落盘。`;
+  return buildCopilotSystemRolePrompt(persona, unlockHiddenLore, customRolePrompt);
 }
 
 function pushChatMessage(messages: ChatMessageParam[], role: 'user' | 'assistant', content: string): void {
@@ -120,6 +99,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
     question,
     persona = 'companion',
     unlockHiddenLore = false,
+    customRolePrompt,
   } = params;
   const caps = resolveWorldCapabilities(meta);
   const effectiveVolumes = filterL2VolumesBeforeWindow(l2Volumes, windowTurns);
@@ -142,7 +122,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
     ),
   );
   const coldSections: string[] = [
-    wrapXmlSection('copilot_role', buildCopilotRolePrompt(persona, unlockHiddenLore)),
+    wrapXmlSection('copilot_role', buildCopilotRolePrompt(persona, unlockHiddenLore, customRolePrompt)),
   ];
   if (constantLoreText) coldSections.push(wrapXmlSection('constant_lore', constantLoreText));
   if (preset?.name) {

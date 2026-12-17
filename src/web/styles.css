@@ -1610,13 +1610,43 @@ body {
 
 /* Calm single-line toggle row */
 .df-preset-toggle-row {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
   min-height: 44px;
   padding: 0.55rem 1rem;
-  transition: background-color 140ms ease;
+  transition: background-color 140ms ease, opacity 140ms ease, box-shadow 140ms ease;
+}
+
+.df-preset-toggle-row[data-dragging="true"] {
+  opacity: 0.45;
+}
+
+.df-preset-toggle-row[data-drag-over="before"] {
+  box-shadow: inset 0 2px 0 var(--accent-primary);
+}
+
+.df-preset-toggle-row[data-drag-over="after"] {
+  box-shadow: inset 0 -2px 0 var(--accent-primary);
+}
+
+.df-opening-row {
+  position: relative;
+  transition: opacity 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+
+.df-opening-row[data-dragging="true"] {
+  opacity: 0.45;
+}
+
+.df-opening-row[data-drag-over="before"] {
+  box-shadow: inset 0 2px 0 var(--accent-primary);
+}
+
+.df-opening-row[data-drag-over="after"] {
+  box-shadow: inset 0 -2px 0 var(--accent-primary);
 }
 
 .df-preset-toggle-row:hover,

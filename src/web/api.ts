@@ -28,6 +28,7 @@ import type {
   ReasoningEffort,
   RouterProviderKind,
   SaveMeta,
+  SaveTocEntry,
   StorySpark,
   StoredDomainEvent,
   TextLlmProtocol,
@@ -162,9 +163,10 @@ export interface SaveDetailPayload {
 }
 
 export interface CopilotChatOptions {
-  persona: 'companion' | 'archivist';
+  persona: 'companion' | 'playful' | 'archivist';
   unlockHiddenLore: boolean;
   deepPass0: boolean;
+  customPersonaPrompt?: string;
 }
 
 export type CopilotSSEEvent =
@@ -702,7 +704,24 @@ export const api = {
     }),
   patchPresetMeta: (
     presetId: string,
-    patch: Partial<Pick<PresetDocument, 'name' | 'description' | 'textRules'>>,
+    patch: Partial<Pick<PresetDocument, 'name' | 'description' | 'textRules'>> & {
+      spec?: {
+        targetMinChars?: number;
+        targetMaxChars?: number | null;
+        narrativeCadence?: 'auto' | 'novel' | 'dialogue' | null;
+        cadencePrompts?: {
+          novel?: string | null;
+          dialogue?: string | null;
+        } | null;
+        actionRepeatBlacklist?: string[];
+      };
+      moduleStates?: Array<{
+        id: string;
+        enabled?: boolean;
+        syncToDirector?: boolean;
+      }>;
+      orderedModuleIds?: string[];
+    },
   ) =>
     req<{ preset: PresetDocument }>(`/api/presets/${encodeURIComponent(presetId)}`, {
       method: 'PATCH',
@@ -724,6 +743,10 @@ export const api = {
       targetMinChars?: number;
       targetMaxChars?: number | null;
       narrativeCadence?: 'auto' | 'novel' | 'dialogue' | null;
+      cadencePrompts?: {
+        novel?: string | null;
+        dialogue?: string | null;
+      } | null;
       actionRepeatBlacklist?: string[];
     },
   ) =>
@@ -796,6 +819,10 @@ export const api = {
       presetId: string;
       vars: { protagonist: string };
       lengthVars: PresetLengthVars;
+      effectiveCadence: 'novel' | 'dialogue';
+      cadencePromptInjected?: boolean;
+      cadencePromptText: string;
+      cadencePrompts?: { novel?: string; dialogue?: string };
       modulesBySlot?: Record<PresetSlot, PresetSlotModulePreview[]>;
       slots: Record<PresetSlot, string>;
       agents: Record<PresetPreviewAgent, PresetAgentPreview>;
@@ -895,9 +922,9 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return req<SaveTurnsPagePayload>(`/api/saves/${encodeURIComponent(saveId)}/turns${suffix}`);
   },
-  getSaveTree: (saveId: string) =>
-    req<{ tree: SaveTreeNode[]; totalNodes: number }>(
-      `/api/saves/${encodeURIComponent(saveId)}/tree`,
+  getSaveTree: (saveId: string, params?: { toc?: boolean }) =>
+    req<{ tree: SaveTreeNode[]; totalNodes: number; tocItems?: SaveTocEntry[] }>(
+      `/api/saves/${encodeURIComponent(saveId)}/tree${params?.toc ? '?toc=1' : ''}`,
     ),
   listSaveEvents: (saveId: string, params?: { limit?: number; offset?: number; order?: 'asc' | 'desc' }) => {
     const qs = new URLSearchParams();
@@ -1166,11 +1193,19 @@ export const api = {
   },
   searchSaveProse: (
     saveId: string,
-    params: { q: string; scope?: 'lineage' | 'all'; limit?: number },
+    params: {
+      q: string;
+      scope?: 'lineage' | 'all';
+      limit?: number;
+      matchIn?: 'all' | 'prose' | 'user';
+      bookmarkedOnly?: boolean;
+    },
   ) => {
     const qs = new URLSearchParams({ q: params.q });
     if (params.scope) qs.set('scope', params.scope);
     if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params.matchIn && params.matchIn !== 'all') qs.set('matchIn', params.matchIn);
+    if (params.bookmarkedOnly) qs.set('bookmarkedOnly', '1');
     return req<ProseSearchResult>(`/api/saves/${encodeURIComponent(saveId)}/search?${qs.toString()}`);
   },
   listBookmarks: (saveId: string) =>

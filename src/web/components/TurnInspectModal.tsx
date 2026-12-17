@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
 import type { TurnCacheDiffReport, TurnInspectSnapshot, TurnTraceStep } from '../../shared/types.js';
 import { api } from '../api.js';
 import { DialogModal } from './DialogModal.js';
@@ -79,13 +79,8 @@ export const TurnInspectModal: React.FC<Props> = ({
       className="h-[92dvh] sm:h-[88vh]"
       bodyClassName="flex flex-col p-0"
       scrollable={false}
-    >
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-        <span className="inline-flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-          <Activity className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-          主笔上下文、召回与状态投影的只读诊断视图
-        </span>
-        {!isLive && onFullInspect && (
+      headerActions={
+        !isLive && onFullInspect ? (
           <button
             type="button"
             onClick={() => {
@@ -99,8 +94,9 @@ export const TurnInspectModal: React.FC<Props> = ({
             <ArrowUpRight className="h-3.5 w-3.5" />
             全屏诊断
           </button>
-        )}
-      </div>
+        ) : undefined
+      }
+    >
       {loading && <div className="flex flex-1 items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>正在读取回合诊断快照…</div>}
       {error && !loading && <div className="flex flex-1 items-center justify-center p-6 text-xs" style={{ color: 'var(--accent-danger)' }}>读取失败：{error}</div>}
       {isLive && !snapshot && !loading && (

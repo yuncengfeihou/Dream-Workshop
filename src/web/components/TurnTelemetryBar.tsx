@@ -168,6 +168,7 @@ export const TelemetryPopoverContent: React.FC<TelemetryPopoverContentProps> = (
     layerSummary,
     totalInputApi,
     totalTokens,
+    cacheReadTokens,
     cacheHitPct,
     pass0Ms,
     pass1Ms,
@@ -210,14 +211,28 @@ export const TelemetryPopoverContent: React.FC<TelemetryPopoverContentProps> = (
         </div>
 
         <div className="rounded-lg px-2.5 py-2" style={{ background: 'var(--bg-elevated)' }}>
-          <div style={{ color: 'var(--text-muted)' }}>真实 Token</div>
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span style={{ color: 'var(--text-muted)' }}>API Token 与缓存</span>
+            <span
+              className="df-badge h-5 px-1.5 font-sans text-[10px]"
+              style={{
+                background:
+                  cacheHitPct !== null ? 'var(--accent-primary-soft)' : 'var(--bg-page)',
+                color: cacheHitPct !== null ? 'var(--accent-primary)' : 'var(--text-muted)',
+              }}
+            >
+              {cacheHitPct !== null ? `缓存命中 ${cacheHitPct}%` : '未报缓存'}
+            </span>
+          </div>
           <div className="df-tabular mt-1 font-mono font-medium" style={{ color: 'var(--text-main)' }}>
             {totalTokens > 0 ? `${formatTokens(totalTokens)} tok` : streaming ? '等待回包…' : '—'}
           </div>
           <div className="df-tabular mt-0.5 font-mono opacity-75" style={{ color: 'var(--text-muted)' }}>
             入 {formatTokens(totalInputApi)}
-            {cacheHitPct !== null ? ` · 缓存 ${cacheHitPct}%` : ''}
             {outputTokens ? ` · 出 ${formatTokens(outputTokens)}` : ''}
+            {cacheReadTokens !== undefined && cacheReadTokens > 0
+              ? ` · 命中 ${formatTokens(cacheReadTokens)}`
+              : ''}
           </div>
         </div>
 

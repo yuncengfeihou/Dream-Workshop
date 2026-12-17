@@ -35,6 +35,7 @@ export interface DialogModalProps {
   onClose: () => void;
   title: string;
   description?: string;
+  headerActions?: React.ReactNode;
   children?: React.ReactNode;
   footer?: React.ReactNode;
   size?: 'sm' | 'md' | 'lg' | 'xl';
@@ -58,6 +59,7 @@ export const DialogModal: React.FC<DialogModalProps> = ({
   onClose,
   title,
   description,
+  headerActions,
   children,
   footer,
   size = 'md',
@@ -142,11 +144,14 @@ export const DialogModal: React.FC<DialogModalProps> = ({
               </p>
             )}
           </div>
-          {!hideCloseButton && (
-            <button type="button" onClick={onClose} className="df-btn-ghost h-8 w-8 shrink-0 p-0" title="关闭 (Esc)" aria-label="关闭">
-              <X className="h-4 w-4" />
-            </button>
-          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {headerActions}
+            {!hideCloseButton && (
+              <button type="button" onClick={onClose} className="df-btn-ghost h-8 w-8 shrink-0 p-0" title="关闭 (Esc)" aria-label="关闭">
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
         {children && (
           <div className={`min-h-0 flex-1 ${scrollable ? 'overflow-y-auto p-4 sm:p-5' : 'overflow-hidden'} ${bodyClassName}`}>

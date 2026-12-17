@@ -25,7 +25,7 @@ export const UI_DOMAIN_TERMS = {
   canon: '考据',
   age: '年龄标尺',
   interfaceDisplay: '界面与显示',
-  textRules: '文本规则',
+  textRules: '正则',
   guardrail: '成文复核与修正',
 } as const;
 

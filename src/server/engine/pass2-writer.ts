@@ -1,4 +1,6 @@
 import { computeMemoryPartition, filterL2VolumesBeforeWindow } from '../../shared/memory-partition.js';
+import { resolveEffectiveCadencePrompt } from '../../shared/cadence-prompts.js';
+import { resolveEffectiveNarrativeCadence } from './context/story-director.js';
 import {
   applyTextRules,
   createStreamingControlTagFilter,
@@ -184,8 +186,21 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
 
   if (constantLoreText) coldSections.push(wrapXmlSection('constant_lore', constantLoreText));
 
-  if (writerPreset.beforeHistoryText) {
-    coldSections.push(wrapXmlSection('narrative_spec_and_style', writerPreset.beforeHistoryText));
+  const effectiveCadence = resolveEffectiveNarrativeCadence(meta, preset);
+  const explicitCadence =
+    preset.spec?.narrativeCadence === 'novel' || preset.spec?.narrativeCadence === 'dialogue';
+  const customCadencePrompt = preset.spec?.cadencePrompts?.[effectiveCadence]?.trim();
+  let beforeHistoryText = writerPreset.beforeHistoryText;
+  if (explicitCadence || customCadencePrompt) {
+    const cadencePrompt = resolveEffectiveCadencePrompt(effectiveCadence, preset.spec);
+    const cadenceModule = `<module name="叙事形态">\n${cadencePrompt}\n</module>`;
+    beforeHistoryText = beforeHistoryText
+      ? `${beforeHistoryText}\n${cadenceModule}`
+      : cadenceModule;
+  }
+
+  if (beforeHistoryText) {
+    coldSections.push(wrapXmlSection('narrative_spec_and_style', beforeHistoryText));
   }
   const systemBlocks: SystemTextBlock[] = [{ text: coldSections.join('\n'), cache: true }];
 

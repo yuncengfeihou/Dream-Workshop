@@ -485,7 +485,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
           meta.subtitle ? `副标题：${meta.subtitle}` : '',
           `主角：${meta.protagonistName}`,
           `已启用世界能力：${Object.entries(caps).filter(([, v]) => v).map(([k]) => k).join('、') || '纯叙事基础模式'}`,
-          `当前绑定写作预设：${currentPreset?.name || selectedPresetId}（目标字数 ${previewData.lengthVars.targetMinChars}${previewData.lengthVars.targetMaxChars ? `–${previewData.lengthVars.targetMaxChars}` : '+'}）`,
+          `当前绑定预设：${currentPreset?.name || selectedPresetId}（目标字数 ${previewData.lengthVars.targetMinChars}${previewData.lengthVars.targetMaxChars ? `–${previewData.lengthVars.targetMaxChars}` : '+'}）`,
         ]
           .filter(Boolean)
           .join('\n'),
@@ -588,7 +588,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         id: 'chronicler-l0-options-preset',
         layer: 'L0_cold',
         title: '行动选项生成风格（options 槽 → <options_guidance>）',
-        sourceLabel: `写作预设 · ${currentPreset?.name || selectedPresetId}`,
+        sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
         status: optionsText ? 'configured' : 'runtime',
         estTokens: optionsPreview.beforeHistoryEstTokens,
         summary: summarizeLines(optionsText),
@@ -615,7 +615,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         id: 'chronicler-l0-critic-repair',
         layer: 'L0_cold',
         title: '护栏外科精修标准（critic 槽 · 仅触发精修时调用）',
-        sourceLabel: `写作预设 + 作品红线（常规场记不注入，仅 repairProseWithCritic 使用）`,
+        sourceLabel: `预设 + 作品红线（常规场记不注入，仅 repairProseWithCritic 使用）`,
         status: criticCombined ? 'configured' : 'runtime',
         estTokens: estimateCharsTokens(criticCombined),
         summary: criticCombined
@@ -636,7 +636,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         id: 'chronicler-l1-clean-prose',
         layer: 'L1_window',
         title: '本轮待结算正文（经发给 AI 前规则净化）',
-        sourceLabel: `刚落盘正文 + 合并文本规则（${promptRulesCount} 条作用于发给 AI 前）`,
+        sourceLabel: `刚落盘正文 + 合并正则（${promptRulesCount} 条作用于发给 AI 前）`,
         status: 'configured',
         estTokens: 0,
         summary: `Pass 3 先按 ${promptRulesCount} 条「发给 AI 前」规则净化本轮成文，再提取记忆卡片、状态事件与 5 条行动建议。`,
@@ -644,7 +644,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
           mergedTextRulesStats.effectiveRules
             .filter((r) => r.enabled && r.scope === 'for_prompt')
             .map((r) => `• [${r.name}] /${r.pattern}/${r.flags || ''} → "${r.replacement || ''}"`)
-            .join('\n') || '（当前生效文本规则中未开启作用于 for_prompt 的替换条目）',
+            .join('\n') || '（当前生效正则中未开启作用于 for_prompt 的替换条目）',
         jump: {
           section: 'rules',
           tier: 'all',
@@ -686,13 +686,13 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     const agentKey: PresetPreviewAgent = perspective === 'director' ? 'director' : 'writer';
     const agentPreview = previewData.agents[agentKey];
 
-    // 1. L0_cold: 系统顶层写作预设（system_top）
+    // 1. L0_cold: 系统顶层预设（system_top）
     const sysTopModule = findModuleBySlot('system_top');
     blocks.push({
       id: `${perspective}-l0-system-top`,
       layer: 'L0_cold',
       title: perspective === 'director' ? '同步给导演的顶层预设（system_top · 仅勾选同步）' : '系统顶层指令（system_top）',
-      sourceLabel: `写作预设 · ${currentPreset?.name || selectedPresetId}`,
+      sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
       status: agentPreview.systemTopText.trim() ? 'configured' : 'runtime',
       estTokens: agentPreview.systemTopEstTokens,
       summary: summarizeLines(agentPreview.systemTopText),
@@ -760,10 +760,22 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       },
     });
 
-    // 4. L0_cold: 预设 before_history（导演视角含 director 专属槽）
+    // 4. L0_cold: 预设 before_history（导演视角含 director 专属槽；主笔视角同源合并已注入的叙事形态）
     const directorModule = perspective === 'director' ? findModuleBySlot('director') : undefined;
     const beforeModule = directorModule || findModuleBySlot('before_history');
-    if (agentPreview.beforeHistoryText.trim() || beforeModule) {
+    const cadenceModule =
+      perspective === 'writer' && previewData.cadencePromptInjected && previewData.cadencePromptText
+        ? `<module name="叙事形态">\n${previewData.cadencePromptText}\n</module>`
+        : '';
+    const beforeHistoryText =
+      perspective === 'writer' && cadenceModule
+        ? [agentPreview.beforeHistoryText, cadenceModule].filter(Boolean).join('\n')
+        : agentPreview.beforeHistoryText;
+    const beforeHistoryTokens =
+      perspective === 'writer' && cadenceModule
+        ? estimateCharsTokens(beforeHistoryText)
+        : agentPreview.beforeHistoryEstTokens;
+    if (beforeHistoryText.trim() || beforeModule) {
       blocks.push({
         id: `${perspective}-l0-before-history`,
         layer: 'L0_cold',
@@ -771,11 +783,11 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
           perspective === 'director'
             ? '导演前导与专属分镜指令（before_history + director 槽）'
             : '历史前导模块（before_history）',
-        sourceLabel: `写作预设 · ${currentPreset?.name || selectedPresetId}`,
-        status: agentPreview.beforeHistoryText.trim() ? 'configured' : 'runtime',
-        estTokens: agentPreview.beforeHistoryEstTokens,
-        summary: summarizeLines(agentPreview.beforeHistoryText),
-        fullText: agentPreview.beforeHistoryText || '（空）',
+        sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
+        status: beforeHistoryText.trim() ? 'configured' : 'runtime',
+        estTokens: beforeHistoryTokens,
+        summary: summarizeLines(beforeHistoryText),
+        fullText: beforeHistoryText || '（空）',
         jump: {
           section: 'presets',
           presetId: selectedPresetId,
@@ -804,7 +816,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       id: `${perspective}-l1-window`,
       layer: 'L1_window',
       title: '近期对话滑窗 + 发给 AI 前过滤规则',
-      sourceLabel: `L1 滑窗 + 合并文本规则（${promptRulesCount} 条作用于发给 AI 前）`,
+      sourceLabel: `L1 滑窗 + 合并正则（${promptRulesCount} 条作用于发给 AI 前）`,
       status: 'configured',
       estTokens: 0,
       summary: `保留近期完整回合正文，送入模型前会依次执行 ${promptRulesCount} 条有效「发给 AI 前」文本替换规则。`,
@@ -812,7 +824,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         mergedTextRulesStats.effectiveRules
           .filter((r) => r.enabled && r.scope === 'for_prompt')
           .map((r) => `• [${r.name}] /${r.pattern}/${r.flags || ''} → "${r.replacement || ''}"`)
-          .join('\n') || '（当前生效文本规则中未开启作用于 for_prompt 的替换条目）',
+          .join('\n') || '（当前生效正则中未开启作用于 for_prompt 的替换条目）',
       jump: {
         section: 'rules',
         tier: 'all',
@@ -828,7 +840,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         id: `${perspective}-l2-after-history`,
         layer: 'L2_hot',
         title: '近端上下文锚点（after_history）',
-        sourceLabel: `写作预设 · ${currentPreset?.name || selectedPresetId}`,
+        sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
         status: 'configured',
         estTokens: agentPreview.afterHistoryEstTokens,
         summary: summarizeLines(agentPreview.afterHistoryText),
@@ -883,7 +895,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       id: `${perspective}-l2-post-action`,
       layer: 'L2_hot',
       title: `玩家行动后强约束（post_action · ${agentPreview.targetMinChars}${agentPreview.targetMaxChars ? `–${agentPreview.targetMaxChars}` : '+'} 字）`,
-      sourceLabel: `写作预设 · ${currentPreset?.name || selectedPresetId}`,
+      sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
       status: 'configured',
       estTokens: agentPreview.postActionEstTokens,
       summary: summarizeLines(agentPreview.postActionText),
@@ -951,7 +963,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 顶部控制条：作品 × 写作预设 × 视角 × 模式 */}
+      {/* 顶部控制条：作品 × 预设 × 视角 × 模式 */}
       <div
         className="shrink-0 space-y-2.5 border-b px-4 py-3 sm:px-6"
         style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-panel)' }}
@@ -974,7 +986,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
             </label>
             <label className="flex min-w-0 flex-col gap-1">
               <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                配套写作预设（共享 + 本作专属）
+                配套预设（共享 + 本作专属）
               </span>
               <DfSelect
                 value={selectedPresetId}
@@ -1234,7 +1246,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                         }
                         className="df-btn h-7 px-2.5 text-[11px]"
                       >
-                        <span>编辑写作预设</span>
+                        <span>编辑预设</span>
                         <ArrowUpRight className="h-3 w-3" />
                       </button>
                       <button
@@ -1264,7 +1276,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                         }
                         className="df-btn h-7 px-2.5 text-[11px]"
                       >
-                        <span>查看文本规则</span>
+                        <span>查看正则</span>
                         <ArrowUpRight className="h-3 w-3" />
                       </button>
                     </div>
@@ -1386,7 +1398,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                   className="df-btn h-7 px-2.5 text-[11px]"
                 >
                   <FileCode2 className="h-3 w-3" />
-                  <span>生效文本规则 {mergedTextRulesStats.effectiveEnabledCount} 条</span>
+                  <span>生效正则 {mergedTextRulesStats.effectiveEnabledCount} 条</span>
                   <ArrowUpRight className="h-3 w-3" />
                 </button>
               </div>

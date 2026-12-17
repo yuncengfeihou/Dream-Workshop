@@ -32,8 +32,8 @@ const GROUP_META: Record<SearchGroupKey, { label: string; icon: React.ComponentT
   entities: { label: '设定词条', icon: BookOpen },
   openings: { label: '开场白', icon: FileText },
   mechanics: { label: '玩法与后台规则', icon: Compass },
-  preset_modules: { label: '写作预设模块', icon: Sliders },
-  text_rules: { label: '文本规则（去重生效态）', icon: Code2 },
+  preset_modules: { label: '预设模块', icon: Sliders },
+  text_rules: { label: '正则（去重生效态）', icon: Code2 },
 };
 
 export const StudioQuickSearchModal: React.FC<Props> = ({
@@ -238,14 +238,14 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
               : entry.tier === 'global'
                 ? '全局'
                 : entry.tier === 'preset'
-                  ? '写作预设'
+                  ? '预设'
                   : entry.tier === 'worldpack'
                     ? '当前作品'
                     : '系统内置',
         searchText: `${rule.name} ${rule.id} ${rule.pattern} ${rule.replacement || ''} ${rule.scope}`.toLowerCase(),
         jump: {
           section: 'rules',
-          tier: entry.tier === 'builtin' ? 'builtin' : entry.tier,
+          tier: entry.tier === 'builtin' ? 'global' : entry.tier,
           ruleId: rule.id,
           presetId: preset?.id,
           worldPackId: wpId,
@@ -343,7 +343,7 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
                 triggerSelect(item);
               }
             }}
-            placeholder={`搜索词条、开场白、触发器、后台规则、预设模块、文本规则…`}
+            placeholder={`搜索词条、开场白、触发器、后台规则、预设模块、正则…`}
             className="w-full bg-transparent text-sm outline-none"
             style={{ color: 'var(--text-main)' }}
           />

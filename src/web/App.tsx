@@ -13,9 +13,7 @@ import {
   PanelRight,
   Pencil,
   Plus,
-  Search,
   Sparkles,
-  Star,
   Trash2,
   Upload,
   X,
@@ -163,6 +161,7 @@ export const App: React.FC = () => {
   const [renameSaveDraft, setRenameSaveDraft] = useState('');
   const [renamingBusy, setRenamingBusy] = useState(false);
   const [saveMenuScope, setSaveMenuScope] = useState<'current' | 'all'>('current');
+  const [expandedWorkIds, setExpandedWorkIds] = useState<Record<string, boolean>>({});
   const [importingHeaderSave, setImportingHeaderSave] = useState(false);
   const headerSaveImportRef = useRef<HTMLInputElement>(null);
   const [studioSection, setStudioSection] = useState<StudioSection>('world');
@@ -2518,14 +2517,44 @@ export const App: React.FC = () => {
   const showMobileBottomNav = isMobile && !studioMobileSubViewActive && (workspace !== 'play' || mobileNavOpen);
 
   const currentWorkPackId = activeSave?.worldPackMeta.id ?? null;
+  const effectiveSaveMenuScope = currentWorkPackId ? saveMenuScope : 'all';
 
-  const workTitleById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const w of worldpacks) {
-      map.set(w.id, w.title.split(/[（(]/)[0].trim() || w.title);
+  const savesByWorkId = useMemo(() => {
+    const map = new Map<string, SaveListItem[]>();
+    for (const save of saves) {
+      const list = map.get(save.worldPackId);
+      if (list) list.push(save);
+      else map.set(save.worldPackId, [save]);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
     }
     return map;
-  }, [worldpacks]);
+  }, [saves]);
+
+  const sortedAllWorkEntries = useMemo(
+    () =>
+      worldpacks
+        .map((wp) => {
+          const workSaves = savesByWorkId.get(wp.id) ?? [];
+          return { wp, workSaves, latest: workSaves[0] ?? null };
+        })
+        .sort((a, b) => {
+          if (a.latest && b.latest) {
+            return (
+              b.latest.updatedAt - a.latest.updatedAt ||
+              (b.wp.createdAt || 0) - (a.wp.createdAt || 0)
+            );
+          }
+          if (a.latest) return -1;
+          if (b.latest) return 1;
+          return (
+            (b.wp.createdAt || 0) - (a.wp.createdAt || 0) ||
+            a.wp.title.localeCompare(b.wp.title, 'zh-CN')
+          );
+        }),
+    [worldpacks, savesByWorkId],
+  );
 
   const currentWorkSaves = useMemo(
     () => (currentWorkPackId ? saves.filter((s) => s.worldPackId === currentWorkPackId) : saves),
@@ -2537,13 +2566,9 @@ export const App: React.FC = () => {
     [saveMenuScope, currentWorkPackId, currentWorkSaves, saves],
   );
 
-  const saveSelectOptions = useMemo(
+  const currentScopeSaveOptions = useMemo(
     () =>
       visibleHeaderSaves.map((s) => {
-        const workPrefix =
-          saveMenuScope === 'all' && worldpacks.length > 1
-            ? `${workTitleById.get(s.worldPackId) || ''} · `
-            : '';
         const forkOrigin = s.forkedFromTitle
           ? `平行自《${s.forkedFromTitle}》第${s.forkedFromTurnIndex ?? 0}回 · `
           : '';
@@ -2553,10 +2578,44 @@ export const App: React.FC = () => {
           badge: s.forkedFromTitle
             ? `平行线 · ${s.turnCount}${terminology.turnUnit}`
             : `${s.turnCount}${terminology.turnUnit}`,
-          description: `${forkOrigin}${workPrefix}${s.eraDate} · ${s.location}`,
+          description: `${forkOrigin}${s.eraDate} · ${s.location}`,
         };
       }),
-    [visibleHeaderSaves, saveMenuScope, worldpacks.length, workTitleById, terminology.turnUnit],
+    [visibleHeaderSaves, terminology.turnUnit],
+  );
+
+  const allWorkMenuOptions = useMemo(() => {
+    const out: Array<{
+      value: string;
+      label: string;
+      badge?: string;
+      description?: string;
+    }> = [];
+    for (const entry of sortedAllWorkEntries) {
+      out.push({
+        value: `wp:${entry.wp.id}`,
+        label: entry.wp.title,
+        description: entry.latest
+          ? `${entry.latest.eraDate} · ${entry.latest.location} · ${entry.workSaves.length} 档 · 最新第 ${entry.latest.turnCount} 回`
+          : '尚未开档',
+      });
+      if (expandedWorkIds[entry.wp.id]) {
+        for (const save of entry.workSaves) {
+          out.push({
+            value: `save:${save.id}`,
+            label: save.title,
+            badge: `${save.turnCount}${terminology.turnUnit}`,
+            description: `${save.eraDate} · ${save.location}`,
+          });
+        }
+      }
+    }
+    return out;
+  }, [sortedAllWorkEntries, expandedWorkIds, terminology.turnUnit]);
+
+  const saveSelectOptions = useMemo(
+    () => (effectiveSaveMenuScope === 'all' ? allWorkMenuOptions : currentScopeSaveOptions),
+    [effectiveSaveMenuScope, allWorkMenuOptions, currentScopeSaveOptions],
   );
 
   return (
@@ -2677,15 +2736,32 @@ export const App: React.FC = () => {
             <DfSelect
               value={activeSave?.meta.id || ''}
               disabled={streaming}
-              onChange={(val) => val && handleSwitchSaveInPlace(val)}
+              onChange={(val) => {
+                if (!val) return;
+                if (val.startsWith('wp:')) {
+                  const wpId = val.slice(3);
+                  const entry = sortedAllWorkEntries.find((item) => item.wp.id === wpId);
+                  if (!entry) return;
+                  if (entry.latest) handleSwitchSaveInPlace(entry.latest.id);
+                  else openNewSaveModal(entry.wp.id);
+                  return;
+                }
+                if (val.startsWith('save:')) {
+                  handleSwitchSaveInPlace(val.slice(5));
+                  return;
+                }
+                handleSwitchSaveInPlace(val);
+              }}
               onOpenChange={(open) => {
                 if (!open) {
                   setConfirmDeleteSaveId(null);
                   setRenamingSaveId(null);
                   setRenameSaveDraft('');
+                  setExpandedWorkIds({});
                 }
               }}
               options={saveSelectOptions}
+              selectedLabel={activeSave?.meta.title || ''}
               placeholder={`选择${terminology.saveUnit}`}
               title={`切换${terminology.saveUnit}`}
               emptyText="暂无聊天会话"
@@ -2702,6 +2778,7 @@ export const App: React.FC = () => {
                         onClick={() => {
                           setConfirmDeleteSaveId(null);
                           setRenamingSaveId(null);
+                          setExpandedWorkIds({});
                           setSaveMenuScope('current');
                         }}
                         className="rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
@@ -2720,29 +2797,169 @@ export const App: React.FC = () => {
                       onClick={() => {
                         setConfirmDeleteSaveId(null);
                         setRenamingSaveId(null);
+                        setExpandedWorkIds({});
                         setSaveMenuScope('all');
                       }}
                       className="rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
                       style={{
                         background:
-                          saveMenuScope === 'all' || !currentWorkPackId
+                          effectiveSaveMenuScope === 'all'
                             ? 'var(--accent-primary-soft)'
                             : 'transparent',
                         color:
-                          saveMenuScope === 'all' || !currentWorkPackId
+                          effectiveSaveMenuScope === 'all'
                             ? 'var(--accent-primary)'
                             : 'var(--text-muted)',
                       }}
                     >
-                      全部会话 ({saves.length})
+                      全部作品 ({worldpacks.length})
                     </button>
                   </div>
                   <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    重命名 / 导出 / 备份
+                    {effectiveSaveMenuScope === 'all'
+                      ? '切换作品 / 展开存档'
+                      : '重命名 / 导出 / 备份'}
                   </span>
                 </div>
               )}
-              renderOptionRow={(opt) => {
+              renderOptionRow={(opt, { closeMenu }) => {
+                if (opt.value.startsWith('wp:')) {
+                  const wpId = opt.value.slice(3);
+                  const entry = sortedAllWorkEntries.find((item) => item.wp.id === wpId);
+                  if (!entry) return null;
+                  const latest = entry.latest;
+                  const expanded = Boolean(expandedWorkIds[wpId]);
+                  const coverAsset = entry.wp.uiConfig?.coverAsset || '';
+                  const coverUrl = coverAsset ? assetUrl(coverAsset) : null;
+                  const initial = Array.from(entry.wp.title.trim())[0] || '作';
+                  const recent = latest ? `${latest.eraDate} · ${latest.location}` : '尚未开档';
+                  const summaryLine = `${recent} · ${entry.workSaves.length} 档${
+                    latest ? ` · 最新第 ${latest.turnCount} 回` : ''
+                  }`;
+                  return (
+                    <div className="flex w-full items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-[var(--bg-hover)]">
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={false}
+                        onClick={() => {
+                          closeMenu();
+                          if (latest) handleSwitchSaveInPlace(latest.id);
+                          else openNewSaveModal(entry.wp.id);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left"
+                      >
+                        <span
+                          className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg text-[11px] font-semibold"
+                          style={{
+                            background: 'var(--accent-primary-soft)',
+                            color: 'var(--accent-primary)',
+                          }}
+                        >
+                          {initial}
+                          {coverUrl && (
+                            <img
+                              src={coverUrl}
+                              alt=""
+                              className="absolute inset-0 h-full w-full object-cover"
+                              onError={(event) => {
+                                event.currentTarget.style.display = 'none';
+                              }}
+                            />
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span
+                            className="block truncate text-xs font-medium"
+                            style={{ color: 'var(--text-main)' }}
+                          >
+                            {entry.wp.title}
+                          </span>
+                          <span
+                            className="mt-0.5 block truncate text-[10.5px]"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {summaryLine}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={entry.workSaves.length === 0}
+                        aria-expanded={expanded}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setExpandedWorkIds((prev) => ({ ...prev, [wpId]: !prev[wpId] }));
+                        }}
+                        className="df-btn-ghost h-7 shrink-0 gap-0.5 px-1.5 text-[10.5px] disabled:opacity-40"
+                        style={{ color: expanded ? 'var(--accent-primary)' : 'var(--text-muted)' }}
+                        title={expanded ? '收起该作品的存档列表' : '展开该作品的存档列表'}
+                      >
+                        {entry.workSaves.length} 档 ▾
+                      </button>
+                    </div>
+                  );
+                }
+                if (opt.value.startsWith('save:')) {
+                  const saveId = opt.value.slice(5);
+                  const save = saves.find((item) => item.id === saveId);
+                  if (!save) return null;
+                  const selected = activeSave?.meta.id === saveId;
+                  return (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onClick={() => {
+                        closeMenu();
+                        handleSwitchSaveInPlace(save.id);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg py-2 pl-7 pr-2.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{
+                        background: selected ? 'var(--accent-primary-soft)' : 'transparent',
+                        color: selected ? 'var(--accent-primary)' : 'var(--text-main)',
+                      }}
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-medium">{save.title}</span>
+                          {save.forkedFromTitle && (
+                            <span
+                              className="df-badge shrink-0 px-1.5 py-0.5 font-mono text-[10px]"
+                              style={{
+                                background: 'var(--bg-elevated)',
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              平行线
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          className="mt-0.5 block truncate text-[10.5px]"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {save.eraDate} · {save.location}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1">
+                        <span
+                          className="df-badge px-1.5 py-0.5 font-mono text-[10px]"
+                          style={{
+                            background: 'var(--bg-elevated)',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          {save.turnCount}
+                          {terminology.turnUnit}
+                        </span>
+                        {selected && (
+                          <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
+                        )}
+                      </span>
+                    </button>
+                  );
+                }
                 if (renamingSaveId !== opt.value) return null;
                 return (
                   <div
@@ -2800,6 +3017,7 @@ export const App: React.FC = () => {
                 );
               }}
               renderOptionAction={(opt, { closeMenu }) => {
+                if (opt.value.startsWith('wp:') || opt.value.startsWith('save:')) return null;
                 const confirming = confirmDeleteSaveId === opt.value;
                 const deleting = deletingSaveId === opt.value;
                 if (confirming) {
@@ -2987,60 +3205,31 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   disabled={streaming}
-                  onClick={() =>
-                    handleSidePanelChange(playAuxPanel === 'toc' ? null : 'toc')
-                  }
+                  onClick={() => handleSidePanelChange(playAuxPanel ? null : 'toc')}
                   className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
                   style={
-                    playAuxPanel === 'toc'
-                      ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
-                      : undefined
-                  }
-                  title={streaming ? '回合推演中暂不可切换目录' : '章节目录（含整回收藏）'}
-                  aria-label="章节目录与收藏"
-                  aria-pressed={playAuxPanel === 'toc'}
-                >
-                  <List className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden lg:inline">目录</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={streaming}
-                  onClick={() => handleSidePanelChange(playAuxPanel === 'bookmarks' ? null : 'bookmarks')}
-                  className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
-                  style={playAuxPanel === 'bookmarks' ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' } : undefined}
-                  title="整回收藏"
-                  aria-label="整回收藏"
-                  aria-pressed={playAuxPanel === 'bookmarks'}
-                >
-                  <Star className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden lg:inline">收藏</span>
-                  {bookmarks.length > 0 && <span className="df-tabular text-[10.5px]">{bookmarks.length > 99 ? '99+' : bookmarks.length}</span>}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={streaming}
-                  onClick={() =>
-                    handleSidePanelChange(playAuxPanel === 'search' ? null : 'search')
-                  }
-                  className="df-btn-ghost h-8 gap-1.5 px-2 text-xs"
-                  style={
-                    playAuxPanel === 'search'
+                    playAuxPanel
                       ? { color: 'var(--accent-primary)', background: 'var(--accent-primary-soft)' }
                       : undefined
                   }
                   title={
                     streaming
-                      ? '回合推演中暂不可打开检索'
-                      : '聊天全文检索与跳转（Ctrl+Shift+F，不占用浏览器原生 Ctrl+F）'
+                      ? '回合推演中暂不可切换目录'
+                      : '目录：全档章节、收藏与全文检索（Ctrl+Shift+F 检索）'
                   }
-                  aria-label="聊天全文检索"
-                  aria-pressed={playAuxPanel === 'search'}
+                  aria-label="目录"
+                  aria-pressed={Boolean(playAuxPanel)}
                 >
-                  <Search className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden lg:inline">检索</span>
+                  <List className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden lg:inline">目录</span>
+                  {bookmarks.length > 0 && (
+                    <span
+                      className="df-tabular rounded-full px-1.5 py-0.5 font-mono text-[10px]"
+                      style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                    >
+                      {bookmarks.length > 99 ? '99+' : bookmarks.length}
+                    </span>
+                  )}
                 </button>
 
                 <button
@@ -3134,16 +3323,16 @@ export const App: React.FC = () => {
                             disabled={streaming}
                             onClick={() => {
                               setMobilePlayMenuOpen(false);
-                              handleSidePanelChange(playAuxPanel === 'toc' ? null : 'toc');
+                              handleSidePanelChange(playAuxPanel ? null : 'toc');
                             }}
                             className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
                             style={{
-                              color: playAuxPanel === 'toc' ? 'var(--accent-primary)' : 'var(--text-main)',
+                              color: playAuxPanel ? 'var(--accent-primary)' : 'var(--text-main)',
                             }}
                           >
                             <span className="flex items-center gap-2">
                               <List className="h-3.5 w-3.5 shrink-0" />
-                              <span>目录与收藏</span>
+                              <span>目录</span>
                             </span>
                             {bookmarks.length > 0 && (
                               <span
@@ -3153,22 +3342,6 @@ export const App: React.FC = () => {
                                 {bookmarks.length > 99 ? '99+' : bookmarks.length}
                               </span>
                             )}
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={streaming}
-                            onClick={() => {
-                              setMobilePlayMenuOpen(false);
-                              handleSidePanelChange(playAuxPanel === 'search' ? null : 'search');
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                            style={{
-                              color: playAuxPanel === 'search' ? 'var(--accent-primary)' : 'var(--text-main)',
-                            }}
-                          >
-                            <Search className="h-3.5 w-3.5 shrink-0" />
-                            <span>全文检索</span>
                           </button>
                           <button
                             type="button"

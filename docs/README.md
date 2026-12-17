@@ -1,8 +1,8 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
-> **引擎版本**：`DreamForge v0.12.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 4` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，服务端口 `127.0.0.1:3789`）
-> **当前状态**　v0.12.0 [施工方案](./design/archive/%5B已完成%5D造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md) 已归档。2026-12-15 [独立复核与验收报告](./reports/造梦工坊v0.12.0独立复核与验收报告.md) 所列 5 项 P1、8 项 P2 与 6 项顺手收口（`01–09`、`补-01–补-04`、`S1–S6`）均已闭环修复，通过 `pnpm run verify:all`、隔离真模型抽检、双端 Chrome 复验与正式服务重启核验（`http://127.0.0.1:3789` HTTP 200 `v0.12.0`），已转评**放行**。
-> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[未开工]v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案](./design/%5B未开工%5D造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md)（待第三方 Agent 施工）｜ [v0.12.0 独立复核与验收报告](./reports/造梦工坊v0.12.0独立复核与验收报告.md) 已闭环归档。
+> **引擎版本**：`DreamForge v0.13.0`（`SAVE_SCHEMA_VERSION = 8` / `WORLDPACK_SCHEMA_VERSION = 4` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，服务端口 `127.0.0.1:3789`）
+> **当前状态**　v0.13.0 已正式封板归档；当前 `docs/design/` 已落盘两份待第三方 Agent 施工的串联规格文档（Batch 1：`v0.14` 工坊减负重组与叙事模式透明化；Batch 2：`v0.15` 全局面具库与 `{{user}}` 全链路贯通）。
+> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[未开工]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案](./design/%5B未开工%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md) ｜ [[未开工]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/%5B未开工%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md) ｜ [[已完成]v0.13 全站交互打磨与预设工坊重构](./design/archive/%5B已完成%5D造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md)（已归档）
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -20,8 +20,10 @@
     │   └── 自定义UI面板SDK开发指南.md             # v0.8 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
-    │   ├── [未开工]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md # 【v0.13 定稿待施工】目录三合一、灵感助手角色化、行动选项5风格、透视镜重构、术语统一与预设/开场白手动保存
-    │   └── archive/                           # 【已完成方案历史归档（18 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │   ├── [未开工]造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md # 【v0.14.0 待施工 Batch 1】作品档案瘦身、外观合入、玩法开关合卡、开场白稀疏覆盖、叙事模式透明化（WP=5）
+    │   ├── [未开工]造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md # 【v0.15.0 待施工 Batch 2】全局面具库、主角档案解耦、L0 面具注入与 {{user}} 全链路贯通（WP=6 / SAVE=9）
+    │   └── archive/                           # 【已完成方案历史归档（19 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │       ├── [已完成]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md # 【v0.13 已验收归档】目录三合一、灵感助手三人格、行动选项5风格、透视镜重构、术语统一与预设/开场白手动保存
     │       ├── [已完成]造梦工坊v0.12缓存诊断、可溯源卷宗与精准历史取证施工方案.md # 【v0.12 已验收归档】缓存断点诊断 + 窗口观测 + 可溯源 L2 卷宗 + 逃生舱索引与 Copilot 有界多跳取证
     │       ├── [已完成]造梦工坊v0.11创作体验、工坊架构与多协议引擎优化施工方案.md
     │       ├── [已完成]上下文与记忆架构优化方案与反过度设计审计.md
@@ -71,7 +73,7 @@
 | `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
 | `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
 | `pnpm run test:text-llm` | [verify-text-llm.ts](../scripts/suites/verify-text-llm.ts) | ~1s / 无模型费 | **v0.11 三协议文本 LLM 离线回归**：本机 Mock Server 验证 `anthropic_messages` / `openai_chat` / `openai_responses` 非流式与缓存 Usage、严格 JSON、SSE Thinking 隔离、`response.failed`、4xx 不重试、`AbortSignal` 与 `draftModels` 无副作用探测 |
-| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~10s / 无主笔费 | **核心契约对抗测试 T1–T68**（覆盖生命周期/WorldPack v4/Preset v5 单一真源契约、PMI+PPR/逃生舱 T46–T49、剧情推进与双形态呼吸导演 T50–T55、场记严审重抽/动态主角持有/身份隔离/长档窗口外重抽 T56–T63、缓存诊断/卷宗锚点/多跳取证与畸形环境变量安全降级 T64–T68） |
+| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~15s / 无主笔费 | **核心契约对抗测试 T1–T73**（覆盖生命周期/WorldPack v4/Preset v5 单一真源契约、PMI+PPR/逃生舱 T46–T49、剧情推进与双形态呼吸导演 T50–T55、场记严审重抽/动态主角持有/身份隔离/长档窗口外重抽 T56–T63、缓存诊断/卷宗锚点/多跳取证与畸形环境变量安全降级 T64–T68，以及 v0.13 目录检索/Copilot 三人格/五风格行动选项/cadencePrompts/PATCH 批量草稿 T69–T73） |
 | `pnpm run test:batch-d` | [verify-batch-d.ts](../scripts/suites/verify-batch-d.ts) | ~4s / 无模型费 | **v0.7 Batch D 全栈体验闭环验收**：5 套开局模板创建与 0 error/warn 体检、确定性 `state-events` 微调与模块休眠/指令核销、实体/NPC 固化升格与 409 重名防线/显式 `merge`、`POST /api/worldpacks/:id/lint` 无副作用草稿预检 |
 | `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **23 项**静态契约体检门禁（原有 22 项 + `INVALID_METER_TURN_LIMIT`；`error=0` 方可通过） |
 | `pnpm run upgrade:assets` | [upgrade-local-assets-v4.ts](../scripts/suites/upgrade-local-assets-v4.ts) | ~2s / 无 API | 本地资产 v3/v4→WP v4 / Preset v5 离线升级：先 `VACUUM INTO` 热备至 `data/backups/pre-v011-*`，迁移特殊篇幅/词表至专属预设并清理 `ui-state.json` 已淘汰主题；不读写真实存档 |
@@ -82,7 +84,7 @@
 | :--- | :--- | :--- |
 | `pnpm run test:phase1` | [verify-phase1.ts](../scripts/suites/verify-phase1.ts) | P1.0–P1.5（`4→8`/`6→12` 分区、别名归一化、乐观锁、L2 归档、21 轮实跑 + 润色重场记；可加 `-- --skip-live-writer` 跳过主笔） |
 | `pnpm run test:phase2` | [verify-phase2.ts](../scripts/suites/verify-phase2.ts) | WorldPack v4、核心文件 0 硬编码、Preset v5 五槽编译器、三作用域规则、RouterProvider、纯原创科幻卡实跑 |
-| `pnpm run test:phase3` | [verify-phase3.ts](../scripts/suites/verify-phase3.ts) | 全源码 0 硬编码、M1-0 120 条独立静态路由清单与双实例隔离、3 套核心主题皮肤切换、全套 REST CRUD、`defaultPresetId` / `409 PRESET_IN_USE` / JSON v3 `bundledPreset` 导入导出、Preset v5 CRUD/Preview、模型连通体检端点 |
+| `pnpm run test:phase3` | [verify-phase3.ts](../scripts/suites/verify-phase3.ts) | 全源码 0 硬编码、M1-0 120 条独立静态路由清单与双实例隔离、3 套核心主题皮肤切换、全套 REST CRUD、`defaultPresetId` / `409 PRESET_IN_USE` / JSON v3 `bundledPreset` 导入导出、Preset v5 CRUD/Preview、`tree?toc=1`/`search?matchIn`/收藏过滤、PATCH 批量草稿正负例、模型连通体检端点 |
 | `pnpm run test:phase4` | [verify-phase4.ts](../scripts/suites/verify-phase4.ts) | 全源码 0 硬编码、iframe 沙盒审计、SDK 编译、7 种组件 React 渲染与 Markdown 降级、P4-R2/R4 三切片隔离与折叠、M2-0/M2-1 三切片/开场白同源预览/规则去重统计基线、DAG 投影、ST 原有资产零污染 |
 | `pnpm run test:phase5` | [verify-phase5.ts](../scripts/suites/verify-phase5.ts) | 105 文件 0 硬编码 + `tiered_auto/adaptive` + 1000 轮三线高潮/隐喻/10 负例 + 千轮真主笔校准（可加 `-- --skip-live-writer`） |
 | `pnpm run playtest` | [smoke-playtest.ts](../scripts/suites/smoke-playtest.ts) | 单轮隔离实机冒烟：真实存档只读 `VACUUM INTO` + 临时 `data/`，验证主笔流式与真实场记闭合，源存档零修改 |
@@ -317,3 +319,17 @@
   - [可借鉴机制与移植建议.md](./wiki/可借鉴机制与移植建议.md)（对照 DreamForge 现有底座，2 项建议 + 1 项审查清单 + 7 项明确不搬）
 - **证据口径**：以各项目当前源码与本机 SillyTavern 1.19.1 / 酒馆助手 4.12.2 为准；成本与增长均为机制推算，未做真实模型 benchmark。
 - **校验**：8 份文档结构校验通过（第 0 章原理、核心流程图、源码索引齐全，代码围栏配对，无密钥），被分析目录 235 个文件 SHA-256 前后一致。
+
+---
+
+## 二十一、v0.13.0 全站交互打磨、灵感提示词升维与预设工坊重构（Batch 1–6 & 独立复核 · 已验收封板归档）
+
+- **方案与契约**：[[已完成]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md](./design/archive/[已完成]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md)（全部子项与 V1–V3 `[√]`，已封板归档）；[CONTEXT_AND_WORLDPACK_CONTRACT.md](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) §4.9 与 [ARCHITECTURE.md](../ARCHITECTURE.md) 已同步至 `DreamForge v0.13.0`（零 SQLite Schema / 零 Preset Schema 变更：`SAVE=8 / WP=4 / CANON=1 / PRESET=5`，120 条静态路由清单不变）。
+- **核心交付**：
+  1. **目录/收藏/检索三合一与顶栏作品切换器**：`GET /api/saves/:id/tree?toc=1`（`SaveTocEntry[]`）与 `GET /api/saves/:id/search`（`matchIn=all|prose|user`、`bookmarkedOnly=1`，锁当前血统且 `user_deleted` 脱敏防泄密，长档候选直通保护）；前端 `DirectoryDrawerPanel` 合并目录/收藏/全文检索（仅检索命中跳转保持抽屉开启），顶栏支持「当前作品 / 全部作品」按最近活跃降序及 `N 档 ▾` 子列表选档。
+  2. **Copilot 三人格与动作草稿**：[`src/shared/copilot-personas.ts`](../src/shared/copilot-personas.ts) 导出 `companion / playful / archivist` 三人格与不可覆盖核心护栏；`copilotPrefs` 存 `/api/ui-state`（空串/null 删键、`personaRef` 防竞态）；`<copilot_action_draft>` 仅回填主行动框（流式半截标签静默剥离）。
+  3. **导演纸条、遥测与透视镜重构**：导演纸条首屏置顶、「自动加戏与节奏控制」默认折叠并白话化；遥测栏直显缓存命中率与徽章；透视镜移除副顶栏、`全屏诊断` 移入标题栏、`缓存诊断` 独立第 6 页签直接展开四格指标与断层 Diff、桌面整体单一纵向滚动。
+  4. **全站术语统一与正则页减负**：统一 `预设 / 正则 / 正文主笔 / 剧情规划 / 后台辅助`；`TextRulesWorkspace` 保留 4 页签、移除「系统内置」独立页签与「新增写入目标」行，内置组在 `全部生效/全局` 底部默认折叠（0 条自动隐藏，搜索/跳转自动展开）。
+  5. **预设工坊透明化、5 风格行动选项与手动保存**：[`src/shared/cadence-prompts.ts`](../src/shared/cadence-prompts.ts) 与 `NarrativeSpec.cadencePrompts`（L0 注入与预览透出）；行动选项 5 风格 `radioGroup` 单选组（`syncBuiltinModules` 防双开）与放宽 Pass 3 `<options_guidance>` 上限至 3000 字；`native_post_no_motif_loop` 独立条目化与抽屉多行黑名单草稿；[`useDragReorder.ts`](../src/web/components/useDragReorder.ts) 列表拖拽/键盘排序；`PATCH /api/presets/:id` 批量原子保存与预设/开场白排序统一吸底保存条及未保存跳转/关闭确认弹窗。
+- **独立复核与验证证据**：首轮源码级独立审查提出的 6 项 P1（`R-P1-1..6`）、5 项 P2（`R-P2-1..5`）及 4 项细节/文档收口（`C1..C4`）已全部返工落实并复核通过；独立复跑 `pnpm run verify:all`（11/11 通过，含 `T1–T73`、`verify-phase3` 120 路由/148 文件 0 硬编码、`verify-phase4` S4 与术语/UI/存储防线）与 `git diff --check`（退出码 0）；V2 隔离端口 Playwright/CDP 覆盖桌面 `1440×900` 与移动 `390×844`（首轮 68 项 + 返工复测 19/19 通过，0 console/page/HTTP ≥400 报错，0px 横向溢出）。
+- **透明未覆盖边界**：本轮未消耗真实收费 LLM API 执行在线端到端流式生成（Prompt 装配与多协议边界由离线契约套件覆盖，UI 交互由隔离副本 CDP E2E 覆盖）。

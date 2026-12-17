@@ -23,6 +23,7 @@ import {
   SYSTEM_BUILTIN_CLEANUP_RULES,
   TEXT_RULE_COMPONENT_TEMPLATES,
   upsertTextRuleInPlace,
+  type InspectedTextRuleEntry,
   type MergedTextRuleTier,
 } from '../../shared/text-rules.js';
 import type {
@@ -42,11 +43,11 @@ import { ConfirmDialog, useConfirmDialog } from './DialogModal.js';
 import { ProseRenderer } from './ProseRenderer.js';
 import type { StudioJumpRequest } from './StudioWorkspace.js';
 
-export type TextRuleFilterTier = 'all' | 'global' | 'preset' | 'worldpack' | 'builtin';
+export type TextRuleFilterTier = 'all' | 'global' | 'preset' | 'worldpack';
 export type EditableRuleTier = 'global' | 'preset' | 'worldpack';
 
 export interface TextRulesJumpIntent {
-  tier?: TextRuleFilterTier;
+  tier?: TextRuleFilterTier | 'builtin';
   ruleId?: string;
   presetId?: string;
   worldPackId?: string;
@@ -100,7 +101,7 @@ const SCOPE_META: Record<TextRuleScope, { label: string; color: string; bg: stri
 const TIER_LABELS: Record<MergedTextRuleTier, string> = {
   builtin: '系统内置',
   global: '全局',
-  preset: '写作预设',
+  preset: '预设',
   worldpack: UI_DOMAIN_TERMS.work,
 };
 
@@ -232,8 +233,8 @@ export const TextRulesWorkspace: React.FC<Props> = ({
   const showToast = useCallback((msg: string) => onToast?.(msg), [onToast]);
 
   const [filterTier, setFilterTier] = useState<TextRuleFilterTier>('all');
-  const [newRuleTargetTier, setNewRuleTargetTier] = useState<EditableRuleTier>('global');
   const [editTier, setEditTier] = useState<EditableRuleTier>('global');
+  const [builtinGroupExpanded, setBuiltinGroupExpanded] = useState(false);
   const [editingOwnerKey, setEditingOwnerKey] = useState<string>('global');
   const [scopeFilter, setScopeFilter] = useState<'all' | TextRuleScope>('all');
   const [ruleSearch, setRuleSearch] = useState('');
@@ -313,7 +314,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
       })
       .catch((err) => {
         if (seq !== wpSeqRef.current) return;
-        pushError('文本规则', '读取目标作品规则失败', err);
+        pushError('正则', '读取目标作品规则失败', err);
       })
       .finally(() => {
         if (seq === wpSeqRef.current) setLoadingWp(false);
@@ -339,12 +340,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     [globalTextRules, currentPreset?.textRules, targetWpMeta?.textRules],
   );
 
-  const writeTier: EditableRuleTier = useMemo(() => {
-    if (filterTier === 'global' || filterTier === 'preset' || filterTier === 'worldpack') {
-      return filterTier;
-    }
-    return newRuleTargetTier;
-  }, [filterTier, newRuleTargetTier]);
+  const writeTier: EditableRuleTier = filterTier === 'all' ? 'global' : filterTier;
 
   const ownerKeyForTier = useCallback(
     (tier: EditableRuleTier): string => {
@@ -379,10 +375,10 @@ export const TextRulesWorkspace: React.FC<Props> = ({
       onSelectedWorldPackChange?.(jumpIntent.worldPackId);
     }
     if (jumpIntent.tier) {
-      setFilterTier(jumpIntent.tier);
-      if (jumpIntent.tier === 'global' || jumpIntent.tier === 'preset' || jumpIntent.tier === 'worldpack') {
-        setNewRuleTargetTier(jumpIntent.tier);
-      }
+      const normalizedTier: TextRuleFilterTier =
+        jumpIntent.tier === 'builtin' ? 'global' : jumpIntent.tier;
+      setFilterTier(normalizedTier);
+      if (jumpIntent.tier === 'builtin') setBuiltinGroupExpanded(true);
     }
     if (jumpIntent.ruleId) {
       setPendingRuleJump(jumpIntent);
@@ -405,6 +401,8 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     const ruleId = pendingRuleJump.ruleId;
     const builtin = SYSTEM_BUILTIN_CLEANUP_RULES.find((r) => r.id === ruleId);
     if (builtin) {
+      setFilterTier('global');
+      setBuiltinGroupExpanded(true);
       setEditingRule(null);
       setRuleIsNew(false);
       setSelectedBuiltinRuleId(builtin.id);
@@ -461,18 +459,38 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     isMobile,
   ]);
 
+  const matchesRuleSearch = useCallback(
+    (entry: InspectedTextRuleEntry, q: string) =>
+      !q ||
+      entry.rule.name.toLowerCase().includes(q) ||
+      entry.rule.pattern.toLowerCase().includes(q),
+    [],
+  );
+
   const visibleEntries = useMemo(() => {
     const q = ruleSearch.trim().toLowerCase();
     return inspectedMerged.tierEntries.filter((entry) => {
+      if (entry.tier === 'builtin') return false;
       if (filterTier !== 'all' && entry.tier !== filterTier) return false;
       if (scopeFilter !== 'all' && entry.rule.scope !== scopeFilter) return false;
-      if (!q) return true;
-      return (
-        entry.rule.name.toLowerCase().includes(q) ||
-        entry.rule.pattern.toLowerCase().includes(q)
-      );
+      return matchesRuleSearch(entry, q);
     });
-  }, [inspectedMerged.tierEntries, filterTier, scopeFilter, ruleSearch]);
+  }, [inspectedMerged.tierEntries, filterTier, scopeFilter, ruleSearch, matchesRuleSearch]);
+
+  const visibleBuiltinEntries = useMemo(() => {
+    if (filterTier !== 'all' && filterTier !== 'global') return [];
+    const q = ruleSearch.trim().toLowerCase();
+    return inspectedMerged.tierEntries.filter(
+      (entry) =>
+        entry.tier === 'builtin' &&
+        (scopeFilter === 'all' || entry.rule.scope === scopeFilter) &&
+        matchesRuleSearch(entry, q),
+    );
+  }, [inspectedMerged.tierEntries, filterTier, scopeFilter, ruleSearch, matchesRuleSearch]);
+
+  useEffect(() => {
+    if (ruleSearch.trim() && visibleBuiltinEntries.length > 0) setBuiltinGroupExpanded(true);
+  }, [ruleSearch, visibleBuiltinEntries.length]);
 
   const effectiveScopeEnabledCount = useMemo(
     () =>
@@ -503,11 +521,11 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     if (tier === 'global') {
       const updated = await api.updateSettings({ globalTextRules: nextRules });
       onGlobalTextRulesSaved(updated.globalTextRules);
-      showToast(toastMsg || '已保存全局文本规则');
+      showToast(toastMsg || '已保存全局正则');
     } else if (tier === 'preset' && currentPreset) {
       await api.patchPresetMeta(currentPreset.id, { textRules: nextRules });
       await onPresetsRefresh();
-      showToast(toastMsg || '已保存预设级文本规则');
+      showToast(toastMsg || '已保存预设级正则');
     } else if (tier === 'worldpack') {
       if (!targetWpMeta || targetWpMeta.id !== selectedWpId) {
         throw new Error('目标作品规则尚未加载完成，请稍后再试');
@@ -517,7 +535,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
       });
       setTargetWpMeta(savedMeta);
       await onWorldPackChanged();
-      showToast(toastMsg || `已保存作品「${savedMeta.title}」文本规则`);
+      showToast(toastMsg || `已保存作品「${savedMeta.title}」正则`);
     }
   };
 
@@ -537,7 +555,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
         `已向${TIER_LABELS[writeTier]}添加 ${additions.length} 条常用排版组件规则`,
       );
     } catch (err) {
-      pushError('文本规则', '批量启用常用排版组件失败', err);
+      pushError('正则', '批量启用常用排版组件失败', err);
     }
   };
 
@@ -569,7 +587,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
   }, [editingRule, editingOwnerKey, ownerKeyForTier, ruleIsNew, rulesForTier, editTier]);
 
   const dirtyRef = useRef<string | null>(null);
-  dirtyRef.current = ruleDirty ? '文本规则' : null;
+  dirtyRef.current = ruleDirty ? '正则' : null;
   useEffect(() => {
     registerDirtyCheck?.(() => dirtyRef.current);
     return () => registerDirtyCheck?.(null);
@@ -588,7 +606,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     if (sameRule) return true;
     const confirmed = await confirm({
       title: '放弃规则修改？',
-      description: '当前文本规则有未保存修改，确认放弃并跳转到目标规则？',
+      description: '当前正则有未保存修改，确认放弃并跳转到目标规则？',
       confirmText: '放弃并跳转',
       tone: 'danger',
     });
@@ -679,7 +697,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
   const handleSaveRule = async () => {
     if (!editingRule || regexValidationError || saveBlockedByLoadingWp) return;
     if (editingOwnerKey !== ownerKeyForTier(editTier)) {
-      pushError('文本规则', '保存目标已变化', '当前规则归属目标已切换，请重新点选对应规则后再保存');
+      pushError('正则', '保存目标已变化', '当前规则归属目标已切换，请重新点选对应规则后再保存');
       return;
     }
     try {
@@ -690,7 +708,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
       setEditingRule(structuredClone(toSave));
       setRuleIsNew(false);
     } catch (err) {
-      pushError('文本规则', '保存规则失败', err);
+      pushError('正则', '保存规则失败', err);
     }
   };
 
@@ -808,6 +826,116 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     (writeTier !== 'preset' || Boolean(currentPreset)) &&
     (writeTier !== 'worldpack' || Boolean(targetWpMeta));
 
+  const renderRuleEntry = (entry: InspectedTextRuleEntry) => {
+    const { rule: r, tier, status, overriddenByTier } = entry;
+    const sm = SCOPE_META[r.scope];
+    const isBuiltin = tier === 'builtin';
+    const selected = isBuiltin
+      ? !editingRule && selectedBuiltinRuleId === r.id
+      : editingRule?.id === r.id && editTier === tier;
+    return (
+      <div
+        key={`${tier}::${r.id}`}
+        className="df-rule-row"
+        data-selected={selected ? 'true' : 'false'}
+        onClick={async () => {
+          if (isBuiltin) {
+            if (ruleDirty) {
+              const confirmed = await confirm({
+                title: '放弃规则修改？',
+                description: '当前规则有未保存修改，确认放弃并查看系统内置规则？',
+                confirmText: '放弃并查看',
+                tone: 'danger',
+              });
+              if (!confirmed) return;
+            }
+            setEditingRule(null);
+            setRuleIsNew(false);
+            setSelectedBuiltinRuleId(r.id);
+            if (isMobile) setMobileRuleView('editor');
+            return;
+          }
+          if ((editingRule?.id !== r.id || editTier !== tier) && ruleDirty) {
+            const confirmed = await confirm({
+              title: '放弃规则修改？',
+              description: '当前规则有未保存修改，确认放弃并切换？',
+              confirmText: '放弃并切换',
+              tone: 'danger',
+            });
+            if (!confirmed) return;
+          }
+          setSelectedBuiltinRuleId(null);
+          setRuleIsNew(false);
+          setEditTier(tier);
+          setEditingOwnerKey(ownerKeyForTier(tier));
+          setEditingRule(structuredClone(r));
+          if (isMobile) setMobileRuleView('editor');
+        }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-[12.5px] font-medium"
+            style={{
+              color: 'var(--text-main)',
+              opacity: status === 'active' || selected ? 1 : 0.56,
+              textDecoration: status === 'overridden' ? 'line-through' : undefined,
+            }}
+            title={r.name}
+          >
+            {isBuiltin && <Lock className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-secondary)' }} />}
+            <span className="truncate">{r.name}</span>
+          </span>
+          {!isBuiltin && (
+            <div className="shrink-0">
+              <DfSwitch
+                checked={r.enabled}
+                ariaLabel={`启用规则 ${r.name}`}
+                onChange={async (checked) => {
+                  try {
+                    const list = rulesForTier(tier);
+                    const next = list.map((x) => (x.id === r.id ? { ...x, enabled: checked } : x));
+                    await persistTierRules(tier, next, '已自动保存');
+                    if (editingRule?.id === r.id && editTier === tier) {
+                      setEditingRule((prev) => (prev ? { ...prev, enabled: checked } : prev));
+                    }
+                  } catch (err) {
+                    pushError('正则', '切换规则开关失败', err);
+                  }
+                }}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+          <span
+            className="rounded px-1.5 py-0.5 font-medium"
+            style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+          >
+            {TIER_LABELS[tier]}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-1.5 w-1.5 rounded-full" style={{ background: sm.color }} />
+            <span>{sm.label}</span>
+          </span>
+          {status === 'overridden' && overriddenByTier && (
+            <span
+              className="rounded px-1.5 py-0.5 font-medium"
+              style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
+            >
+              被{TIER_LABELS[overriddenByTier]}覆盖
+            </span>
+          )}
+          {status === 'disabled' && (
+            <span className="rounded px-1.5 py-0.5" style={{ background: 'var(--bg-elevated)' }}>
+              已停用
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* 工坊顶栏 */}
@@ -837,7 +965,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                 label: `预设：${p.name}`,
                 badge: `${(p.textRules || []).length}`,
               }))}
-              placeholder="选择写作预设"
+              placeholder="选择预设"
               size="sm"
               variant="subtle"
               className="min-w-[140px] flex-1 sm:w-[180px] sm:flex-none"
@@ -864,7 +992,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
             data-testid="rules-effective-count"
             className="df-pill h-7 px-2.5 text-[11px] font-medium"
             style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-            title="已按同 ID 覆盖去重：系统内置 + 全局 + 写作预设 + 当前作品"
+            title="已按同 ID 覆盖去重：系统内置 + 全局 + 预设 + 当前作品"
           >
             合并生效 {effectiveScopeEnabledCount} 条
           </span>
@@ -888,7 +1016,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
             <span>{ruleDirty ? '放弃' : '返回'}</span>
           </button>
           <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold">
-            {editingRule ? (ruleIsNew ? '新建规则' : editingRule.name) : selectedBuiltinRule?.name || '文本规则'}
+            {editingRule ? (ruleIsNew ? '新建规则' : editingRule.name) : selectedBuiltinRule?.name || '正则'}
           </span>
           {editingRule ? (
             <button
@@ -931,9 +1059,8 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                 [
                   ['all', '全部生效'],
                   ['global', '全局'],
-                  ['preset', '写作预设'],
+                  ['preset', '当前预设'],
                   ['worldpack', '当前作品'],
-                  ['builtin', '系统内置'],
                 ] as const
               ).map(([tierKey, label]) => {
                 const active = filterTier === tierKey;
@@ -956,9 +1083,6 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                         if (!confirmed) return;
                       }
                       setFilterTier(tierKey);
-                      if (tierKey === 'global' || tierKey === 'preset' || tierKey === 'worldpack') {
-                        setNewRuleTargetTier(tierKey);
-                      }
                       setEditingRule(null);
                       setSelectedBuiltinRuleId(null);
                       setRuleIsNew(false);
@@ -1004,27 +1128,6 @@ export const TextRulesWorkspace: React.FC<Props> = ({
               })}
             </div>
 
-            {/* 写入层级指示（在全部/内置视图时让用户明确新增写入哪一层） */}
-            {(filterTier === 'all' || filterTier === 'builtin') && (
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span style={{ color: 'var(--text-muted)' }}>新增写入目标：</span>
-                <div className="df-segmented grid grid-cols-3 text-[10.5px]">
-                  {(['global', 'preset', 'worldpack'] as const).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      data-active={newRuleTargetTier === t ? 'true' : 'false'}
-                      onClick={() => setNewRuleTargetTier(t)}
-                      className="df-segmented-item h-6 px-2"
-                      style={{ color: newRuleTargetTier === t ? 'var(--accent-primary)' : 'var(--text-muted)' }}
-                    >
-                      {TIER_LABELS[t]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
             {/* 搜索 + 新增 + 模板 */}
             <div className="flex items-center gap-1.5">
               <div className="relative min-w-0 flex-1">
@@ -1047,6 +1150,8 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                   </button>
                 )}
               </div>
+              {filterTier !== 'all' && (
+                <>
               <button
                 type="button"
                 disabled={!canWriteTargetTier}
@@ -1118,19 +1223,21 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                   </>
                 )}
               </div>
+                </>
+              )}
             </div>
           </div>
 
           <div className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2 text-xs">
             {(filterTier === 'worldpack' || filterTier === 'all') && loadingWp && (
               <div className="py-4 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                正在读取作品文本规则…
+                正在读取作品正则…
               </div>
             )}
-            {visibleEntries.length === 0 ? (
+            {visibleEntries.length === 0 && visibleBuiltinEntries.length === 0 ? (
               <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                <span>没有符合当前筛选条件的文本规则。</span>
-                {missingComponentTemplates.length > 0 && canWriteTargetTier && (
+                <span>没有符合当前筛选条件的正则。</span>
+                {filterTier !== 'all' && missingComponentTemplates.length > 0 && canWriteTargetTier && (
                   <button
                     type="button"
                     onClick={() => void handleEnableCommonTemplates()}
@@ -1143,115 +1250,37 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                 )}
               </div>
             ) : (
-              visibleEntries.map((entry) => {
-                const { rule: r, tier, status, overriddenByTier } = entry;
-                const sm = SCOPE_META[r.scope];
-                const isBuiltin = tier === 'builtin';
-                const selected = isBuiltin
-                  ? !editingRule && selectedBuiltinRuleId === r.id
-                  : editingRule?.id === r.id && editTier === tier;
-                return (
-                  <div
-                    key={`${tier}::${r.id}`}
-                    className="df-rule-row"
-                    data-selected={selected ? 'true' : 'false'}
-                    onClick={async () => {
-                      if (isBuiltin) {
-                        if (ruleDirty) {
-                          const confirmed = await confirm({
-                            title: '放弃规则修改？',
-                            description: '当前规则有未保存修改，确认放弃并查看系统内置规则？',
-                            confirmText: '放弃并查看',
-                            tone: 'danger',
-                          });
-                          if (!confirmed) return;
-                        }
-                        setEditingRule(null);
-                        setRuleIsNew(false);
-                        setSelectedBuiltinRuleId(r.id);
-                        if (isMobile) setMobileRuleView('editor');
-                        return;
-                      }
-                      if ((editingRule?.id !== r.id || editTier !== tier) && ruleDirty) {
-                        const confirmed = await confirm({
-                          title: '放弃规则修改？',
-                          description: '当前规则有未保存修改，确认放弃并切换？',
-                          confirmText: '放弃并切换',
-                          tone: 'danger',
-                        });
-                        if (!confirmed) return;
-                      }
-                      setSelectedBuiltinRuleId(null);
-                      setRuleIsNew(false);
-                      setEditTier(tier);
-                      setEditingOwnerKey(ownerKeyForTier(tier));
-                      setEditingRule(structuredClone(r));
-                      if (isMobile) setMobileRuleView('editor');
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-[12.5px] font-medium"
-                        style={{
-                          color: 'var(--text-main)',
-                          opacity: status === 'active' || selected ? 1 : 0.56,
-                          textDecoration: status === 'overridden' ? 'line-through' : undefined,
-                        }}
-                        title={r.name}
-                      >
-                        {isBuiltin && <Lock className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-secondary)' }} />}
-                        <span className="truncate">{r.name}</span>
-                      </span>
-                      {!isBuiltin && (
-                        <div className="shrink-0">
-                          <DfSwitch
-                            checked={r.enabled}
-                            ariaLabel={`启用规则 ${r.name}`}
-                            onChange={async (checked) => {
-                              try {
-                                const list = rulesForTier(tier);
-                                const next = list.map((x) => (x.id === r.id ? { ...x, enabled: checked } : x));
-                                await persistTierRules(tier, next, '已自动保存');
-                                if (editingRule?.id === r.id && editTier === tier) {
-                                  setEditingRule((prev) => (prev ? { ...prev, enabled: checked } : prev));
-                                }
-                              } catch (err) {
-                                pushError('文本规则', '切换规则开关失败', err);
-                              }
-                            }}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                      <span
-                        className="rounded px-1.5 py-0.5 font-medium"
-                        style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
-                      >
-                        {TIER_LABELS[tier]}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="h-1.5 w-1.5 rounded-full" style={{ background: sm.color }} />
-                        <span>{sm.label}</span>
-                      </span>
-                      {status === 'overridden' && overriddenByTier && (
-                        <span
-                          className="rounded px-1.5 py-0.5 font-medium"
-                          style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
-                        >
-                          被{TIER_LABELS[overriddenByTier]}覆盖
+              <>
+                {visibleEntries.map(renderRuleEntry)}
+                {(filterTier === 'all' || filterTier === 'global') && visibleBuiltinEntries.length > 0 && (
+                  <div className="mt-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <button
+                      type="button"
+                      aria-expanded={builtinGroupExpanded}
+                      onClick={() => setBuiltinGroupExpanded((value) => !value)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                        <Lock className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
+                        <span className="truncate">
+                          系统内置正则（只读，全局生效 · {visibleBuiltinEntries.length} 条）
                         </span>
+                      </span>
+                      {builtinGroupExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                       )}
-                      {status === 'disabled' && (
-                        <span className="rounded px-1.5 py-0.5" style={{ background: 'var(--bg-elevated)' }}>
-                          已停用
-                        </span>
-                      )}
-                    </div>
+                    </button>
+                    {builtinGroupExpanded && (
+                      <div className="mt-1 space-y-0.5">
+                        {visibleBuiltinEntries.map(renderRuleEntry)}
+                      </div>
+                    )}
                   </div>
-                );
-              })
+                )}
+              </>
             )}
           </div>
         </div>
@@ -1295,7 +1324,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                         type="button"
                         onClick={async () => {
                           const confirmed = await confirm({
-                            title: '删除文本规则？',
+                            title: '删除正则？',
                             description: `确认删除规则「${editingRule.name}」？此操作不可撤销。`,
                             confirmText: '确认删除',
                             tone: 'danger',
@@ -1310,7 +1339,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                             setEditingRule(null);
                             if (isMobile) setMobileRuleView('list');
                           } catch (err) {
-                            pushError('文本规则', '删除规则失败', err);
+                            pushError('正则', '删除规则失败', err);
                           }
                         }}
                         className="df-btn-ghost df-btn-ghost-danger h-8 px-2.5 text-xs"
@@ -1600,7 +1629,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
             ) : (
               <div className="df-card flex flex-col items-center gap-2 py-10 text-center" style={{ color: 'var(--text-muted)' }}>
                 <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  从左侧选择一条文本规则查看或编辑
+                  从左侧选择一条正则查看或编辑
                 </div>
                 <div className="text-[11px]">
                   当前合并后共有 {inspectedMerged.effectiveEnabledCount} 条规则实际生效（已自动剔除被下层同 ID 覆盖或停用的条目）
@@ -1770,7 +1799,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
           className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
           style={{ borderColor: 'var(--border-strong)' }}
         >
-          <span className="font-medium">文本规则（{TIER_LABELS[editTier]}）有未保存修改</span>
+          <span className="font-medium">正则（{TIER_LABELS[editTier]}）有未保存修改</span>
           <div className="flex items-center gap-2">
             <button type="button" onClick={handleDiscardRule} className="df-btn h-8 px-3 text-xs">
               <RotateCcw className="h-3.5 w-3.5" />
@@ -1787,7 +1816,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
       <ConfirmDialog
         open={ruleCreateConfirmOpen}
         title="放弃当前规则修改？"
-        description="当前文本规则有未保存修改，确认放弃并新建规则？"
+        description="当前正则有未保存修改，确认放弃并新建规则？"
         confirmText="放弃并新建"
         tone="danger"
         onClose={() => setRuleCreateConfirmOpen(false)}

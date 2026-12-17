@@ -24,6 +24,7 @@ import type {
   ProseSearchHit,
   ProseSearchResult,
   SaveMeta,
+  SaveTocEntry,
   StoredDomainEvent,
   TextTransformRule,
   TokenUsageSummary,
@@ -773,6 +774,80 @@ export class SaveStore {
         region: typeof r.reg === 'string' && r.reg.trim() ? r.reg.trim() : undefined,
       }))
       .filter((item) => Boolean(item.location || item.region));
+  }
+
+  public getLineageTocEntries(targetTurnId?: string): SaveTocEntry[] {
+    const lineage = this.getLineageTurnIds(targetTurnId);
+    if (lineage.length === 0) return [];
+    const ids = lineage.map((n) => n.id);
+    const turnRows = this.queryInChunks(ids, (chunk, ph) =>
+      this.db
+        .prepare(
+          `SELECT id, user_input, prose_text, aftermath_status FROM turns WHERE id IN (${ph})`,
+        )
+        .all(...chunk) as Array<Record<string, unknown>>,
+    );
+    const turnById = new Map(turnRows.map((row) => [String(row.id), row]));
+    const memRows = this.queryInChunks(ids, (chunk, ph) =>
+      this.db
+        .prepare(
+          `SELECT turn_id, source, summary, arc_tag, era_date, location
+           FROM memory_l1 WHERE turn_id IN (${ph})`,
+        )
+        .all(...chunk) as Array<Record<string, unknown>>,
+    );
+    const memByTurn = new Map(memRows.map((row) => [String(row.turn_id), row]));
+    const bookmarkedIds = new Set(
+      (this.db.prepare('SELECT turn_id FROM bookmarks').all() as Array<{ turn_id: string }>).map(
+        (row) => String(row.turn_id),
+      ),
+    );
+    const eventsByTurn = this.getTurnEventsBatch(ids, { enabledOnly: true });
+    const initialWorld = this.getInitialState()?.world;
+    let eraDate = initialWorld?.eraDate || '';
+    let location = initialWorld?.location || '';
+    const out: SaveTocEntry[] = [];
+    for (const node of lineage) {
+      const turn = turnById.get(node.id);
+      if (!turn) continue;
+      const events = eventsByTurn[node.id] || [];
+      let hasDeath = false;
+      for (const ev of events) {
+        if (ev.payload.type === 'CLOCK_ADVANCED') {
+          if (ev.payload.eraDate?.trim()) eraDate = ev.payload.eraDate.trim();
+          if (ev.payload.location?.trim()) location = ev.payload.location.trim();
+        } else if (ev.payload.type === 'ENTITY_DIED') {
+          hasDeath = true;
+        }
+      }
+      const mem = memByTurn.get(node.id);
+      const deleted = mem?.source === 'user_deleted';
+      const rawStatus = String(turn.aftermath_status || 'pending');
+      const aftermathStatus: TurnAftermathStatus =
+        rawStatus === 'complete' || rawStatus === 'failed' ? rawStatus : 'pending';
+      const summary = deleted
+        ? '（该回记忆已抹除）'
+        : String(mem?.summary || '').trim() || undefined;
+      const arcTag = deleted ? undefined : String(mem?.arc_tag || '').trim() || undefined;
+      const memEraDate = String(mem?.era_date || '').trim() || undefined;
+      const memLocation = String(mem?.location || '').trim() || undefined;
+      out.push({
+        turnId: node.id,
+        turnIndex: node.turnIndex,
+        userInputPreview: String(turn.user_input || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+        prosePreview: deleted
+          ? ''
+          : String(turn.prose_text || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+        ...(summary ? { summary } : {}),
+        ...(arcTag ? { arcTag } : {}),
+        ...(eraDate || memEraDate ? { eraDate: eraDate || memEraDate } : {}),
+        ...(location || memLocation ? { location: location || memLocation } : {}),
+        bookmarked: bookmarkedIds.has(node.id),
+        ...(hasDeath ? { hasDeath: true } : {}),
+        aftermathStatus,
+      });
+    }
+    return out;
   }
 
   public getLineageTurns(targetTurnId?: string, limit?: number): TurnRecord[] {
@@ -1629,6 +1704,8 @@ export class SaveStore {
     scope?: 'lineage' | 'all';
     limit: number;
     targetTurnId?: string;
+    matchIn?: 'all' | 'prose' | 'user';
+    bookmarkedOnly?: boolean;
   }): ProseSearchResult {
     const rawQuery = params.q.trim().slice(0, 120);
     const tokens = Array.from(
@@ -1636,6 +1713,8 @@ export class SaveStore {
     ).slice(0, 6);
     const scope: ProseSearchResult['scope'] = 'lineage';
     const limit = Math.max(1, Math.min(100, Math.floor(params.limit || 30)));
+    const matchIn: 'all' | 'prose' | 'user' =
+      params.matchIn === 'prose' || params.matchIn === 'user' ? params.matchIn : 'all';
     if (tokens.length === 0) {
       return { query: rawQuery, scope, total: 0, hasMore: false, hits: [] };
     }
@@ -1644,10 +1723,50 @@ export class SaveStore {
     const headId = params.targetTurnId || meta.headTurnId;
     const lineageNodes = this.getLineageTurnIds(headId);
     const lineageSet = new Set(lineageNodes.map((n) => n.id));
+    const deletedTurnIds = new Set(
+      (
+        this.db.prepare("SELECT turn_id FROM memory_l1 WHERE source = 'user_deleted'").all() as Array<{
+          turn_id: string;
+        }>
+      ).map((row) => String(row.turn_id)),
+    );
+    let bookmarkedTurnIds: Set<string> | null = null;
+    if (params.bookmarkedOnly) {
+      bookmarkedTurnIds = new Set(
+        (this.db.prepare('SELECT turn_id FROM bookmarks').all() as Array<{ turn_id: string }>)
+          .map((row) => String(row.turn_id))
+          .filter((id) => lineageSet.has(id) && !deletedTurnIds.has(id)),
+      );
+      if (bookmarkedTurnIds.size === 0) {
+        return { query: rawQuery, scope, total: 0, hasMore: false, hits: [] };
+      }
+    }
+    const allowUser = matchIn !== 'prose';
+    const allowProse = matchIn !== 'user';
 
     let candidateIds: string[] = [];
     const hasMultiCharToken = tokens.some((t) => Array.from(t).length >= 2);
-    if (!hasMultiCharToken) {
+    if (bookmarkedTurnIds !== null) {
+      candidateIds = Array.from(bookmarkedTurnIds);
+    } else if (matchIn === 'user') {
+      const userConditions = tokens
+        .map(() => 'instr(lower(turns.user_input), lower(?)) > 0')
+        .join(' OR ');
+      const rows = this.db
+        .prepare(
+          `WITH RECURSIVE lineage(id, parent_id) AS (
+             SELECT id, parent_id FROM turns WHERE id = ?
+             UNION ALL
+             SELECT t.id, t.parent_id FROM turns t JOIN lineage l ON t.id = l.parent_id
+           )
+           SELECT turns.id
+           FROM turns
+           INNER JOIN lineage l ON l.id = turns.id
+           WHERE ${userConditions}`,
+        )
+        .all(headId, ...tokens) as Array<{ id: string }>;
+      candidateIds = rows.map((r) => String(r.id));
+    } else if (!hasMultiCharToken) {
       const anchorToken = tokens[0];
       const rows = this.db
         .prepare(
@@ -1699,12 +1818,14 @@ export class SaveStore {
     const scored: Array<{ exact: number; hit: ProseSearchHit }> = [];
     for (const turn of this.getTurnsByIds(candidateIds)) {
       if (!lineageSet.has(turn.id)) continue;
-      const userHay = turn.userInput || '';
-      const proseHay = turn.proseText || '';
-      const userAll = tokens.every((t) => this.indexOfForSearch(userHay, t) >= 0);
-      const proseAll = tokens.every((t) => this.indexOfForSearch(proseHay, t) >= 0);
-      const userAny = tokens.some((t) => this.indexOfForSearch(userHay, t) >= 0);
-      const proseAny = tokens.some((t) => this.indexOfForSearch(proseHay, t) >= 0);
+      if (deletedTurnIds.has(turn.id)) continue;
+      if (bookmarkedTurnIds && !bookmarkedTurnIds.has(turn.id)) continue;
+      const userHay = allowUser ? turn.userInput || '' : '';
+      const proseHay = allowProse ? turn.proseText || '' : '';
+      const userAll = allowUser && tokens.every((t) => this.indexOfForSearch(userHay, t) >= 0);
+      const proseAll = allowProse && tokens.every((t) => this.indexOfForSearch(proseHay, t) >= 0);
+      const userAny = allowUser && tokens.some((t) => this.indexOfForSearch(userHay, t) >= 0);
+      const proseAny = allowProse && tokens.some((t) => this.indexOfForSearch(proseHay, t) >= 0);
       if (!userAll && !proseAll && !userAny && !proseAny) continue;
       const useProse = proseAll || (!userAll && proseAny);
       const fieldText = useProse ? proseHay : userHay;
@@ -1715,7 +1836,7 @@ export class SaveStore {
       if (!focusToken) continue;
       const { snippet, highlightRanges } = this.buildProseSearchSnippet(fieldText, tokens, focusToken);
       const matchSource: ProseSearchHit['matchSource'] =
-        userAny && proseAny ? 'both' : useProse ? 'prose' : 'user';
+        allowProse && allowUser && userAny && proseAny ? 'both' : useProse ? 'prose' : 'user';
       scored.push({
         exact: (useProse ? proseAll : userAll) ? 0 : 1,
         hit: {

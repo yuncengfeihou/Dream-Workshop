@@ -20,12 +20,19 @@ import {
 } from 'lucide-react';
 import type {
   CopilotMessageRecord,
+  CopilotPersona,
   CopilotTopicRecord,
   DomainEventPayload,
   PipelineNotice,
   StoryArcCompass,
 } from '../../shared/types.js';
 import { COPILOT_HISTORY_WINDOW, StoryArcCompassSchema } from '../../shared/types.js';
+import {
+  COPILOT_PERSONA_IDS,
+  DEFAULT_COPILOT_PERSONAS,
+  getCopilotPersonaProfile,
+  isCopilotPersona,
+} from '../../shared/copilot-personas.js';
 import { formatTokens } from '../../shared/tokens.js';
 import {
   api,
@@ -37,6 +44,8 @@ import {
 } from '../api.js';
 import { CopilotMarkdown, markdownToPlainText } from './CopilotMarkdown.js';
 import { ThinkingBlock } from './ThinkingBlock.js';
+import type { CopilotUiPrefsPatch } from '../../shared/ui-state.js';
+import { getUiStateCache, setUiStateCache } from '../uiState.js';
 
 interface Props {
   saveId: string;
@@ -51,6 +60,7 @@ interface Props {
   onNotice?: (notice: PipelineNotice) => void;
   onRevisionConflict?: () => void;
   onFillDirectorNote: (note: string) => void;
+  onFillActionText: (text: string) => void;
   onApplyStateEvents?: (events: DomainEventPayload[]) => Promise<void>;
 }
 
@@ -62,11 +72,10 @@ const STATUS_LABEL: Record<'waiting_aftermath' | 'building_context' | 'deep_prob
   streaming: '参谋正在撰写回复…',
 };
 
-const QUICK_STARTERS = [
-  '拆解本回人物潜台词与各方信息差',
-  '接下来怎么破局？给三条差异化思路与利弊',
-  '检查近期伏笔、承诺与时间线漏洞',
-];
+interface CopilotActionDraft {
+  title: string;
+  text: string;
+}
 
 function parseArcDraft(raw: string): StoryArcCompass | null {
   try {
@@ -95,22 +104,61 @@ function parseArcDraft(raw: string): StoryArcCompass | null {
   }
 }
 
-function extractDirectorNote(content: string): { body: string; note: string | null; arcDraft: StoryArcCompass | null } {
+function extractDirectorNote(content: string): {
+  body: string;
+  note: string | null;
+  arcDraft: StoryArcCompass | null;
+  actionDrafts: CopilotActionDraft[];
+} {
+  const actionDrafts: CopilotActionDraft[] = [];
+  const actionRe = /<copilot_action_draft\b[^>]*>([\s\S]*?)<\/copilot_action_draft>/gi;
+  let actionMatch: RegExpExecArray | null;
+  while ((actionMatch = actionRe.exec(content)) !== null) {
+    const fullTag = actionMatch[0];
+    const openEnd = fullTag.indexOf('>');
+    const openTag = openEnd >= 0 ? fullTag.slice(0, openEnd + 1) : '';
+    const titleMatch = openTag.match(/\btitle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const text = actionMatch[1].trim();
+    if (!text) continue;
+    actionDrafts.push({
+      title: (titleMatch?.[1] ?? titleMatch?.[2] ?? '').trim() || `行动草案 ${actionDrafts.length + 1}`,
+      text,
+    });
+  }
+  const withoutActions = content
+    .replace(/<copilot_action_draft\b[^>]*>[\s\S]*?<\/copilot_action_draft>/gi, '')
+    .replace(/<copilot_action_draft\b[\s\S]*$/i, '')
+    .trim();
   const arcRe = /<copilot_arc_draft>([\s\S]*?)<\/copilot_arc_draft>/i;
-  const arcMatch = content.match(arcRe);
-  const withoutArc = content.replace(arcRe, '').trim();
+  const arcMatch = withoutActions.match(arcRe);
+  const withoutArc = withoutActions.replace(arcRe, '').trim();
   const closedRe = /<copilot_director_note>([\s\S]*?)<\/copilot_director_note>/i;
   const m = withoutArc.match(closedRe);
-  if (!m) return { body: withoutArc, note: null, arcDraft: arcMatch ? parseArcDraft(arcMatch[1]) : null };
-  return { body: withoutArc.replace(closedRe, '').trim(), note: m[1].trim() || null, arcDraft: arcMatch ? parseArcDraft(arcMatch[1]) : null };
+  if (!m) {
+    return {
+      body: withoutArc,
+      note: null,
+      arcDraft: arcMatch ? parseArcDraft(arcMatch[1]) : null,
+      actionDrafts,
+    };
+  }
+  return {
+    body: withoutArc.replace(closedRe, '').trim(),
+    note: m[1].trim() || null,
+    arcDraft: arcMatch ? parseArcDraft(arcMatch[1]) : null,
+    actionDrafts,
+  };
 }
 
 function stripStreamingNote(text: string): string {
   return text
     .replace(/<copilot_director_note>[\s\S]*?<\/copilot_director_note>/gi, '')
     .replace(/<copilot_arc_draft>[\s\S]*?<\/copilot_arc_draft>/gi, '')
+    .replace(/<copilot_action_draft\b[^>]*>[\s\S]*?<\/copilot_action_draft>/gi, '')
+    .replace(/<copilot_action_draft\b[\s\S]*$/i, '')
     .replace(/<copilot_arc_draft>[\s\S]*$/i, '')
     .replace(/<copilot_director_note>[\s\S]*$/i, '')
+    .replace(/<\/?(?:c|co|cop|copi|copil|copilo|copilot)[^>\n]*$/i, '')
     .trimEnd();
 }
 
@@ -152,8 +200,13 @@ export const CopilotDrawer: React.FC<Props> = ({
   onNotice,
   onRevisionConflict,
   onFillDirectorNote,
+  onFillActionText,
   onApplyStateEvents,
 }) => {
+  const initialCopilotPrefsRef = useRef(getUiStateCache()?.copilotPrefs);
+  const initialPersona: CopilotPersona = isCopilotPersona(initialCopilotPrefsRef.current?.persona)
+    ? initialCopilotPrefsRef.current.persona
+    : 'companion';
   const [topics, setTopics] = useState<CopilotTopicRecord[]>([]);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [messages, setMessages] = useState<CopilotMessageRecord[]>([]);
@@ -168,7 +221,16 @@ export const CopilotDrawer: React.FC<Props> = ({
   const [streamText, setStreamText] = useState('');
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [persona, setPersona] = useState<'companion' | 'archivist'>('companion');
+  const [persona, setPersona] = useState<CopilotPersona>(initialPersona);
+  const [customRolePrompts, setCustomRolePrompts] = useState<
+    Partial<Record<CopilotPersona, string>>
+  >(() => ({ ...(initialCopilotPrefsRef.current?.customRolePrompts || {}) }));
+  const [rolePromptDraft, setRolePromptDraft] = useState<string>(() => {
+    const custom = initialCopilotPrefsRef.current?.customRolePrompts?.[initialPersona];
+    return custom?.trim() || DEFAULT_COPILOT_PERSONAS[initialPersona].defaultPrompt;
+  });
+  const [rolePromptOpen, setRolePromptOpen] = useState(false);
+  const [savingRolePrompt, setSavingRolePrompt] = useState(false);
   const [unlockHiddenLore, setUnlockHiddenLore] = useState(false);
   const [deepPass0, setDeepPass0] = useState(true);
   const [wideMode, setWideMode] = useState(false);
@@ -183,6 +245,7 @@ export const CopilotDrawer: React.FC<Props> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filledId, setFilledId] = useState<string | null>(null);
+  const [filledActionKey, setFilledActionKey] = useState<string | null>(null);
   const [writtenArcId, setWrittenArcId] = useState<string | null>(null);
   const [writingArc, setWritingArc] = useState(false);
   const [expandedMetaId, setExpandedMetaId] = useState<string | null>(null);
@@ -193,6 +256,7 @@ export const CopilotDrawer: React.FC<Props> = ({
   const activeTopicIdRef = useRef<string | null>(activeTopicId);
   activeTopicIdRef.current = activeTopicId;
   const seqRef = useRef(0);
+  const prefSeqRef = useRef(0);
   const boxRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -203,10 +267,51 @@ export const CopilotDrawer: React.FC<Props> = ({
     () => topics.find((t) => t.id === activeTopicId) || null,
     [topics, activeTopicId],
   );
+  const personaRef = useRef(persona);
+  personaRef.current = persona;
 
   const scopeText = useMemo(() => {
     return [saveTitle, protagonistName, `第 ${totalTurns} 回`].filter(Boolean).join(' · ');
   }, [saveTitle, protagonistName, totalTurns]);
+
+  const activePersonaDef = DEFAULT_COPILOT_PERSONAS[persona];
+  const currentCustomPrompt = customRolePrompts[persona]?.trim() || '';
+  const isCustomRolePrompt = Boolean(currentCustomPrompt);
+
+  useEffect(() => {
+    let cancelled = false;
+    const applyDoc = (doc: ReturnType<typeof getUiStateCache>) => {
+      if (!doc) return;
+      const prefs = doc.copilotPrefs;
+      const nextPersona: CopilotPersona = isCopilotPersona(prefs?.persona)
+        ? prefs.persona
+        : 'companion';
+      const nextCustom = { ...(prefs?.customRolePrompts || {}) };
+      setPersona(nextPersona);
+      setCustomRolePrompts(nextCustom);
+      setRolePromptDraft(
+        nextCustom[nextPersona]?.trim() || DEFAULT_COPILOT_PERSONAS[nextPersona].defaultPrompt,
+      );
+    };
+    const cached = getUiStateCache();
+    if (cached) {
+      applyDoc(cached);
+      return () => {
+        cancelled = true;
+      };
+    }
+    void api
+      .getUiState()
+      .then((doc) => {
+        if (cancelled || prefSeqRef.current > 0) return;
+        setUiStateCache(doc);
+        applyDoc(doc);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   /** 超出最近 16 条有效问答的旧消息：仍在本机可见，但不会随下一轮发送 */
   const outOfWindowIds = useMemo(() => {
@@ -339,7 +444,12 @@ export const CopilotDrawer: React.FC<Props> = ({
     };
   }, []);
 
-  const options: CopilotChatOptions = { persona, unlockHiddenLore, deepPass0 };
+  const options: CopilotChatOptions = {
+    persona,
+    unlockHiddenLore,
+    deepPass0,
+    ...(currentCustomPrompt ? { customPersonaPrompt: currentCustomPrompt } : {}),
+  };
 
   const applyStreamEvent = useCallback(
     (ev: CopilotSSEEvent, requestTopicId: string) => {
@@ -627,6 +737,86 @@ export const CopilotDrawer: React.FC<Props> = ({
     [onFillDirectorNote],
   );
 
+  const fillActionText = useCallback(
+    (key: string, text: string) => {
+      const clean = markdownToPlainText(text).trim().slice(0, 20000);
+      if (!clean) return;
+      onFillActionText(clean);
+      setFilledActionKey(key);
+      window.setTimeout(() => {
+        setFilledActionKey((cur) => (cur === key ? null : cur));
+      }, 1500);
+    },
+    [onFillActionText],
+  );
+
+  const persistCopilotPrefs = useCallback(
+    async (patch: CopilotUiPrefsPatch) => {
+      const seq = ++prefSeqRef.current;
+      try {
+        const doc = await api.patchUiState({ copilotPrefs: patch });
+        if (seq !== prefSeqRef.current) return;
+        setUiStateCache(doc);
+        setCustomRolePrompts({ ...(doc.copilotPrefs?.customRolePrompts || {}) });
+        if (isCopilotPersona(doc.copilotPrefs?.persona)) setPersona(doc.copilotPrefs.persona);
+      } catch (err) {
+        if (seq === prefSeqRef.current) pushErrorNotice('保存灵感助手偏好失败', err);
+      }
+    },
+    [pushErrorNotice],
+  );
+
+  const handleSelectPersona = useCallback(
+    (next: CopilotPersona) => {
+      if (next === persona) return;
+      setPersona(next);
+      setRolePromptDraft(
+        customRolePrompts[next]?.trim() || DEFAULT_COPILOT_PERSONAS[next].defaultPrompt,
+      );
+      void persistCopilotPrefs({ persona: next });
+    },
+    [persona, customRolePrompts, persistCopilotPrefs],
+  );
+
+  const handleSaveRolePrompt = useCallback(async () => {
+    if (savingRolePrompt) return;
+    const targetPersona = persona;
+    const trimmed = rolePromptDraft.trim();
+    const nextValue =
+      trimmed === DEFAULT_COPILOT_PERSONAS[targetPersona].defaultPrompt ? null : trimmed || null;
+    const seq = ++prefSeqRef.current;
+    setSavingRolePrompt(true);
+    try {
+      const doc = await api.patchUiState({
+        copilotPrefs: { customRolePrompts: { [targetPersona]: nextValue } },
+      });
+      if (seq !== prefSeqRef.current) return;
+      setUiStateCache(doc);
+      const nextCustom = { ...(doc.copilotPrefs?.customRolePrompts || {}) };
+      setCustomRolePrompts(nextCustom);
+      if (targetPersona === personaRef.current) {
+        setRolePromptDraft(
+          nextCustom[targetPersona]?.trim() || DEFAULT_COPILOT_PERSONAS[targetPersona].defaultPrompt,
+        );
+      }
+    } catch (err) {
+      if (seq === prefSeqRef.current) pushErrorNotice('保存人格提示词失败', err);
+    } finally {
+      setSavingRolePrompt(false);
+    }
+  }, [savingRolePrompt, persona, rolePromptDraft, pushErrorNotice]);
+
+  const handleResetRolePrompt = useCallback(() => {
+    const targetPersona = persona;
+    setRolePromptDraft(DEFAULT_COPILOT_PERSONAS[targetPersona].defaultPrompt);
+    setCustomRolePrompts((prev) => {
+      const next = { ...prev };
+      delete next[targetPersona];
+      return next;
+    });
+    void persistCopilotPrefs({ customRolePrompts: { [targetPersona]: null } });
+  }, [persona, persistCopilotPrefs]);
+
   const writeArcDraft = async (messageId: string, arc: StoryArcCompass) => {
     if (writingArc) return;
     setWritingArc(true);
@@ -659,7 +849,8 @@ export const CopilotDrawer: React.FC<Props> = ({
         <div>
           模式：{meta.unlockHiddenLore ? '考据天眼已开' : '默认防剧透'}
           {meta.deepPass0 === false ? ' · 浅检索' : ' · 深度考据'}
-          {meta.persona === 'archivist' ? ' · 考据审校' : ' · 陪聊搭子'}
+          {meta.persona === 'archivist' ? ' · 考据审校' : meta.persona === 'playful' ? ' · 戏精搭子' : ' · 陪聊搭子'}
+          {meta.persona ? `（${getCopilotPersonaProfile(meta.persona).displayName}）` : ''}
         </div>
         {meta.context && (
           <div>
@@ -938,13 +1129,13 @@ export const CopilotDrawer: React.FC<Props> = ({
               <Brain className="h-5 w-5" />
             </div>
             <div className="text-[13px] font-medium" style={{ color: 'var(--text-main)' }}>
-              戏外参谋 · 对主线只读
+              {activePersonaDef.displayName} · 对主线只读
             </div>
             <p className="mt-1.5 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              共享同一条记忆真源，随时复盘剧情、拆解人物动机或推演破局方案。
+              {activePersonaDef.subtitle}。共享同一条记忆真源，随时复盘剧情、推演走向或戏外试演。
             </p>
             <div className="mt-5 flex w-full flex-col gap-2">
-              {QUICK_STARTERS.map((q) => (
+              {activePersonaDef.quickStarters.map((q) => (
                 <button
                   key={q}
                   type="button"
@@ -1115,6 +1306,36 @@ export const CopilotDrawer: React.FC<Props> = ({
                   <CopilotMarkdown text={parsed.body} />
                 </div>
 
+                {parsed.actionDrafts.map((draft, index) => {
+                  const actionKey = `${msg.id}:${index}`;
+                  return (
+                    <div
+                      key={actionKey}
+                      className="mt-2.5 rounded-xl border px-3 py-2 text-[11.5px] leading-relaxed"
+                      style={{
+                        borderColor: 'var(--accent-primary)',
+                        background: 'var(--accent-primary-soft)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <span className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                          行动草案 · {draft.title}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => fillActionText(actionKey, draft.text)}
+                          className="df-btn h-6 px-2 text-[10.5px]"
+                          style={{ color: 'var(--accent-primary)' }}
+                        >
+                          {filledActionKey === actionKey ? '已填入' : '填入行动框'}
+                        </button>
+                      </div>
+                      <div className="whitespace-pre-wrap">{draft.text}</div>
+                    </div>
+                  );
+                })}
+
                 {parsed.note && (
                   <div
                     className="mt-2.5 rounded-xl border px-3 py-2 text-[11.5px] leading-relaxed"
@@ -1189,6 +1410,22 @@ export const CopilotDrawer: React.FC<Props> = ({
                       >
                         {filledId === msg.id ? <Check className="h-3 w-3" /> : <StickyNote className="h-3 w-3" />}
                         <span>{filledId === msg.id ? '已填入' : '填入纸条'}</span>
+                      </button>
+                    )}
+                    {parsed.body.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => fillActionText(`${msg.id}:body`, parsed.body)}
+                        className="df-btn-ghost h-6 gap-1 px-1.5 text-[10.5px]"
+                        style={{ color: 'var(--accent-primary)' }}
+                        title="填入行动框（换行追加到主输入框，不自动发送，不展开导演纸条）"
+                      >
+                        {filledActionKey === `${msg.id}:body` ? (
+                          <Check className="h-3 w-3" />
+                        ) : (
+                          <Sparkles className="h-3 w-3" />
+                        )}
+                        <span>{filledActionKey === `${msg.id}:body` ? '已填入' : '填入行动框'}</span>
                       </button>
                     )}
                     {!sending && (
@@ -1317,9 +1554,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                 title="切换视角与考据开关"
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-                <span className="truncate">
-                  {persona === 'companion' ? '陪聊搭子' : '考据审校'}
-                </span>
+                <span className="truncate">{activePersonaDef.displayName}</span>
                 {unlockHiddenLore && (
                   <Eye className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
                 )}
@@ -1341,41 +1576,99 @@ export const CopilotDrawer: React.FC<Props> = ({
                 <>
                   <div className="fixed inset-0 z-40" onClick={() => setSettingsOpen(false)} />
                   <div
-                    className="df-popover df-popover-in absolute bottom-full left-0 z-50 mb-2 w-[min(300px,calc(100vw-2rem))] p-3"
+                    className="df-popover df-popover-in absolute bottom-full left-0 z-50 mb-2 max-h-[72vh] w-[min(340px,calc(100vw-2rem))] overflow-y-auto p-3"
                   >
                     <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                          视角
-                        </span>
-                        <div className="df-segmented">
-                          <button
-                            type="button"
-                            data-active={persona === 'companion' ? 'true' : 'false'}
-                            onClick={() => setPersona('companion')}
-                            className="df-segmented-item h-7 px-2.5 text-[10.5px]"
-                            style={{
-                              color: persona === 'companion' ? 'var(--text-main)' : 'var(--text-muted)',
-                              fontWeight: persona === 'companion' ? 600 : 400,
-                            }}
-                            title="敏锐洞察 + 参谋出招"
-                          >
-                            陪聊搭子
-                          </button>
-                          <button
-                            type="button"
-                            data-active={persona === 'archivist' ? 'true' : 'false'}
-                            onClick={() => setPersona('archivist')}
-                            className="df-segmented-item h-7 px-2.5 text-[10.5px]"
-                            style={{
-                              color: persona === 'archivist' ? 'var(--text-main)' : 'var(--text-muted)',
-                              fontWeight: persona === 'archivist' ? 600 : 400,
-                            }}
-                            title="冷静抓虫：时间线、知情差、伏笔与动机漏洞"
-                          >
-                            考据审校
-                          </button>
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                            人格
+                          </span>
+                          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                            切换后自动保存
+                          </span>
                         </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {COPILOT_PERSONA_IDS.map((id) => {
+                            const def = DEFAULT_COPILOT_PERSONAS[id];
+                            const active = persona === id;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                data-active={active ? 'true' : 'false'}
+                                onClick={() => handleSelectPersona(id)}
+                                className="df-segmented-item flex h-11 flex-col items-center justify-center px-1.5 text-[10.5px] leading-tight"
+                                style={{
+                                  color: active ? 'var(--text-main)' : 'var(--text-muted)',
+                                  fontWeight: active ? 600 : 400,
+                                }}
+                                title={`${def.displayName} · ${def.subtitle}`}
+                              >
+                                <span>{def.displayName}</span>
+                                <span
+                                  className="mt-0.5 block max-w-full truncate text-[9px]"
+                                  style={{ color: 'var(--text-muted)', fontWeight: 400 }}
+                                >
+                                  {def.subtitle}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <button
+                          type="button"
+                          onClick={() => setRolePromptOpen((v) => !v)}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-0.5 py-1 text-left"
+                        >
+                          <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            查看 / 自定义人格提示词
+                          </span>
+                          <span className="flex items-center gap-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                            {isCustomRolePrompt ? '自定义' : '内置默认'}
+                            <ChevronDown
+                              className={`h-3 w-3 transition-transform ${rolePromptOpen ? 'rotate-180' : ''}`}
+                            />
+                          </span>
+                        </button>
+                        {rolePromptOpen && (
+                          <div className="mt-1.5 space-y-1.5">
+                            <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                              {activePersonaDef.displayName} · {activePersonaDef.subtitle}
+                            </div>
+                            <textarea
+                              value={rolePromptDraft}
+                              onChange={(e) => setRolePromptDraft(e.target.value)}
+                              rows={7}
+                              maxLength={2000}
+                              aria-label="当前人格提示词"
+                              className="df-input w-full resize-y p-2 text-[11px] leading-relaxed"
+                            />
+                            <div className="flex items-center justify-between gap-1.5">
+                              <button
+                                type="button"
+                                onClick={handleResetRolePrompt}
+                                className="df-btn-ghost h-7 px-2 text-[10.5px]"
+                              >
+                                恢复默认
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingRolePrompt}
+                                onClick={() => void handleSaveRolePrompt()}
+                                className="df-btn h-7 px-2.5 text-[10.5px] font-medium"
+                                style={{ color: 'var(--accent-primary)' }}
+                              >
+                                {savingRolePrompt ? '保存中…' : '保存提示词'}
+                              </button>
+                            </div>
+                            <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                              留空保存即恢复默认；自定义只替换人格口吻，核心事实与标签护栏始终生效。
+                            </div>
+                          </div>
+                        )}
                       </div>
                       <div className="h-px" style={{ background: 'var(--border-subtle)' }} />
                       <button

@@ -1,4 +1,5 @@
 import type {
+  CopilotUiPrefsPatch,
   SaveUiStatePatch,
   SaveUiStateRecord,
   UiStateDocument,
@@ -84,7 +85,8 @@ function hasPending(patch: UiStatePatch): boolean {
       patch.input ||
       patch.shelf ||
       patch.directorQuickChips !== undefined ||
-      patch.saveDirectorPrefs !== undefined,
+      patch.saveDirectorPrefs !== undefined ||
+      patch.copilotPrefs !== undefined,
   );
 }
 
@@ -97,6 +99,21 @@ function mergePending(older: UiStatePatch, newer: UiStatePatch): UiStatePatch {
     ...(older.shelf ? { shelf: { ...older.shelf } } : {}),
     ...(older.directorQuickChips !== undefined ? { directorQuickChips: older.directorQuickChips?.map((chip) => ({ ...chip })) ?? null } : {}),
     ...(older.saveDirectorPrefs !== undefined ? { saveDirectorPrefs: older.saveDirectorPrefs === null ? null : { ...older.saveDirectorPrefs } } : {}),
+    ...(older.copilotPrefs !== undefined
+      ? {
+          copilotPrefs:
+            older.copilotPrefs === null
+              ? null
+              : {
+                  ...(older.copilotPrefs.persona ? { persona: older.copilotPrefs.persona } : {}),
+                  ...(older.copilotPrefs.customRolePrompts === undefined
+                    ? {}
+                    : older.copilotPrefs.customRolePrompts === null
+                      ? { customRolePrompts: null }
+                      : { customRolePrompts: { ...older.copilotPrefs.customRolePrompts } }),
+                },
+        }
+      : {}),
   };
   if (newer.activeSaveId !== undefined) next.activeSaveId = newer.activeSaveId;
   if (newer.theme) next.theme = { ...(next.theme || {}), ...newer.theme };
@@ -104,6 +121,29 @@ function mergePending(older: UiStatePatch, newer: UiStatePatch): UiStatePatch {
   if (newer.input) next.input = { ...(next.input || {}), ...newer.input };
   if (newer.shelf) next.shelf = { ...(next.shelf || {}), ...newer.shelf };
   if (newer.directorQuickChips !== undefined) next.directorQuickChips = newer.directorQuickChips?.map((chip) => ({ ...chip })) ?? null;
+  if (newer.copilotPrefs !== undefined) {
+    if (newer.copilotPrefs === null) {
+      next.copilotPrefs = null;
+    } else {
+      const base: CopilotUiPrefsPatch =
+        next.copilotPrefs && next.copilotPrefs !== null ? next.copilotPrefs : {};
+      const merged: CopilotUiPrefsPatch = { ...base };
+      if (newer.copilotPrefs.persona !== undefined) merged.persona = newer.copilotPrefs.persona;
+      if (newer.copilotPrefs.customRolePrompts === null) {
+        merged.customRolePrompts = null;
+      } else if (newer.copilotPrefs.customRolePrompts !== undefined) {
+        const prevCustom =
+          base.customRolePrompts && typeof base.customRolePrompts === 'object'
+            ? { ...base.customRolePrompts }
+            : {};
+        merged.customRolePrompts = {
+          ...prevCustom,
+          ...newer.copilotPrefs.customRolePrompts,
+        };
+      }
+      next.copilotPrefs = merged;
+    }
+  }
   if (newer.saveDirectorPrefs !== undefined) {
     next.saveDirectorPrefs = newer.saveDirectorPrefs === null
       ? null

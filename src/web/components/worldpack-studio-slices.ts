@@ -89,7 +89,7 @@ export function normalizeSidebarLayoutSlice(meta: WorldPackMeta): Record<string,
 }
 
 /**
- * 切片 1：Tab 1「作品档案」专属切片（基本信息 + 默认写作预设）
+ * 切片 1：Tab 1「作品档案」专属切片（基本信息 + 默认预设）
  */
 export function extractConfigMetaSlice(meta: WorldPackMeta) {
   return {

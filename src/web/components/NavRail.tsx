@@ -131,7 +131,7 @@ export const NavRail: React.FC<Props> = ({
       id: 'studio',
       group: 'manage',
       label: '创作工坊',
-      shortDesc: '世界设定与写作预设调校',
+      shortDesc: '世界设定与预设调校',
       mobileLabel: '工坊',
       icon: Compass,
       badge: badges?.entities,

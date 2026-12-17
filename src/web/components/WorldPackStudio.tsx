@@ -53,7 +53,7 @@ import { scanProtagonistRenameReferences } from '../../shared/protagonist-rename
 import { estimateTokens } from '../../shared/tokens.js';
 import { api, type SaveListItem, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
 import { DfSelect } from './DfSelect.js';
-import { useConfirmDialog, useEscapeKey } from './DialogModal.js';
+import { DialogModal, useConfirmDialog, useEscapeKey } from './DialogModal.js';
 import { formatEventBadge, UI_DOMAIN_TERMS } from '../domainLabels.js';
 import { SandboxWidgetFrame } from './SandboxWidgetFrame.js';
 import { WorldPackAppearancePanel } from './WorldPackAppearancePanel.js';
@@ -355,6 +355,11 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [openingIsNew, setOpeningIsNew] = useState(false);
   const [savingOpening, setSavingOpening] = useState(false);
   const [reorderingOpening, setReorderingOpening] = useState(false);
+  const [openingOrderDraft, setOpeningOrderDraft] = useState<string[]>([]);
+  const [openingOrderGate, setOpeningOrderGate] = useState<{
+    actionLabel: string;
+    resolve: (choice: 'save' | 'discard' | 'cancel') => void;
+  } | null>(null);
 
   // Meta tab state (config + mechanics shared)
   const [metaDraft, setMetaDraft] = useState<WorldPackMeta | null>(null);
@@ -580,6 +585,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         setSelectedOpeningId(null);
         setOpeningDraft(null);
         setOpeningIsNew(false);
+        setOpeningOrderDraft([]);
         setRelEditing(null);
         setRelIsNew(false);
         setRelFocusName(null);
@@ -594,6 +600,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         const res = await api.getWorldPack(wpId);
         if (seq !== wpLoadSeqRef.current) return;
         setDetail(res);
+        setOpeningOrderDraft(res.openings.map((opening) => opening.id));
         setMetaDraft(structuredClone(res.meta));
         setInitialStateDraft(structuredClone(res.initialState));
         setRelEditing(null);
@@ -654,6 +661,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           setSelectedOpeningId(null);
           setOpeningDraft(null);
           setOpeningIsNew(false);
+          setOpeningOrderDraft([]);
           setRelEditing(null);
           setRelIsNew(false);
           setRelFocusName(null);
@@ -836,6 +844,21 @@ export const WorldPackStudio: React.FC<Props> = ({
   }, [openingDraft, openingIsNew, detail?.openings, selectedOpeningId]);
   openingDirtyRef.current = openingDirty;
 
+  const effectiveOpeningOrderIds = useMemo(() => {
+    const savedIds = (detail?.openings || []).map((opening) => opening.id);
+    const known = new Set(savedIds);
+    const next = openingOrderDraft.filter((id) => known.has(id));
+    for (const id of savedIds) {
+      if (!next.includes(id)) next.push(id);
+    }
+    return next;
+  }, [detail?.openings, openingOrderDraft]);
+
+  const openingOrderDirty = useMemo(() => {
+    const savedIds = (detail?.openings || []).map((opening) => opening.id);
+    return effectiveOpeningOrderIds.join('\u0000') !== savedIds.join('\u0000');
+  }, [detail?.openings, effectiveOpeningOrderIds]);
+
   const relDirty = useMemo(() => {
     if (!relEditing) return false;
     if (relIsNew) return true;
@@ -881,14 +904,16 @@ export const WorldPackStudio: React.FC<Props> = ({
       ? mechanicsMetaDirty
       : tab === 'appearance'
         ? appearanceMetaDirty
-        : (configMetaDirty || initialStateDirty);
+        : (configMetaDirty || initialStateDirty || openingOrderDirty);
 
-  const hasAnyDirtyDraft = entityDirty || openingDirty || relDirty || widgetDirty || metaDirty || initialStateDirty;
+  const hasAnyDirtyDraft = entityDirty || openingDirty || openingOrderDirty || relDirty || widgetDirty || metaDirty || initialStateDirty;
   const dirtyLabel = entityDirty
     ? '设定词条'
     : openingDirty
       ? '开场白'
-      : relDirty
+      : openingOrderDirty
+        ? '开场白排序'
+        : relDirty
         ? '人物关系'
         : widgetDirty
           ? '自定义微件'
@@ -942,11 +967,21 @@ export const WorldPackStudio: React.FC<Props> = ({
     const targetWpId = req.worldPackId || selectedWpId;
     if (targetWpId && targetWpId !== selectedWpId && hasAnyDirtyDraft) {
       return confirm({
-        title: '放弃作品草稿？',
+        title: '放弃未保存修改？',
         description: '当前作品有未保存的编辑草稿，确认放弃并切换作品？',
         confirmText: '放弃并切换',
         tone: 'danger',
       });
+    }
+    if (openingOrderDirty && req.openingId && (!req.worldPackId || req.worldPackId === selectedWpId)) {
+      const confirmed = await confirm({
+        title: '放弃未保存修改？',
+        description: '当前开场白排序有未保存修改，确认放弃并跳转开场白？',
+        confirmText: '放弃并跳转',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+      setOpeningOrderDraft((detail?.openings || []).map((opening) => opening.id));
     }
     if (openingDirty) {
       const switchingOpening = Boolean(
@@ -991,6 +1026,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   // Escape 统一进入全局弹层栈，只关闭当前最上层
   useEscapeKey(async () => {
     if (confirmOpen) return;
+    if (openingOrderGate) return;
     if (moreMenuOpen) {
       setMoreMenuOpen(false);
       return;
@@ -1033,13 +1069,13 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (simulatorOpen) {
       setSimulatorOpen(false);
     }
-  }, Boolean(simulatorOpen || widgetDrawerOpen || openingDrawerOpen || lintPanelOpen || moreMenuOpen || relEditing));
+  }, Boolean(simulatorOpen || widgetDrawerOpen || openingDrawerOpen || lintPanelOpen || moreMenuOpen || relEditing || openingOrderGate));
 
   const handleSelectWorldPack = async (nextId: string) => {
     if (nextId === selectedWpId) return;
     if (hasAnyDirtyDraft) {
       const confirmed = await confirm({
-        title: '放弃作品草稿？',
+        title: '放弃未保存修改？',
         description: '当前作品有未保存的编辑草稿，确认放弃并切换作品？',
         confirmText: '放弃并切换',
         tone: 'danger',
@@ -1475,6 +1511,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   };
 
   const startNewOpening = async () => {
+    if (!(await ensureOpeningOrderResolved('新增开场白'))) return;
     if (openingDirty) {
       const confirmed = await confirm({
         title: '放弃开场白修改？',
@@ -1497,6 +1534,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   };
 
   const handleSelectOpening = async (opening: WorldPackOpening) => {
+    if (!(await ensureOpeningOrderResolved('编辑开场白'))) return;
     if ((selectedOpeningId !== opening.id || openingIsNew) && openingDirty) {
       const confirmed = await confirm({
         title: '放弃开场白修改？',
@@ -1512,12 +1550,36 @@ export const WorldPackStudio: React.FC<Props> = ({
     setOpeningDrawerOpen(true);
   };
 
+  const discardOpeningOrderDraft = () => {
+    setOpeningOrderDraft((detail?.openings || []).map((opening) => opening.id));
+  };
+
+  const settleOpeningOrderGate = (choice: 'save' | 'discard' | 'cancel') => {
+    const gate = openingOrderGate;
+    setOpeningOrderGate(null);
+    gate?.resolve(choice);
+  };
+
+  const ensureOpeningOrderResolved = async (actionLabel: string): Promise<boolean> => {
+    if (!openingOrderDirty) return true;
+    const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
+      setOpeningOrderGate({ actionLabel, resolve });
+    });
+    if (choice === 'cancel') return false;
+    if (choice === 'discard') {
+      discardOpeningOrderDraft();
+      return true;
+    }
+    return handleSaveOpeningOrder();
+  };
+
   const handleDeleteOpening = async (opId: string) => {
     const targetWpId = resolveActiveTargetWpId();
     if (!targetWpId) {
       rejectUnverifiedTarget();
       return;
     }
+    if (!(await ensureOpeningOrderResolved('删除开场白'))) return;
     const seq = wpLoadSeqRef.current;
     const confirmed = await confirm({
       title: '删除开场白？',
@@ -1547,30 +1609,36 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   };
 
-  const handleReorderOpening = async (openingId: string, direction: -1 | 1) => {
-    if (!detail || reorderingOpening) return;
+  const handleReorderOpenings = (orderedIds: string[]) => {
+    setOpeningOrderDraft(orderedIds);
+  };
+
+  const handleDiscardOpeningOrder = () => {
+    discardOpeningOrderDraft();
+  };
+
+  const handleSaveOpeningOrder = async (): Promise<boolean> => {
+    if (!detail || reorderingOpening || !openingOrderDirty) return false;
     const targetWpId = resolveActiveTargetWpId();
     if (!targetWpId) {
       rejectUnverifiedTarget();
-      return;
+      return false;
     }
     const seq = wpLoadSeqRef.current;
-    const orderedIds = detail.openings.map((opening) => opening.id);
-    const currentIndex = orderedIds.indexOf(openingId);
-    const nextIndex = currentIndex + direction;
-    if (currentIndex < 0 || nextIndex < 0 || nextIndex >= orderedIds.length) return;
-    [orderedIds[currentIndex], orderedIds[nextIndex]] = [orderedIds[nextIndex], orderedIds[currentIndex]];
     setReorderingOpening(true);
     try {
-      const { openings } = await api.reorderWorldPackOpenings(targetWpId, orderedIds);
-      if (seq !== wpLoadSeqRef.current) return;
+      const { openings } = await api.reorderWorldPackOpenings(targetWpId, effectiveOpeningOrderIds);
+      if (seq !== wpLoadSeqRef.current) return false;
       setDetail((prev) => (prev && prev.meta.id === targetWpId ? { ...prev, openings } : prev));
+      setOpeningOrderDraft(openings.map((opening) => opening.id));
       await onWorldPackChanged();
-      if (seq !== wpLoadSeqRef.current) return;
-      showToast('已调整开场白顺序');
+      if (seq !== wpLoadSeqRef.current) return false;
+      showToast('已保存开场白顺序');
+      return true;
     } catch (err) {
-      if (seq !== wpLoadSeqRef.current) return;
-      pushError('创作工坊', '调整开场白顺序失败', err);
+      if (seq !== wpLoadSeqRef.current) return false;
+      pushError('创作工坊', '保存开场白顺序失败', err);
+      return false;
     } finally {
       if (seq === wpLoadSeqRef.current) setReorderingOpening(false);
     }
@@ -1593,8 +1661,8 @@ export const WorldPackStudio: React.FC<Props> = ({
     } else if (scope === 'appearance') {
       if (!appearanceMetaDirty) return false;
     } else if (scope === 'config') {
-      if (!configMetaDirty && !initialStateDirty && !options?.saveInitialState) return false;
-    } else if (!metaDirty && !initialStateDirty && !options?.saveInitialState) {
+      if (!configMetaDirty && !initialStateDirty && !openingOrderDirty && !options?.saveInitialState) return false;
+    } else if (!metaDirty && !initialStateDirty && !openingOrderDirty && !options?.saveInitialState) {
       return false;
     }
     const isConfigScope = scope === 'config' || scope === 'all';
@@ -1743,6 +1811,16 @@ export const WorldPackStudio: React.FC<Props> = ({
       }
       void latestMeta;
 
+      const shouldSaveOpeningOrder = isConfigScope && openingOrderDirty;
+      if (shouldSaveOpeningOrder) {
+        const { openings } = await api.reorderWorldPackOpenings(targetWpId, effectiveOpeningOrderIds);
+        if (seq !== wpLoadSeqRef.current) return false;
+        setDetail((prev) =>
+          prev && prev.meta.id === targetWpId ? { ...prev, openings } : prev,
+        );
+        setOpeningOrderDraft(openings.map((opening) => opening.id));
+      }
+
       await onWorldPackChanged();
       if (seq !== wpLoadSeqRef.current) return false;
       if (isConfigScope && (latestMeta.defaultPresetId || '') !== prevDefaultPresetId) {
@@ -1760,7 +1838,9 @@ export const WorldPackStudio: React.FC<Props> = ({
                 ? '作品档案与开局初始状态'
                 : shouldSaveMeta
                   ? '作品档案'
-                  : '开局初始状态';
+                  : shouldSaveInitialState
+                    ? '开局初始状态'
+                    : '开场白排序';
         showToast(`已保存${label}${warnSuffix}`);
       }
       return true;
@@ -1780,6 +1860,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (!detail) return;
     setMetaDraft((prev) => (prev ? replaceConfigMetaSlice(prev, detail.meta) : prev));
     if (initialStateDirty) setInitialStateDraft(structuredClone(detail.initialState));
+    if (openingOrderDirty) discardOpeningOrderDraft();
     showToast('已放弃未保存的作品档案改动');
   };
 
@@ -2023,7 +2104,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     count?: number;
     dirty?: boolean;
   }> = [
-    { id: 'config', label: UI_DOMAIN_TERMS.work + '档案', shortLabel: '档案', icon: BookOpen, count: detail?.openings.length, dirty: configMetaDirty || initialStateDirty },
+    { id: 'config', label: UI_DOMAIN_TERMS.work + '档案', shortLabel: '档案', icon: BookOpen, count: detail?.openings.length, dirty: configMetaDirty || initialStateDirty || openingOrderDirty },
     { id: 'entities', label: UI_DOMAIN_TERMS.entity, shortLabel: '词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
     { id: 'relations', label: '人物关系', shortLabel: '关系', icon: GitFork, count: detail?.relations.length, dirty: relDirty },
     { id: 'mechanics', label: '玩法与规则', shortLabel: '玩法', icon: Sliders, dirty: mechanicsMetaDirty || widgetDirty },
@@ -2039,7 +2120,9 @@ export const WorldPackStudio: React.FC<Props> = ({
           ? '作品档案'
           : tab === 'config' && initialStateDirty
             ? '开局初始状态'
-            : tab === 'mechanics' && mechanicsMetaDirty
+            : tab === 'config' && openingOrderDirty
+              ? '开场白排序'
+              : tab === 'mechanics' && mechanicsMetaDirty
               ? '玩法与规则'
               : tab === 'mechanics' && widgetDirty
                 ? '自定义微件'
@@ -2760,9 +2843,10 @@ export const WorldPackStudio: React.FC<Props> = ({
           onEditPreset={onEditPreset}
           onOpenOpeningDrawer={(opening) => void handleSelectOpening(opening)}
           onCreateNewOpening={() => void startNewOpening()}
-          onReorderOpening={(openingId, direction) => void handleReorderOpening(openingId, direction)}
+          openingOrderIds={effectiveOpeningOrderIds}
+          openingOrderDirty={openingOrderDirty}
+          onReorderOpenings={handleReorderOpenings}
           onDeleteOpening={(openingId) => void handleDeleteOpening(openingId)}
-          reorderingOpening={reorderingOpening}
           onError={pushError}
           onToast={showToast}
         />
@@ -2869,7 +2953,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       )}
 
       {/* 统一 metaDraft 吸底保存条（三切片严格隔离） */}
-      {!mobileSubViewActive && (tab === 'config' || tab === 'mechanics' || tab === 'appearance') && (metaDirty || initialStateDirty) && metaDraft && detail && (
+      {!mobileSubViewActive && (tab === 'config' || tab === 'mechanics' || tab === 'appearance' || openingOrderDirty) && (metaDirty || initialStateDirty || openingOrderDirty) && metaDraft && detail && (
         <div
           data-testid="worldpack-meta-savebar"
           className="df-glass flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-xs sm:px-6"
@@ -2881,6 +2965,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               已修改：
               {[
                 configMetaDirty ? '作品档案' : '',
+                openingOrderDirty ? '开场白排序' : '',
                 initialStateDirty ? '开局初始状态' : '',
                 mechanicsMetaDirty ? '玩法与规则' : '',
                 appearanceMetaDirty ? '外观与界面' : '',
@@ -3538,6 +3623,41 @@ export const WorldPackStudio: React.FC<Props> = ({
           </div>,
           document.body,
         )}
+      <DialogModal
+        open={Boolean(openingOrderGate)}
+        onClose={() => settleOpeningOrderGate('cancel')}
+        title="开场白排序有未保存修改"
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="df-btn h-9 px-3 text-xs" onClick={() => settleOpeningOrderGate('cancel')}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="df-btn h-9 px-3 text-xs"
+              style={{ color: 'var(--accent-danger)' }}
+              disabled={reorderingOpening}
+              onClick={() => settleOpeningOrderGate('discard')}
+            >
+              放弃排序并继续
+            </button>
+            <button
+              type="button"
+              className="df-btn-primary h-9 px-3 text-xs"
+              disabled={reorderingOpening}
+              onClick={() => settleOpeningOrderGate('save')}
+            >
+              {reorderingOpening ? '保存中…' : '保存排序并继续'}
+            </button>
+          </>
+        }
+      >
+        <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+          当前开场白排序有未保存修改，需先保存或放弃后再{openingOrderGate?.actionLabel || '继续'}。
+        </p>
+      </DialogModal>
+
       {confirmDialog}
     </main>
   );

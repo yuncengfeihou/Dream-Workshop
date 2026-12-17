@@ -78,7 +78,7 @@ import { registerSaveMemoryRoutes } from './routes/saves-memory.js';
 import { registerSaveTurnRoutes } from './routes/saves-turns.js';
 import { registerSavePromoteRoutes } from './routes/saves-promote.js';
 
-export const ENGINE_VERSION = 'v0.12.0';
+export const ENGINE_VERSION = 'v0.13.0';
 
 export interface CreateAppOptions {
   savesDir?: string;
