@@ -184,6 +184,7 @@ export const WorldPackRelationDrawer: FC<WorldPackRelationDrawerProps> = ({
             style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
           >
             未入库人物也会保存为关系节点，并显示浅橙色提醒；之后可在词条页补齐人物设定。
+            角色端点支持 <code>{'{{user}}'}</code> / <code>{'{{protagonist}}'}</code> 占位符，运行时自动展开为当前存档主角名。
           </div>
         </div>
 

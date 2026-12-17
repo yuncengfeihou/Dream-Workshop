@@ -8,11 +8,13 @@ import {
   sanitizeProseForPrompt,
 } from '../../shared/text-rules.js';
 import { resolveTargetCharBounds } from '../../shared/world-capabilities.js';
+import { renderProtagonistPersonaSection } from '../../shared/protagonist-placeholders.js';
 import type {
   ActionIntent,
   DirectorBeatSheet,
   LiveWorldState,
   PresetDocument,
+  SavePersonaSnapshot,
   TextLlmProtocol,
   TurnInspectLayerSummary,
   TurnInspectPromptSegment,
@@ -80,6 +82,7 @@ export interface AssemblePass2PromptParams {
   constantEntities: WorldPackEntity[];
   demotedAlwaysEntities?: WorldPackEntity[];
   allEntities?: WorldPackEntity[];
+  protagonistPersona?: SavePersonaSnapshot;
   preset: PresetDocument;
   presetEngine: PresetEngine;
   state: LiveWorldState;
@@ -139,8 +142,11 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     writerPresetMinChars: preset.spec?.targetMinChars ?? 1600,
     writerPresetMaxChars: preset.spec?.targetMaxChars,
   });
+  const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
+  const protagonistPersona: SavePersonaSnapshot =
+    params.protagonistPersona ?? { source: 'worldpack_default', name: protagonistName, profile: '' };
   const presetVars = {
-    protagonist: state.protagonist.name.trim() || meta.protagonistName,
+    protagonist: protagonistName,
     targetMinCharsOverride: charBounds.minChars,
     targetMaxCharsOverride: charBounds.maxChars,
   };
@@ -176,6 +182,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
         allEntities: effectiveAllEntities,
       }).allowed,
     ),
+    protagonistName,
   );
 
   const coldSections: string[] = [wrapXmlSection('writer_rules', buildPass2WriterRulesText(meta))];
@@ -183,6 +190,10 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
   if (writerPreset.systemTopText) {
     coldSections.push(wrapXmlSection('system_top_preset', writerPreset.systemTopText));
   }
+
+  coldSections.push(
+    wrapXmlSection('protagonist_persona', renderProtagonistPersonaSection(protagonistPersona)),
+  );
 
   if (constantLoreText) coldSections.push(wrapXmlSection('constant_lore', constantLoreText));
 
@@ -375,6 +386,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
         compiled.mentionedContextNames || [],
         false,
         meta,
+        protagonistName,
       ),
     )
     .join('\n\n');
@@ -449,7 +461,7 @@ ${wrapXmlSection('pre_write_checklist', checklistContent)}`;
   const l0ColdText = systemBlocks[0]?.text || '';
   promptSegments.push({
     layer: 'L0_cold',
-    label: 'L0 极冷前缀（XML 基座：世界公理 + always 底卡 + 原生预设 L0）',
+    label: 'L0 极冷前缀（XML 基座：世界公理 + 主角档案 + always 底卡 + 原生预设 L0）',
     chars: l0ColdText.length,
     estimatedTokens: estimateTokens(l0ColdText),
     cacheControl: Boolean(systemBlocks[0]?.cache),

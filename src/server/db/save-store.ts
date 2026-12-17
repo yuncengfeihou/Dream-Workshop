@@ -24,6 +24,8 @@ import type {
   ProseSearchHit,
   ProseSearchResult,
   SaveMeta,
+  SavePersonaSnapshot,
+  SavePersonaSource,
   SaveTocEntry,
   StoredDomainEvent,
   TextTransformRule,
@@ -59,6 +61,37 @@ const recallGraphCache = new RecallGraphCache(4);
 
 export function clearRecallGraphCache(): void {
   recallGraphCache.clear();
+}
+
+const SAVE_PERSONA_SOURCES: SavePersonaSource[] = [
+  'worldpack_default',
+  'worldpack_renamed',
+  'global_persona',
+  'custom',
+];
+
+export function normalizeSavePersonaSnapshot(raw: unknown, fallbackName: string): SavePersonaSnapshot {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const source = SAVE_PERSONA_SOURCES.includes(src.source as SavePersonaSource)
+    ? (src.source as SavePersonaSource)
+    : 'worldpack_default';
+  const rawName = typeof src.name === 'string' ? src.name.trim() : '';
+  const fallback = typeof fallbackName === 'string' ? fallbackName.trim() : '';
+  const out: SavePersonaSnapshot = {
+    source,
+    name: rawName || fallback || '主角',
+    profile: typeof src.profile === 'string' ? src.profile : '',
+  };
+  if (typeof src.avatarAsset === 'string' && src.avatarAsset.trim()) {
+    out.avatarAsset = src.avatarAsset.trim();
+  }
+  if (typeof src.personaId === 'string' && src.personaId.trim()) {
+    out.personaId = src.personaId.trim();
+  }
+  if (typeof src.initialBaseAge === 'number' && Number.isFinite(src.initialBaseAge)) {
+    out.initialBaseAge = Math.max(0, Math.min(10000, Math.round(src.initialBaseAge)));
+  }
+  return out;
 }
 
 interface LineageRecallOptions {
@@ -210,6 +243,7 @@ export class SaveStore {
         content_revision INTEGER NOT NULL DEFAULT 0,
         opening_id TEXT NOT NULL,
         initial_state_json TEXT NOT NULL,
+        persona_json TEXT NOT NULL,
         forked_from_save_id TEXT,
         forked_from_title TEXT,
         forked_from_turn_index INTEGER,
@@ -402,9 +436,18 @@ export class SaveStore {
     openingId: string;
     openingProse: string;
     initialState: LiveWorldState;
+    persona?: SavePersonaSnapshot;
   }): { meta: SaveMeta; rootTurn: TurnRecord } {
     const now = Date.now();
     const rootTurnId = `turn_${crypto.randomBytes(6).toString('hex')}`;
+    const persona = normalizeSavePersonaSnapshot(
+      params.persona ?? {
+        source: 'worldpack_default',
+        name: params.initialState.protagonist.name,
+        profile: '',
+      },
+      params.initialState.protagonist.name,
+    );
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -422,8 +465,8 @@ export class SaveStore {
         .prepare(
           `INSERT INTO save_meta (
             id, title, world_pack_id, preset_id, head_turn_id, timeline_revision, content_revision,
-            opening_id, initial_state_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
+            opening_id, initial_state_json, persona_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`,
         )
         .run(
           params.id,
@@ -433,6 +476,7 @@ export class SaveStore {
           rootTurnId,
           params.openingId,
           JSON.stringify(params.initialState),
+          JSON.stringify(persona),
           now,
           now,
         );
@@ -462,6 +506,19 @@ export class SaveStore {
   public getMeta(): SaveMeta {
     const r = this.db.prepare('SELECT * FROM save_meta LIMIT 1').get() as Record<string, unknown> | undefined;
     if (!r) throw new Error(`Save not initialized: ${this.filePath}`);
+    const personaRaw = JSON.parse(String(r.persona_json ?? '{}')) as unknown;
+    const rawPersonaName =
+      personaRaw && typeof personaRaw === 'object' && !Array.isArray(personaRaw)
+        ? String((personaRaw as Record<string, unknown>).name ?? '').trim()
+        : '';
+    let fallbackName = rawPersonaName;
+    if (!fallbackName) {
+      const parsedState = JSON.parse(String(r.initial_state_json ?? '{}')) as {
+        protagonist?: { name?: unknown };
+      };
+      fallbackName =
+        typeof parsedState?.protagonist?.name === 'string' ? parsedState.protagonist.name : '';
+    }
     return {
       id: String(r.id),
       title: String(r.title),
@@ -471,6 +528,7 @@ export class SaveStore {
       timelineRevision: Number(r.timeline_revision ?? 0),
       contentRevision: Number(r.content_revision ?? 0),
       openingId: String(r.opening_id),
+      persona: normalizeSavePersonaSnapshot(personaRaw, fallbackName),
       forkedFromSaveId: r.forked_from_save_id ? String(r.forked_from_save_id) : null,
       forkedFromTitle: r.forked_from_title ? String(r.forked_from_title) : null,
       forkedFromTurnIndex:
@@ -481,6 +539,11 @@ export class SaveStore {
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };
+  }
+
+  /** 存档冻结身份快照（建档后不可变；分叉 / 切换开场白 / 回滚均完整保留） */
+  public getPersonaSnapshot(): SavePersonaSnapshot {
+    return this.getMeta().persona;
   }
 
   /** 仅用于存档备份导入：改写存档 id 与标题，避免与本地既有档冲突 */

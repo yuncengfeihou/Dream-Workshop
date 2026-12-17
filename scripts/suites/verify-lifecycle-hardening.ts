@@ -108,7 +108,8 @@ function makeTempDirs() {
 
 function makeMeta(): WorldPackMeta {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
+    protagonistMode: 'customizable',
     id: 'wp_harden_test',
     title: '生命周期加固通用世界',
     description: '通用奇幻',
@@ -2020,6 +2021,7 @@ async function main() {
         meta: {
           id: 'save_r1b_a2', title: 'R1b A2', worldPackId: wpMeta.id, presetId: preset.id,
           headTurnId: 'turn_100', timelineRevision: 1, contentRevision: 100, openingId: openings[0].id,
+          persona: { source: 'worldpack_default', name: '主角', profile: '' },
           createdAt: 1, updatedAt: 100,
         },
         worldPackMeta: wpMeta,

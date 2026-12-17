@@ -190,6 +190,7 @@ export function buildTurnBirthEventsSegmented(params: {
   wpMeta: WorldPackMeta;
   charCanonicalizer: EntityCanonicalizer;
   weCanonicalizer: WorldEntityCanonicalizer;
+  protagonistName?: string;
 }): {
   stage123Events: DomainEventWriteInput[];
   stage4Events: DomainEventWriteInput[];
@@ -203,6 +204,7 @@ export function buildTurnBirthEventsSegmented(params: {
     wpMeta,
     charCanonicalizer,
     weCanonicalizer,
+    protagonistName,
   } = params;
   const stage123Events: DomainEventWriteInput[] = [];
   const directiveById = new Map((wpMeta.storyDirectives || []).map((d) => [d.id, d]));
@@ -240,6 +242,7 @@ export function buildTurnBirthEventsSegmented(params: {
         canonicalizeCharacter: (n) => charCanonicalizer.canonicalizeName(n),
         canonicalizeWorldEntity: (k, n) => weCanonicalizer.canonicalizeName(k, n),
         defaultReason: `指令「${dir.title}」首次触发自动结算`,
+        protagonistName,
       });
       for (const effPayload of compiledEffects) {
         stage123Events.push({
@@ -608,6 +611,7 @@ async function generateTurnFromParent(
     constantEntities,
     demotedAlwaysEntities,
     textRules,
+    protagonistPersona,
   } = frame;
   const effectiveDirectorMode = normalizeDirectorMode(actionIntent.directorMode);
 
@@ -667,6 +671,7 @@ async function generateTurnFromParent(
     wpMeta,
     charCanonicalizer: runtimeCanonicalizer,
     weCanonicalizer: worldEntityCanonicalizer,
+    protagonistName: stateBefore.protagonist.name.trim() || wpMeta.protagonistName,
   });
   let worldExtensionContextText = '';
   if ((actionIntent.extensionContexts?.length ?? 0) > 0 || birthSegmented.stage4Events.length > 0) {
@@ -719,6 +724,7 @@ async function generateTurnFromParent(
     actionIntent,
     allEntities: allWpEntities,
     constantEntities: frame.constantEntities,
+    protagonistPersona,
     currentRegion: compiled.currentRegion,
     canonicalizeName: (n) => runtimeCanonicalizer.canonicalizeName(n),
     worldExtensionContextText,
@@ -767,6 +773,7 @@ async function generateTurnFromParent(
     constantEntities,
     demotedAlwaysEntities,
     allEntities: allWpEntities,
+    protagonistPersona,
     preset,
     presetEngine,
     state: stateBefore,

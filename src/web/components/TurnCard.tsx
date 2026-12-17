@@ -1,5 +1,6 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import type { ResolvedTerminology } from '../../shared/themes.js';
+import { interpolateProtagonistPlaceholders } from '../../shared/protagonist-placeholders.js';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -452,7 +453,10 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                           </div>
                           {op.description && (
                             <div className="mt-0.5 line-clamp-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                              {op.description}
+                              {interpolateProtagonistPlaceholders(
+                                op.description,
+                                worldPackMeta.protagonistName || '主角',
+                              )}
                             </div>
                           )}
                         </button>

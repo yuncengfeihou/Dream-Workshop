@@ -42,6 +42,7 @@ export const ASSETS_DIR = path.join(DATA_DIR, 'assets');
 export const TMP_DIR = path.join(DATA_DIR, 'tmp');
 export const UI_STATE_PATH = path.join(DATA_DIR, 'ui-state.json');
 export const ENGINE_SETTINGS_PATH = path.join(DATA_DIR, 'engine-settings.json');
+export const PERSONAS_PATH = path.join(DATA_DIR, 'personas.json');
 
 export interface ExternalPaths {
   referenceDir: string;

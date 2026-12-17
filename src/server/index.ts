@@ -27,6 +27,7 @@ import {
 import {
   ASSETS_DIR,
   getEngineConfig,
+  PERSONAS_PATH,
   PRESETS_DIR,
   PROJECT_ROOT,
   SAVES_DIR,
@@ -64,8 +65,10 @@ import {
   writeLog,
 } from './logger.js';
 import { PresetEngine } from './preset/preset-engine.js';
+import { PersonaStore } from './personas.js';
 import type { WorldPackEntityInput } from './routes/route-deps.js';
 import { registerLogRoutes } from './routes/logs.js';
+import { registerPersonaRoutes } from './routes/personas.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerPresetRoutes } from './routes/presets.js';
 import { registerWorldPackLintRoutes, registerWorldPackSimulateRoutes } from './routes/worldpacks-preview.js';
@@ -78,7 +81,7 @@ import { registerSaveMemoryRoutes } from './routes/saves-memory.js';
 import { registerSaveTurnRoutes } from './routes/saves-turns.js';
 import { registerSavePromoteRoutes } from './routes/saves-promote.js';
 
-export const ENGINE_VERSION = 'v0.14.0';
+export const ENGINE_VERSION = 'v0.15.0';
 
 export interface CreateAppOptions {
   savesDir?: string;
@@ -86,6 +89,7 @@ export interface CreateAppOptions {
   presetsDir?: string;
   assetsDir?: string;
   tmpDir?: string;
+  personasPath?: string;
   aftermathQueue?: AftermathQueueManager;
   coordinator?: SaveMutationCoordinator;
   skipProcessHooks?: boolean;
@@ -97,6 +101,7 @@ export function createAppContext(options: CreateAppOptions = {}) {
   const presetsDir = options.presetsDir ?? PRESETS_DIR;
   const assetsDir = options.assetsDir ?? ASSETS_DIR;
   const tmpDir = options.tmpDir ?? TMP_DIR;
+  const personasPath = options.personasPath ?? PERSONAS_PATH;
   const queue = options.aftermathQueue ?? aftermathQueue;
   const coordinator = options.coordinator ?? saveMutationCoordinator;
 
@@ -222,6 +227,7 @@ app.notFound((c) => {
 registerLogRoutes({ app });
 
 const presetEngine = new PresetEngine(presetsDir);
+const personaStore = new PersonaStore(personasPath);
 const worldPackCache = new Map<string, WorldPackStore>();
 const canonRagCache = new Map<string, CanonRagStore | null>();
 const saveStoreCache = new Map<string, SaveStore>();
@@ -591,6 +597,8 @@ registerSystemRoutes({
   formatZodIssues,
 });
 
+registerPersonaRoutes({ app, personaStore });
+
 // ==================== WorldPacks & Studio CRUD (P3.1 + Batch D) ====================
 
 registerWorldPackRoutes({
@@ -668,6 +676,7 @@ registerSaveRoutes({
   safeSaveKey,
   safeWorldPackKey,
   makeLocalId,
+  personaStore,
 });
 
 registerCopilotRoutes({
@@ -747,6 +756,7 @@ return {
   app,
   lifecycle,
   presetEngine,
+  personaStore,
   closeAll,
   listAvailableWorldPackIds,
 };

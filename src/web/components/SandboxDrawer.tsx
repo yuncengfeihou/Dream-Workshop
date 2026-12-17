@@ -35,12 +35,13 @@ import type {
   LiveWorldState,
   OpenLoopItem,
   PipelineNotice,
+  SavePersonaSnapshot,
   StoryArcCompass,
   StoredDomainEvent,
   WorldPackMeta,
 } from '../../shared/types.js';
 import { OPEN_LOOP_TENSION_LABELS } from '../../shared/open-loops.js';
-import { api, type PromoteEntityPayload } from '../api.js';
+import { api, assetUrl, type PromoteEntityPayload } from '../api.js';
 import { getCharacterStatusStyle } from '../characterStatus.js';
 import {
   CSE_LAYER_LABELS,
@@ -62,6 +63,7 @@ interface Props {
   hasReferenceCanon: boolean;
   currentRegion?: string;
   state: LiveWorldState;
+  persona?: SavePersonaSnapshot;
   directiveEvaluations?: DirectiveEvaluationDetail[];
   activeModuleIds?: string[];
   staticEntityKeys?: {
@@ -124,6 +126,7 @@ export const SandboxDrawer: React.FC<Props> = ({
   hasReferenceCanon,
   currentRegion,
   state,
+  persona,
   directiveEvaluations,
   activeModuleIds,
   staticEntityKeys,
@@ -158,6 +161,11 @@ export const SandboxDrawer: React.FC<Props> = ({
   const [arcMilestonesText, setArcMilestonesText] = useState('');
   const [arcCostsText, setArcCostsText] = useState('');
   const [arcBusy, setArcBusy] = useState(false);
+  const [personaProfileExpanded, setPersonaProfileExpanded] = useState(false);
+
+  useEffect(() => {
+    setPersonaProfileExpanded(false);
+  }, [persona?.source, persona?.name, persona?.personaId, worldPackMeta.id]);
 
   const [canonQuery, setCanonQuery] = useState('');
   const [canonSource, setCanonSource] = useState<'all' | 'chapter' | 'wiki'>('all');
@@ -167,6 +175,17 @@ export const SandboxDrawer: React.FC<Props> = ({
 
   const caps = useMemo(() => resolveWorldCapabilities(worldPackMeta), [worldPackMeta]);
   const age = computeAgeReport(state, worldPackMeta.calendarConfig);
+  const personaDisplay: SavePersonaSnapshot = persona ?? {
+    source: 'worldpack_default',
+    name: state.protagonist.name || worldPackMeta.protagonistName,
+    profile: '',
+  };
+  const personaSourceLabel: Record<SavePersonaSnapshot['source'], string> = {
+    worldpack_default: '作品默认',
+    worldpack_renamed: '默认改名',
+    global_persona: '我的面具',
+    custom: '临时自定义',
+  };
   const hiddenSet = useMemo(
     () => new Set(worldPackMeta.uiConfig?.sidebarLayout?.hiddenSections || []),
     [worldPackMeta.uiConfig?.sidebarLayout?.hiddenSections],
@@ -713,6 +732,70 @@ export const SandboxDrawer: React.FC<Props> = ({
 
         {visibleTabs.includes('overview') && tab === 'overview' && (
           <>
+            <section data-testid="sandbox-persona-card">
+              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                <Users className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
+                <span>当前扮演面具</span>
+              </div>
+              <div className="df-surface p-3">
+                <div className="flex items-center gap-2.5">
+                  {personaDisplay.avatarAsset ? (
+                    <img
+                      src={assetUrl(personaDisplay.avatarAsset)}
+                      alt={personaDisplay.name}
+                      className="h-9 w-9 shrink-0 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+                      style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                    >
+                      {personaDisplay.name.slice(0, 1) || '面'}
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="min-w-0 flex-1 truncate text-xs font-semibold"
+                        style={{ color: 'var(--text-main)' }}
+                        title={personaDisplay.name}
+                      >
+                        {personaDisplay.name}
+                      </span>
+                      <span
+                        className="df-pill h-4.5 shrink-0 px-1.5 text-[10px] font-medium"
+                        style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
+                      >
+                        {personaSourceLabel[personaDisplay.source] || personaDisplay.source}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <span>只读身份快照</span>
+                      {personaDisplay.profile.trim() && (
+                        <button
+                          type="button"
+                          data-testid="sandbox-persona-toggle-profile"
+                          onClick={() => setPersonaProfileExpanded((value) => !value)}
+                          className="underline-offset-2 hover:underline"
+                          style={{ color: 'var(--accent-primary)' }}
+                        >
+                          {personaProfileExpanded ? '收起人设' : '展开人设'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {personaDisplay.profile.trim() && personaProfileExpanded && (
+                  <div
+                    className="df-fade-in mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-lg p-2.5 text-[11px] leading-relaxed"
+                    style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)' }}
+                  >
+                    {personaDisplay.profile}
+                  </div>
+                )}
+              </div>
+            </section>
+
             {(state.protagonist.currentFocus || state.protagonist.rankTitle || state.protagonist.health) && (
               <section>
                 <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>

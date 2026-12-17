@@ -6,7 +6,15 @@ import path from 'node:path';
 import type { Hono } from 'hono';
 import { DEFAULT_TERMINOLOGY, resolveUiTheme, THEME_PRESETS } from '../../src/shared/themes.js';
 import { buildWorldPackBundleFromTemplate } from '../../src/shared/worldpack-templates.js';
-import type { LiveWorldState, WorldPackEntity, WorldPackMeta, WorldPackOpening } from '../../src/shared/types.js';
+import type {
+  LiveWorldState,
+  PlayerPersona,
+  SaveMeta,
+  TurnRecord,
+  WorldPackEntity,
+  WorldPackMeta,
+  WorldPackOpening,
+} from '../../src/shared/types.js';
 import { ENGINE_SETTINGS_PATH, PRESETS_DIR, PROJECT_ROOT, SAVES_DIR, UI_STATE_PATH, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
@@ -38,6 +46,10 @@ const EXPECTED_API_ROUTES = [
   ['GET', '/api/assets/:scope/:file'],
   ['POST', '/api/assets/:scope'],
   ['DELETE', '/api/assets/:scope/:file'],
+  ['GET', '/api/personas'],
+  ['POST', '/api/personas'],
+  ['PUT', '/api/personas/:id'],
+  ['DELETE', '/api/personas/:id'],
   ['GET', '/api/worldpacks/templates'],
   ['POST', '/api/worldpacks'],
   ['DELETE', '/api/worldpacks/:id'],
@@ -140,15 +152,15 @@ const EXPECTED_API_ROUTES = [
 ] as const satisfies ReadonlyArray<readonly [string, string]>;
 
 function assertRouteInventory(app: Hono): void {
-  assert.equal(EXPECTED_API_ROUTES.length, 120, '静态预期表必须固定为 120 条');
+  assert.equal(EXPECTED_API_ROUTES.length, 124, '静态预期表必须固定为 124 条');
   const expectedKeys = EXPECTED_API_ROUTES.map(([method, routePath]) => `${method} ${routePath}`);
   assert.equal(new Set(expectedKeys).size, expectedKeys.length, '静态预期表自身不得重复');
   const businessRoutes = app.routes.filter(
     (route) => route.method !== 'ALL' && route.path.startsWith('/api/') && !route.path.includes('*'),
   );
-  assert.equal(businessRoutes.length, 120, 'Hono 业务路由总数必须严格等于 120');
+  assert.equal(businessRoutes.length, 124, 'Hono 业务路由总数必须严格等于 124');
   const actualKeys = businessRoutes.map((route) => `${route.method} ${route.path}`);
-  assert.equal(new Set(actualKeys).size, 120, 'Hono 业务路由不得重复');
+  assert.equal(new Set(actualKeys).size, 124, 'Hono 业务路由不得重复');
   const expectedCounts = new Map<string, number>();
   const actualCounts = new Map<string, number>();
   for (const key of expectedKeys) expectedCounts.set(key, (expectedCounts.get(key) || 0) + 1);
@@ -205,8 +217,12 @@ function createIsolatedFixture(root: string, name: string) {
     presetsDir: path.join(root, name, 'presets'),
     assetsDir: path.join(root, name, 'assets'),
     tmpDir: path.join(root, name, 'tmp'),
+    personasPath: path.join(root, name, 'personas.json'),
   };
-  for (const directory of Object.values(directories)) fs.mkdirSync(directory, { recursive: true });
+  for (const [key, directory] of Object.entries(directories)) {
+    if (key === 'personasPath') continue;
+    fs.mkdirSync(directory, { recursive: true });
+  }
   const worldPackId = 'shared_worldpack';
   const presetId = DEFAULT_NATIVE_PRESET_ID;
   const saveId = 'shared_save';
@@ -368,6 +384,117 @@ async function verifyM1RouteBaseline(): Promise<void> {
     const assetBBefore = await requestJson<{ error: string }>(ctxB.app, `/api/assets/${worldPackId}/shared.png`);
     assert.equal(assetBBefore.response.status, 404, '同名资产不得跨实例串线');
 
+    // ==================== v0.15 全局面具库 CRUD、双实例隔离、头像保留与 JSON 版本拒收 ====================
+    const emptyListA = await requestJson<{ personas: PlayerPersona[] }>(ctxA.app, '/api/personas');
+    assert.equal(emptyListA.response.status, 200);
+    assert.deepEqual(emptyListA.body.personas, []);
+    const emptyListB = await requestJson<{ personas: PlayerPersona[] }>(ctxB.app, '/api/personas');
+    assert.deepEqual(emptyListB.body.personas, []);
+    const badPersonaName = await requestJson<{ error: string }>(ctxA.app, '/api/personas', {
+      method: 'POST',
+      body: JSON.stringify({ name: '   ' }),
+    });
+    assert.equal(badPersonaName.response.status, 400);
+    const badPersonaAvatar = await requestJson<{ error: string }>(ctxA.app, '/api/personas', {
+      method: 'POST',
+      body: JSON.stringify({ name: '非法头像', avatarAsset: 'worldpacks/bad.png' }),
+    });
+    assert.equal(badPersonaAvatar.response.status, 400, '面具头像必须限定 personas 作用域');
+    const avatarForm = new FormData();
+    avatarForm.append(
+      'file',
+      new Blob([Buffer.from('v015-avatar-bytes')], { type: 'image/png' }),
+      'v015-avatar.png',
+    );
+    const avatarUploadRes = await ctxA.app.request('http://localhost/api/assets/personas', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${M1_TEST_TOKEN}` },
+      body: avatarForm,
+    });
+    assert.equal(avatarUploadRes.status, 200, 'POST /api/assets/personas 头像上传必须成功');
+    const avatarUpload = (await avatarUploadRes.json()) as { asset: { id: string } };
+    assert.match(avatarUpload.asset.id, /^personas\//);
+    const personaCreated = await requestJson<{ persona: PlayerPersona }>(ctxA.app, '/api/personas', {
+      method: 'POST',
+      body: JSON.stringify({ name: ' 旅人 ', profile: ' 来自远方 ', avatarAsset: avatarUpload.asset.id }),
+    });
+    assert.equal(personaCreated.response.status, 201);
+    const personaId = personaCreated.body.persona.id;
+    assert.equal(personaCreated.body.persona.name, '旅人');
+    assert.equal(personaCreated.body.persona.profile, '来自远方');
+    assert.equal(personaCreated.body.persona.avatarAsset, avatarUpload.asset.id);
+    const listA = await requestJson<{ personas: PlayerPersona[] }>(ctxA.app, '/api/personas');
+    assert.equal(listA.body.personas.length, 1);
+    const listB = await requestJson<{ personas: PlayerPersona[] }>(ctxB.app, '/api/personas');
+    assert.equal(listB.body.personas.length, 0, 'personasPath 必须同进程双实例严格隔离');
+    assert.ok(fs.existsSync(fixtureA.personasPath));
+    assert.equal(fs.existsSync(fixtureB.personasPath), false);
+
+    const saveWithPersona = await requestJson<{ meta: SaveMeta; turns: TurnRecord[] }>(ctxA.app, '/api/saves', {
+      method: 'POST',
+      body: JSON.stringify({
+        worldPackId,
+        openingId: 'opening_1',
+        persona: { mode: 'global_persona', personaId },
+      }),
+    });
+    assert.equal(saveWithPersona.response.status, 200);
+    const frozenSaveId = saveWithPersona.body.meta.id;
+    assert.equal(saveWithPersona.body.meta.persona.source, 'global_persona');
+    assert.equal(saveWithPersona.body.meta.persona.name, '旅人');
+    assert.equal(saveWithPersona.body.meta.persona.avatarAsset, avatarUpload.asset.id);
+    assert.equal(saveWithPersona.body.meta.persona.personaId, personaId);
+    assert.equal(saveWithPersona.body.turns[0].proseText.includes('{{user}}'), false);
+
+    const personaCleared = await requestJson<{ persona: PlayerPersona }>(ctxA.app, `/api/personas/${personaId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ profile: '更新后的设定', avatarAsset: null }),
+    });
+    assert.equal(personaCleared.response.status, 200);
+    assert.equal(personaCleared.body.persona.profile, '更新后的设定');
+    assert.equal(Object.hasOwn(personaCleared.body.persona, 'avatarAsset'), false);
+    const avatarPath = path.join(fixtureA.assetsDir, ...avatarUpload.asset.id.split('/'));
+    assert.equal(fs.existsSync(avatarPath), true, '清空面具头像不得删除磁盘图片');
+    const detailFrozen = await requestJson<{ meta: SaveMeta }>(ctxA.app, `/api/saves/${frozenSaveId}`);
+    assert.equal(detailFrozen.body.meta.persona.avatarAsset, avatarUpload.asset.id, '旧档冻结头像不得随全局库修改而丢失');
+    assert.equal(detailFrozen.body.meta.persona.profile, '来自远方', '修改全局面具不得改写旧档快照');
+    const avatarGet = await ctxA.app.request(`http://localhost/api/assets/${avatarUpload.asset.id}`, {
+      headers: { authorization: `Bearer ${M1_TEST_TOKEN}` },
+    });
+    assert.equal(avatarGet.status, 200, '旧档头像 URL 必须仍可正常读取');
+    const badPersonaUpdate = await requestJson<{ error: string }>(ctxA.app, `/api/personas/${personaId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ avatarAsset: 'personas/../evil.png' }),
+    });
+    assert.equal(badPersonaUpdate.response.status, 400);
+    const malformedPersonaUpdate = await ctxA.app.request(`http://localhost/api/personas/${personaId}`, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${M1_TEST_TOKEN}`,
+        'content-type': 'application/json',
+      },
+      body: 'not-valid-json',
+    });
+    assert.equal(malformedPersonaUpdate.status, 400, 'PUT /api/personas/:id 非法非 JSON 请求体必须返回 HTTP 400');
+    const missingPersonaUpdate = await requestJson<{ error: string }>(ctxA.app, '/api/personas/persona_missing', {
+      method: 'PUT',
+      body: JSON.stringify({ name: '不存在' }),
+    });
+    assert.equal(missingPersonaUpdate.response.status, 404);
+    const personaDeleted = await requestJson<{ ok: boolean }>(ctxA.app, `/api/personas/${personaId}`, {
+      method: 'DELETE',
+    });
+    assert.equal(personaDeleted.response.status, 200);
+    assert.equal(personaDeleted.body.ok, true);
+    assert.equal(fs.existsSync(avatarPath), true, '删除面具不得删除磁盘头像文件');
+    const detailAfterDelete = await requestJson<{ meta: SaveMeta }>(ctxA.app, `/api/saves/${frozenSaveId}`);
+    assert.equal(detailAfterDelete.body.meta.persona.name, '旅人');
+    assert.equal(detailAfterDelete.body.meta.persona.avatarAsset, avatarUpload.asset.id);
+    const missingPersonaDelete = await requestJson<{ error: string }>(ctxA.app, `/api/personas/${personaId}`, {
+      method: 'DELETE',
+    });
+    assert.equal(missingPersonaDelete.response.status, 404);
+
     await requestJson(ctxA.app, `/api/worldpacks/${worldPackId}/meta`, {
       method: 'PATCH',
       body: JSON.stringify({ title: 'Instance A changed worldpack' }),
@@ -462,7 +589,7 @@ async function verifyM1RouteBaseline(): Promise<void> {
     await pendingTask;
     pendingTask = undefined;
     await fixtureA.aftermathQueue.waitForSaveIdle(saveId);
-    console.log('✅ M1-0a/b：120 条独立静态路由基线、高风险真实命中与同进程双实例隔离全部通过！\n');
+    console.log('✅ M1-0a/b：124 条独立静态路由基线、高风险真实命中与同进程双实例隔离全部通过！\n');
   } finally {
     releaseTask?.();
     if (pendingTask) await pendingTask;
@@ -602,7 +729,8 @@ async function main() {
   const tempWpPath = path.join(WORLDPACKS_DIR, `${tempWpId}.worldpack.sqlite`);
   const tempWpStore = new WorldPackStore(tempWpPath);
   const tempMeta: WorldPackMeta = {
-    schemaVersion: 5,
+    schemaVersion: 6,
+    protagonistMode: 'customizable',
     id: tempWpId,
     title: '霓虹终端 · Phase3 验证卡',
     description: '用于自动化检验 P3.1 CRUD 与赛博主题皮肤',
@@ -840,8 +968,8 @@ async function main() {
       entities: WorldPackEntity[];
     }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
     assert.equal(exportedForImport.format, 'dreamforge-worldpack-json');
-    assert.equal(exportedForImport.version, 4, 'v0.14: WorldPack JSON 导出必须为 version 4');
-    assert.equal(exportedForImport.meta.schemaVersion, 5, 'v0.14: 导出 meta.schemaVersion 必须为 5');
+    assert.equal(exportedForImport.version, 5, 'v0.15: WorldPack JSON 导出必须为 version 5');
+    assert.equal(exportedForImport.meta.schemaVersion, 6, 'v0.15: 导出 meta.schemaVersion 必须为 6');
     assert.equal(Object.hasOwn(exportedForImport.meta, 'subtitle'), false);
     assert.equal(Object.hasOwn(exportedForImport.meta, 'genre'), false);
     const rejectedThemeRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
@@ -873,7 +1001,13 @@ async function main() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...exportedForImport, meta: { ...exportedForImport.meta, schemaVersion: 4 } }),
     });
-    assert.equal(oldSchemaV4ImportRes.status, 400, 'v0.14: schemaVersion=4 旧作品包导入必须返回 400');
+    assert.equal(oldSchemaV4ImportRes.status, 400, 'v0.15: schemaVersion=4 旧作品包导入必须返回 400');
+    const oldJsonVersion4ImportRes = await fetch(`${baseUrl}/api/worldpacks/import-json`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...exportedForImport, version: 4 }),
+    });
+    assert.equal(oldJsonVersion4ImportRes.status, 400, 'v0.15: JSON version=4 旧作品包导入必须返回 400');
 
     const updatedMeta = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
       method: 'PATCH',
@@ -1134,6 +1268,7 @@ async function main() {
     });
     assert.equal(simRes.currentRegion, '下城九区');
     assert.ok(simRes.directoryText.includes('零号') && simRes.directoryText.includes('已更新的单行钩子'));
+    assert.equal(simRes.directoryText.includes('{{user}}'), false, 'simulate directoryText 不得残留未展开的 {{user}}');
     assert.ok(Array.isArray(simRes.entities.alwaysAndAuto) && Array.isArray(simRes.entities.semantic));
 
     const patchedInitialCharacters = await reqJson<{ initialState: LiveWorldState }>(
@@ -1204,7 +1339,7 @@ async function main() {
       entities: WorldPackEntity[];
       bundledPreset?: { id: string; name: string; ownerWorldPackId?: string };
     }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
-    assert.equal(v3Export.version, 4);
+    assert.equal(v3Export.version, 5);
     assert.equal(v3Export.bundledPreset?.id, createdPresetId, 'v3 JSON 导出必须随包打包专属默认预设');
 
     const v3ImportRes = await reqJson<{ id: string; defaultPresetId?: string }>(`${baseUrl}/api/worldpacks/import-json`, {

@@ -168,7 +168,7 @@ export function interpolatePresetText(text: string, vars?: PresetInterpolationVa
     (vars?.actionRepeatBlacklist || []).map((item) => item.trim()).filter(Boolean).join('、') ||
     '（未额外限定）';
   return text.replace(
-    /(即便是亲近的\s*)?\{\{(protagonist|user|companion|char|target_min_chars|target_max_chars|length_range_text|action_repeat_blacklist)\}\}/gi,
+    /(即便是亲近的\s*)?\{\{\s*(protagonist|user|companion|char|target_min_chars|target_max_chars|length_range_text|action_repeat_blacklist)\s*\}\}/gi,
     (_match, intimatePrefix: string | undefined, key: string) => {
       const normalized = key.toLowerCase();
       if (intimatePrefix && (normalized === 'companion' || normalized === 'char')) return '即便是亲近之人';

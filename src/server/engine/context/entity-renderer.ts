@@ -14,6 +14,7 @@ import {
   resolveWorldCapabilities,
   STATIC_TO_WORLD_ENTITY_KIND,
 } from '../../../shared/world-capabilities.js';
+import { interpolateProtagonistPlaceholders } from '../../../shared/protagonist-placeholders.js';
 import type { WorldPackStore } from '../../db/worldpack.js';
 import {
   buildEpistemicMatrix,
@@ -197,7 +198,10 @@ export function renderFullEntityCard(
   mentionedContextNames: string[] = [],
   unlockHiddenLore = false,
   meta?: WorldPackMeta,
+  protagonistName?: string,
 ): string {
+  const resolvedProtagonistName =
+    protagonistName?.trim() || state.protagonist.name?.trim() || meta?.protagonistName?.trim() || '';
   const overlays: string[] = [];
   let deceased = false;
 
@@ -235,21 +239,26 @@ export function renderFullEntityCard(
     overlays.length > 0
       ? `${overlays.join('\n')}\n〔注：以下静态底卡仅作出身/背景基线参考，凡当前身份、状态与生死一律无条件以上方实时状态为准，严禁沿用旧阶段头衔或关系描述〕\n`
       : '';
-  return `${header}\n${overlayBlock}${entity.content}${hintBlock}`;
+  return interpolateProtagonistPlaceholders(`${header}\n${overlayBlock}${entity.content}${hintBlock}`, resolvedProtagonistName);
 }
 
-export function renderConstantLore(entities: WorldPackEntity[]): string {
-  return [...entities]
+export function renderConstantLore(entities: WorldPackEntity[], protagonistName?: string): string {
+  const name = typeof protagonistName === 'string' ? protagonistName.trim() : '';
+  const rendered = [...entities]
     .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id))
     .map((e) => `### ${e.comment}\n${e.content}`)
     .join('\n\n');
+  return name ? interpolateProtagonistPlaceholders(rendered, name) : rendered;
 }
 
 export function renderSummaryEntityCard(
   entity: WorldPackEntity,
   state: LiveWorldState,
   meta?: WorldPackMeta,
+  protagonistName?: string,
 ): string {
+  const resolvedProtagonistName =
+    protagonistName?.trim() || state.protagonist.name?.trim() || meta?.protagonistName?.trim() || '';
   const liveParts: string[] = [];
   if (entity.category === 'character') {
     for (const name of entity.mvuNames) {
@@ -270,7 +279,10 @@ export function renderSummaryEntityCard(
   }
   const anchorNote = entity.physiologyAnchor ? `（${entity.physiologyAnchor}）` : '';
   const liveLine = liveParts.length > 0 ? `\n  · 实时态：${liveParts.join('；')}` : '';
-  return `- **${cleanEntityDisplayName(entity)}**${anchorNote}：${entity.card}${liveLine}`;
+  return interpolateProtagonistPlaceholders(
+    `- **${cleanEntityDisplayName(entity)}**${anchorNote}：${entity.card}${liveLine}`,
+    resolvedProtagonistName,
+  );
 }
 
 const RESERVED_WORLD_ENTITY_CATEGORIES = new Set<WorldPackEntity['category']>([
@@ -345,6 +357,7 @@ export function renderLiveEntitiesSection(params: {
   unlockHiddenLore?: boolean;
   currentRegion?: string;
   querySurface?: string;
+  protagonistName?: string;
 }): string {
   const {
     activatedEntities,
@@ -357,7 +370,10 @@ export function renderLiveEntitiesSection(params: {
     unlockHiddenLore = false,
     currentRegion,
     querySurface = '',
+    protagonistName,
   } = params;
+  const resolvedProtagonistName =
+    protagonistName?.trim() || state.protagonist.name?.trim() || meta.protagonistName?.trim() || '';
 
   const caps = resolveWorldCapabilities(meta);
   const fullEntities = activatedEntities.filter((e) => entityDetailLevels[e.id] === 'full');
@@ -394,14 +410,24 @@ export function renderLiveEntitiesSection(params: {
   if (fullEntities.length > 0) {
     entitySections.push(
       fullEntities
-        .map((e) => renderFullEntityCard(e, state, presentList, mentionedContextNames, unlockHiddenLore, meta))
+        .map((e) =>
+          renderFullEntityCard(
+            e,
+            state,
+            presentList,
+            mentionedContextNames,
+            unlockHiddenLore,
+            meta,
+            resolvedProtagonistName,
+          ),
+        )
         .join('\n\n'),
     );
   }
   if (summaryEntities.length > 0) {
     entitySections.push(
       `【本场关联实体速览摘要（中分关联 · 精简卡 + 实时态）】\n${summaryEntities
-        .map((e) => renderSummaryEntityCard(e, state, meta))
+        .map((e) => renderSummaryEntityCard(e, state, meta, resolvedProtagonistName))
         .join('\n')}`,
     );
   }
@@ -441,7 +467,7 @@ export function renderLiveEntitiesSection(params: {
   }
 
   return entitySections.length > 0
-    ? entitySections.join('\n\n')
+    ? interpolateProtagonistPlaceholders(entitySections.join('\n\n'), resolvedProtagonistName)
     : '（本轮无额外动态档案展开，沿用常驻核心设定与上方当前分域活体目录即可）';
 }
 
@@ -691,7 +717,8 @@ export function reconcileDeepDirectorCast(params: {
   );
 
   // 4. 同步重算关系网、信息差矩阵与全量档案块（确保 directedStances 对新入场角色同步生效）
-  const syncedRelations = worldPack.getRelationsForNames(p1List, state.world.phase, 24);
+  const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
+  const syncedRelations = worldPack.getRelationsForNames(p1List, state.world.phase, 24, protagonistName);
   const syncedRelationsText =
     syncedRelations.length > 0
       ? `【本场在场人物结构化关系网（1-hop 联查）】\n${syncedRelations
@@ -716,6 +743,7 @@ export function reconcileDeepDirectorCast(params: {
     unlockHiddenLore,
     currentRegion: compiled.currentRegion,
     querySurface: compiled.querySurface,
+    protagonistName,
   });
 
   return {

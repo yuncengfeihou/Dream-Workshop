@@ -116,7 +116,16 @@ async function main() {
       const detail = await reqJson<{ meta: WorldPackMeta; entities: WorldPackEntity[] }>(
         `${baseUrl}/api/worldpacks/${created.id}`,
       );
-      const coreIds = ['ent_core_protagonist', 'ent_core_world', 'ent_core_rules'];
+      const coreIds = ['ent_core_world', 'ent_core_rules'];
+      assert.ok(detail.meta.defaultProtagonistProfile && detail.meta.defaultProtagonistProfile.includes('{{user}}'), `模板 ${tpl.id} 必须填充含 {{user}} 的默认主角档案`);
+      assert.equal(detail.meta.protagonistMode, 'customizable', `模板 ${tpl.id} 默认 protagonistMode 必须为 customizable`);
+      for (const directive of detail.meta.storyDirectives || []) {
+        assert.equal(
+          directive.instruction.includes('林晚'),
+          false,
+          `模板 ${tpl.id} 剧情指令指引不得硬编码默认主角名：${directive.instruction}`,
+        );
+      }
       for (const coreId of coreIds) {
         const core = detail.entities.find((entity) => entity.id === coreId);
         assert.ok(core, `模板 ${tpl.id} 必须包含常驻核心词条 ${coreId}`);

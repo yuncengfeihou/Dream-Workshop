@@ -1,5 +1,6 @@
 import type {
   CharacterLiveState,
+  DirectedStance,
   LiveWorldState,
   OpeningCharacterOverride,
   OpeningInitialStateOverrides,
@@ -8,6 +9,7 @@ import type {
   WorldPackMeta,
   WorldPackOpening,
 } from './types.js';
+import { isProtagonistPlaceholder } from './protagonist-placeholders.js';
 import { resolveCurrentRegion, resolveWorldCapabilities } from './world-capabilities.js';
 
 const VALID_LIFE_STATUSES = new Set(['未登场', '活跃', '外放退场', '已故']);
@@ -109,17 +111,77 @@ export function hasOpeningInitialStateOverrides(raw: unknown): boolean {
   return normalizeOpeningInitialStateOverrides(raw) !== undefined;
 }
 
+function collectPreviousProtagonistNames(
+  initialState: LiveWorldState,
+  protagonistName: string,
+  previousOwnerNames: readonly string[],
+): Set<string> {
+  const names = new Set<string>();
+  for (const raw of previousOwnerNames) {
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (clean && clean !== protagonistName) names.add(clean);
+  }
+  const current = initialState.protagonist?.name?.trim();
+  if (current && current !== protagonistName) names.add(current);
+  return names;
+}
+
+function matchesProtagonistReference(raw: unknown, previousNames: Set<string>): boolean {
+  if (typeof raw !== 'string' || !raw) return false;
+  return isProtagonistPlaceholder(raw) || previousNames.has(raw);
+}
+
+/**
+ * 初始状态主角全量对齐：除 protagonist.name 外，同步 worldEntities.owner、characters[*].directedStances
+ * （键与 toward）、openLoops.{owner, counterparty}、epistemicFacts.{knownBy（去重）, misconceptions[*].holder}。
+ * 匹配规则同时识别 `{{user}}` / `{{protagonist}}` 占位符与 previousOwnerNames（及入参原 protagonist.name）。
+ */
 export function alignInitialStateProtagonist(
   initialState: LiveWorldState,
   protagonistName: string,
   previousOwnerNames: string[] = [],
 ): LiveWorldState {
   const next = structuredClone(initialState);
-  const ownerNames = new Set(previousOwnerNames.filter(Boolean));
-  next.protagonist.name = protagonistName;
+  const targetName = typeof protagonistName === 'string' ? protagonistName.trim() : '';
+  if (!targetName) return next;
+  const previousNames = collectPreviousProtagonistNames(initialState, targetName, previousOwnerNames);
+  next.protagonist.name = targetName;
+
   for (const entity of Object.values(next.worldEntities || {})) {
-    if (entity.owner && ownerNames.has(entity.owner)) entity.owner = protagonistName;
+    if (matchesProtagonistReference(entity.owner, previousNames)) entity.owner = targetName;
   }
+
+  for (const character of Object.values(next.characters || {})) {
+    const stances = character.directedStances;
+    if (stances && typeof stances === 'object') {
+      const rebuilt: Record<string, DirectedStance> = {};
+      for (const [rawKey, stance] of Object.entries(stances)) {
+        const nextKey = matchesProtagonistReference(rawKey, previousNames) ? targetName : rawKey;
+        const nextStance: DirectedStance = { ...stance };
+        if (matchesProtagonistReference(stance.toward, previousNames)) nextStance.toward = targetName;
+        rebuilt[nextKey] = nextStance;
+      }
+      character.directedStances = rebuilt;
+    }
+  }
+
+  for (const loop of next.openLoops || []) {
+    if (matchesProtagonistReference(loop.owner, previousNames)) loop.owner = targetName;
+    if (matchesProtagonistReference(loop.counterparty, previousNames)) loop.counterparty = targetName;
+  }
+
+  for (const fact of next.epistemicFacts || []) {
+    if (Array.isArray(fact.knownBy)) {
+      const mapped = fact.knownBy.map((name) =>
+        matchesProtagonistReference(name, previousNames) ? targetName : name,
+      );
+      fact.knownBy = [...new Set(mapped)];
+    }
+    for (const misconception of fact.misconceptions || []) {
+      if (matchesProtagonistReference(misconception.holder, previousNames)) misconception.holder = targetName;
+    }
+  }
+
   return next;
 }
 
@@ -127,15 +189,12 @@ export function alignInitialStateWithMeta(
   initialState: LiveWorldState,
   meta: WorldPackMeta,
 ): LiveWorldState {
-  const next = structuredClone(initialState);
-  const previousProtagonist = next.protagonist.name;
+  const previousProtagonist = initialState.protagonist.name?.trim();
   const nextProtagonist = meta.protagonistName?.trim();
-  if (nextProtagonist && nextProtagonist !== previousProtagonist) {
-    next.protagonist.name = nextProtagonist;
-    for (const entity of Object.values(next.worldEntities || {})) {
-      if (entity.owner === previousProtagonist) entity.owner = nextProtagonist;
-    }
-  }
+  const targetName = nextProtagonist || previousProtagonist || '';
+  const next = targetName
+    ? alignInitialStateProtagonist(initialState, targetName, previousProtagonist ? [previousProtagonist] : [])
+    : structuredClone(initialState);
   const nextPhaseName = meta.phaseNames?.[next.world.phase]?.trim();
   if (nextPhaseName) next.world.phaseName = nextPhaseName;
   return next;
@@ -147,21 +206,20 @@ export function alignInitialStateRename(params: {
   initialState: LiveWorldState;
   meta: WorldPackMeta;
 }): LiveWorldState {
-  const next = structuredClone(params.initialState);
   const oldName = params.previousMeta.protagonistName?.trim();
   const newName = params.meta.protagonistName?.trim();
+  const currentName = params.initialState.protagonist.name;
+  let next: LiveWorldState;
   if (
     oldName &&
     newName &&
     oldName !== newName &&
-    params.previousInitialState.protagonist.name === oldName
+    params.previousInitialState.protagonist.name === oldName &&
+    (currentName === oldName || currentName === newName)
   ) {
-    if (next.protagonist.name === oldName) next.protagonist.name = newName;
-    if (next.protagonist.name === newName) {
-      for (const entity of Object.values(next.worldEntities || {})) {
-        if (entity.owner === oldName) entity.owner = newName;
-      }
-    }
+    next = alignInitialStateProtagonist(params.initialState, newName, [oldName]);
+  } else {
+    next = structuredClone(params.initialState);
   }
   const nextPhaseName = params.meta.phaseNames?.[next.world.phase]?.trim();
   if (nextPhaseName) next.world.phaseName = nextPhaseName;

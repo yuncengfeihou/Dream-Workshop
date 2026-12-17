@@ -493,6 +493,18 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       });
 
       blocks.push({
+        id: 'copilot-l0-protagonist-persona',
+        layer: 'L0_cold',
+        title: '当前主角档案（<protagonist_persona>）',
+        sourceLabel: '作品默认主角档案（静态预览）',
+        status: worldCtx?.protagonistPersonaText ? 'configured' : 'runtime',
+        estTokens: worldCtx?.protagonistPersonaEstTokens || 0,
+        summary: summarizeLines(worldCtx?.protagonistPersonaText || ''),
+        fullText: worldCtx?.protagonistPersonaText || '（未配置主角档案）',
+        jump: { section: 'world', worldPackId: meta.id, worldTab: 'opening' },
+      });
+
+      blocks.push({
         id: 'copilot-l0-lore',
         layer: 'L0_cold',
         title: `作品常驻设定书（${constantEntities.length} 条）`,
@@ -725,6 +737,19 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         jump: { section: 'world', worldPackId: meta.id, worldTab: 'config', configExpand: 'writing' },
       });
     }
+
+    // 2.5 L0_cold: 当前主角档案（<protagonist_persona>）
+    blocks.push({
+      id: `${perspective}-l0-protagonist-persona`,
+      layer: 'L0_cold',
+      title: '当前主角档案（<protagonist_persona>）',
+      sourceLabel: '作品默认主角档案（静态预览）',
+      status: worldCtx?.protagonistPersonaText ? 'configured' : 'runtime',
+      estTokens: worldCtx?.protagonistPersonaEstTokens || 0,
+      summary: summarizeLines(worldCtx?.protagonistPersonaText || ''),
+      fullText: worldCtx?.protagonistPersonaText || '（未配置主角档案）',
+      jump: { section: 'world', worldPackId: meta.id, worldTab: 'opening' },
+    });
 
     // 3. L0_cold: 常驻设定词条
     const constantEntities = worldCtx?.constantEntities || [];

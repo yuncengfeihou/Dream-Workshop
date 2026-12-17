@@ -33,6 +33,7 @@ import {
   resolveWorldCapabilities,
 } from '../../shared/world-capabilities.js';
 import { applyTextRules, mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
+import { interpolateProtagonistPlaceholders } from '../../shared/protagonist-placeholders.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import { getDomainEventLayer, type MemoryL2Volume, type SaveStore } from '../db/save-store.js';
 import { callTextLlm, callTextLlmJson } from '../llm/text-llm.js';
@@ -755,7 +756,7 @@ export async function runChroniclerAndOptions(params: {
 【核心铁律（防脏库、防人物分裂、防 JSON 报错、保千轮记忆）】
 1. **严格 JSON 语法**：禁止输出任何注释（不要写 //），所有字符串值内部引用对白一律使用中文弯引号“”或「」，严禁在字符串内部出现未转义的英文双引号！
 2. **严格使用规范名**：优先复用「已有档案人物」与现有世界实体中的规范全名，严禁把已知角色/道具/势力改写成别称导致分裂；只记录正文里真实发生的变化，未变动的人物或账本绝不要重复发事件。
-3. **受保护数值槽防越权**：${meterRulesSummary ? `可用指标：${meterRulesSummary}` : '当前世界无声明数值指标'}。标注禁止负数 delta 的槽位，严禁输出负数 delta 或向下 \`setValue\`；非主角指标必须填写精确 \`scope\` 与 \`target\`！${meta.narrativeGuidance.chroniclerExtraRules ? `补充：${meta.narrativeGuidance.chroniclerExtraRules}` : ''}
+3. **受保护数值槽防越权**：${meterRulesSummary ? `可用指标：${meterRulesSummary}` : '当前世界无声明数值指标'}。标注禁止负数 delta 的槽位，严禁输出负数 delta 或向下 \`setValue\`；非主角指标必须填写精确 \`scope\` 与 \`target\`！${meta.narrativeGuidance.chroniclerExtraRules ? `补充：${interpolateProtagonistPlaceholders(meta.narrativeGuidance.chroniclerExtraRules, protagonistName)}` : ''}
 4. **CSE 三层职责分离与增量更新（严禁盲覆写）**：对照下方人物当前 CSE 快照，\`cseAdaptive\` **仅记录人物自身的长期底色/创伤/格局目标转变**（请在原有 \`Adaptive\` 基础上做增量精炼合并 ≤120 字，切勿遗失旧底色）；**凡对特定他人的信任/防备/好恶态度一律写入 \`stances\` 数组**（支持同事件多对象，严禁塞进 \`cseAdaptive\`）；人物明确跨城/跨驻地迁徙时填写 \`location\`${caps.regions ? '（若跨越区界请同步填 `region`）' : ''}。稳固的 \`cseCore\` 若无重大颠覆请勿改动。
 5. **独立承诺与未决事项（OPEN_LOOP_UPSERTED）与事件弧（arcTag）**：新承诺/约定/暗号/伏笔/威胁发 \`open\`${caps.calendarAging ? '（若有明确未来触发天数可填 `triggerAfterDay = 当前已历天数 + 延迟天数`）' : ''}；已有事项进展或完结务必沿用原 \`loopId\` 发 \`progressed/resolved/broken\`。若本回属于某条连续多轮事件线，请为 \`floorMemory.arcTag\` 复用或起一个 4–10 字简短事件弧标签，纯日常过渡留空串。
 6. **严禁凭空生造远方危机**：仅当正文真实触发或玩家主动打听外部风声时，才在已有未决线索中推进合理进展。
@@ -812,7 +813,7 @@ ${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGu
                     ? JSON.stringify(live.items)
                     : '空';
             return `- moduleId="${mod.id}" [${mod.schema}] ${mod.label}${fieldsDoc ? `｜字段:[${fieldsDoc}]` : ''}${
-              mod.chroniclerRule ? `｜场记规则:${mod.chroniclerRule}` : ''
+              mod.chroniclerRule ? `｜场记规则:${interpolateProtagonistPlaceholders(mod.chroniclerRule, protagonistName)}` : ''
             }\n  当前值:${liveStr}`;
           })
           .join('\n')}`
@@ -838,7 +839,7 @@ ${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGu
   const directivesUserBlock =
     openDirectivesToResolve.length > 0
       ? `\n当前待核销剧情指令（仅当正文已明确完成/终结该阶段目标时发 DIRECTIVE_STATE_CHANGED(status:"resolved")）：\n- 事件规范 DIRECTIVE_STATE_CHANGED: { "type":"DIRECTIVE_STATE_CHANGED", "directiveId":"指令ID", "status":"resolved", "note"?:"完结说明" }\n${openDirectivesToResolve
-          .map((d) => `- directiveId="${d.id}" 【${d.title}】：${d.instruction}`)
+          .map((d) => `- directiveId="${d.id}" 【${interpolateProtagonistPlaceholders(d.title, protagonistName)}】：${interpolateProtagonistPlaceholders(d.instruction, protagonistName)}`)
           .join('\n')}`
       : '';
 
@@ -2081,7 +2082,7 @@ const CRITIC_RULE_REFERENCE_MAX_CHARS = 1200;
  * 从已准入的常驻词条中提取 Critic 红线参考：
  * 仅采纳 `always` 且 `category === 'rule'` 的词条，按 priority DESC, id ASC 排序，最多 1200 字。
  */
-export function extractCriticRuleReference(constantEntities?: WorldPackEntity[]): string {
+export function extractCriticRuleReference(constantEntities?: WorldPackEntity[], protagonistName?: string): string {
   if (!Array.isArray(constantEntities)) return '';
   const rules = constantEntities
     .filter(
@@ -2094,7 +2095,8 @@ export function extractCriticRuleReference(constantEntities?: WorldPackEntity[])
   const parts: string[] = [];
   let total = 0;
   for (const entity of rules) {
-    const body = (entity.content || '').trim();
+    const rawBody = (entity.content || '').trim();
+    const body = protagonistName ? interpolateProtagonistPlaceholders(rawBody, protagonistName) : rawBody;
     if (!body) continue;
     const title = (entity.comment || entity.id || '').trim();
     const piece = title ? `【${title}】${body}` : body;
@@ -2125,7 +2127,7 @@ export async function repairProseWithCritic(params: {
     protagonist: params.meta.protagonistName,
   });
   const alertText = params.alerts.map((a) => `- [${a.label}]（置信度 ${Math.round(a.score * 100)}%）`).join('\n');
-  const ruleReference = extractCriticRuleReference(params.constantEntities);
+  const ruleReference = extractCriticRuleReference(params.constantEntities, params.meta.protagonistName);
   const nails = ruleReference || '严守设定与知情隔离';
 
   const criticGuidance = [

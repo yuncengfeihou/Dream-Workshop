@@ -13,6 +13,7 @@ import {
   resolveWorldCapabilities,
 } from './world-capabilities.js';
 import { normalizeOpeningInitialStateOverrides } from './opening-state.js';
+import { isProtagonistPlaceholder } from './protagonist-placeholders.js';
 
 export type WorldPackLintSeverity = 'error' | 'warn' | 'info';
 
@@ -585,7 +586,7 @@ export function lintWorldPack(input: {
             targetLabel: effTarget,
             message: `「${effTarget}」的 ${scope} 作用域指标必须填写目标 target`,
           });
-        } else if (scope === 'character' && eff.target?.trim() && !staticCharNames.has(eff.target.trim())) {
+        } else if (scope === 'character' && eff.target?.trim() && !isProtagonistPlaceholder(eff.target) && !staticCharNames.has(eff.target.trim())) {
           pushIssue({
             code: 'EFFECT_DANGLING_REF',
             severity: 'warn',
@@ -750,7 +751,7 @@ export function lintWorldPack(input: {
             message: `「${effTarget}」同时配置了绝对 count 与相对 countDelta（运行时将以绝对 count 优先）`,
           });
         }
-        if (eff.owner?.trim() && !staticCharNames.has(eff.owner.trim())) {
+        if (eff.owner?.trim() && !isProtagonistPlaceholder(eff.owner) && !staticCharNames.has(eff.owner.trim())) {
           pushIssue({
             code: 'EFFECT_DANGLING_REF',
             severity: 'warn',
@@ -945,7 +946,7 @@ export function lintWorldPack(input: {
     for (const al of e.aliases || []) if (al.trim()) knownRelNames.add(al.trim());
   }
   for (const r of relations) {
-    if (!knownRelNames.has(r.fromName)) {
+    if (!isProtagonistPlaceholder(r.fromName) && !knownRelNames.has(r.fromName)) {
       pushIssue({
         code: 'DANGLING_RELATION_NAME',
         severity: 'warn',
@@ -954,7 +955,7 @@ export function lintWorldPack(input: {
         message: `关系边起端「${r.fromName}」未出现在实体 mvuNames/aliases 或初始人物表中`,
       });
     }
-    if (!knownRelNames.has(r.toName)) {
+    if (!isProtagonistPlaceholder(r.toName) && !knownRelNames.has(r.toName)) {
       pushIssue({
         code: 'DANGLING_RELATION_NAME',
         severity: 'warn',

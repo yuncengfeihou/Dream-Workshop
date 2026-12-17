@@ -71,7 +71,8 @@ function createTempDir(): string {
 
 function makeTestMeta(): WorldPackMeta {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
+    protagonistMode: 'customizable',
     id: 'test_wp_v2',
     title: '苍穹测试世界包',
     description: '通用奇幻测试',
@@ -251,7 +252,7 @@ function makeTestEntities(): WorldPackEntity[] {
 
 async function main() {
   console.log('🧪 启动造梦工坊 v0.6.0 记忆架构与线性时间线回归套件...\n');
-  assert.equal(SAVE_SCHEMA_VERSION, 8, 'SAVE_SCHEMA_VERSION 必须已升至 8（v0.7 线性时间线重构）');
+  assert.equal(SAVE_SCHEMA_VERSION, 9, 'SAVE_SCHEMA_VERSION 必须已升至 9（v0.15 面具快照落盘）');
   const tmpDir = createTempDir();
   let wp: WorldPackStore | undefined;
   let store: SaveStore | undefined;

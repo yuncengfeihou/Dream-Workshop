@@ -45,6 +45,8 @@ export interface DialogModalProps {
   closeOnBackdrop?: boolean;
   hideCloseButton?: boolean;
   autoFocus?: boolean;
+  /** 可选覆盖层 z-index 类（默认 z-[10000]；叠层弹窗可传更高值） */
+  overlayClassName?: string;
 }
 
 const SIZE_CLASSES = {
@@ -69,6 +71,7 @@ export const DialogModal: React.FC<DialogModalProps> = ({
   closeOnBackdrop = true,
   hideCloseButton = false,
   autoFocus = true,
+  overlayClassName = 'z-[10000]',
 }) => {
   const titleId = useId();
   const descriptionId = useId();
@@ -117,7 +120,7 @@ export const DialogModal: React.FC<DialogModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/60 p-3 backdrop-blur-xs sm:p-5"
+      className={`fixed inset-0 ${overlayClassName} flex items-center justify-center bg-black/60 p-3 backdrop-blur-xs sm:p-5`}
       style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
       onMouseDown={(event) => {
         if (closeOnBackdrop && event.target === event.currentTarget) onClose();
@@ -282,6 +285,7 @@ export interface ConfirmDialogProps {
   confirmDisabled?: boolean;
   onClose: () => void;
   onConfirm: () => void;
+  overlayClassName?: string;
 }
 
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
@@ -294,12 +298,14 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   confirmDisabled = false,
   onClose,
   onConfirm,
+  overlayClassName,
 }) => (
   <DialogModal
     open={open}
     onClose={onClose}
     title={title}
     size="sm"
+    overlayClassName={overlayClassName}
     footer={
       <>
         <button type="button" className="df-btn h-9 px-4 text-xs" onClick={onClose}>

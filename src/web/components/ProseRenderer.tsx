@@ -146,6 +146,7 @@ function createFallbackInlineSnapshot(colorMode: UiColorMode): DreamForgeWidgetS
       title: '预览作品',
       description: '预览模式',
       protagonistName: '主角',
+      protagonistMode: 'customizable',
       meters: [],
       buckets: [],
       explicitSkills: [],

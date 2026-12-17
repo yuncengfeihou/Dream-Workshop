@@ -225,7 +225,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     }
     const payload = {
       format: 'dreamforge-worldpack-json',
-      version: 4,
+      version: 5,
       exportedAt: Date.now(),
       meta,
       initialState: wp.getInitialState(),
@@ -593,6 +593,9 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
             createdAt,
             workKind: meta.workKind,
             protagonistName: meta.protagonistName,
+            protagonistMode: meta.protagonistMode,
+            defaultProtagonistProfile: meta.defaultProtagonistProfile ?? '',
+            calendarAgingEnabled: Boolean(meta.capabilities?.calendarAging),
             defaultPresetId: meta.defaultPresetId,
             entityCount: entities.length,
             relationCount: relations.length,

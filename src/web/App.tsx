@@ -16,9 +16,11 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { DEFAULT_GLOBAL_TEXT_RULES, mergeTextRules } from '../shared/text-rules.js';
+import { interpolateProtagonistPlaceholders } from '../shared/protagonist-placeholders.js';
 import { THEME_PRESETS } from '../shared/themes.js';
 import {
   DEFAULT_UI_AMBIENCE,
@@ -34,12 +36,15 @@ import {
 import type {
   ActionIntent,
   BookmarkListEntry,
+  CreateSavePersonaInput,
   DirectorMode,
   DomainEventPayload,
   LiveWorldState,
   PipelineNotice,
+  PlayerPersona,
   PresetDocument,
   ProseSearchHit,
+  SavePersonaSource,
   TextTransformRule,
   ThemePresetId,
   TurnRecord,
@@ -79,6 +84,7 @@ import {
   type SettingsJumpRequest,
 } from './components/InspectorSettingsWorkspace.js';
 import { LibraryWorkspace } from './components/LibraryWorkspace.js';
+import { PersonaManagerModal } from './components/PersonaManagerModal.js';
 import { MemoryDagWorkspace } from './components/MemoryDagWorkspace.js';
 import { NavRail, type WorkspaceId } from './components/NavRail.js';
 import { NoticeHistoryModal, NoticePopupStack } from './components/NoticePopupStack.js';
@@ -118,6 +124,22 @@ import {
 
 const EMPTY_TRACE_STEPS: TurnTraceStep[] = [];
 
+interface NewSavePersonaDraftState {
+  mode: SavePersonaSource;
+  name: string;
+  profile: string;
+  globalPersonaId: string;
+  initialBaseAge: string;
+}
+
+const EMPTY_NEW_SAVE_PERSONA_DRAFT: NewSavePersonaDraftState = {
+  mode: 'worldpack_default',
+  name: '',
+  profile: '',
+  globalPersonaId: '',
+  initialBaseAge: '',
+};
+
 export function resolveInitialDrawerOpen({
   viewportWidth,
   sidebarDefaultOpen,
@@ -144,6 +166,9 @@ export const App: React.FC = () => {
   const [newSaveTitle, setNewSaveTitle] = useState('');
   const [newSavePresetId, setNewSavePresetId] = useState('');
   const [newSavePreviewKey, setNewSavePreviewKey] = useState<string | null>(null);
+  const [newSavePersonaDraft, setNewSavePersonaDraft] = useState<NewSavePersonaDraftState>(EMPTY_NEW_SAVE_PERSONA_DRAFT);
+  const [newSavePersonas, setNewSavePersonas] = useState<PlayerPersona[]>([]);
+  const [newSavePersonaManagerOpen, setNewSavePersonaManagerOpen] = useState(false);
   const [customOpeningWpId, setCustomOpeningWpId] = useState<string | null>(null);
   const [customOpeningTitle, setCustomOpeningTitle] = useState('');
   const [customOpeningLocation, setCustomOpeningLocation] = useState('');
@@ -190,7 +215,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  useEscapeKey(() => setNewSaveModalOpen(false), newSaveModalOpen);
+  useEscapeKey(() => setNewSaveModalOpen(false), newSaveModalOpen && !newSavePersonaManagerOpen);
 
   const initialPref = DEFAULT_UI_THEME_PREF;
   const [themeOverride, setThemeOverride] = useState<ThemePresetId | 'auto'>(initialPref.themePreset);
@@ -1995,6 +2020,35 @@ export const App: React.FC = () => {
     [presets, worldpacks],
   );
 
+  const refreshNewSavePersonas = useCallback(async () => {
+    try {
+      const { personas: list } = await api.listPersonas();
+      setNewSavePersonas(list);
+      setNewSavePersonaDraft((prev) => {
+        if (prev.mode !== 'global_persona') return prev;
+        if (prev.globalPersonaId && list.some((p) => p.id === prev.globalPersonaId)) return prev;
+        if (prev.globalPersonaId) return { ...prev, mode: 'worldpack_default', globalPersonaId: '' };
+        return list.length > 0
+          ? { ...prev, globalPersonaId: list[0].id }
+          : { ...prev, mode: 'worldpack_default' };
+      });
+    } catch (err) {
+      pushErrorNotice('加载面具', '加载全局面具失败', err);
+    }
+  }, [pushErrorNotice]);
+
+  const applyNewSavePersonas = useCallback((list: PlayerPersona[]) => {
+    setNewSavePersonas(list);
+    setNewSavePersonaDraft((prev) => {
+      if (prev.mode !== 'global_persona') return prev;
+      if (prev.globalPersonaId && list.some((p) => p.id === prev.globalPersonaId)) return prev;
+      if (prev.globalPersonaId) return { ...prev, mode: 'worldpack_default', globalPersonaId: '' };
+      return list.length > 0
+        ? { ...prev, globalPersonaId: list[0].id }
+        : { ...prev, mode: 'worldpack_default' };
+    });
+  }, []);
+
   const openNewSaveModal = useCallback(
     (preferredWpId?: string) => {
       if (streamingRef.current) {
@@ -2008,6 +2062,9 @@ export const App: React.FC = () => {
         resolveDefaultPresetForWorldPack(targetWpId, activeSaveRef.current?.meta.presetId),
       );
       setNewSavePreviewKey(null);
+      setNewSavePersonaDraft(EMPTY_NEW_SAVE_PERSONA_DRAFT);
+      setNewSavePersonaManagerOpen(false);
+      void refreshNewSavePersonas();
       setCustomOpeningWpId(null);
       setCustomOpeningTitle('');
       setCustomOpeningLocation('');
@@ -2015,7 +2072,7 @@ export const App: React.FC = () => {
       setCustomOpeningContent('');
       setNewSaveModalOpen(true);
     },
-    [notifyStreamingBlocked, resolveDefaultPresetForWorldPack, worldpacks],
+    [notifyStreamingBlocked, refreshNewSavePersonas, resolveDefaultPresetForWorldPack, worldpacks],
   );
 
   const handleCreateNewSave = useCallback(
@@ -2025,6 +2082,8 @@ export const App: React.FC = () => {
       options?: {
         title?: string;
         presetId?: string;
+        persona?: CreateSavePersonaInput;
+        initialBaseAge?: number | null;
         customOpening?: {
           title?: string;
           content: string;
@@ -2045,6 +2104,8 @@ export const App: React.FC = () => {
             options?.presetId ||
             resolveDefaultPresetForWorldPack(worldPackId, activeSave?.meta.presetId),
           ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
+          ...(options?.persona ? { persona: options.persona } : {}),
+          ...(options?.initialBaseAge !== undefined ? { initialBaseAge: options.initialBaseAge } : {}),
           ...(options?.customOpening ? { customOpening: options.customOpening } : {}),
         });
         setNewSaveModalOpen(false);
@@ -3849,6 +3910,7 @@ export const App: React.FC = () => {
                   onChange={(val) => {
                     setNewSavePreferredWpId(val);
                     setNewSavePreviewKey(null);
+                    setNewSavePersonaDraft(EMPTY_NEW_SAVE_PERSONA_DRAFT);
                     setCustomOpeningWpId(null);
                     setNewSavePresetId(resolveDefaultPresetForWorldPack(val));
                   }}
@@ -3896,6 +3958,96 @@ export const App: React.FC = () => {
                   const wp = selectedNewSaveWp;
                   const tp = THEME_PRESETS[wp.uiConfig?.themePreset || 'modern_neutral'] || THEME_PRESETS.modern_neutral;
                   const isCustomOpen = customOpeningWpId === wp.id;
+                  const personaDraft = newSavePersonaDraft;
+                  const isFixedProtagonist = (wp.protagonistMode ?? 'customizable') === 'fixed';
+                  const effectiveMode: SavePersonaSource = isFixedProtagonist ? 'worldpack_default' : personaDraft.mode;
+                  const selectedGlobalPersona =
+                    newSavePersonas.find((p) => p.id === personaDraft.globalPersonaId) || null;
+                  const previewProtagonistName =
+                    isFixedProtagonist || effectiveMode === 'worldpack_default'
+                      ? wp.protagonistName || '主角'
+                      : effectiveMode === 'global_persona'
+                        ? selectedGlobalPersona?.name || wp.protagonistName || '主角'
+                        : personaDraft.name.trim() || wp.protagonistName || '主角';
+                  const showAgeInput =
+                    Boolean(wp.calendarAgingEnabled) && !isFixedProtagonist && effectiveMode !== 'worldpack_default';
+                  const ageRaw = personaDraft.initialBaseAge.trim();
+                  const parsedAge = ageRaw === '' ? null : Number(ageRaw);
+                  const ageInvalid =
+                    showAgeInput &&
+                    ageRaw !== '' &&
+                    (parsedAge === null ||
+                      !Number.isFinite(parsedAge) ||
+                      !Number.isInteger(parsedAge) ||
+                      parsedAge < 0 ||
+                      parsedAge > 10000);
+                  const modeNameMissing =
+                    !isFixedProtagonist &&
+                    (effectiveMode === 'worldpack_renamed' || effectiveMode === 'custom') &&
+                    !personaDraft.name.trim();
+                  const globalMissing =
+                    !isFixedProtagonist && effectiveMode === 'global_persona' && !selectedGlobalPersona;
+                  const identityError = ageInvalid
+                    ? '开局年龄需为 0–10000 之间的整数'
+                    : modeNameMissing
+                      ? '请填写主角姓名'
+                      : globalMissing
+                        ? '请先创建或选择一个全局面具'
+                        : '';
+                  const identityPayload = (): { persona?: CreateSavePersonaInput; initialBaseAge?: number | null } => {
+                    if (isFixedProtagonist || effectiveMode === 'worldpack_default') {
+                      return { persona: { mode: 'worldpack_default' } };
+                    }
+                    const base: { initialBaseAge?: number | null } = {
+                      initialBaseAge: showAgeInput && parsedAge !== null && !ageInvalid ? parsedAge : null,
+                    };
+                    if (effectiveMode === 'worldpack_renamed') {
+                      return {
+                        persona: {
+                          mode: 'worldpack_renamed',
+                          name: personaDraft.name.trim(),
+                          profile: personaDraft.profile,
+                        },
+                        ...base,
+                      };
+                    }
+                    if (effectiveMode === 'global_persona' && selectedGlobalPersona) {
+                      return { persona: { mode: 'global_persona', personaId: selectedGlobalPersona.id }, ...base };
+                    }
+                    return {
+                      persona: {
+                        mode: 'custom',
+                        name: personaDraft.name.trim(),
+                        profile: personaDraft.profile,
+                      },
+                      ...base,
+                    };
+                  };
+                  const selectPersonaMode = (mode: SavePersonaSource) => {
+                    setNewSavePersonaDraft((prev) => {
+                      if (mode === prev.mode) return prev;
+                      if (mode === 'worldpack_renamed') {
+                        return {
+                          ...prev,
+                          mode,
+                          name: wp.protagonistName || '',
+                          profile: wp.defaultProtagonistProfile || '',
+                          globalPersonaId: '',
+                        };
+                      }
+                      if (mode === 'global_persona') {
+                        const keepId =
+                          prev.globalPersonaId && newSavePersonas.some((p) => p.id === prev.globalPersonaId)
+                            ? prev.globalPersonaId
+                            : (newSavePersonas[0]?.id || '');
+                        return { ...prev, mode, name: '', profile: '', globalPersonaId: keepId };
+                      }
+                      if (mode === 'custom') {
+                        return { ...prev, mode, name: '', profile: '', globalPersonaId: '' };
+                      }
+                      return { ...EMPTY_NEW_SAVE_PERSONA_DRAFT };
+                    });
+                  };
                   return (
                     <div className="space-y-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3922,6 +4074,252 @@ export const App: React.FC = () => {
                         {wp.description ? `${wp.description} · ` : ''}
                         {wp.entityCount} 词条 / {wp.relationCount} 关系
                       </div>
+
+                      {/* 扮演身份选择区 */}
+                      <div className="df-surface space-y-3 p-3.5" data-testid="new-save-persona-section">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
+                            扮演身份
+                          </span>
+                          {!isFixedProtagonist && (
+                            <button
+                              type="button"
+                              data-testid="new-save-manage-personas-btn"
+                              onClick={() => setNewSavePersonaManagerOpen(true)}
+                              className="df-btn-ghost h-7 gap-1 px-2 text-[11px]"
+                              style={{ color: 'var(--accent-primary)' }}
+                            >
+                              <Users className="h-3.5 w-3.5" />
+                              <span>管理面具</span>
+                            </button>
+                          )}
+                        </div>
+                        {isFixedProtagonist ? (
+                          <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>本作品为固定主角故事，锁定使用默认主角：</span>
+                              <strong style={{ color: 'var(--text-main)' }}>{wp.protagonistName}</strong>
+                            </div>
+                            <div className="mt-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                              新建存档不可改名，也不可选用其他全局面具。
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="radiogroup" aria-label="扮演身份模式">
+                              {(
+                                [
+                                  ['worldpack_default', '使用作品默认主角'],
+                                  ['worldpack_renamed', '基于默认改名'],
+                                  ['global_persona', '选用我的面具'],
+                                  ['custom', '临时自定义'],
+                                ] as Array<[SavePersonaSource, string]>
+                              ).map(([mode, label]) => {
+                                const active = effectiveMode === mode;
+                                return (
+                                  <button
+                                    key={mode}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={active}
+                                    data-testid={`persona-mode-${mode}`}
+                                    onClick={() => selectPersonaMode(mode)}
+                                    className="rounded-lg border px-2 py-1.5 text-[11px] transition-colors"
+                                    style={{
+                                      borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                                      background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+                                      color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {effectiveMode === 'worldpack_default' && (
+                              <div className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                <div>
+                                  使用作品默认主角{' '}
+                                  <strong style={{ color: 'var(--text-main)' }}>{wp.protagonistName}</strong>
+                                </div>
+                                {wp.defaultProtagonistProfile && (
+                                  <div
+                                    className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg p-2 text-[10.5px]"
+                                    style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}
+                                  >
+                                    {interpolateProtagonistPlaceholders(
+                                      wp.defaultProtagonistProfile,
+                                      wp.protagonistName || '主角',
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {effectiveMode === 'worldpack_renamed' && (
+                              <div className="space-y-2">
+                                <label className="flex flex-col gap-1">
+                                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                    主角姓名（必填，最多 60 字）
+                                  </span>
+                                  <input
+                                    data-testid="new-save-persona-name"
+                                    value={personaDraft.name}
+                                    onChange={(e) =>
+                                      setNewSavePersonaDraft((prev) => ({ ...prev, name: e.target.value }))
+                                    }
+                                    maxLength={60}
+                                    placeholder="输入改名后的主角姓名"
+                                    className="df-input h-8 w-full px-2.5 text-xs sm:max-w-sm"
+                                  />
+                                </label>
+                                <label className="flex flex-col gap-1">
+                                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                    主角设定（预填作品默认档案，可继续修改；支持 {'{{user}}'} 占位符）
+                                  </span>
+                                  <textarea
+                                    data-testid="new-save-persona-profile"
+                                    value={personaDraft.profile}
+                                    onChange={(e) =>
+                                      setNewSavePersonaDraft((prev) => ({ ...prev, profile: e.target.value }))
+                                    }
+                                    rows={4}
+                                    maxLength={8000}
+                                    placeholder="主角的身份、性格、过往与能力边界"
+                                    className="df-input w-full resize-y p-2.5 text-xs leading-relaxed"
+                                  />
+                                </label>
+                              </div>
+                            )}
+
+                            {effectiveMode === 'global_persona' && (
+                              <div className="space-y-2">
+                                {newSavePersonas.length === 0 ? (
+                                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                    还没有全局面具，请点击右上角「管理面具」创建。
+                                  </div>
+                                ) : (
+                                  <select
+                                    data-testid="new-save-global-persona-select"
+                                    value={selectedGlobalPersona?.id || ''}
+                                    onChange={(e) =>
+                                      setNewSavePersonaDraft((prev) => ({
+                                        ...prev,
+                                        globalPersonaId: e.target.value,
+                                      }))
+                                    }
+                                    className="df-input h-8 w-full px-2.5 text-xs sm:max-w-sm"
+                                  >
+                                    {newSavePersonas.map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                                {selectedGlobalPersona && (
+                                  <div
+                                    className="flex items-start gap-2 rounded-lg p-2.5"
+                                    style={{ background: 'var(--bg-page)' }}
+                                  >
+                                    {selectedGlobalPersona.avatarAsset && (
+                                      <img
+                                        src={assetUrl(selectedGlobalPersona.avatarAsset)}
+                                        alt={selectedGlobalPersona.name}
+                                        className="h-9 w-9 shrink-0 rounded-full object-cover"
+                                      />
+                                    )}
+                                    <div className="min-w-0 text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                      <div className="font-semibold" style={{ color: 'var(--text-main)' }}>
+                                        {selectedGlobalPersona.name}
+                                      </div>
+                                      <div
+                                        className="mt-0.5 max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-[10.5px]"
+                                        style={{ color: 'var(--text-muted)' }}
+                                      >
+                                        {selectedGlobalPersona.profile
+                                          ? interpolateProtagonistPlaceholders(
+                                              selectedGlobalPersona.profile,
+                                              selectedGlobalPersona.name,
+                                            )
+                                          : '（未填写设定）'}
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {effectiveMode === 'custom' && (
+                              <div className="space-y-2">
+                                <label className="flex flex-col gap-1">
+                                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                    主角姓名（必填，最多 60 字）
+                                  </span>
+                                  <input
+                                    data-testid="new-save-persona-name"
+                                    value={personaDraft.name}
+                                    onChange={(e) =>
+                                      setNewSavePersonaDraft((prev) => ({ ...prev, name: e.target.value }))
+                                    }
+                                    maxLength={60}
+                                    placeholder="输入临时主角姓名"
+                                    className="df-input h-8 w-full px-2.5 text-xs sm:max-w-sm"
+                                  />
+                                </label>
+                                <label className="flex flex-col gap-1">
+                                  <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                    主角设定（可留空；支持 {'{{user}}'} 占位符）
+                                  </span>
+                                  <textarea
+                                    data-testid="new-save-persona-profile"
+                                    value={personaDraft.profile}
+                                    onChange={(e) =>
+                                      setNewSavePersonaDraft((prev) => ({ ...prev, profile: e.target.value }))
+                                    }
+                                    rows={4}
+                                    maxLength={8000}
+                                    placeholder="仅描述“我是谁”，不携带数值、技能或道具"
+                                    className="df-input w-full resize-y p-2.5 text-xs leading-relaxed"
+                                  />
+                                </label>
+                              </div>
+                            )}
+
+                            {showAgeInput && (
+                              <label className="flex flex-col gap-1 sm:max-w-xs">
+                                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                  开局年龄（可选；留空继承作品默认，写入存档后第 0 回切换开场白仍保留）
+                                </span>
+                                <input
+                                  data-testid="new-save-initial-base-age"
+                                  type="number"
+                                  min={0}
+                                  max={10000}
+                                  step={1}
+                                  value={personaDraft.initialBaseAge}
+                                  onChange={(e) =>
+                                    setNewSavePersonaDraft((prev) => ({
+                                      ...prev,
+                                      initialBaseAge: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="例如 20"
+                                  className="df-input h-8 w-full px-2.5 text-xs"
+                                />
+                              </label>
+                            )}
+
+                            {identityError && (
+                              <div className="text-[11px]" style={{ color: 'var(--accent-danger)' }}>
+                                {identityError}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+
                       <div className="grid grid-cols-1 gap-2.5 pt-0.5">
                         {wp.openings.map((op) => {
                           const previewKey = `${wp.id}:${op.id}`;
@@ -3956,19 +4354,23 @@ export const App: React.FC = () => {
                                 </div>
                                 <button
                                   type="button"
+                                  disabled={Boolean(identityError)}
                                   onClick={() =>
                                     void handleCreateNewSave(wp.id, op.id, {
                                       title: newSaveTitle,
                                       presetId: newSavePresetId,
+                                      ...identityPayload(),
                                     })
                                   }
-                                  className="df-btn-primary h-7 shrink-0 px-3 text-[11px]"
+                                  className="df-btn-primary h-7 shrink-0 px-3 text-[11px] disabled:opacity-40"
                                 >
                                   以此开局
                                 </button>
                               </div>
                               <div className="mt-1.5 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                                {op.description || '点击以该开场白启幕'}
+                                {op.description
+                                  ? interpolateProtagonistPlaceholders(op.description, previewProtagonistName)
+                                  : '点击以该开场白启幕'}
                               </div>
                               {op.content && (
                                 <div className="mt-2">
@@ -3987,7 +4389,7 @@ export const App: React.FC = () => {
                                       className="df-fade-in mt-1.5 max-h-52 overflow-y-auto rounded-lg p-3 text-[11.5px] leading-relaxed whitespace-pre-wrap"
                                       style={{ background: 'var(--bg-page)', color: 'var(--text-secondary)' }}
                                     >
-                                      {op.content}
+                                      {interpolateProtagonistPlaceholders(op.content, previewProtagonistName)}
                                     </div>
                                   )}
                                 </div>
@@ -4040,11 +4442,12 @@ export const App: React.FC = () => {
                             <div className="flex justify-end">
                               <button
                                 type="button"
-                                disabled={!customOpeningContent.trim()}
+                                disabled={!customOpeningContent.trim() || Boolean(identityError)}
                                 onClick={() =>
                                   void handleCreateNewSave(wp.id, 'custom', {
                                     title: newSaveTitle,
                                     presetId: newSavePresetId,
+                                    ...identityPayload(),
                                     customOpening: {
                                       title: customOpeningTitle.trim() || '自定义开局',
                                       content: customOpeningContent.trim(),
@@ -4069,6 +4472,16 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+      <PersonaManagerModal
+        open={newSavePersonaManagerOpen}
+        onClose={() => {
+          setNewSavePersonaManagerOpen(false);
+          void refreshNewSavePersonas();
+        }}
+        onChanged={applyNewSavePersonas}
+        onError={(stage, title, err) => pushErrorNotice(stage, title, err)}
+        onToast={(msg) => pushToast(msg)}
+      />
       {confirmDialog}
     </div>
   );

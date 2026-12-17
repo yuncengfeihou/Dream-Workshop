@@ -1,6 +1,6 @@
 /**
  * DreamForge 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T77：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13/v0.14 交互契约回归。
+ * 覆盖 T1–T83：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13/v0.14/v0.15 交互契约回归。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -90,6 +90,7 @@ import {
 import { mergeCopilotDeepProbeEvidence, runCopilotTurn } from '../../src/server/engine/copilot-chat.js';
 import { assembleCopilotPrompt } from '../../src/server/engine/copilot-context.js';
 import {
+  evaluateActiveCustomModules,
   evaluateConditionSpec,
   evaluateStoryDirectives,
 } from '../../src/server/engine/context/condition-evaluator.js';
@@ -109,7 +110,10 @@ import {
 } from '../../src/server/engine/context/entity-gate.js';
 import {
   reconcileDeepDirectorCast,
+  renderConstantLore,
+  renderFullEntityCard,
   renderLiveEntitiesSection,
+  renderSummaryEntityCard,
   selectTopActivatedEntities,
 } from '../../src/server/engine/context/entity-renderer.js';
 import {
@@ -196,9 +200,16 @@ import {
   shouldInjectCadencePrompt,
 } from '../../src/shared/cadence-prompts.js';
 import {
+  alignInitialStateProtagonist,
   hasOpeningInitialStateOverrides,
   normalizeOpeningInitialStateOverrides,
 } from '../../src/shared/opening-state.js';
+import {
+  isProtagonistPlaceholder,
+  interpolateProtagonistPlaceholders,
+  interpolateProtagonistWithAliases,
+  renderProtagonistPersonaSection,
+} from '../../src/shared/protagonist-placeholders.js';
 import { rewriteMemoryQueryWithFastLlm, shouldTriggerAdaptiveRewrite } from '../../src/server/llm/query-rewrite.js';
 import {
   formatFloorMemoryForRerank,
@@ -228,7 +239,8 @@ function createTempDir(): string {
 
 function makeGenericMeta(withRegions = true): WorldPackMeta {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
+    protagonistMode: 'customizable',
     id: 'test_inv_wp',
     title: '星环测试世界',
     description: '通用多区奇幻测试世界',
@@ -455,7 +467,8 @@ function seedWorldPack(fp: string, meta: WorldPackMeta, initState: LiveWorldStat
 /** v0.7 最小通用微内核原创卡：7 项能力全关、无伴侣、无显式技能、短句篇幅 120–300 */
 function makeMinimalKernelMeta(): WorldPackMeta {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
+    protagonistMode: 'customizable',
     id: 'test_inv_minimal',
     title: '极简内核测试世界',
     description: '零能力开关原创短句卡',
@@ -610,7 +623,7 @@ function moduleItemsOf(state: LiveWorldState, moduleId: string): Array<{ name: s
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.14.0 不变量与资产契约对抗测试（T1–T77）...\n');
+    console.log('🛡️ 启动 DreamForge v0.15.0 不变量与资产契约对抗测试（T1–T83）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -6780,7 +6793,7 @@ async function runTests() {
         relations: WorldPackRelation[];
       };
       assert.equal(export44.format, 'dreamforge-worldpack-json');
-      assert.equal(export44.version, 4);
+      assert.equal(export44.version, 5);
       const jsonImportRes = await t44Ctx.app.request('/api/worldpacks/import-json', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -8566,7 +8579,7 @@ async function runTests() {
     // ==================== T60: 前端重抽单调合入与正文版本基准 ====================
     {
       const detail60: SaveDetailPayload = {
-        meta: { id: 'save60', title: 't60', worldPackId: 'wp60', presetId: 'p60', headTurnId: 'turn60', timelineRevision: 1, contentRevision: 5, openingId: 'op60', createdAt: 1, updatedAt: 1 },
+        meta: { id: 'save60', title: 't60', worldPackId: 'wp60', presetId: 'p60', headTurnId: 'turn60', timelineRevision: 1, contentRevision: 5, openingId: 'op60', persona: { source: 'worldpack_default', name: '主角', profile: '' }, createdAt: 1, updatedAt: 1 },
         worldPackMeta: makeGenericMeta(false), hasReferenceCanon: false,
         turns: [{ id: 'turn60', parentId: 'root60', turnIndex: 1, proseVersion: 3, userInput: '继续', actionIntent: null, proseText: '正文', directorSheet: null, options: [], guardrailAlerts: [], activatedLoreIds: [], metrics: {}, aftermathStatus: 'complete', createdAt: 1 }],
         eventsByTurn: { turn60: [] }, totalTurns: 1, hasMoreBefore: false, hasMoreAfter: false,
@@ -11159,7 +11172,7 @@ async function runTests() {
           engine: string;
           models: { writer: { contextWindowTokens?: number } };
         };
-        assert.ok(health68.engine.includes('v0.14.0'), 'T68: 引擎版本必须收口到 v0.14.0');
+        assert.ok(health68.engine.includes('v0.15.0'), 'T68: 引擎版本必须收口到 v0.15.0');
         assert.equal(health68.models.writer.contextWindowTokens, 200000, 'T68: /api/health 必须暴露当前窗口上限');
 
         const inspect68 = await request68(`/api/saves/${created68.meta.id}/turns/${t2.id}/inspect`);
@@ -12394,7 +12407,1147 @@ async function runTests() {
       console.log('✅ T77 大区改名迁移 / 删区清理 / 孤儿键剔除 / 空值删键 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.14.0 全站交互打磨与契约对抗套件（T1–T77）全部通过！');
+    // ==================== T78: {{user}} / {{protagonist}} 七链路全贯通（预设 / 开场白 / 词条 / 关系 / Linter / ConditionSpec / StateEffect） ====================
+    {
+      assert.equal(isProtagonistPlaceholder('{{user}}'), true, 'T78: {{user}} 必须识别为主角占位符');
+      assert.equal(isProtagonistPlaceholder(' {{PROTAGONIST}} '), true, 'T78: {{protagonist}}（大小写不敏感）必须识别为主角占位符');
+      assert.equal(isProtagonistPlaceholder('{{user}}的师父'), false, 'T78: 非整段占位符不得误判');
+      assert.equal(interpolateProtagonistPlaceholders('{{user}}与{{PROTAGONIST}}', '林砚'), '林砚与林砚', 'T78: 占位符纯函数必须全局展开');
+      assert.equal(interpolateProtagonistWithAliases('旧名与{{user}}', '林砚', ['旧名']), '林砚与林砚', 'T78: 别名与占位符必须统一展开');
+      assert.equal(
+        interpolatePresetText('致 {{user}} 与 {{protagonist}}：启程。', { protagonist: '林砚' }),
+        '致 林砚 与 林砚：启程。',
+        'T78: 预设链路 {{user}} / {{protagonist}} 必须统一替换为当前主角名',
+      );
+      assert.equal(
+        interpolatePresetText('致 {{ user }} 与 {{ PROTAGONIST }}', { protagonist: '林砚' }),
+        '致 林砚 与 林砚',
+        'T78: 预设链路花括号内含空白与大小写变体必须同样替换',
+      );
+      const personaSection78 = renderProtagonistPersonaSection({
+        name: '林砚',
+        profile: '{{user}}出身寒门，随身携带半枚玉钥。',
+      });
+      assert.ok(personaSection78.includes('主角姓名：林砚'), 'T78: 面具区块必须渲染真实主角姓名');
+      assert.ok(personaSection78.includes('林砚出身寒门'), 'T78: 面具档案内 {{user}} 必须展开为主角姓名');
+      assert.ok(!personaSection78.includes('{{user}}'), 'T78: 面具区块内不得残留占位符');
+
+      const dirs78Root = path.join(tmpDir, 't78_root');
+      const dirs78 = ['worldpacks', 'saves', 'presets', 'assets', 'tmp'].map((n) => path.join(dirs78Root, n));
+      for (const d of dirs78) fs.mkdirSync(d, { recursive: true });
+      const meta78 = makeGenericMeta(false);
+      meta78.id = 'wp_t78';
+      meta78.protagonistName = '默认名';
+      meta78.defaultProtagonistProfile = '默认 {{user}} 档案';
+      meta78.capabilities = {
+        ...meta78.capabilities,
+        worldEntities: { enabled: true, kinds: ['item', 'faction', 'place', 'rule'] },
+        entityMetrics: { protagonist: true, character: true, faction: true },
+      };
+      meta78.characterMetrics = [{ key: 'trust', label: '信任', min: 0, max: 100, defaultValue: 50 }];
+      meta78.factionMetrics = [{ key: 'power', label: '实力', min: 0, max: 100, defaultValue: 50 }];
+
+      const state78 = makeGenericState('雪原驿');
+      state78.protagonist.name = '林砚';
+      state78.characters['林青'] = {
+        tier: 'vip',
+        role: '旧识',
+        attitude: '友善',
+        delta: '在场',
+        status: '活跃',
+        location: '雪原驿',
+        cse: { core: '干练', adaptive: '护短', situational: '整理行囊' },
+        directedStances: {},
+        cseHistory: [],
+        metrics: { trust: 60 },
+      };
+      state78.characters['林砚'] = {
+        tier: 'core',
+        role: '主角',
+        attitude: '坚定',
+        delta: '在场',
+        status: '活跃',
+        location: '雪原驿',
+        cse: { core: '机敏', adaptive: '谨慎', situational: '查验密令' },
+        directedStances: {},
+        cseHistory: [],
+        metrics: { trust: 60 },
+      };
+      state78.worldEntities = {
+        'item:密令': {
+          key: 'item:密令',
+          name: '密令',
+          kind: 'item',
+          status: 'active',
+          owner: '{{user}}',
+          summary: '主角持有的密令',
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+        'faction:青盟': {
+          key: 'faction:青盟',
+          name: '青盟',
+          kind: 'faction',
+          status: 'active',
+          owner: '林砚',
+          summary: '主角一方势力',
+          metrics: { power: 80 },
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+      };
+
+      const constEntity78 = makeStaticEntity({
+        id: 'ent_t78_const',
+        comment: '常驻信物规则',
+        category: 'rule',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 110,
+        directoryVisibility: 'hidden',
+        content: '常驻规则：{{user}} 拥有旧王朝血脉，{{protagonist}} 是持钥人。',
+      });
+      const charEntity78 = makeStaticEntity({
+        id: 'ent_t78_linqing',
+        comment: '林青档案',
+        category: 'character',
+        mvuNames: ['林青'],
+        aliases: ['阿青'],
+        card: '{{user}}与林青的旧债',
+        content: '动态词条：{{user}}曾救下林青，{{protagonist}}欠林青一命。',
+      });
+      const rel78User = {
+        id: 'rel_t78_user_linqing',
+        fromName: '{{user}}',
+        toName: '林青',
+        relationType: '旧识',
+        description: '{{user}}是林青的旧识',
+        minPhase: 1,
+        autoPull: false,
+      };
+      const rel78PullTo = {
+        id: 'rel_t78_pull_to',
+        fromName: '{{user}}',
+        toName: '影卫',
+        relationType: '暗卫',
+        description: '{{protagonist}}的影卫',
+        minPhase: 1,
+        autoPull: true,
+      };
+      const rel78PullFrom = {
+        id: 'rel_t78_pull_from',
+        fromName: '暗哨',
+        toName: '{{protagonist}}',
+        relationType: '眼线',
+        description: '{{user}}的眼线',
+        minPhase: 1,
+        autoPull: true,
+      };
+      const rel78Both = {
+        id: 'rel_t78_both',
+        fromName: '{{user}}',
+        toName: '{{protagonist}}',
+        relationType: '自身',
+        description: '{{user}}与{{protagonist}}同体',
+        minPhase: 1,
+        autoPull: false,
+      };
+
+      // 词条渲染链路（常驻 + 动态全卡/摘要卡）
+      const constLore78 = renderConstantLore([constEntity78], '林砚');
+      assert.ok(constLore78.includes('林砚 拥有旧王朝血脉，林砚 是持钥人。'), 'T78: 常驻词条渲染必须展开双占位符');
+      const fullCard78 = renderFullEntityCard(charEntity78, state78, ['林砚'], [], false, meta78, '林砚');
+      assert.ok(fullCard78.includes('动态词条：林砚曾救下林青，林砚欠林青一命。'), 'T78: 动态全卡渲染必须展开占位符');
+      const summaryCard78 = renderSummaryEntityCard(charEntity78, state78, meta78, '林砚');
+      assert.ok(summaryCard78.includes('林砚与林青的旧债'), 'T78: 动态摘要卡渲染必须展开占位符');
+
+      // 1-hop 关系联查与 auto_pull（数据库原行不得被改写）
+      const wp78 = seedWorldPack(
+        path.join(tmpDir, 't78_direct.worldpack.sqlite'),
+        meta78,
+        state78,
+        [constEntity78, charEntity78],
+        [rel78User, rel78PullTo, rel78PullFrom, rel78Both],
+        [],
+      );
+      openStores.push(wp78);
+      const relHit78 = wp78.getRelationsForNames(['林青'], 1, 16, '林砚').find((r) => r.id === 'rel_t78_user_linqing');
+      assert.ok(relHit78, 'T78: 关系端点 {{user}} 必须匹配当前主角并返回关系');
+      assert.equal(relHit78!.fromName, '林砚', 'T78: 返回的关系副本必须展开占位符');
+      assert.equal(relHit78!.description, '林砚是林青的旧识', 'T78: 关系描述内占位符必须展开');
+      assert.equal(
+        wp78.listRelations().find((r) => r.id === 'rel_t78_user_linqing')!.fromName,
+        '{{user}}',
+        'T78: 关系占位符展开不得污染数据库原始行',
+      );
+      const pulls78 = wp78.getAutoPullNeighbors(['无关路人'], 1, '林砚');
+      const pullTo78 = pulls78.find((p) => p.targetName === '影卫');
+      assert.ok(pullTo78, 'T78: auto_pull 关系以 {{user}} 为源端点时必须拉起源目标');
+      assert.equal(pullTo78!.relation.fromName, '林砚');
+      assert.equal(pullTo78!.relation.description, '林砚的影卫');
+      const pullFrom78 = pulls78.find((p) => p.targetName === '暗哨');
+      assert.ok(pullFrom78, 'T78: auto_pull 关系以 {{user}} 为对端时必须拉起源目标');
+      assert.equal(pullFrom78!.relation.toName, '林砚');
+      assert.equal(pullFrom78!.relation.description, '林砚的眼线');
+
+      // Linter 放行占位符关系端点与 onFireEffects 占位符目标，规则总数保持不变
+      const lintMeta78: WorldPackMeta = {
+        ...meta78,
+        capabilities: { ...meta78.capabilities, directives: true },
+        customModules: [
+          {
+            id: 'mod_t78',
+            label: '{{user}}的密录',
+            schema: 'kv_map',
+            writerRule: '记录{{protagonist}}的动向。',
+            chroniclerRule: '记录{{user}}的动向变化。',
+            fields: [{ key: 'note', label: '备注' }],
+          },
+        ],
+        storyDirectives: [
+          {
+            id: 'dir_t78',
+            title: '{{user}}启程指引',
+            kind: 'scheduled_event',
+            lifecycle: 'once',
+            condition: { minElapsedDays: 0 },
+            instruction: '{{user}}需与{{protagonist}}清点密令。',
+            onFireEffects: [
+              { kind: 'world_entity', entityKind: 'item', name: '密令', owner: '{{user}}', status: 'active', summary: '密令' },
+              { kind: 'meter', scope: 'character', target: '{{protagonist}}', meterKey: 'trust', op: 'delta', value: 5 },
+            ],
+          },
+        ],
+      };
+      const lintReport78 = lintWorldPack({
+        meta: lintMeta78,
+        initialState: state78,
+        entities: [constEntity78, charEntity78],
+        relations: [rel78User, rel78Both],
+        openings: [{
+          id: 'op_t78',
+          title: '序幕',
+          description: '雪原启程',
+          content: '{{user}}醒来。',
+          initialLocation: '雪原驿',
+        }],
+      });
+      assert.equal(
+        [...lintReport78.errors, ...lintReport78.warnings].filter((x) => x.code === 'DANGLING_RELATION_NAME').length,
+        0,
+        'T78: Linter 必须放行 {{user}} / {{protagonist}} 关系端点',
+      );
+      assert.equal(
+        [...lintReport78.errors, ...lintReport78.warnings].filter((x) => x.code === 'EFFECT_DANGLING_REF').length,
+        0,
+        'T78: Linter 必须放行 onFireEffects 中 {{user}} / {{protagonist}} 角色目标与物主',
+      );
+
+      // 指令与自定义模块运行时文案及 onFireEffects 摘要展开占位符
+      const dirEval78 = evaluateStoryDirectives({
+        meta: lintMeta78,
+        state: alignInitialStateProtagonist(state78, '林砚'),
+        currentRegion: '北境',
+        allEntities: [constEntity78, charEntity78],
+      });
+      assert.ok(
+        dirEval78.storyDirectivesText.includes('林砚启程指引') &&
+          dirEval78.storyDirectivesText.includes('林砚需与林砚清点密令') &&
+          dirEval78.storyDirectivesText.includes('林砚·信任 +5') &&
+          !dirEval78.storyDirectivesText.includes('{{user}}') &&
+          !dirEval78.storyDirectivesText.includes('{{protagonist}}'),
+        'T78: evaluateStoryDirectives 必须展开指令标题、正文与 onFireEffects 摘要中的占位符',
+      );
+      const modEval78 = evaluateActiveCustomModules({
+        meta: lintMeta78,
+        state: alignInitialStateProtagonist(state78, '林砚'),
+        currentRegion: '北境',
+        allEntities: [constEntity78, charEntity78],
+      });
+      assert.ok(
+        modEval78.customModulesText.includes('林砚的密录') &&
+          modEval78.customModulesText.includes('记录林砚的动向') &&
+          !modEval78.customModulesText.includes('{{user}}') &&
+          !modEval78.customModulesText.includes('{{protagonist}}'),
+        'T78: evaluateActiveCustomModules 必须展开模块标题与 writerRule 中的占位符',
+      );
+
+      // ConditionSpec 动态求值（主角占位符在人物状态 / 指标 / 世界实体物主三处解析）
+      const cond78: ConditionSpec = {
+        characterChecks: [{ name: '{{protagonist}}', status: '活跃' }],
+        metricChecks: [{ scope: 'character', target: '{{user}}', key: 'trust', op: 'gte', value: 60 }],
+        worldEntityChecks: [{ name: '密令', kind: 'item', status: 'active', owner: '{{user}}' }],
+      };
+      const condState78 = alignInitialStateProtagonist(state78, '林砚');
+      const condResult78 = evaluateConditionSpec(cond78, {
+        meta: meta78,
+        state: condState78,
+        currentRegion: '北境',
+        allEntities: [constEntity78, charEntity78],
+      });
+      assert.equal(
+        condResult78.matched,
+        true,
+        `T78: ConditionSpec 必须按当前主角名解析占位符（失败项：${condResult78.failedChecks.join(';')}）`,
+      );
+
+      // StateEffect 动态编译（world_entity owner 与 character meter target 展开）
+      const effects78: StateEffect[] = [
+        { kind: 'world_entity', entityKind: 'item', name: '密令', owner: '{{user}}', status: 'active', summary: '密令' },
+        { kind: 'meter', scope: 'character', target: '{{protagonist}}', meterKey: 'trust', op: 'delta', value: 5 },
+      ];
+      const events78 = compileStateEffectsToEvents(effects78, { meta: meta78, protagonistName: '林砚' });
+      const entityEv78 = events78.find((e) => e.type === 'WORLD_ENTITY_UPSERTED');
+      assert.ok(
+        entityEv78 && entityEv78.type === 'WORLD_ENTITY_UPSERTED' && entityEv78.owner === '林砚',
+        'T78: StateEffect world_entity owner 占位符必须展开为当前主角名',
+      );
+      const meterEv78 = events78.find((e) => e.type === 'METER_CHANGED');
+      assert.ok(
+        meterEv78 && meterEv78.type === 'METER_CHANGED' && meterEv78.scope === 'character' && meterEv78.target === '林砚',
+        'T78: StateEffect meter target 占位符必须展开为当前主角名',
+      );
+
+      // 第 0 回开场白落盘（POST /api/saves 展开 {{user}} / {{protagonist}}）
+      const opening78: WorldPackOpening = {
+        id: 'op_t78',
+        title: '序幕',
+        description: '{{user}}启程',
+        content: '序章：{{user}}在雪原醒来，{{protagonist}}握紧密令。',
+        initialLocation: '雪原驿',
+      };
+      const wp78App = seedWorldPack(
+        path.join(dirs78[0], `${meta78.id}.worldpack.sqlite`),
+        meta78,
+        state78,
+        [constEntity78, charEntity78],
+        [rel78User],
+        [opening78],
+      );
+      wp78App.close();
+      const ctx78 = createAppContext({
+        savesDir: dirs78[1],
+        worldPacksDir: dirs78[0],
+        presetsDir: dirs78[2],
+        assetsDir: dirs78[3],
+        tmpDir: dirs78[4],
+        personasPath: path.join(dirs78Root, 'personas.json'),
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      const createRes78 = await ctx78.app.request('/api/saves', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          worldPackId: meta78.id,
+          openingId: 'op_t78',
+          title: 'T78 开场白',
+          persona: { mode: 'custom', name: '林砚', profile: '{{user}}是游方剑客' },
+        }),
+      });
+      assert.equal(createRes78.status, 200, 'T78: 第 0 回建档必须成功');
+      const created78 = await createRes78.json() as {
+        meta: SaveMeta;
+        worldPackMeta?: WorldPackMeta;
+        turns: TurnRecord[];
+        state: LiveWorldState;
+      };
+      assert.equal(
+        created78.turns[0].proseText,
+        '序章：林砚在雪原醒来，林砚握紧密令。',
+        'T78: 第 0 回开场白落盘必须展开双占位符',
+      );
+      assert.equal(
+        created78.worldPackMeta?.protagonistName,
+        '林砚',
+        'T78: 建档响应 worldPackMeta 必须同步为存档冻结主角名',
+      );
+      assert.equal(created78.meta.persona.profile, '林砚是游方剑客', 'T78: 面具档案占位符必须展开');
+      assert.equal(created78.state.protagonist.name, '林砚', 'T78: 初始状态主角必须对齐建档面具名');
+      assert.equal(
+        created78.state.worldEntities?.['item:密令']?.owner,
+        '林砚',
+        'T78: 初始世界实体 owner 占位符必须随建档面具对齐',
+      );
+      console.log('✅ T78 {{user}} / {{protagonist}} 七链路全贯通 PASSED');
+    }
+
+    // ==================== T79: alignInitialStateProtagonist 全量同步 ====================
+    {
+      const state79 = makeGenericState('雪原驿');
+      state79.protagonist.name = '旧名';
+      state79.worldEntities = {
+        'item:密令': {
+          key: 'item:密令',
+          name: '密令',
+          kind: 'item',
+          status: 'active',
+          owner: '{{user}}',
+          summary: '密令',
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+        'item:旧物': {
+          key: 'item:旧物',
+          name: '旧物',
+          kind: 'item',
+          status: 'active',
+          owner: '旧名',
+          summary: '旧物',
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+        'place:旧宅': {
+          key: 'place:旧宅',
+          name: '旧宅',
+          kind: 'place',
+          status: 'active',
+          owner: '过去名',
+          summary: '旧宅',
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+        'faction:某派': {
+          key: 'faction:某派',
+          name: '某派',
+          kind: 'faction',
+          status: 'active',
+          owner: '路人甲',
+          summary: '某派',
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+      };
+      state79.characters['陆青'].directedStances = {
+        '{{user}}': {
+          toward: '旧名',
+          stance: '暗中提防',
+          visibility: 'observable',
+          updatedTurnId: 't0',
+        },
+        '白羽': {
+          toward: '白羽',
+          stance: '礼貌疏离',
+          visibility: 'observable',
+          updatedTurnId: 't0',
+        },
+      };
+      state79.characters['白羽'].directedStances = {
+        '旧名': {
+          toward: '旧名',
+          stance: '效忠',
+          visibility: 'observable',
+          updatedTurnId: 't0',
+        },
+        '陆青': {
+          toward: '陆青',
+          stance: '同僚',
+          visibility: 'observable',
+          updatedTurnId: 't0',
+        },
+      };
+      state79.openLoops = [
+        {
+          loopId: 'loop_t79_1',
+          kind: 'clue',
+          title: '未解旧案',
+          detail: '旧案线索',
+          owner: '{{user}}',
+          counterparty: '旧名',
+          status: 'open',
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+        {
+          loopId: 'loop_t79_2',
+          kind: 'task',
+          title: '无关支线',
+          detail: '路人支线',
+          owner: '路人甲',
+          counterparty: '陆青',
+          status: 'open',
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+      ];
+      state79.epistemicFacts = [
+        {
+          factId: 'fact_t79_1',
+          summary: '主角身世之谜',
+          visibility: 'private',
+          knownBy: ['{{user}}', '旧名', '陆青', '{{protagonist}}'],
+          turnId: 't0',
+          misconceptions: [
+            { holder: '{{user}}', belief: '以为自己是孤儿' },
+            { holder: '旧名', belief: '以为旧物无主' },
+            { holder: '陆青', belief: '以为主角早已离世' },
+          ],
+        },
+      ];
+      const aligned79 = alignInitialStateProtagonist(state79, ' 林砚 ', ['过去名']);
+      assert.equal(aligned79.protagonist.name, '林砚', 'T79: protagonist.name 必须对齐并 trim');
+      assert.equal(aligned79.worldEntities!['item:密令'].owner, '林砚', 'T79: owner 占位符必须同步');
+      assert.equal(aligned79.worldEntities!['item:旧物'].owner, '林砚', 'T79: owner 原主角名必须同步');
+      assert.equal(aligned79.worldEntities!['place:旧宅'].owner, '林砚', 'T79: owner previousOwnerNames 必须同步');
+      assert.equal(aligned79.worldEntities!['faction:某派'].owner, '路人甲', 'T79: 无关 owner 不得被改写');
+
+      const luStances79 = aligned79.characters['陆青'].directedStances;
+      assert.ok(luStances79['林砚'], 'T79: directedStances 占位符键必须同步为新主角名');
+      assert.equal(luStances79['林砚'].toward, '林砚', 'T79: directedStances.toward 必须同步');
+      assert.ok(!luStances79['{{user}}'], 'T79: 旧占位符键不得残留');
+      assert.ok(luStances79['白羽'] && luStances79['白羽'].toward === '白羽', 'T79: 无关定向态度必须保留');
+      const baiStances79 = aligned79.characters['白羽'].directedStances;
+      assert.ok(baiStances79['林砚'], 'T79: directedStances 原主角名键必须同步');
+      assert.equal(baiStances79['林砚'].toward, '林砚');
+      assert.ok(baiStances79['陆青'] && baiStances79['陆青'].toward === '陆青');
+
+      assert.equal(aligned79.openLoops[0].owner, '林砚', 'T79: openLoops.owner 必须同步');
+      assert.equal(aligned79.openLoops[0].counterparty, '林砚', 'T79: openLoops.counterparty 必须同步');
+      assert.equal(aligned79.openLoops[1].owner, '路人甲', 'T79: 无关悬念 owner 必须保留');
+      assert.equal(aligned79.openLoops[1].counterparty, '陆青', 'T79: 无关悬念 counterparty 必须保留');
+
+      assert.deepEqual(
+        aligned79.epistemicFacts[0].knownBy,
+        ['林砚', '陆青'],
+        'T79: epistemicFacts.knownBy 必须同步并去重',
+      );
+      assert.equal(aligned79.epistemicFacts[0].misconceptions![0].holder, '林砚', 'T79: 误解占位符 holder 必须同步');
+      assert.equal(aligned79.epistemicFacts[0].misconceptions![1].holder, '林砚', 'T79: 误解旧名 holder 必须同步');
+      assert.equal(aligned79.epistemicFacts[0].misconceptions![2].holder, '陆青', 'T79: 无关误解 holder 必须保留');
+
+      // 输入对象不得被原地修改
+      assert.equal(state79.protagonist.name, '旧名', 'T79: 对齐必须返回克隆，不得原地修改输入状态');
+      assert.equal(state79.worldEntities!['item:密令'].owner, '{{user}}', 'T79: 输入 worldEntities.owner 不得被修改');
+      assert.ok(state79.characters['陆青'].directedStances['{{user}}'], 'T79: 输入 directedStances 不得被修改');
+      assert.equal(state79.openLoops[0].owner, '{{user}}', 'T79: 输入 openLoops 不得被修改');
+      assert.deepEqual(state79.epistemicFacts[0].knownBy, ['{{user}}', '旧名', '陆青', '{{protagonist}}']);
+      console.log('✅ T79 alignInitialStateProtagonist 全量同步且不修改输入 PASSED');
+    }
+
+    // ==================== T80: L0 <protagonist_persona> Pass 1 Deep / Pass 2 / Copilot 三入口同源 ====================
+    {
+      const t80PresetDir = path.join(tmpDir, 't80_presets');
+      fs.mkdirSync(t80PresetDir, { recursive: true });
+      const pe80 = new PresetEngine(t80PresetDir);
+      const preset80 = pe80.ensureDefaultPreset();
+      const meta80 = makeGenericMeta(false);
+      meta80.id = 'wp_t80';
+      meta80.protagonistName = '默认主角';
+      meta80.defaultProtagonistProfile = '默认主角档案（不得注入）';
+      const state80 = makeGenericState('雪原驿');
+      state80.protagonist.name = '林栖';
+      const const80 = makeStaticEntity({
+        id: 'ent_t80_rule',
+        comment: '血脉公理',
+        category: 'rule',
+        activationPolicy: 'always',
+        constant: true,
+        priority: 120,
+        directoryVisibility: 'hidden',
+        content: '{{user}}持有旧王朝血脉；{{protagonist}}是唯一继承人。',
+      });
+      const all80 = [const80];
+      const persona80 = {
+        source: 'global_persona' as const,
+        name: '林栖',
+        profile: '游医 {{user}}，擅长辨认毒草。',
+        personaId: 'persona_t80',
+      };
+
+      const origFetch80 = globalThis.fetch;
+      let p1ReqBody80 = '';
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        p1ReqBody80 = String(init?.body || '');
+        return new Response(JSON.stringify({
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              sceneSummary: '探查血脉',
+              presentCharacters: ['林栖'],
+              beats: [{ act: 1, goal: '验证血脉', tensionOrTwist: '暗流涌动', characterAgendas: [] }],
+              antiComplianceNotes: [],
+              safetyNails: [],
+              handoffHook: '交权',
+              targetMinChars: 1200,
+            }),
+          }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }), { status: 200 });
+      }) as typeof fetch;
+      try {
+        await runPass1Director({
+          meta: meta80,
+          preset: preset80,
+          presetEngine: pe80,
+          state: state80,
+          compiled: makeMinimalCompiled(),
+          recentTurns: [],
+          actionIntent: { text: '探查血脉', directorMode: 'deep' },
+          allEntities: all80,
+          constantEntities: all80,
+          currentRegion: '北境',
+          protagonistPersona: persona80,
+        });
+      } finally {
+        globalThis.fetch = origFetch80;
+      }
+      const p1Body80 = JSON.parse(p1ReqBody80) as { system?: Array<{ text?: string }> };
+      const p1Joined80 = (p1Body80.system || []).map((b) => b.text || '').join('\n');
+
+      const p2Prompt80 = assemblePass2WriterPrompt({
+        meta: meta80,
+        constantEntities: all80,
+        demotedAlwaysEntities: [],
+        allEntities: all80,
+        preset: preset80,
+        presetEngine: pe80,
+        state: state80,
+        l2Volumes: [],
+        windowTurns: [],
+        compiled: makeMinimalCompiled(),
+        directorSheet: makeTestDirectorSheet({
+          sceneSummary: '探查血脉',
+          presentCharacters: ['林栖'],
+        }),
+        actionIntent: { text: '探查血脉', directorMode: 'turbo' },
+        protagonistPersona: persona80,
+      });
+      const p2Joined80 = p2Prompt80.systemBlocks.map((b) => b.text).join('\n');
+
+      const copPrompt80 = assembleCopilotPrompt({
+        meta: meta80,
+        constantEntities: all80,
+        demotedAlwaysEntities: [],
+        allEntities: all80,
+        preset: preset80,
+        state: state80,
+        l2Volumes: [],
+        windowTurns: [],
+        compiled: makeMinimalCompiled(),
+        history: [],
+        question: '请分析主角当前处境。',
+        protagonistPersona: persona80,
+      });
+      const copJoined80 = copPrompt80.systemBlocks.map((b) => b.text).join('\n');
+
+      const extractXml80 = (text: string, tag: string): string =>
+        text.match(new RegExp(`<${tag}>[\\s\\S]*?<\\/${tag}>`))?.[0] || '';
+      const personaBlock80 = extractXml80(p2Joined80, 'protagonist_persona');
+      assert.ok(personaBlock80, 'T80: Pass 2 必须包含 <protagonist_persona>');
+      assert.equal(
+        extractXml80(p1Joined80, 'protagonist_persona'),
+        personaBlock80,
+        'T80: Pass 1 Deep 与 Pass 2 的 <protagonist_persona> 必须逐字节一致',
+      );
+      assert.equal(
+        extractXml80(copJoined80, 'protagonist_persona'),
+        personaBlock80,
+        'T80: Copilot 与 Pass 2 的 <protagonist_persona> 必须逐字节一致',
+      );
+      assert.ok(personaBlock80.includes('主角姓名：林栖'), 'T80: <protagonist_persona> 必须注入全局面具姓名');
+      assert.ok(personaBlock80.includes('游医 林栖，擅长辨认毒草。'), 'T80: 面具档案内占位符必须展开');
+      assert.ok(!personaBlock80.includes('{{user}}'), 'T80: 面具区块不得残留占位符');
+
+      const constantLore80 = extractXml80(p2Joined80, 'constant_lore');
+      assert.ok(constantLore80, 'T80: Pass 2 必须包含 <constant_lore>');
+      assert.equal(
+        extractXml80(p1Joined80, 'constant_lore'),
+        constantLore80,
+        'T80: Pass 1 Deep 与 Pass 2 的 <constant_lore> 必须逐字节一致',
+      );
+      assert.equal(
+        extractXml80(copJoined80, 'constant_lore'),
+        constantLore80,
+        'T80: Copilot 与 Pass 2 的 <constant_lore> 必须逐字节一致',
+      );
+      assert.ok(constantLore80.includes('林栖持有旧王朝血脉；林栖是唯一继承人。'), 'T80: 常驻词条占位符必须按全局面具名展开');
+      assert.ok(!constantLore80.includes('默认主角'), 'T80: 选用全局面具后 <constant_lore> 不得残留作品默认主角名');
+      assert.ok(!constantLore80.includes('{{user}}') && !constantLore80.includes('{{protagonist}}'), 'T80: <constant_lore> 不得残留占位符');
+
+      for (const [label, text] of [
+        ['Pass 1 Deep', p1Joined80],
+        ['Pass 2', p2Joined80],
+        ['Copilot', copJoined80],
+      ] as const) {
+        assert.ok(
+          text.indexOf('<protagonist_persona>') >= 0 &&
+            text.indexOf('<protagonist_persona>') < text.indexOf('<constant_lore>'),
+          `T80: ${label} 必须将 <protagonist_persona> 置于 <constant_lore> 之前`,
+        );
+      }
+      console.log('✅ T80 <protagonist_persona> 三入口 L0 逐字节同源且常驻词条无默认主角残留 PASSED');
+    }
+
+    // ==================== T81: 存档面具快照冻结隔离（改/删面具、forkSave、第 0 回 switchOpening） ====================
+    {
+      const root81 = path.join(tmpDir, 't81_root');
+      const dirs81 = ['worldpacks', 'saves', 'presets', 'assets', 'tmp'].map((n) => path.join(root81, n));
+      for (const d of dirs81) fs.mkdirSync(d, { recursive: true });
+      const meta81 = makeGenericMeta(false);
+      meta81.id = 'wp_t81';
+      meta81.protagonistMode = 'customizable';
+      meta81.protagonistName = '作品旧名';
+      meta81.defaultProtagonistProfile = '默认 {{user}} 人设';
+      const state81 = makeGenericState('雪原驿');
+      state81.protagonist.name = '作品旧名';
+      const wp81Seed = seedWorldPack(
+        path.join(dirs81[0], `${meta81.id}.worldpack.sqlite`),
+        meta81,
+        state81,
+        [],
+        [],
+        [
+          { id: 'op81a', title: '初章', description: 'd1', content: '初章：{{user}}背着药箱走来。', initialLocation: '雪原驿' },
+          { id: 'op81b', title: '新章', description: 'd2', content: '新序章：{{user}}与{{protagonist}}推开木门。', initialLocation: '雪原驿' },
+        ],
+      );
+      wp81Seed.close();
+      const ctx81 = createAppContext({
+        savesDir: dirs81[1],
+        worldPacksDir: dirs81[0],
+        presetsDir: dirs81[2],
+        assetsDir: dirs81[3],
+        tmpDir: dirs81[4],
+        personasPath: path.join(root81, 'personas.json'),
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      const req81 = (urlPath: string, init?: RequestInit) => ctx81.app.request(urlPath, {
+        headers: { 'content-type': 'application/json', ...(init?.headers || {}) },
+        ...init,
+      });
+      const personaRes81 = await req81('/api/personas', {
+        method: 'POST',
+        body: JSON.stringify({ name: '林栖', profile: '游医 {{user}}' }),
+      });
+      assert.equal(personaRes81.status, 201, 'T81: 全局面具必须创建成功');
+      const persona81 = (await personaRes81.json() as { persona: { id: string } }).persona;
+      const saveRes81 = await req81('/api/saves', {
+        method: 'POST',
+        body: JSON.stringify({
+          worldPackId: meta81.id,
+          openingId: 'op81a',
+          title: 'T81 快照',
+          persona: { mode: 'global_persona', personaId: persona81.id },
+        }),
+      });
+      assert.equal(saveRes81.status, 200, 'T81: 引用全局面具建档必须成功');
+      const save81 = await saveRes81.json() as {
+        meta: SaveMeta;
+        turns: TurnRecord[];
+        state: LiveWorldState;
+      };
+      const expectedPersona81 = {
+        source: 'global_persona' as const,
+        name: '林栖',
+        profile: '游医 林栖',
+        personaId: persona81.id,
+      };
+      assert.deepEqual(save81.meta.persona, expectedPersona81, 'T81: 建档必须冻结全局面具快照');
+      assert.equal(
+        save81.turns[0].proseText,
+        '初章：林栖背着药箱走来。',
+        'T81: 第 0 回开场白必须按全局面具名展开',
+      );
+
+      const updateRes81 = await req81(`/api/personas/${persona81.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ name: '顾雪', profile: '换了一副人设' }),
+      });
+      assert.equal(updateRes81.status, 200, 'T81: 修改全局面具必须成功');
+      const detailAfterUpdate81 = await (await req81(`/api/saves/${save81.meta.id}`)).json() as { meta: SaveMeta };
+      assert.deepEqual(detailAfterUpdate81.meta.persona, expectedPersona81, 'T81: 修改全局面具不得影响已建档快照');
+
+      const delRes81 = await req81(`/api/personas/${persona81.id}`, { method: 'DELETE' });
+      assert.equal(delRes81.status, 200, 'T81: 删除全局面具必须成功');
+      const detailAfterDelete81 = await (await req81(`/api/saves/${save81.meta.id}`)).json() as { meta: SaveMeta };
+      assert.deepEqual(detailAfterDelete81.meta.persona, expectedPersona81, 'T81: 删除全局面具不得影响已建档快照');
+
+      const forkRes81 = await req81(`/api/saves/${save81.meta.id}/fork`, {
+        method: 'POST',
+        body: JSON.stringify({ turnId: save81.meta.headTurnId, title: 'T81 分叉' }),
+      });
+      assert.equal(forkRes81.status, 200, 'T81: forkSave 必须成功');
+      const forked81 = await forkRes81.json() as { newSaveId: string; detail: { meta: SaveMeta } };
+      assert.deepEqual(forked81.detail.meta.persona, expectedPersona81, 'T81: forkSave 必须完整继承面具快照');
+      const forkStore81 = new SaveStore(path.join(dirs81[1], `${forked81.newSaveId}.sqlite`));
+      openStores.push(forkStore81);
+      assert.deepEqual(forkStore81.getMeta().persona, expectedPersona81, 'T81: 分叉落盘存档必须持久化面具快照');
+      forkStore81.close();
+
+      const switchRes81 = await req81(`/api/saves/${save81.meta.id}/opening`, {
+        method: 'PATCH',
+        body: JSON.stringify({ openingId: 'op81b' }),
+      });
+      assert.equal(switchRes81.status, 200, 'T81: 第 0 回切换开场白必须成功');
+      const switched81 = await switchRes81.json() as {
+        meta: SaveMeta;
+        turns: TurnRecord[];
+        state: LiveWorldState;
+      };
+      assert.deepEqual(switched81.meta.persona, expectedPersona81, 'T81: switchOpening 必须保留已冻结面具快照');
+      assert.equal(
+        switched81.turns[0].proseText,
+        '新序章：林栖与林栖推开木门。',
+        'T81: switchOpening 新开场白 {{user}} / {{protagonist}} 必须展开为面具名',
+      );
+      assert.equal(switched81.state.protagonist.name, '林栖', 'T81: switchOpening 后状态主角必须保持面具名');
+      console.log('✅ T81 存档面具快照冻结隔离（改/删面具、fork、switchOpening）PASSED');
+    }
+
+    // ==================== T82: scanProtagonistRenameReferences 覆盖 defaultProtagonistProfile 与全类别词条 ====================
+    {
+      const from82 = '沈砚';
+      const meta82 = makeGenericMeta(false);
+      meta82.defaultProtagonistProfile = '旧名沈砚出身寒门，后改名换姓。';
+      const state82 = makeGenericState('雪原驿');
+      state82.protagonist.name = from82;
+      state82.worldEntities = {
+        'item:旧物': {
+          key: 'item:旧物',
+          name: '旧物',
+          kind: 'item',
+          status: 'active',
+          owner: from82,
+          summary: '旧物',
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+      };
+      state82.characters['陆青'].directedStances = {
+        [from82]: {
+          toward: from82,
+          stance: '旧识',
+          visibility: 'observable',
+          updatedTurnId: 't0',
+        },
+      };
+      state82.openLoops = [
+        {
+          loopId: 'loop_t82',
+          kind: 'clue',
+          title: '未解旧案',
+          detail: '旧案线索',
+          owner: from82,
+          counterparty: from82,
+          status: 'open',
+          createdTurnId: 't0',
+          updatedTurnId: 't0',
+        },
+      ];
+      state82.epistemicFacts = [
+        {
+          factId: 'fact_t82',
+          summary: '沈砚身世之谜',
+          visibility: 'private',
+          knownBy: [from82],
+          turnId: 't0',
+          misconceptions: [{ holder: from82, belief: '以为自己是孤儿' }],
+        },
+      ];
+      const otherCategories82 = ['institution', 'event', 'secret', 'scene_geo', 'rule', 'culture', 'item'] as const;
+      const entities82: WorldPackEntity[] = [
+        makeStaticEntity({
+          id: 'ent_t82_char',
+          comment: '沈砚本体',
+          category: 'character',
+          mvuNames: ['沈砚'],
+          aliases: ['阿砚'],
+          card: '人物卡面',
+          content: '人物正文',
+        }),
+        ...otherCategories82.map((category, idx) => makeStaticEntity({
+          id: `ent_t82_${idx}_${category}`,
+          comment: `全类词条-${category}`,
+          category,
+          card: `${from82}卡面-${category}`,
+          content: `${from82}正文-${category}`,
+        })),
+      ];
+      const relations82: WorldPackRelation[] = [
+        {
+          id: 'rel_t82',
+          fromName: from82,
+          toName: '陆青',
+          relationType: '旧识',
+          description: `${from82}与陆青是旧识`,
+          minPhase: 1,
+          autoPull: false,
+        },
+      ];
+      const openings82: WorldPackOpening[] = [
+        {
+          id: 'op_t82',
+          title: '沈砚序幕',
+          description: `${from82}的开局描述`,
+          content: `${from82}在雪原醒来。`,
+          initialLocation: '雪原驿',
+        },
+      ];
+      const impact82 = scanProtagonistRenameReferences({
+        meta: meta82,
+        initialState: state82,
+        entities: entities82,
+        relations: relations82,
+        openings: openings82,
+        from: from82,
+        to: '林砚',
+      });
+      assert.ok(
+        impact82.literal.includes('作品默认主角档案（defaultProtagonistProfile）'),
+        'T82: 改名影响扫描必须覆盖 defaultProtagonistProfile',
+      );
+      assert.ok(
+        impact82.literal.some((x) => x.includes('人物档案「沈砚本体」的名称 / 别名')),
+        'T82: 人物类别词条名称 / 别名命中必须检出',
+      );
+      for (const category of otherCategories82) {
+        assert.ok(
+          impact82.literal.some((x) => x.includes(`全类词条-${category}`)),
+          `T82: ${category} 分类词条卡面 / 正文命中不得漏检`,
+        );
+      }
+      assert.ok(
+        impact82.literal.some((x) => x.includes('人物关系「沈砚 → 陆青」')),
+        'T82: 人物关系命中必须检出',
+      );
+      assert.ok(
+        impact82.literal.some((x) => x.includes('开场白「沈砚序幕」正文')) &&
+          impact82.literal.some((x) => x.includes('开场白「沈砚序幕」描述')) &&
+          impact82.literal.some((x) => x.includes('开场白「沈砚序幕」标题')),
+        'T82: 开场白标题 / 描述 / 正文命中必须全部检出',
+      );
+      assert.ok(
+        impact82.structural.includes('初始状态主角姓名') &&
+          impact82.structural.some((x) => x.includes('初始世界实体物主')) &&
+          impact82.structural.some((x) => x.includes('定向态度')) &&
+          impact82.structural.some((x) => x.includes('悬念')) &&
+          impact82.structural.some((x) => x.includes('认知事实')),
+        'T82: 初始状态结构性引用命中必须全部检出',
+      );
+      const shortState82 = makeGenericState('雪原驿');
+      shortState82.protagonist.name = '林';
+      shortState82.characters['陆青'].directedStances = {
+        林青: { toward: '林青', stance: '盟友', visibility: 'observable', updatedTurnId: 't0' },
+      };
+      const shortImpact82 = scanProtagonistRenameReferences({
+        meta: { ...meta82, protagonistName: '林' },
+        initialState: shortState82,
+        entities: [],
+        relations: [],
+        openings: [],
+        from: '林',
+        to: '陈',
+      });
+      assert.equal(
+        shortImpact82.structural.some((x) => x.includes('定向态度')),
+        false,
+        'T82: 1 字旧主角名不得将他人 directedStances["林青"] 误报为结构性命中',
+      );
+      console.log('✅ T82 scanProtagonistRenameReferences 覆盖 defaultProtagonistProfile 与全类别词条 PASSED');
+    }
+
+    // ==================== T83: fixed 作品拒绝非默认面具；customizable + calendarAging 的 initialBaseAge 落盘与 switchOpening 保留 ====================
+    {
+      const root83 = path.join(tmpDir, 't83_root');
+      const dirs83 = ['worldpacks', 'saves', 'presets', 'assets', 'tmp'].map((n) => path.join(root83, n));
+      for (const d of dirs83) fs.mkdirSync(d, { recursive: true });
+
+      const fixedMeta83 = makeGenericMeta(false);
+      fixedMeta83.id = 'wp_t83_fixed';
+      fixedMeta83.protagonistMode = 'fixed';
+      fixedMeta83.protagonistName = '锁定主角';
+      fixedMeta83.defaultProtagonistProfile = '锁定人设 {{user}}';
+      const fixedState83 = makeGenericState('雪原驿');
+      fixedState83.protagonist.name = '锁定主角';
+      const fixedSeed83 = seedWorldPack(
+        path.join(dirs83[0], `${fixedMeta83.id}.worldpack.sqlite`),
+        fixedMeta83,
+        fixedState83,
+        [],
+        [],
+        [{ id: 'opf83', title: '固定序幕', description: 'd', content: '固定开场。', initialLocation: '雪原驿' }],
+      );
+      fixedSeed83.close();
+
+      const ageMeta83 = makeGenericMeta(false);
+      ageMeta83.id = 'wp_t83_age';
+      ageMeta83.protagonistMode = 'customizable';
+      ageMeta83.protagonistName = '默认主角';
+      ageMeta83.defaultProtagonistProfile = '默认 {{user}} 人设';
+      ageMeta83.capabilities = { ...ageMeta83.capabilities, calendarAging: true };
+      const ageState83 = makeGenericState('雪原驿');
+      ageState83.protagonist.name = '默认主角';
+      ageState83.protagonist.baseAge = 22;
+      ageState83.protagonist.age = 22;
+      const ageSeed83 = seedWorldPack(
+        path.join(dirs83[0], `${ageMeta83.id}.worldpack.sqlite`),
+        ageMeta83,
+        ageState83,
+        [],
+        [],
+        [
+          { id: 'opa83_1', title: '年龄篇', description: 'd1', content: '年龄篇：{{user}}。', initialLocation: '雪原驿' },
+          { id: 'opa83_2', title: '重开篇', description: 'd2', content: '重开篇：{{protagonist}}年方二五。', initialLocation: '雪原驿' },
+        ],
+      );
+      ageSeed83.close();
+
+      const ctx83 = createAppContext({
+        savesDir: dirs83[1],
+        worldPacksDir: dirs83[0],
+        presetsDir: dirs83[2],
+        assetsDir: dirs83[3],
+        tmpDir: dirs83[4],
+        personasPath: path.join(root83, 'personas.json'),
+        aftermathQueue: new AftermathQueueManager(),
+        coordinator: new SaveMutationCoordinator(),
+        skipProcessHooks: true,
+      });
+      const req83 = (urlPath: string, init?: RequestInit) => ctx83.app.request(urlPath, {
+        headers: { 'content-type': 'application/json', ...(init?.headers || {}) },
+        ...init,
+      });
+
+      for (const persona83 of [
+        { mode: 'worldpack_renamed', name: '改名者' },
+        { mode: 'global_persona', personaId: 'missing_persona' },
+        { mode: 'custom', name: '自定义者', profile: '自定义设定' },
+      ]) {
+        const rejectRes83 = await req83('/api/saves', {
+          method: 'POST',
+          body: JSON.stringify({ worldPackId: fixedMeta83.id, openingId: 'opf83', persona: persona83 }),
+        });
+        assert.equal(
+          rejectRes83.status,
+          400,
+          `T83: fixed 作品建档选择 ${persona83.mode} 必须返回 HTTP 400`,
+        );
+      }
+      const fixedDefaultRes83 = await req83('/api/saves', {
+        method: 'POST',
+        body: JSON.stringify({ worldPackId: fixedMeta83.id, openingId: 'opf83', title: 'T83 固定默认' }),
+      });
+      assert.equal(fixedDefaultRes83.status, 200, 'T83: fixed 作品使用默认身份建档必须成功');
+      const fixedDefault83 = await fixedDefaultRes83.json() as { meta: SaveMeta };
+      assert.equal(fixedDefault83.meta.persona.source, 'worldpack_default');
+      assert.equal(fixedDefault83.meta.persona.name, '锁定主角');
+      assert.equal(fixedDefault83.meta.persona.profile, '锁定人设 锁定主角');
+
+      const ageCreateRes83 = await req83('/api/saves', {
+        method: 'POST',
+        body: JSON.stringify({
+          worldPackId: ageMeta83.id,
+          openingId: 'opa83_1',
+          title: 'T83 开局年龄',
+          persona: { mode: 'custom', name: '林昭', profile: '自定义人设' },
+          initialBaseAge: 25,
+        }),
+      });
+      assert.equal(ageCreateRes83.status, 200, 'T83: calendarAging + 非默认面具建档必须成功');
+      const ageCreated83 = await ageCreateRes83.json() as {
+        meta: SaveMeta;
+        state: LiveWorldState;
+        turns: TurnRecord[];
+      };
+      assert.equal(ageCreated83.meta.persona.initialBaseAge, 25, 'T83: initialBaseAge 必须冻结进面具快照');
+      assert.equal(ageCreated83.meta.persona.name, '林昭');
+      assert.equal(ageCreated83.state.protagonist.baseAge, 25, 'T83: 初始状态 baseAge 必须落盘为开局年龄');
+      assert.equal(ageCreated83.state.protagonist.age, 25, 'T83: 初始状态 age 必须落盘为开局年龄');
+      assert.equal(ageCreated83.state.protagonist.name, '林昭');
+      assert.equal(ageCreated83.turns[0].proseText, '年龄篇：林昭。');
+
+      const ageSwitchRes83 = await req83(`/api/saves/${ageCreated83.meta.id}/opening`, {
+        method: 'PATCH',
+        body: JSON.stringify({ openingId: 'opa83_2' }),
+      });
+      assert.equal(ageSwitchRes83.status, 200, 'T83: 切换开场白必须成功');
+      const ageSwitched83 = await ageSwitchRes83.json() as {
+        meta: SaveMeta;
+        state: LiveWorldState;
+        turns: TurnRecord[];
+      };
+      assert.equal(ageSwitched83.meta.persona.initialBaseAge, 25, 'T83: switchOpening 必须保留面具快照中的 initialBaseAge');
+      assert.equal(ageSwitched83.state.protagonist.baseAge, 25, 'T83: switchOpening 后 baseAge 必须保持开局年龄');
+      assert.equal(ageSwitched83.state.protagonist.age, 25, 'T83: switchOpening 后 age 必须保持开局年龄');
+      assert.equal(ageSwitched83.state.protagonist.name, '林昭');
+      assert.equal(ageSwitched83.turns[0].proseText, '重开篇：林昭年方二五。');
+
+      const ageNullRes83 = await req83('/api/saves', {
+        method: 'POST',
+        body: JSON.stringify({
+          worldPackId: ageMeta83.id,
+          openingId: 'opa83_1',
+          persona: { mode: 'worldpack_renamed', name: '林昭二' },
+          initialBaseAge: null,
+        }),
+      });
+      assert.equal(ageNullRes83.status, 200, 'T83: initialBaseAge 为 null 时必须沿用作品默认年龄');
+      const ageNull83 = await ageNullRes83.json() as { meta: SaveMeta; state: LiveWorldState };
+      assert.equal(ageNull83.meta.persona.initialBaseAge, undefined, 'T83: initialBaseAge=null 不得写入面具快照');
+      assert.equal(ageNull83.meta.persona.source, 'worldpack_renamed');
+      assert.equal(ageNull83.state.protagonist.baseAge, 22, 'T83: 未填开局年龄必须沿用初始状态 baseAge');
+      assert.equal(ageNull83.state.protagonist.age, 22);
+
+      const badAgeRes83 = await req83('/api/saves', {
+        method: 'POST',
+        body: JSON.stringify({
+          worldPackId: ageMeta83.id,
+          openingId: 'opa83_1',
+          persona: { mode: 'custom', name: '林昭三' },
+          initialBaseAge: -1,
+        }),
+      });
+      assert.equal(badAgeRes83.status, 400, 'T83: 非法开局年龄必须返回 HTTP 400');
+
+      const fractionalAgeRes83 = await req83('/api/saves', {
+        method: 'POST',
+        body: JSON.stringify({
+          worldPackId: ageMeta83.id,
+          openingId: 'opa83_1',
+          persona: { mode: 'custom', name: '林昭四' },
+          initialBaseAge: 25.5,
+        }),
+      });
+      assert.equal(fractionalAgeRes83.status, 400, 'T83: 小数开局年龄必须返回 HTTP 400');
+      const renamedLiteralMeta83 = makeGenericMeta(false);
+      renamedLiteralMeta83.id = 'wp_t83_renamed_literal';
+      renamedLiteralMeta83.protagonistMode = 'customizable';
+      renamedLiteralMeta83.protagonistName = '默认主角';
+      renamedLiteralMeta83.defaultProtagonistProfile = '默认主角出身寒门，性格沉稳。';
+      const renamedLiteralState83 = makeGenericState('雪原驿');
+      renamedLiteralState83.protagonist.name = '默认主角';
+      const renamedLiteralSeed83 = seedWorldPack(
+        path.join(dirs83[0], `${renamedLiteralMeta83.id}.worldpack.sqlite`),
+        renamedLiteralMeta83,
+        renamedLiteralState83,
+        [],
+        [],
+        [{ id: 'opr83', title: '序幕', description: 'd', content: '开场。', initialLocation: '雪原驿' }],
+      );
+      renamedLiteralSeed83.close();
+      const renamedLiteralRes83 = await req83('/api/saves', {
+        method: 'POST',
+        body: JSON.stringify({
+          worldPackId: renamedLiteralMeta83.id,
+          openingId: 'opr83',
+          persona: { mode: 'worldpack_renamed', name: '林昭' },
+        }),
+      });
+      assert.equal(renamedLiteralRes83.status, 200, 'T83: worldpack_renamed 建档必须成功');
+      const renamedLiteral83 = await renamedLiteralRes83.json() as { meta: SaveMeta };
+      assert.equal(
+        renamedLiteral83.meta.persona.profile,
+        '林昭出身寒门，性格沉稳。',
+        'T83: worldpack_renamed 必须同步将默认档案中字面默认主角名替换为新名',
+      );
+
+      console.log('✅ T83 fixed 作品拦截非默认面具 + initialBaseAge 落盘与 switchOpening 保留 PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.15.0 全局面具库、主角档案解耦与 User 占位符契约对抗套件（T1–T83）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

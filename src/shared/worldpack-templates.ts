@@ -114,7 +114,7 @@ function baseMeta(params: {
   capabilities: WorldPackCapabilities;
 }): WorldPackMeta {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     id: params.id,
     title: params.title,
     description: params.description,
@@ -123,6 +123,7 @@ function baseMeta(params: {
     createdAt: Date.now(),
     workKind: 'original',
     protagonistName: params.protagonistName,
+    protagonistMode: 'customizable',
     capabilities: params.capabilities,
     headerFormatHint: '',
     calendarConfig: {
@@ -171,19 +172,10 @@ function alwaysCoreEntity(params: {
 }
 
 function buildCoreEntities(params: {
-  protagonistName: string;
   storyFramework?: string;
-  protagonistProfile?: string;
   sandboxRules?: string;
 }): WorldPackEntity[] {
   return [
-    alwaysCoreEntity({
-      id: 'ent_core_protagonist',
-      comment: '主角档案',
-      category: 'culture',
-      content: params.protagonistProfile || `${params.protagonistName}，可由玩家在首回自由补全身份、性格与过往。`,
-      priority: 90,
-    }),
     alwaysCoreEntity({
       id: 'ent_core_world',
       comment: '世界观总纲',
@@ -262,6 +254,7 @@ export function buildWorldPackBundleFromTemplate(params: {
       capabilities: {},
     });
     const initialState = baseState(protagonistName);
+    meta.defaultProtagonistProfile = '{{user}}，可由玩家在首回自由补全身份、性格与过往。';
     const openings: WorldPackOpening[] = [
       {
         id: 'opening_1',
@@ -270,7 +263,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         content: '（从空白世界启幕，在此撰写开场白，或直接在游玩台落笔第一回合。）',
       },
     ];
-    return { meta, initialState, openings, entities: buildCoreEntities({ protagonistName }), relations: [] };
+    return { meta, initialState, openings, entities: buildCoreEntities({}), relations: [] };
   }
 
   if (templateId === 'romance_multi_ending') {
@@ -289,7 +282,8 @@ export function buildWorldPackBundleFromTemplate(params: {
     });
     const storyFramework =
       '围绕日常相处、心防试探与关键抉择展开的双向关系叙事。感情升温须由具体互动累积，忌无铺垫强行倾心。';
-    const protagonistProfile = `${protagonistName}，可由玩家在首回自由补全职业、性格与过往。`;
+    const protagonistProfile = '{{user}}，可由玩家在首回自由补全职业、性格与过往。';
+    meta.defaultProtagonistProfile = protagonistProfile;
     const companionProfile = `${partnerName}，外表克制温和、实则极看重边界与真诚的核心互动对象。`;
     const sandboxRules =
       '保持克制细腻的人物反应与日常烟火气；角色好感与信任的升降须紧扣对话与行动细节，不跳戏、不代演主角决定。';
@@ -346,7 +340,7 @@ export function buildWorldPackBundleFromTemplate(params: {
           maxPhase: 1,
           metricChecks: [{ scope: 'character', target: partnerName, key: 'affection', op: 'gte', value: 55 }],
         },
-        instruction: `${partnerName}对${protagonistName}已显著卸下客套防备，本回可顺势安排一次独处契机，自然转入第二阶段「渐生默契」。`,
+        instruction: `${partnerName}对主角已显著卸下客套防备，本回可顺势安排一次独处契机，自然转入第二阶段「渐生默契」。`,
       },
       {
         id: 'ending_true_bond',
@@ -447,7 +441,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         initialWeather: '微雨',
       },
     ];
-    return { meta, initialState, openings, entities: [...buildCoreEntities({ protagonistName, storyFramework, protagonistProfile, sandboxRules }), ...entities], relations: [] };
+    return { meta, initialState, openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
   }
 
   if (templateId === 'ensemble_intrigue') {
@@ -468,7 +462,8 @@ export function buildWorldPackBundleFromTemplate(params: {
     });
     const storyFramework =
       '多方势力角力、情报博弈与据点经营并行的群像权谋沙盒。任何人物与势力皆有自身算盘与资源边界，世界随时间自然推进。';
-    const protagonistProfile = `${protagonistName}，初入局中的执棋者，需在各方夹缝中积累班底与声望。`;
+    const protagonistProfile = '{{user}}，初入局中的执棋者，需在各方夹缝中积累班底与声望。';
+    meta.defaultProtagonistProfile = protagonistProfile;
     const sandboxRules =
       '权谋推进须讲求因果链、利害交换与信息差隔离；已覆灭势力与已故人物严禁无故复生。';
     meta.phaseNames = {
@@ -633,7 +628,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         initialWeather: '春阴',
       },
     ];
-    return { meta, initialState, openings, entities: [...buildCoreEntities({ protagonistName, storyFramework, protagonistProfile, sandboxRules }), ...entities], relations: [] };
+    return { meta, initialState, openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
   }
 
   if (templateId === 'rpg_tabletop') {
@@ -654,7 +649,8 @@ export function buildWorldPackBundleFromTemplate(params: {
     });
     const storyFramework =
       '以探索、委托、资源管理与队伍协作为核心的桌游跑团式冒险。风险行动须有代价与收益权衡，严禁无条件秒杀。';
-    const protagonistProfile = `${protagonistName}，初出茅庐的冒险者，凭观察力与行动力在边境闯荡。`;
+    const protagonistProfile = '{{user}}，初出茅庐的冒险者，凭观察力与行动力在边境闯荡。';
+    meta.defaultProtagonistProfile = protagonistProfile;
     const companionProfile = `${mateName}，可靠干练的同行游侠，擅长追踪与野外应变。`;
     const sandboxRules =
       '尊重装备与补给限制；战斗、潜行与交涉的结果应结合主角与队友当前生命、体力与技能熟练度合情推演。';
@@ -835,7 +831,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         initialWeather: '晨雾',
       },
     ];
-    return { meta, initialState, openings, entities: [...buildCoreEntities({ protagonistName, storyFramework, protagonistProfile, sandboxRules }), ...entities], relations: [] };
+    return { meta, initialState, openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
   }
 
   // anomaly_infinite: 规则怪谈与无限流副本
@@ -854,7 +850,8 @@ export function buildWorldPackBundleFromTemplate(params: {
   });
   const storyFramework =
     '在中转空间与多扇诡谲规则副本之间穿梭求生。每座副本独立成区，拥有严格明文守则与隐藏破绽，唯有靠逻辑推理、关键道具与克制理智消耗方能通关。';
-  const protagonistProfile = `${protagonistName}，被卷入异常空间的受试者，必须以冷静观察拆解规则陷阱。`;
+  const protagonistProfile = '{{user}}，被卷入异常空间的受试者，必须以冷静观察拆解规则陷阱。';
+  meta.defaultProtagonistProfile = protagonistProfile;
   const sandboxRules =
     '严格遵守当前生效副本的每一条明文守则原文，不得擅自改写字面条款；违背规则必须立即产生清晰诡异的因果代价。';
   meta.regions = [
@@ -1044,5 +1041,5 @@ export function buildWorldPackBundleFromTemplate(params: {
       initialWeather: '停电阴冷',
     },
   ];
-  return { meta, initialState, openings, entities: [...buildCoreEntities({ protagonistName, storyFramework, protagonistProfile, sandboxRules }), ...entities], relations: [] };
+  return { meta, initialState, openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
 }

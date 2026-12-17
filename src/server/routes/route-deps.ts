@@ -17,6 +17,7 @@ import type { AftermathQueueManager } from '../engine/aftermath-queue.js';
 import type { EntityCanonicalizer, WorldEntityCanonicalizer } from '../engine/entity-canonicalizer.js';
 import type { SaveLiveDiagnostics } from '../engine/context/live-diagnostics.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
+import type { PersonaStore } from '../personas.js';
 
 export type WorldPackEntityInput = Omit<
   Partial<WorldPackEntity>,
@@ -164,6 +165,7 @@ export interface SaveCoreRouteDeps {
   safeSaveKey: (id: string) => string;
   safeWorldPackKey: (id: string) => string;
   makeLocalId: (prefix: string) => string;
+  personaStore: PersonaStore;
 }
 
 export interface SaveMemoryRouteDeps {

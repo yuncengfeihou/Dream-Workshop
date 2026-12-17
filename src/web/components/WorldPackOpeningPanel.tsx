@@ -100,22 +100,58 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
   return (
     <div className="flex-1 overflow-y-auto p-3 sm:p-6" data-testid="worldpack-opening-panel">
       <div className="mx-auto max-w-5xl space-y-5 text-xs sm:space-y-6">
-        {/* 1. 主角名 */}
+        {/* 1. 主角模式与默认主角设定 */}
         <section className="df-card space-y-3 p-4 sm:p-5">
           <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
             <User className="h-4 w-4" />
-            <span>主角名</span>
+            <span>主角设定</span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                主角模式（仅作用于未来新建存档）
+              </span>
+              <select
+                data-testid="protagonist-mode-select"
+                value={metaDraft.protagonistMode}
+                onChange={(event) =>
+                  onMetaChange({
+                    ...metaDraft,
+                    protagonistMode: event.target.value === 'fixed' ? 'fixed' : 'customizable',
+                  })
+                }
+                className="df-input w-full px-3 py-1.5 text-xs"
+              >
+                <option value="fixed">固定主角（新建存档不可改名或选面具）</option>
+                <option value="customizable">开放自定（可选默认、改名、面具或自定义）</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <span>默认主角姓名（用于人称替换、视角定位与初始状态同步）</span>
+                <span className="text-[10px] opacity-80">新建存档默认主角名</span>
+              </span>
+              <input
+                value={metaDraft.protagonistName}
+                onChange={(event) => onMetaChange({ ...metaDraft, protagonistName: event.target.value })}
+                placeholder="主角名（必填）"
+                className="df-input w-full px-3 py-1.5 text-xs"
+              />
+            </label>
           </div>
           <label className="flex flex-col gap-1.5">
             <span className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              <span>用于人称替换、视角定位与初始状态同步</span>
-              <span className="text-[10px] opacity-80">新建存档时以此为默认主角名</span>
+              <span>默认主角设定（留空则仅输出姓名与简洁提示）</span>
+              <span className="text-[10px] opacity-80">支持 {'{{user}}'} / {'{{protagonist}}'} 占位符</span>
             </span>
-            <input
-              value={metaDraft.protagonistName}
-              onChange={(event) => onMetaChange({ ...metaDraft, protagonistName: event.target.value })}
-              placeholder="主角名（必填）"
-              className="df-input w-full px-3 py-1.5 text-xs sm:max-w-md"
+            <textarea
+              data-testid="default-protagonist-profile"
+              value={metaDraft.defaultProtagonistProfile || ''}
+              onChange={(event) => onMetaChange({ ...metaDraft, defaultProtagonistProfile: event.target.value })}
+              maxLength={8000}
+              placeholder="填写默认主角的身份、性格、过往或能力边界；可用 {{user}} 代表当前主角"
+              rows={5}
+              className="df-input w-full px-3 py-2 text-xs leading-relaxed"
             />
           </label>
           {renameImpact && (

@@ -22,6 +22,7 @@ import {
   Search,
   Tag,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
@@ -36,6 +37,7 @@ import {
   type WorldPackListItem,
 } from '../api.js';
 import { WorldPackVisualAssetsSection } from './WorldPackVisualAssetsSection.js';
+import { PersonaManagerModal } from './PersonaManagerModal.js';
 import { DfSelect } from './DfSelect.js';
 import { ConfirmDialog, DialogModal, PromptDialog, useEscapeKey } from './DialogModal.js';
 
@@ -103,6 +105,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
   const { terminology } = theme;
   const [busy, setBusy] = useState<string | null>(null);
   const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState(false);
+  const [personaManagerOpen, setPersonaManagerOpen] = useState(false);
 
   // 搜索与标签筛选
   const [searchQuery, setSearchQuery] = useState('');
@@ -1243,6 +1246,16 @@ export const LibraryWorkspace: React.FC<Props> = ({
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
+              data-testid="open-persona-manager-btn"
+              onClick={() => setPersonaManagerOpen(true)}
+              className="df-btn h-8 gap-1 px-2.5 text-xs sm:gap-1.5 sm:px-3"
+              title="管理全局玩家面具（新建存档时可直接选用）"
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>我的面具</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setCreateOpen(true)}
               className="df-btn-primary h-8 gap-1 px-2.5 text-xs sm:gap-1.5 sm:px-3"
             >
@@ -2114,6 +2127,13 @@ export const LibraryWorkspace: React.FC<Props> = ({
           />
         )}
       </DialogModal>
+
+      <PersonaManagerModal
+        open={personaManagerOpen}
+        onClose={() => setPersonaManagerOpen(false)}
+        onError={onError}
+        onToast={pushSuccess}
+      />
     </div>
   );
 };

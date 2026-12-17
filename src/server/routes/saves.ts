@@ -1,9 +1,20 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { WorldPackOpening } from '../../shared/types.js';
+import type {
+  CreateSavePersonaInput,
+  SavePersonaSnapshot,
+  SavePersonaSource,
+  WorldPackOpening,
+} from '../../shared/types.js';
 import type { SaveUiStatePatch } from '../../shared/ui-state.js';
 import { mergeTextRules } from '../../shared/text-rules.js';
+import {
+  interpolateProtagonistPlaceholders,
+  interpolateProtagonistWithAliases,
+} from '../../shared/protagonist-placeholders.js';
+import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
+import { CreateSavePersonaSchema } from '../../shared/worldpack-schemas.js';
 import { getGlobalTextRules } from '../config.js';
 import { SaveStore } from '../db/save-store.js';
 import { SchemaVersionError } from '../db/schema-version.js';
@@ -11,10 +22,10 @@ import {
   alignInitialStateProtagonist,
   getSaveRuntimeWorldPackMeta,
   resolveOpeningState,
-  resolveSaveProtagonistName,
   withProtagonistName,
 } from '../engine/opening-state.js';
 import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
+import { PersonaValidationError } from '../personas.js';
 import { DEFAULT_NATIVE_PRESET_ID, isPresetUsableByWorldPack } from '../preset/preset-engine.js';
 import type { SaveCoreRouteDeps } from './route-deps.js';
 
@@ -35,6 +46,7 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     safeSaveKey,
     safeWorldPackKey,
     makeLocalId,
+    personaStore,
   } = deps;
 
   app.get('/api/saves', (c) => {
@@ -72,6 +84,8 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
       openingId?: string;
       presetId?: string;
       title?: string;
+      persona?: unknown;
+      initialBaseAge?: unknown;
       customOpening?: {
         title?: string;
         content?: string;
@@ -99,13 +113,122 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
       : openings.find((o) => o.id === body.openingId) || openings[0];
     if (!chosenOpening) return c.json({ error: 'WorldPack has no openings' }, 400);
 
+    let personaInput: CreateSavePersonaInput | null = null;
+    if (body.persona !== undefined && body.persona !== null) {
+      const parsedPersona = CreateSavePersonaSchema.safeParse(body.persona);
+      if (!parsedPersona.success) {
+        return c.json(
+          {
+            error: '扮演身份参数不正确',
+            issues: parsedPersona.error.issues.map((issue) => ({
+              path: issue.path.join('.'),
+              message: issue.message,
+            })),
+          },
+          400,
+        );
+      }
+      personaInput = parsedPersona.data;
+    }
+    let requestedBaseAge: number | undefined;
+    if (body.initialBaseAge !== undefined && body.initialBaseAge !== null) {
+      if (
+        typeof body.initialBaseAge !== 'number' ||
+        !Number.isFinite(body.initialBaseAge) ||
+        !Number.isInteger(body.initialBaseAge) ||
+        body.initialBaseAge < 0 ||
+        body.initialBaseAge > 10000
+      ) {
+        return c.json({ error: '开局年龄必须是 0–10000 之间的整数' }, 400);
+      }
+      requestedBaseAge = body.initialBaseAge;
+    }
+
+    const mode: SavePersonaSource = personaInput?.mode ?? 'worldpack_default';
+    if ((wpMeta.protagonistMode ?? 'customizable') === 'fixed' && mode !== 'worldpack_default') {
+      return c.json({ error: '本作品为固定主角故事，不能选择或自定义其他扮演身份' }, 400);
+    }
+
+    const defaultProfileRaw =
+      typeof wpMeta.defaultProtagonistProfile === 'string' ? wpMeta.defaultProtagonistProfile : '';
+    let snapshot: SavePersonaSnapshot;
+    if (mode === 'worldpack_default') {
+      const name = wpMeta.protagonistName;
+      snapshot = {
+        source: 'worldpack_default',
+        name,
+        profile: interpolateProtagonistPlaceholders(defaultProfileRaw, name).trim(),
+      };
+    } else if (mode === 'worldpack_renamed') {
+      const name = (personaInput?.name || '').trim();
+      const rawProfile = personaInput?.profile !== undefined ? personaInput.profile : defaultProfileRaw;
+      const defaultName = wpMeta.protagonistName.trim();
+      const profile =
+        defaultName.length >= 2 && defaultName !== name
+          ? interpolateProtagonistWithAliases(rawProfile, name, [defaultName]).trim()
+          : interpolateProtagonistPlaceholders(rawProfile, name).trim();
+      snapshot = {
+        source: 'worldpack_renamed',
+        name,
+        profile,
+      };
+      try {
+        const avatarAsset = personaStore.validatePersonaAvatarAsset(personaInput?.avatarAsset ?? null);
+        if (avatarAsset) snapshot.avatarAsset = avatarAsset;
+      } catch (err) {
+        if (err instanceof PersonaValidationError) return c.json({ error: err.message }, 400);
+        throw err;
+      }
+    } else if (mode === 'global_persona') {
+      const globalPersona = personaStore.get(personaInput?.personaId || '');
+      if (!globalPersona) return c.json({ error: '指定的全局面具不存在' }, 404);
+      snapshot = {
+        source: 'global_persona',
+        name: globalPersona.name,
+        profile: interpolateProtagonistPlaceholders(globalPersona.profile || '', globalPersona.name).trim(),
+        ...(globalPersona.avatarAsset ? { avatarAsset: globalPersona.avatarAsset } : {}),
+        personaId: globalPersona.id,
+      };
+    } else {
+      const name = (personaInput?.name || '').trim();
+      snapshot = {
+        source: 'custom',
+        name,
+        profile: interpolateProtagonistPlaceholders(personaInput?.profile || '', name).trim(),
+      };
+      try {
+        const avatarAsset = personaStore.validatePersonaAvatarAsset(personaInput?.avatarAsset ?? null);
+        if (avatarAsset) snapshot.avatarAsset = avatarAsset;
+      } catch (err) {
+        if (err instanceof PersonaValidationError) return c.json({ error: err.message }, 400);
+        throw err;
+      }
+    }
+
+    const wpCapabilities = resolveWorldCapabilities(wpMeta);
+    const adoptBaseAge =
+      Boolean(wpCapabilities.calendarAging) && mode !== 'worldpack_default' && requestedBaseAge !== undefined;
+    if (adoptBaseAge && requestedBaseAge !== undefined) {
+      snapshot.initialBaseAge = requestedBaseAge;
+    }
+
     const wpEntities = wp.listEntities();
-    const initialState = resolveOpeningState({
-      initialState: wp.getInitialState(),
+    const workInitialState = wp.getInitialState();
+    const resolvedState = resolveOpeningState({
+      initialState: workInitialState,
       meta: wpMeta,
       opening: chosenOpening,
       allEntities: wpEntities,
     });
+    const initialState = alignInitialStateProtagonist(resolvedState, snapshot.name, [
+      wpMeta.protagonistName,
+      workInitialState.protagonist.name,
+      resolvedState.protagonist.name,
+    ]);
+    if (adoptBaseAge && requestedBaseAge !== undefined) {
+      initialState.protagonist.baseAge = requestedBaseAge;
+      initialState.protagonist.age = requestedBaseAge;
+    }
 
     const explicitPresetId = body.presetId?.trim();
     const wpDefaultPresetId = wpMeta.defaultPresetId?.trim();
@@ -135,15 +258,16 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
       worldPackId: wpId,
       presetId,
       openingId: chosenOpening.id,
-      openingProse: chosenOpening.content,
+      openingProse: interpolateProtagonistPlaceholders(chosenOpening.content, snapshot.name),
       initialState,
+      persona: snapshot,
     });
 
     return c.json({
       meta,
-      worldPackMeta: wpMeta,
+      worldPackMeta: withProtagonistName(wpMeta, snapshot.name),
       turns: [rootTurn],
-      state: store.projectStateAt(rootTurn.id, { meta: wpMeta, allEntities: wp.listEntities() }),
+      state: store.projectStateAt(rootTurn.id, { meta: withProtagonistName(wpMeta, snapshot.name), allEntities: wpEntities }),
       uiState: store.getSaveUiState(),
     });
   });
@@ -412,12 +536,13 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
           throw new SaveLifecycleHttpError('未找到指定开场白', 404);
         }
 
-        const origProtagonist = resolveSaveProtagonistName(store, wpMeta.protagonistName);
-        const identityMeta = withProtagonistName(wpMeta, origProtagonist);
+        // 第 0 回原地切换开场白严格保留已冻结身份快照（姓名 / 人设 / 头像 / 开局年龄）
+        const persona = store.getPersonaSnapshot();
+        const identityMeta = withProtagonistName(wpMeta, persona.name);
         const workInitialState = wp.getInitialState();
         const alignedInitialState = alignInitialStateProtagonist(
           workInitialState,
-          origProtagonist,
+          persona.name,
           [wpMeta.protagonistName, workInitialState.protagonist.name],
         );
         const initialState = resolveOpeningState({
@@ -426,6 +551,10 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
           opening: chosenOpening,
           allEntities: wp.listEntities(),
         });
+        if (persona.initialBaseAge !== undefined) {
+          initialState.protagonist.baseAge = persona.initialBaseAge;
+          initialState.protagonist.age = persona.initialBaseAge;
+        }
 
         const cleanTitlePrefix = wpMeta.title.split(/[（(]/)[0].trim().slice(0, 14) || wpMeta.title.slice(0, 14);
         const cleanOpeningPrefix =
@@ -435,7 +564,7 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
 
         return {
           openingId: chosenOpening.id,
-          openingProse: chosenOpening.content,
+          openingProse: interpolateProtagonistPlaceholders(chosenOpening.content, persona.name),
           initialState,
           ...(shouldUpdateTitle ? { title: `${cleanTitlePrefix} · ${cleanOpeningPrefix}` } : {}),
         };

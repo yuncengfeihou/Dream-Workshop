@@ -5,6 +5,7 @@ import {
   type WorldEntityKind,
   type WorldPackMeta,
 } from './types.js';
+import { isProtagonistPlaceholder } from './protagonist-placeholders.js';
 import { resolveWorldCapabilities } from './world-capabilities.js';
 
 export interface CompileStateEffectsContext {
@@ -12,6 +13,14 @@ export interface CompileStateEffectsContext {
   canonicalizeCharacter?: (name: string) => string;
   canonicalizeWorldEntity?: (kind: WorldEntityKind, name: string) => string;
   defaultReason?: string;
+  /** 当前存档真实主角名：用于展开 owner / target 中的 {{user}} / {{protagonist}} 占位符 */
+  protagonistName?: string;
+}
+
+function resolveProtagonistTarget(raw: string, protagonistName?: string): string {
+  if (!isProtagonistPlaceholder(raw)) return raw;
+  const name = typeof protagonistName === 'string' ? protagonistName.trim() : '';
+  return name || raw;
 }
 
 const WORLD_ENTITY_KIND_LABEL: Record<WorldEntityKind, string> = {
@@ -51,12 +60,12 @@ export function compileStateEffectsToEvents(
           if (!meterKey || !Number.isFinite(val)) break;
           let target: string | undefined;
           if (scope === 'character') {
-            const rawTarget = String(eff.target || '').trim();
+            const rawTarget = resolveProtagonistTarget(String(eff.target || '').trim(), ctx.protagonistName);
             if (!rawTarget) break;
             target = ctx.canonicalizeCharacter ? ctx.canonicalizeCharacter(rawTarget) : rawTarget;
             if (!target) break;
           } else if (scope === 'faction') {
-            const rawTarget = String(eff.target || '').trim();
+            const rawTarget = resolveProtagonistTarget(String(eff.target || '').trim(), ctx.protagonistName);
             if (!rawTarget) break;
             target = ctx.canonicalizeWorldEntity
               ? ctx.canonicalizeWorldEntity('faction', rawTarget)
@@ -138,7 +147,10 @@ export function compileStateEffectsToEvents(
             ? ctx.canonicalizeWorldEntity(eff.entityKind, rawName)
             : rawName;
           if (!canonicalName) break;
-          const rawOwner = typeof eff.owner === 'string' ? eff.owner.trim() : '';
+          const rawOwner =
+            typeof eff.owner === 'string'
+              ? resolveProtagonistTarget(eff.owner.trim(), ctx.protagonistName)
+              : '';
           const canonicalOwner = rawOwner
             ? ctx.canonicalizeCharacter
               ? ctx.canonicalizeCharacter(rawOwner)
@@ -222,7 +234,11 @@ export function summarizeStateEffects(
         const def = defs?.find((m) => m.key === eff.meterKey);
         const label = def?.label || eff.meterKey;
         const unit = def?.unit || '';
-        const prefix = scope !== 'protagonist' && eff.target ? `${eff.target}·` : '';
+        const targetName =
+          scope === 'character' && eff.target
+            ? resolveProtagonistTarget(eff.target.trim(), meta.protagonistName)
+            : eff.target;
+        const prefix = scope !== 'protagonist' && targetName ? `${targetName}·` : '';
         const valText =
           eff.op === 'set'
             ? `=${eff.value}${unit}`

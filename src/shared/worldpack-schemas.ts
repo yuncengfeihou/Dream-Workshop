@@ -333,7 +333,7 @@ export const StoryDirectiveSchema = z.object({
 });
 
 export const WorldPackMetaSchema = z.object({
-  schemaVersion: z.literal(5),
+  schemaVersion: z.literal(6),
   id: z.string().min(1),
   title: z.string().min(1),
   description: z.string().max(2000).optional(),
@@ -344,6 +344,8 @@ export const WorldPackMetaSchema = z.object({
   capabilities: WorldPackCapabilitiesSchema.optional(),
   defaultPresetId: z.string().trim().min(1).optional(),
   protagonistName: z.string().trim().min(1, 'protagonistName 不能为空'),
+  protagonistMode: z.enum(['fixed', 'customizable']),
+  defaultProtagonistProfile: z.string().max(8000).optional(),
   headerFormatHint: z.string(),
   calendarConfig: CalendarConfigSchema,
   meters: z.array(CustomMeterDefSchema),
@@ -617,7 +619,7 @@ export const BundledPresetDocumentSchema = z.object({
 
 export const WorldPackJsonImportSchema = z.object({
   format: z.literal('dreamforge-worldpack-json'),
-  version: z.literal(4),
+  version: z.literal(5),
   exportedAt: finiteNumber.optional(),
   meta: WorldPackMetaSchema.extend({ id: z.string().min(1).optional() }),
   initialState: LiveWorldStateSchema,
@@ -626,6 +628,56 @@ export const WorldPackJsonImportSchema = z.object({
   relations: z.array(WorldPackRelationSchema),
   bundledPreset: BundledPresetDocumentSchema.optional(),
 });
+
+const PersonaAvatarAssetValueSchema = z
+  .string()
+  .trim()
+  .regex(/^personas\/[A-Za-z0-9][A-Za-z0-9._-]{0,96}$/, '头像资产必须为 personas 作用域的上传图片');
+const PersonaAvatarAssetInputSchema = z
+  .union([PersonaAvatarAssetValueSchema, z.literal(''), z.null()])
+  .optional();
+
+export const PlayerPersonaInputSchema = z
+  .object({
+    name: z.string().trim().min(1, '面具名称不能为空').max(60, '面具名称不能超过 60 个字符'),
+    profile: z.string().trim().max(8000, '面具设定不能超过 8000 个字符').optional(),
+    avatarAsset: PersonaAvatarAssetInputSchema,
+  })
+  .strict();
+
+export const PlayerPersonaPatchSchema = z
+  .object({
+    name: z.string().trim().min(1, '面具名称不能为空').max(60, '面具名称不能超过 60 个字符').optional(),
+    profile: z.string().trim().max(8000, '面具设定不能超过 8000 个字符').optional(),
+    avatarAsset: PersonaAvatarAssetInputSchema,
+  })
+  .strict();
+
+export const CreateSavePersonaSchema = z
+  .object({
+    mode: z.enum(['worldpack_default', 'worldpack_renamed', 'global_persona', 'custom']),
+    name: z.string().trim().min(1, '主角姓名不能为空').max(60, '主角姓名不能超过 60 个字符').optional(),
+    profile: z.string().trim().max(8000, '主角设定不能超过 8000 个字符').optional(),
+    avatarAsset: PersonaAvatarAssetInputSchema,
+    personaId: z.string().trim().min(1, 'personaId 不能为空').optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if ((val.mode === 'worldpack_renamed' || val.mode === 'custom') && !val.name) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['name'],
+        message: '该扮演身份模式必须提供非空主角姓名',
+      });
+    }
+    if (val.mode === 'global_persona' && !val.personaId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['personaId'],
+        message: '选用全局面具时必须提供 personaId',
+      });
+    }
+  });
 
 const MeterTurnLimitPatchSchema = z.union([nonNegativeNumber, z.literal(''), z.null()]).optional();
 const CustomMeterDefPatchSchema = CustomMeterDefSchema.extend({
@@ -636,6 +688,7 @@ const CustomMeterDefPatchSchema = CustomMeterDefSchema.extend({
 export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
   description: z.string().max(2000).nullable().optional(),
   defaultPresetId: z.string().trim().nullable().optional(),
+  defaultProtagonistProfile: z.string().max(8000).nullable().optional(),
   meters: z.array(CustomMeterDefPatchSchema).optional(),
   characterMetrics: z.array(CustomMeterDefPatchSchema).optional(),
   factionMetrics: z.array(CustomMeterDefPatchSchema).optional(),

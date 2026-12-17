@@ -65,7 +65,7 @@ async function main() {
   const allEntities = wp.listEntities();
   const allRelations = wp.listRelations();
 
-  assert.equal(meta.schemaVersion, 5, 'WorldPack schemaVersion 应为 5');
+  assert.equal(meta.schemaVersion, 6, 'WorldPack schemaVersion 应为 6');
   assert.ok((meta.regions?.length || 0) >= 5, '应声明完整大区清单');
   assert.ok((meta.storyDirectives?.length || 0) >= 4, '应包含既定日程 storyDirectives');
   assert.ok(meta.capabilities?.regions === true && meta.capabilities?.worldEntities?.enabled === true, '应开启对应 WorldPack 能力开关');
@@ -406,7 +406,8 @@ async function main() {
   const origSavePath = path.join(liveTempDir, `${origSaveId}.sqlite`);
 
   const origMeta: WorldPackMeta = {
-    schemaVersion: 5,
+    schemaVersion: 6,
+    protagonistMode: 'customizable',
     id: origWpId,
     title: '霓虹雨夜·义体侦探社（纯原创零分卷测试卡）',
     description: '纯原创单区赛博侦探设定集 · 验证引擎零改码通用性',

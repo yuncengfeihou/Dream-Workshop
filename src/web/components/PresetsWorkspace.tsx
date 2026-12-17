@@ -74,6 +74,8 @@ interface WorldContextPreviewState {
   worldPackTitle: string;
   writerRulesText: string;
   writerRulesEstTokens: number;
+  protagonistPersonaText?: string;
+  protagonistPersonaEstTokens?: number;
   constantLoreText: string;
   constantLoreCount: number;
   constantLoreEstTokens: number;
@@ -2806,6 +2808,22 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       const sec = SECTION_ORDER.find((s) => s.key === 'systemTop')!;
                       return renderStageSection(sec, groupsBySection.get('systemTop') || []);
                     })()}
+
+                    <PresetContextAnchor
+                      layerTag="L0 极冷缓存"
+                      title="当前主角档案"
+                      detail={
+                        targetWpMeta
+                          ? `作品「${targetWpMeta.title}」的默认主角档案预览（实际游玩按存档面具快照冻结）`
+                          : '选择透视作品后可展开查看 <protagonist_persona> 段落全文'
+                      }
+                      tokens={worldContextPreview?.protagonistPersonaEstTokens}
+                      expandContent={
+                        worldContextPreview?.protagonistPersonaText ||
+                        '请选择「透视作品」以查看实际拼装的 <protagonist_persona> 段落全文。'
+                      }
+                      testId="preset-anchor-protagonist-persona"
+                    />
 
                     <PresetContextAnchor
                       layerTag="L0 极冷缓存"

@@ -1,6 +1,7 @@
 import type { LiveWorldState, WorldPackEntity, WorldPackMeta } from '../../shared/types.js';
 import type { InitialStatePatch } from '../../shared/worldpack-initial-state.js';
 import { deriveEntityCard } from '../../shared/quick-entity.js';
+import { alignInitialStateProtagonist } from '../../shared/opening-state.js';
 
 export function resolveVerifiedWorldPackId(params: {
   detailMetaId?: string | null;
@@ -125,19 +126,28 @@ export function replaceConfigMetaSlice(meta: WorldPackMeta, savedMeta: WorldPack
 }
 
 /**
- * 切片 2：Tab 2「主角与开局」专属切片（主角名）
+ * 切片 2：Tab 2「主角与开局」专属切片（主角模式 / 主角名 / 默认主角档案）
  */
 export function extractOpeningMetaSlice(meta: WorldPackMeta) {
   return {
     protagonistName: (meta.protagonistName || '').trim(),
+    protagonistMode: meta.protagonistMode,
+    defaultProtagonistProfile: (meta.defaultProtagonistProfile || '').trim() || null,
   };
 }
 
 export function replaceOpeningMetaSlice(meta: WorldPackMeta, savedMeta: WorldPackMeta): WorldPackMeta {
-  return {
+  const next: WorldPackMeta = {
     ...meta,
     protagonistName: savedMeta.protagonistName,
+    protagonistMode: savedMeta.protagonistMode,
   };
+  if (savedMeta.defaultProtagonistProfile?.trim()) {
+    next.defaultProtagonistProfile = savedMeta.defaultProtagonistProfile.trim();
+  } else {
+    delete next.defaultProtagonistProfile;
+  }
+  return next;
 }
 
 /**
@@ -218,6 +228,7 @@ export function extractMetaFormSlice(meta: WorldPackMeta): Partial<WorldPackMeta
   return {
     ...cfg,
     ...opening,
+    defaultProtagonistProfile: opening.defaultProtagonistProfile as unknown as string | undefined,
     defaultPresetId: (cfg.defaultPresetId ?? null) as unknown as string | undefined,
     description: cfg.description as unknown as string | undefined,
     capabilities: mech.capabilities,
@@ -258,13 +269,13 @@ export function buildInitialStatePatchPayload(state: LiveWorldState): InitialSta
 }
 
 export function syncInitialStateProtagonist(state: LiveWorldState, from: string, to: string): LiveWorldState {
-  if (state.protagonist.name !== from) return state;
-  const next = structuredClone(state);
-  next.protagonist.name = to;
-  for (const entity of Object.values(next.worldEntities || {})) {
-    if (entity.owner === from) entity.owner = to;
-  }
-  return next;
+  const target = typeof to === 'string' ? to.trim() : '';
+  if (!target) return state;
+  const source = typeof from === 'string' ? from.trim() : '';
+  if (state.protagonist.name !== source && state.protagonist.name !== target) return state;
+  // 与服务端 alignInitialStateProtagonist 同源：同步 owner / directedStances / openLoops /
+  // epistemicFacts 以及 `{{user}}` 占位符，避免本地草稿回写时残留旧主角名。
+  return alignInitialStateProtagonist(state, target, source ? [source] : []);
 }
 
 export type EntityFieldErrorKey = 'comment' | 'id' | 'mvuNames' | 'content' | 'minPhase' | 'maxPhase';

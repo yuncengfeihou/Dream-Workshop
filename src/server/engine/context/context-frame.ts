@@ -8,6 +8,7 @@ import { mergeTextRules } from '../../../shared/text-rules.js';
 import { hasVolatileCondition } from '../../../shared/world-capabilities.js';
 import type {
   LiveWorldState,
+  SavePersonaSnapshot,
   TextTransformRule,
   TurnRecord,
   WorldPackEntity,
@@ -41,6 +42,8 @@ export interface SharedContextFrame {
   /** 挂载易变动态条件的 always 实体（运行时统一降落 L2 热区，Pass 2 与 Copilot 同源） */
   demotedAlwaysEntities: WorldPackEntity[];
   textRules: TextTransformRule[];
+  /** 存档冻结身份快照（来自 save_meta.persona_json；Pass 1 / Pass 2 / Copilot L0 同源渲染） */
+  protagonistPersona: SavePersonaSnapshot;
 }
 
 /**
@@ -60,6 +63,7 @@ export function buildSharedContextFrame(params: {
   const cfg = getEngineConfig();
   const baseWpMeta = worldPack.getMeta();
   const allWpEntities = worldPack.listEntities();
+  const protagonistPersona = saveStore.getPersonaSnapshot();
 
   const lineageTurns = saveStore.getLineageTurns(targetTurnId);
   const projected = projectSaveStateWithIdentity({
@@ -169,5 +173,6 @@ export function buildSharedContextFrame(params: {
     constantEntities,
     demotedAlwaysEntities,
     textRules,
+    protagonistPersona,
   };
 }

@@ -5,6 +5,7 @@ import type {
   DirectorPacket,
   LiveWorldState,
   PresetDocument,
+  SavePersonaSnapshot,
   SkillExecutionDecision,
   StoredDomainEvent,
   TurnRecord,
@@ -12,6 +13,7 @@ import type {
   WorldPackMeta,
 } from '../../shared/types.js';
 import { mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
+import { renderProtagonistPersonaSection } from '../../shared/protagonist-placeholders.js';
 import { resolveMeterDefault, resolveTargetCharBounds } from '../../shared/world-capabilities.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import { callTextLlmJson } from '../llm/text-llm.js';
@@ -219,6 +221,7 @@ export async function runPass1Director(params: {
   actionIntent: ActionIntent;
   allEntities?: WorldPackEntity[];
   constantEntities?: WorldPackEntity[];
+  protagonistPersona?: SavePersonaSnapshot;
   currentRegion?: string;
   canonicalizeName?: (name: string) => string;
   worldExtensionContextText?: string;
@@ -336,6 +339,12 @@ ${directorRulesList.join('\n')}`,
   if (directorPreset.systemTopText) {
     staticSections.push(wrapXmlSection('system_top_preset', directorPreset.systemTopText));
   }
+  const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
+  const protagonistPersona: SavePersonaSnapshot =
+    params.protagonistPersona ?? { source: 'worldpack_default', name: protagonistName, profile: '' };
+  staticSections.push(
+    wrapXmlSection('protagonist_persona', renderProtagonistPersonaSection(protagonistPersona)),
+  );
   const directorRegion = params.currentRegion ?? compiled.currentRegion ?? '';
   const effectiveAllEntities = params.allEntities ?? params.constantEntities ?? [];
   const permittedConstantEntities = (params.constantEntities || []).filter(
@@ -346,7 +355,7 @@ ${directorRulesList.join('\n')}`,
         allEntities: effectiveAllEntities,
       }).allowed,
   );
-  const constantLoreText = renderConstantLore(permittedConstantEntities);
+  const constantLoreText = renderConstantLore(permittedConstantEntities, protagonistName);
   if (constantLoreText) staticSections.push(wrapXmlSection('constant_lore', constantLoreText));
   if (directorPreset.beforeHistoryText) {
     staticSections.push(wrapXmlSection('director_principles', directorPreset.beforeHistoryText));

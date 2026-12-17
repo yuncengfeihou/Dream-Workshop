@@ -230,6 +230,43 @@ export interface WorldPackOpening {
   initialStateOverrides?: OpeningInitialStateOverrides;
 }
 
+// ==================== Player Persona & Protagonist Mode ====================
+
+/** 作品主角模式：fixed = 固定主角（不允许选面具/改名）；customizable = 开放自定 */
+export type WorldPackProtagonistMode = 'fixed' | 'customizable';
+
+/** 全局玩家面具（仅定义“我是谁”：姓名 / 人设 / 可选头像，不携带任何数值或世界状态） */
+export interface PlayerPersona {
+  id: string;
+  name: string;
+  profile: string;
+  avatarAsset?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 存档冻结身份来源：作品默认 / 基于作品默认改名 / 引用全局面具 / 临时自定义 */
+export type SavePersonaSource = 'worldpack_default' | 'worldpack_renamed' | 'global_persona' | 'custom';
+
+/** 建档时冻结写入 save_meta.persona_json 的身份快照（游玩期不可变） */
+export interface SavePersonaSnapshot {
+  source: SavePersonaSource;
+  name: string;
+  profile: string;
+  avatarAsset?: string;
+  personaId?: string;
+  initialBaseAge?: number;
+}
+
+/** POST /api/saves 可选身份入参（省略时默认 worldpack_default） */
+export interface CreateSavePersonaInput {
+  mode: SavePersonaSource;
+  name?: string;
+  profile?: string;
+  avatarAsset?: string | null;
+  personaId?: string;
+}
+
 export interface GuardrailRule {
   key: string;
   label: string;
@@ -690,6 +727,7 @@ export interface DreamForgeWidgetSnapshot {
     title: string;
     description?: string;
     protagonistName: string;
+    protagonistMode: WorldPackProtagonistMode;
     capabilities?: WorldPackCapabilities;
     meters: CustomMeterDef[];
     characterMetrics?: CustomMeterDef[];
@@ -747,6 +785,8 @@ export interface WorldPackMeta {
   capabilities?: WorldPackCapabilities;
   defaultPresetId?: string;
   protagonistName: string;
+  protagonistMode: WorldPackProtagonistMode;
+  defaultProtagonistProfile?: string;
   headerFormatHint: string;
   calendarConfig: CalendarConfig;
   meters: CustomMeterDef[];
@@ -1631,6 +1671,7 @@ export interface SaveMeta {
   timelineRevision: number;
   contentRevision: number;
   openingId: string;
+  persona: SavePersonaSnapshot;
   forkedFromSaveId?: string | null;
   forkedFromTitle?: string | null;
   forkedFromTurnIndex?: number | null;

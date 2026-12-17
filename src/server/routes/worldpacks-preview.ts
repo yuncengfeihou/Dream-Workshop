@@ -1,4 +1,5 @@
 import { computeAgeReport } from '../../shared/calendar.js';
+import { interpolateProtagonistPlaceholders } from '../../shared/protagonist-placeholders.js';
 import { summarizeStateEffects } from '../../shared/state-effects.js';
 import type {
   ActivationPolicy,
@@ -529,13 +530,16 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
     });
 
     const ageReport = computeAgeReport(state, effectiveMeta.calendarConfig);
-    const directoryText = buildLiveScopedDirectory({
-      state,
-      meta: effectiveMeta,
-      ageReport,
-      allEntities,
-      currentRegion,
-    });
+    const directoryText = interpolateProtagonistPlaceholders(
+      buildLiveScopedDirectory({
+        state,
+        meta: effectiveMeta,
+        ageReport,
+        allEntities,
+        currentRegion,
+      }),
+      state.protagonist.name.trim() || effectiveMeta.protagonistName,
+    );
 
     const response: WorldPackSimulateResponse = {
       source,

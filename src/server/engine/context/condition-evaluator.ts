@@ -1,5 +1,9 @@
 import { summarizeStateEffects } from '../../../shared/state-effects.js';
 import {
+  interpolateProtagonistPlaceholders,
+  isProtagonistPlaceholder,
+} from '../../../shared/protagonist-placeholders.js';
+import {
   hasAnyCondition,
   makeWorldEntityKey,
   resolveMeterDefault,
@@ -80,6 +84,9 @@ function evaluateAtomicCondition(
   const weCanon =
     ctx.worldEntityCanonicalizer ?? new WorldEntityCanonicalizer({ entities: allEntities, state });
   const failed: string[] = [];
+  const protagonistName = state.protagonist.name.trim() || meta?.protagonistName?.trim() || '';
+  const resolvePlaceholderName = (raw: string | undefined): string =>
+    isProtagonistPlaceholder(raw) ? protagonistName : raw || '';
 
   if (cond.minElapsedDays !== undefined && state.world.elapsedDays < cond.minElapsedDays) {
     failed.push(`elapsedDays=${state.world.elapsedDays} < minElapsedDays=${cond.minElapsedDays}`);
@@ -142,12 +149,12 @@ function evaluateAtomicCondition(
         const raw = state.protagonist.meters?.[mc.key];
         actual = typeof raw === 'number' && Number.isFinite(raw) ? raw : resolveMeterDefault(def);
       } else if (mc.scope === 'character') {
-        const targetName = charCanon.canonicalizeName(mc.target || '');
+        const targetName = charCanon.canonicalizeName(resolvePlaceholderName(mc.target));
         const def = (meta?.characterMetrics || []).find((m) => m.key === mc.key);
         const raw = targetName ? state.characters[targetName]?.metrics?.[mc.key] : undefined;
         actual = typeof raw === 'number' && Number.isFinite(raw) ? raw : resolveMeterDefault(def);
       } else if (mc.scope === 'faction') {
-        const canonName = weCanon.canonicalizeName('faction', mc.target || '');
+        const canonName = weCanon.canonicalizeName('faction', resolvePlaceholderName(mc.target));
         const key = canonName ? makeWorldEntityKey('faction', canonName) : '';
         const def = (meta?.factionMetrics || []).find((m) => m.key === mc.key);
         const raw = key ? state.worldEntities?.[key]?.metrics?.[mc.key] : undefined;
@@ -207,7 +214,7 @@ function evaluateAtomicCondition(
 
   if (Array.isArray(cond.characterChecks)) {
     for (const cc of cond.characterChecks) {
-      const canonName = charCanon.canonicalizeName(cc.name);
+      const canonName = charCanon.canonicalizeName(resolvePlaceholderName(cc.name));
       const actualStatus = state.characters[canonName]?.status ?? '未登场';
       const hit = actualStatus === cc.status;
       const ok = cc.negate ? !hit : hit;
@@ -267,7 +274,7 @@ function evaluateAtomicCondition(
       }
       if (wc.owner !== undefined || wc.ownerRole === 'protagonist') {
         const expectedOwner = charCanon.canonicalizeName(
-          wc.ownerRole === 'protagonist' ? state.protagonist.name : wc.owner || '',
+          wc.ownerRole === 'protagonist' ? state.protagonist.name : resolvePlaceholderName(wc.owner),
         );
         if ((matchedEnt.owner || '') !== expectedOwner) {
           failed.push(`worldEntity "${matchedEnt.name}".owner=${matchedEnt.owner || '无'} != ${expectedOwner}`);
@@ -363,9 +370,16 @@ export function formatStoryDirectivesXmlText(
     triggeredOnceIdSet?: Set<string>;
     meta?: WorldPackMeta;
     suppressEffects?: boolean;
+    protagonistName?: string;
   },
 ): string {
   if (directives.length === 0) return '';
+  const activeProtagonist =
+    options?.protagonistName?.trim() || options?.meta?.protagonistName?.trim() || '';
+  const summaryMeta =
+    options?.meta && activeProtagonist && options.meta.protagonistName !== activeProtagonist
+      ? { ...options.meta, protagonistName: activeProtagonist }
+      : options?.meta;
   return directives
     .map((d) => {
       const kindLabel = DIRECTIVE_KIND_LABELS[d.kind] || d.kind;
@@ -375,16 +389,22 @@ export function formatStoryDirectivesXmlText(
           : d.lifecycle === 'until_resolved'
             ? '持续至核销'
             : '条件常驻';
-      let line = `- [${kindLabel}·${lifeLabel}] ${d.title}：${d.instruction}`;
+      const titleText = activeProtagonist
+        ? interpolateProtagonistPlaceholders(d.title, activeProtagonist)
+        : d.title;
+      const instructionText = activeProtagonist
+        ? interpolateProtagonistPlaceholders(d.instruction, activeProtagonist)
+        : d.instruction;
+      let line = `- [${kindLabel}·${lifeLabel}] ${titleText}：${instructionText}`;
       if (
         !options?.suppressEffects &&
-        options?.meta &&
-        options.triggeredOnceIdSet?.has(d.id) &&
+        summaryMeta &&
+        options?.triggeredOnceIdSet?.has(d.id) &&
         d.lifecycle !== 'persistent' &&
         Array.isArray(d.onFireEffects) &&
         d.onFireEffects.length > 0
       ) {
-        const summaries = summarizeStateEffects(d.onFireEffects, options.meta);
+        const summaries = summarizeStateEffects(d.onFireEffects, summaryMeta);
         if (summaries.length > 0) {
           const hasPhase = d.onFireEffects.some((e) => e.kind === 'phase');
           const phaseNote = hasPhase ? '；含阶段跃迁，新阶段词条与目录自下一回展开' : '';
@@ -601,6 +621,7 @@ export function evaluateStoryDirectives(params: {
       triggeredOnceIdSet: new Set(triggeredOnceDirectiveIds),
       meta: params.meta,
       suppressEffects: Boolean(params.copilotMode && !params.unlockHiddenLore),
+      protagonistName: params.state.protagonist.name.trim() || params.meta.protagonistName,
     }),
   };
 }
@@ -641,13 +662,20 @@ export function evaluateActiveCustomModules(params: {
     activeModules.push(mod);
   }
 
+  const protagonistName = params.state.protagonist.name.trim() || params.meta.protagonistName;
   const promptSections: string[] = [];
   for (const mod of activeModules) {
     if (mod.showInPrompt === false) continue;
     const live = params.state.modules?.[mod.id];
-    const lines: string[] = [`▸ ${mod.label}`];
+    const labelText = protagonistName
+      ? interpolateProtagonistPlaceholders(mod.label, protagonistName)
+      : mod.label;
+    const lines: string[] = [`▸ ${labelText}`];
     if (mod.writerRule?.trim()) {
-      lines.push(`  叙事指引：${mod.writerRule.trim()}`);
+      const ruleText = protagonistName
+        ? interpolateProtagonistPlaceholders(mod.writerRule.trim(), protagonistName)
+        : mod.writerRule.trim();
+      lines.push(`  叙事指引：${ruleText}`);
     }
     if (mod.schema === 'kv_map') {
       const entries = live?.kind === 'kv_map' ? live.entries : {};

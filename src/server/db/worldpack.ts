@@ -18,6 +18,7 @@ import type {
 import { runSchemaInitWithVersionGuard, WORLDPACK_SCHEMA_VERSION } from './schema-version.js';
 import { alignInitialStateRename } from '../engine/opening-state.js';
 import { normalizeOpeningInitialStateOverrides } from '../../shared/opening-state.js';
+import { interpolateProtagonistPlaceholders, isProtagonistPlaceholder } from '../../shared/protagonist-placeholders.js';
 
 function safeParseJsonArray<T = string>(raw: unknown): T[] {
   if (typeof raw !== 'string' || !raw.trim()) return [];
@@ -91,6 +92,17 @@ function parseOpeningOverridesJson(raw: unknown) {
   } catch {
     return undefined;
   }
+}
+
+function expandRelationPlaceholders(rel: WorldPackRelation, protagonistName: string): WorldPackRelation {
+  const name = protagonistName.trim();
+  if (!name) return rel;
+  return {
+    ...rel,
+    fromName: isProtagonistPlaceholder(rel.fromName) ? name : rel.fromName,
+    toName: isProtagonistPlaceholder(rel.toName) ? name : rel.toName,
+    description: interpolateProtagonistPlaceholders(rel.description, name),
+  };
 }
 
 function normalizeMeterTurnLimits(defs: CustomMeterDef[]): CustomMeterDef[] {
@@ -253,6 +265,11 @@ export function mergeWorldPackMetaPatch(
     nextDefaultPresetId = cleanId || undefined;
   }
 
+  const nextProtagonistMode =
+    patch.protagonistMode === 'fixed' || patch.protagonistMode === 'customizable'
+      ? patch.protagonistMode
+      : cur.protagonistMode;
+
   const merged: WorldPackMeta = {
     ...cur,
     ...patch,
@@ -260,6 +277,7 @@ export function mergeWorldPackMetaPatch(
     createdAt: cur.createdAt ?? patch.createdAt,
     tags: sanitizedTags,
     schemaVersion: Math.max(WORLDPACK_SCHEMA_VERSION, cur.schemaVersion || WORLDPACK_SCHEMA_VERSION),
+    protagonistMode: nextProtagonistMode,
     ...(nextDefaultPresetId ? { defaultPresetId: nextDefaultPresetId } : {}),
     capabilities:
       patch.capabilities !== undefined
@@ -303,6 +321,13 @@ export function mergeWorldPackMetaPatch(
   if ('description' in patch) {
     if (cleanedDescription) merged.description = cleanedDescription;
     else delete merged.description;
+  }
+  if ('defaultProtagonistProfile' in patch) {
+    const rawProfile = (patch as { defaultProtagonistProfile?: unknown }).defaultProtagonistProfile;
+    const cleanProfile =
+      rawProfile === null || rawProfile === undefined ? '' : String(rawProfile).trim().slice(0, 8000);
+    if (cleanProfile) merged.defaultProtagonistProfile = cleanProfile;
+    else delete merged.defaultProtagonistProfile;
   }
   if ('headerFormatHint' in patch) {
     const rawHint = (patch as { headerFormatHint?: unknown }).headerFormatHint;
@@ -960,41 +985,72 @@ export class WorldPackStore {
   }
 
   /**
-   * 为本轮激活/在场人物提取 1-hop 结构化关系边，确保拆成「一实体一行」后丝毫不丢群像联动脉络
+   * 为本轮激活/在场人物提取 1-hop 结构化关系边，确保拆成「一实体一行」后丝毫不丢群像联动脉络。
+   * 传入 protagonistName 时：`{{user}}` / `{{protagonist}}` 端点按当前存档真实主角名匹配，
+   * 且仅在读取返回的副本中展开占位符（绝不改写库内原始 entity_relations 行）。
    */
-  public getRelationsForNames(names: string[], phase: number, limit = 16): WorldPackRelation[] {
-    if (names.length === 0) return [];
+  public getRelationsForNames(
+    names: string[],
+    phase: number,
+    limit = 16,
+    protagonistName?: string,
+  ): WorldPackRelation[] {
+    const name = typeof protagonistName === 'string' ? protagonistName.trim() : '';
+    if (names.length === 0 && !name) return [];
     const nameSet = new Set(names);
+    if (name) nameSet.add(name);
+    const matchesEndpoint = (endpoint: string): boolean =>
+      nameSet.has(endpoint) || (Boolean(name) && isProtagonistPlaceholder(endpoint));
     const all = this.listRelations(phase);
     const both: WorldPackRelation[] = [];
     const one: WorldPackRelation[] = [];
     for (const rel of all) {
-      const f = nameSet.has(rel.fromName);
-      const t = nameSet.has(rel.toName);
+      const f = matchesEndpoint(rel.fromName);
+      const t = matchesEndpoint(rel.toName);
       if (f && t) both.push(rel);
       else if (f || t) one.push(rel);
     }
-    return [...both, ...one].slice(0, limit);
+    const matched = [...both, ...one].slice(0, limit);
+    if (!name) return matched;
+    return matched.map((rel) => expandRelationPlaceholders(rel, name));
   }
 
   /**
-   * 0ms 强绑定 autoPull 关系拉取：返回与已激活实体强绑定的对端实体名列表
+   * 0ms 强绑定 autoPull 关系拉取：返回与已激活实体强绑定的对端实体名列表。
+   * 传入 protagonistName 时同样支持占位符端点匹配并将返回结果展开为真实主角名。
    */
-  public getAutoPullNeighbors(seedNames: string[], phase: number): Array<{ targetName: string; relation: WorldPackRelation }> {
-    if (seedNames.length === 0) return [];
+  public getAutoPullNeighbors(
+    seedNames: string[],
+    phase: number,
+    protagonistName?: string,
+  ): Array<{ targetName: string; relation: WorldPackRelation }> {
+    const name = typeof protagonistName === 'string' ? protagonistName.trim() : '';
+    if (seedNames.length === 0 && !name) return [];
     const seedSet = new Set(seedNames);
+    if (name) seedSet.add(name);
+    const matchesSeed = (endpoint: string): boolean =>
+      seedSet.has(endpoint) || (Boolean(name) && isProtagonistPlaceholder(endpoint));
+    const resolveEndpoint = (endpoint: string): string =>
+      name && isProtagonistPlaceholder(endpoint) ? name : endpoint;
     const all = this.listRelations(phase).filter((r) => r.autoPull);
     const out: Array<{ targetName: string; relation: WorldPackRelation }> = [];
     const seen = new Set<string>();
     for (const rel of all) {
-      const fIn = seedSet.has(rel.fromName);
-      const tIn = seedSet.has(rel.toName);
-      if (fIn && !tIn && !seen.has(rel.toName)) {
-        seen.add(rel.toName);
-        out.push({ targetName: rel.toName, relation: rel });
-      } else if (tIn && !fIn && !seen.has(rel.fromName)) {
-        seen.add(rel.fromName);
-        out.push({ targetName: rel.fromName, relation: rel });
+      const fIn = matchesSeed(rel.fromName);
+      const tIn = matchesSeed(rel.toName);
+      const expanded = name ? expandRelationPlaceholders(rel, name) : rel;
+      if (fIn && !tIn) {
+        const target = resolveEndpoint(rel.toName);
+        if (!seen.has(target)) {
+          seen.add(target);
+          out.push({ targetName: target, relation: expanded });
+        }
+      } else if (tIn && !fIn) {
+        const target = resolveEndpoint(rel.fromName);
+        if (!seen.has(target)) {
+          seen.add(target);
+          out.push({ targetName: target, relation: expanded });
+        }
       }
     }
     return out;

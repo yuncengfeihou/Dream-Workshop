@@ -69,6 +69,7 @@ import {
   renderLiveEntitiesSection,
   selectTopActivatedEntities,
 } from './context/entity-renderer.js';
+import { interpolateProtagonistPlaceholders } from '../../shared/protagonist-placeholders.js';
 import {
   EntityCanonicalizer,
   WorldEntityCanonicalizer,
@@ -2103,7 +2104,7 @@ export async function runPass0Compiler(params: {
       for (const mn of ent.mvuNames) fullSeedNames.add(mn);
     }
   }
-  const autoPulls = worldPack.getAutoPullNeighbors([...fullSeedNames], phase);
+  const autoPulls = worldPack.getAutoPullNeighbors([...fullSeedNames], phase, protagonistName);
   for (const pull of autoPulls) {
     if (pull.targetName === protagonistName) continue;
     const isTargetMatch = (e: WorldPackEntity) =>
@@ -2199,7 +2200,7 @@ export async function runPass0Compiler(params: {
 
   const mentionedContextNames = Array.from(new Set([...quickFocusEntities, ...memoryMentionedNames]));
   const presentList = [...presentHints];
-  const activeRelations = worldPack.getRelationsForNames(presentList, phase, 24);
+  const activeRelations = worldPack.getRelationsForNames(presentList, phase, 24, protagonistName);
   const relationsText =
     activeRelations.length > 0
       ? `【本场在场人物结构化关系网（1-hop 联查）】\n${activeRelations
@@ -2207,14 +2208,17 @@ export async function runPass0Compiler(params: {
           .join('\n')}`
       : '';
 
-  const liveRosterText = buildLiveScopedDirectory({
-    state,
-    meta,
-    ageReport,
-    allEntities,
-    currentRegion,
-    unlockHiddenLore,
-  });
+  const liveRosterText = interpolateProtagonistPlaceholders(
+    buildLiveScopedDirectory({
+      state,
+      meta,
+      ageReport,
+      allEntities,
+      currentRegion,
+      unlockHiddenLore,
+    }),
+    protagonistName,
+  );
 
   const epistemicDiag = {
     localBoostedByTerms: 0,
@@ -2263,6 +2267,7 @@ export async function runPass0Compiler(params: {
     unlockHiddenLore,
     currentRegion,
     querySurface,
+    protagonistName,
   });
 
   assembleStep.done(

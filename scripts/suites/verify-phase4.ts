@@ -202,7 +202,7 @@ function verifyM20PureSliceBaseline(
     'title', 'author', 'description', 'tags', 'defaultPresetId', 'headerFormatHint', 'uiConfig',
   ], '档案切片');
   assertM20Keys(config.uiConfig, ['themePreset', 'defaultColorMode', 'fontPreset', 'terminology'], '档案切片 uiConfig');
-  assertM20Keys(opening, ['protagonistName'], '主角与开局切片');
+  assertM20Keys(opening, ['protagonistName', 'protagonistMode', 'defaultProtagonistProfile'], '主角与开局切片');
   assertM20Keys(mechanics, [
     'capabilities', 'calendarConfig', 'meters', 'characterMetrics', 'factionMetrics', 'buckets',
     'explicitSkills', 'regions', 'phaseNames', 'customModules', 'storyDirectives',
@@ -228,6 +228,8 @@ function verifyM20PureSliceBaseline(
   assert.equal(Object.hasOwn(config.uiConfig, 'regionAssets'), false);
   assert.equal(Object.hasOwn(config.uiConfig, 'paletteOverrides'), false);
   assert.equal(opening.protagonistName, '沈砚', 'M2-0: 主角名必须 trim');
+  assert.equal(opening.defaultProtagonistProfile, null, 'M2-0: 空白默认主角档案必须归一为 null');
+  assert.equal(opening.protagonistMode, boundary.protagonistMode, 'M2-0: 主角模式纳入主角切片');
   assert.deepEqual(mechanics.narrativeGuidance, { chroniclerExtraRules: null }, 'M2-0: 机制切片仅保留 chroniclerExtraRules');
   assert.equal(Object.hasOwn(mechanics, 'headerFormatHint'), false, 'M2-0: headerFormatHint 归档案切片');
   assert.equal(Object.hasOwn(mechanics.narrativeGuidance, 'antiComplianceDefault'), false);
@@ -486,6 +488,33 @@ function verifyM21DirectSliceBaseline(
   assert.deepEqual(renameState, renameSnapshot, 'M2-1: 主角改名不得修改原状态');
   assert.strictEqual(syncInitialStateProtagonist(renameState, '不匹配姓名', '新主角'), renameState, 'M2-1: 姓名不匹配必须原样返回');
 
+  const stanceState = structuredClone(renameState);
+  stanceState.worldEntities = {
+    ...(stanceState.worldEntities || {}),
+    'item:placeholder': {
+      key: 'item:placeholder', name: '占位持有物', kind: 'item', status: 'active', owner: '{{user}}',
+      summary: '占位持有物', createdTurnId: 'turn_seed', updatedTurnId: 'turn_seed',
+    },
+  };
+  stanceState.characters = {
+    ...(stanceState.characters || {}),
+    '同僚': {
+      status: '活跃', role: '同僚', attitude: '友善', delta: '', tier: 'minor',
+      cse: { core: '', adaptive: '', situational: '' },
+      directedStances: {
+        [from]: { toward: from, stance: '信任', visibility: 'observable', updatedTurnId: 'turn_seed' },
+        '{{user}}': { toward: '{{user}}', stance: '敬重', visibility: 'observable', updatedTurnId: 'turn_seed' },
+      },
+      cseHistory: [],
+    },
+  };
+  const stanceRenamed = syncInitialStateProtagonist(stanceState, from, '新主角');
+  const syncedStances = stanceRenamed.characters['同僚'].directedStances || {};
+  assert.equal(syncedStances['新主角']?.toward, '新主角', 'M2-1: 本地改名同步必须更新 directedStances 键与 toward');
+  assert.equal(Object.hasOwn(syncedStances, from), false, 'M2-1: 旧主角名的 directedStances 键不得残留');
+  assert.equal(Object.hasOwn(syncedStances, '{{user}}'), false, 'M2-1: 占位符 directedStances 键必须展开');
+  assert.equal(stanceRenamed.worldEntities?.['item:placeholder']?.owner, '新主角', 'M2-1: {{user}} owner 必须随改名同步');
+
   assert.strictEqual(worldPackStudioModule.extractOpeningMetaSlice, extractOpeningMetaSlice);
   assert.strictEqual(worldPackStudioModule.extractConfigMetaSlice, extractConfigMetaSlice);
   assert.strictEqual(worldPackStudioModule.extractMechanicsMetaSlice, extractMechanicsMetaSlice);
@@ -684,7 +713,7 @@ async function verifyM20ApiBaseline(
   const metaRoute = `${detailRoute}/meta`;
   const readDetail = () => m20Request<{ meta: WorldPackMeta; initialState: LiveWorldState }>(ctx, detailRoute);
   let persisted = (await readDetail()).meta;
-  assert.equal(persisted.schemaVersion, 5, 'M2-0: 落盘 WorldPack 必须为 schemaVersion 5');
+  assert.equal(persisted.schemaVersion, 6, 'M2-0: 落盘 WorldPack 必须为 schemaVersion 6');
 
   // (1) 档案切片：正文写作约定 / 简介 / 标签 / 外观基础字段，不污染机制与隐藏页签
   const configDraft = structuredClone(persisted);
@@ -1224,7 +1253,8 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     epistemicFacts: [],
       };
   const dummyMeta: WorldPackMeta = {
-    schemaVersion: 5,
+    schemaVersion: 6,
+    protagonistMode: 'customizable',
     id: 'test_pack',
     title: '测试世界包',
     description: 'sub',

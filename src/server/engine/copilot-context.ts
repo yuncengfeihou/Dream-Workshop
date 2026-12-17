@@ -1,6 +1,7 @@
 import { filterL2VolumesBeforeWindow } from '../../shared/memory-partition.js';
 import { buildCopilotSystemRolePrompt } from '../../shared/copilot-personas.js';
 import { applyTextRules, mergeTextRules } from '../../shared/text-rules.js';
+import { renderProtagonistPersonaSection } from '../../shared/protagonist-placeholders.js';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import type {
   CopilotLayerSummary,
@@ -8,6 +9,7 @@ import type {
   CopilotPersona,
   LiveWorldState,
   PresetDocument,
+  SavePersonaSnapshot,
   TextTransformRule,
   TurnRecord,
   WorldPackEntity,
@@ -44,6 +46,7 @@ export interface AssembleCopilotPromptParams {
   constantEntities: WorldPackEntity[];
   demotedAlwaysEntities?: WorldPackEntity[];
   allEntities?: WorldPackEntity[];
+  protagonistPersona?: SavePersonaSnapshot;
   preset?: Pick<PresetDocument, 'name' | 'textRules'> | null;
   state: LiveWorldState;
   l2Volumes: MemoryL2Volume[];
@@ -109,6 +112,9 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
 
   // ==================== systemBlocks[0]：角色提示词 + Layer 0 静态设定 ====================
   const effectiveAllEntities = params.allEntities ?? [...constantEntities, ...demotedAlwaysEntities];
+  const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
+  const protagonistPersona: SavePersonaSnapshot =
+    params.protagonistPersona ?? { source: 'worldpack_default', name: protagonistName, profile: '' };
   const copilotRegion =
     compiled?.currentRegion || resolveCurrentRegion(state.world.location, meta, effectiveAllEntities);
   const constantLoreText = renderConstantLore(
@@ -120,10 +126,14 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
         unlockHiddenLore,
       }).allowed,
     ),
+    protagonistName,
   );
   const coldSections: string[] = [
     wrapXmlSection('copilot_role', buildCopilotRolePrompt(persona, unlockHiddenLore, customRolePrompt)),
   ];
+  coldSections.push(
+    wrapXmlSection('protagonist_persona', renderProtagonistPersonaSection(protagonistPersona)),
+  );
   if (constantLoreText) coldSections.push(wrapXmlSection('constant_lore', constantLoreText));
   if (preset?.name) {
     coldSections.push(
@@ -248,6 +258,7 @@ export function assembleCopilotPrompt(params: AssembleCopilotPromptParams): Asse
         compiled.mentionedContextNames || [],
         unlockHiddenLore,
         meta,
+        protagonistName,
       ),
     )
     .join('\n\n');

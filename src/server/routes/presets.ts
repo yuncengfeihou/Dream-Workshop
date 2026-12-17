@@ -5,13 +5,14 @@ import type { PresetModule, PresetSlot } from '../../shared/types.js';
 import { hasVolatileCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { TextTransformRuleSchema } from '../../shared/worldpack-schemas.js';
 import { renderConstantLore } from '../engine/context/entity-renderer.js';
+import { interpolateProtagonistPlaceholders, renderProtagonistPersonaSection } from '../../shared/protagonist-placeholders.js';
 import {
   describeCadenceDecision,
   resolveEffectiveCadencePrompt,
   shouldInjectCadencePrompt,
 } from '../../shared/cadence-prompts.js';
 import { buildPass2WriterRulesText } from '../engine/pass2-writer.js';
-import { estimateTokens } from '../llm/retrieval.js';
+import { estimateTokens, wrapXmlSection } from '../llm/retrieval.js';
 import {
   buildDefaultNativePreset,
   interpolatePresetText,
@@ -262,6 +263,8 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       protagonistName: string;
       writerRulesText: string;
       writerRulesEstTokens: number;
+      protagonistPersonaText: string;
+      protagonistPersonaEstTokens: number;
       constantLoreText: string;
       constantLoreCount: number;
       constantLoreEstTokens: number;
@@ -292,7 +295,14 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
           .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
         protagonist = c.req.query('protagonist') || meta.protagonistName || '主角';
         const writerRulesText = buildPass2WriterRulesText(meta);
-        const constantLoreText = renderConstantLore(constantList);
+        const protagonistPersonaText = wrapXmlSection(
+          'protagonist_persona',
+          renderProtagonistPersonaSection({
+            name: protagonist,
+            profile: interpolateProtagonistPlaceholders(meta.defaultProtagonistProfile || '', protagonist),
+          }),
+        );
+        const constantLoreText = renderConstantLore(constantList, protagonist);
         const chroniclerExtraRules = meta.narrativeGuidance?.chroniclerExtraRules?.trim() || '';
         worldContextPreview = {
           worldPackId: meta.id,
@@ -300,6 +310,8 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
           protagonistName: meta.protagonistName,
           writerRulesText,
           writerRulesEstTokens: estimateTokens(writerRulesText),
+          protagonistPersonaText,
+          protagonistPersonaEstTokens: estimateTokens(protagonistPersonaText),
           constantLoreText,
           constantLoreCount: constantList.length,
           constantLoreEstTokens: estimateTokens(constantLoreText),

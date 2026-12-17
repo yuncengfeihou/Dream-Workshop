@@ -40,7 +40,8 @@ function createTempDir(): string {
 
 function makeMeta(): WorldPackMeta {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
+    protagonistMode: 'customizable',
     id: 'wp_rollback_test',
     title: '时间线回滚测试世界',
     description: '通用奇幻',
@@ -1395,7 +1396,7 @@ async function runRT9() {
 
 async function main() {
   console.log('🧪 启动造梦工坊 v0.6.0 线性时间线 / 物理回滚 / 覆盖重续 / 独立分叉 验收套件...\n');
-  assert.equal(SAVE_SCHEMA_VERSION, 8);
+  assert.equal(SAVE_SCHEMA_VERSION, 9);
   const tmpDir = createTempDir();
   const wpPath = path.join(tmpDir, 'wp.sqlite');
   const wp = new WorldPackStore(wpPath);

@@ -262,6 +262,7 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
       constantEntities,
       demotedAlwaysEntities,
       allEntities: allWpEntities,
+      protagonistPersona: frame.protagonistPersona,
       preset,
       state,
       l2Volumes,

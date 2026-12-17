@@ -1785,12 +1785,16 @@ export const WorldPackStudio: React.FC<Props> = ({
           : structuredClone(detail.initialState);
         const shouldSaveMeta = openingMetaDirty || Boolean(protagonistRename);
         const shouldSaveInitialState = initialStateDirty || Boolean(options?.saveInitialState && initialStateDirty);
-        if (protagonistRename && shouldSaveInitialState && nextInitialState.protagonist.name === protagonistRename.from) {
+        if (protagonistRename && shouldSaveInitialState) {
           nextInitialState = syncInitialStateProtagonist(nextInitialState, protagonistRename.from, nextProtName);
         }
 
         if (shouldSaveMeta) {
-          const slicePatch = { protagonistName: nextProtName } as Partial<WorldPackMeta>;
+          const openingSlice = extractOpeningMetaSlice(metaDraft);
+          const slicePatch = {
+            ...openingSlice,
+            protagonistName: nextProtName,
+          } as Partial<WorldPackMeta> & { defaultProtagonistProfile?: string | null };
           const preLint = await runLintCheck(targetWpId, { meta: slicePatch });
           if (seq !== wpLoadSeqRef.current) return false;
           if (!preLint) return false;
@@ -1810,7 +1814,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           setDetail((prev) => {
             if (!prev || prev.meta.id !== targetWpId) return prev;
             const syncedInitial =
-              protagonistRename && prev.initialState.protagonist.name === protagonistRename.from
+              protagonistRename
                 ? syncInitialStateProtagonist(prev.initialState, protagonistRename.from, savedMeta.protagonistName)
                 : prev.initialState;
             return { ...prev, meta: savedMeta, initialState: syncedInitial };
@@ -3030,7 +3034,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               已修改：
               {[
                 tab === 'config' && configMetaDirty ? '作品档案' : '',
-                tab === 'opening' && openingMetaDirty ? '主角名' : '',
+                tab === 'opening' && openingMetaDirty ? '主角设定' : '',
                 tab === 'opening' && initialStateDirty ? '开局初始状态' : '',
                 tab === 'opening' && openingOrderDirty ? '开场白排序' : '',
                 tab === 'mechanics' && mechanicsCombinedDirty ? '玩法与规则' : '',

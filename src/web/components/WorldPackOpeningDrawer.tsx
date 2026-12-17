@@ -15,6 +15,7 @@ import {
   resolveEffectiveOpeningPreview,
 } from '../../shared/opening-state.js';
 import { mergeTextRules } from '../../shared/text-rules.js';
+import { interpolateProtagonistPlaceholders } from '../../shared/protagonist-placeholders.js';
 import type {
   DreamForgeWidgetSnapshot,
   LifeStatus,
@@ -167,6 +168,10 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
     opening: openingDraft,
     allEntities: entities,
   });
+  const previewProse = interpolateProtagonistPlaceholders(
+    openingDraft.content,
+    meta.protagonistName?.trim() || '主角',
+  );
 
   const mergedDisplayRules = mergeTextRules(globalTextRules, undefined, meta.textRules);
   const overrides = openingDraft.initialStateOverrides || {};
@@ -984,7 +989,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                 </div>
                 <div className="min-h-[260px] flex-1 overflow-y-auto">
                   <ProseRenderer
-                    prose={openingDraft.content}
+                    prose={previewProse}
                     explicitSkills={meta.explicitSkills}
                     textRules={mergedDisplayRules}
                     uiExtensions={meta.uiExtensions}

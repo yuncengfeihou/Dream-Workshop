@@ -5,6 +5,7 @@ import type {
   BookmarkListEntry,
   BookmarkRecord,
   CanonExcerpt,
+  CreateSavePersonaInput,
   CopilotMessageRecord,
   CopilotTopicRecord,
   DirectiveEvaluationDetail,
@@ -20,6 +21,7 @@ import type {
   OpeningInitialStateOverrides,
   OpenLoopItem,
   PipelineNotice,
+  PlayerPersona,
   PresetDocument,
   PresetModule,
   PresetSlot,
@@ -44,6 +46,7 @@ import type {
   WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
+  WorldPackProtagonistMode,
   WorldPackRelation,
   WorldPackSimulateRequest,
   WorldPackSimulateResponse,
@@ -64,6 +67,9 @@ export interface WorldPackListItem {
   createdAt: number;
   workKind: 'adaptation' | 'original';
   protagonistName: string;
+  protagonistMode: WorldPackProtagonistMode;
+  defaultProtagonistProfile?: string;
+  calendarAgingEnabled: boolean;
   defaultPresetId?: string;
   entityCount: number;
   relationCount: number;
@@ -529,7 +535,13 @@ export const api = {
           body: JSON.stringify(draft),
         })
       : req<{ report: WorldPackLintReport }>(`/api/worldpacks/${encodeURIComponent(id)}/lint`),
-  updateWorldPackMeta: (id: string, patch: Partial<WorldPackMeta> & { defaultPresetId?: string | null }) =>
+  updateWorldPackMeta: (
+    id: string,
+    patch: Partial<WorldPackMeta> & {
+      defaultPresetId?: string | null;
+      defaultProtagonistProfile?: string | null;
+    },
+  ) =>
     req<{ meta: WorldPackMeta }>(`/api/worldpacks/${encodeURIComponent(id)}/meta`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -697,6 +709,24 @@ export const api = {
     );
   },
 
+  // ==================== Global Player Personas ====================
+  listPersonas: () => req<{ personas: PlayerPersona[] }>('/api/personas'),
+  createPersona: (body: { name: string; profile?: string; avatarAsset?: string | null }) =>
+    req<{ persona: PlayerPersona }>('/api/personas', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updatePersona: (
+    id: string,
+    patch: { name?: string; profile?: string; avatarAsset?: string | null },
+  ) =>
+    req<{ persona: PlayerPersona }>(`/api/personas/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  deletePersona: (id: string) =>
+    req<{ ok: boolean }>(`/api/personas/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   // ==================== Presets & Rules ====================
   listPresets: () => req<{ presets: PresetDocument[]; usage?: Record<string, PresetUsageInfo> }>('/api/presets'),
   createPreset: (body: { name?: string; description?: string; cloneFromId?: string; ownerWorldPackId?: string }) =>
@@ -839,6 +869,8 @@ export const api = {
         protagonistName?: string;
         writerRulesText: string;
         writerRulesEstTokens: number;
+        protagonistPersonaText?: string;
+        protagonistPersonaEstTokens?: number;
         constantLoreText: string;
         constantLoreCount: number;
         constantLoreEstTokens: number;
@@ -875,6 +907,8 @@ export const api = {
     openingId?: string;
     presetId?: string;
     title?: string;
+    persona?: CreateSavePersonaInput;
+    initialBaseAge?: number | null;
     customOpening?: {
       title?: string;
       content: string;

@@ -180,6 +180,7 @@ export function buildWidgetSnapshot(params: {
       title: worldPackMeta.title,
       ...(worldPackMeta.description ? { description: worldPackMeta.description } : {}),
       protagonistName: state.protagonist.name || worldPackMeta.protagonistName,
+      protagonistMode: worldPackMeta.protagonistMode,
       capabilities: worldPackMeta.capabilities,
       meters: worldPackMeta.meters || [],
       characterMetrics: worldPackMeta.characterMetrics,
