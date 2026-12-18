@@ -2,9 +2,9 @@
 
 > **更新时间**　2026-12-18 ｜ **当前版本**　`DreamForge v0.16.0`（SAVE 10 / WORLDPACK 6 / CANON 1 / PRESET 5 / 142 路由）｜ **放行状态**　**v0.16 应用插件系统已完成两轮独立复核查漏补缺（R-01 ~ R-38）、PL-01 ~ PL-23 回归与 V1/V3 验收，方案已正式落盘归档**
 > **当前主线**　v0.16.0 已封板；主审核代理按 `docs/design/archive/[已完成]造梦工坊v0.16应用插件系统架构与施工方案.md` 复核第三方施工成果并完成查漏补缺与验收收口，无活跃施工方案。
-> **工作区**　`main` 包含 v0.16 全量改动与主审核修复（尚未提交 Git）；`data/`、`.env`、`logs/`、`data/plugins/` 与临时隔离文件均被 `.gitignore` 忽略；提交前核验严禁暂存 `data/`、`.env`、日志、本地截图、`dist/` 或 `plugins/` 下的运行期数据。
+> **工作区**　v0.16.0 主体已提交（`8ac1e3a`），本次同步修订全仓契约/工程规范/指南/索引与 `.gitignore`（补入 `data/personas.json`）并将 v0.10–v0.12 验收报告迁入 `docs/reports/archive/`；`data/`、`.env`、`logs/`、`data/plugins/` 与临时隔离文件均被 `.gitignore` 忽略；提交前核验严禁暂存 `data/`、`.env`、日志、本地截图、`dist/` 或 `plugins/` 下的运行期数据。
 > **上次服务核验**　2026-12-18，`pnpm run server:restart` 已重启最新构建，`GET http://127.0.0.1:3789/api/health` 返回 HTTP 200、`ok: true`、`engine: "造梦工坊 DreamForge v0.16.0"`；日志位于 `logs/server-console*.log`。
-> **契约与方案同步**　[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)（头部基线 + §4.12 + 转换矩阵 + 五问门禁 + 演进指针）、[ARCHITECTURE.md](./ARCHITECTURE.md) 与 [docs/README.md](./docs/README.md) 均已同步至 `v0.16.0` 与主审核修复后的运行真源；`docs/design/` 一级目录仅保留常驻核心契约，v0.16 方案已迁入 `docs/design/archive/` 并改名 `[已完成]`；验收主报告见 [docs/reports/造梦工坊v0.16.0独立复核与验收报告.md](./docs/reports/造梦工坊v0.16.0独立复核与验收报告.md)。
+> **契约与方案同步**　[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)（头部基线 + §4.12 + 转换矩阵 + 五问门禁 + 演进指针）、[AGENTS.md](./AGENTS.md)、[README.md](./README.md)、[ARCHITECTURE.md](./ARCHITECTURE.md)、[docs/README.md](./docs/README.md)、三大开发/迁移指南、工作区 `.agents/skills/` 与 `.env.example` 均已全量对齐 `v0.16.0`；`docs/design/` 一级目录仅保留常驻核心契约，`docs/reports/` 一级目录仅保留 `造梦工坊v0.16.0独立复核与验收报告.md`。
 
 ---
 
@@ -15,7 +15,7 @@
 - [√] **Batch 3｜引擎上下文投影、状态操作校验与 Pass 3 守卫**：`projectPluginStatesAt` 按 `turns.turn_index ASC, plugin_id ASC, seq ASC` 重放；仅渲染 L2 热区 `<world_extension_context>` 并写入 `TurnInspectSnapshot.pluginContexts`；`ActionIntent.pluginStateOps` 校验与继承清洗；`plugin_save_kv` 与回合间 `state-ops`（409 `REVISION_CONFLICT` / `AFTERMATH_BUSY`）；附件四重校验与 `attachment_revision` 解耦。
 - [√] **Batch 4｜18 条 API 路由与工程隔离**：`GET /api/events/stream`、插件管理 10 条、存档插件/附件/媒体 7 条；静态业务路由 `124 → 142`；`CreateAppOptions` 注入隔离路径；媒体支持 `200` / `Range 206` / `416` / `404 MEDIA_MISSING`。
 - [√] **Batch 5｜前端运行时、管理面与 UI 接入**：`src/web/plugins/plugin-runtime.tsx`（`?safeMode=1`、SSE、Shadow DOM 槽位、只读沙盒 iframe）；`PluginManagerPanel`、`PluginFloatingHost`、`TurnPluginFooter`、`ActionDock` / `PlayWorkspace` / `TurnInspectContent` / `TurnCard` / `App.tsx` 接入。
-- [√] **Batch 6｜开发者工具包、压测夹具与回归套件**：`plugins/dreamforge-plugin.d.ts`、`plugins/README.md`、`docs/guides/应用插件开发指南.md`；`pnpm run plugin:check`；`scripts/fixtures/stress-test-plugin/`；`verify-plugins.ts`（PL-01 ~ PL-22）；`test:invariants` 扩展 T84–T87；`verify:all` 并入 `test:plugins`。
+- [√] **Batch 6｜开发者工具包、压测夹具与回归套件**：`plugins/dreamforge-plugin.d.ts`、`plugins/README.md`、`docs/guides/应用插件开发指南.md`；`pnpm run plugin:check`；`scripts/fixtures/stress-test-plugin/`；`verify-plugins.ts`（PL-01 ~ PL-23）；`test:invariants` 扩展 T84–T87；`verify:all` 并入 `test:plugins`。
 - [√] **主审核独立复核 R-01 ~ R-15**：详见验收报告第二节，核心修复包括：
   - Pass 0 叠加本回冻结 `pluginStateOps`（`applyPluginStateOpsToProjection`）并对插件状态注入实施 6000 字共享预算（`budgetPluginStatesForInjection`）；
   - 宿主 RPC 两模式统一激活/停用守卫、`in_process` 停机死锁修复、并发启动合并与超时清理、`reload` 熔断/安全停机一致性、激活超时取消幽灵插件、重启 RPC 代次隔离；
@@ -34,6 +34,6 @@
 
 ## 3. 交接备忘与已知边界
 
-- **透明未覆盖项**　本轮未消耗真实收费 LLM API 执行在线端到端流式生成（PL-01 ~ PL-22 使用本地 Mock LLM 与隔离临时目录）；V2 页面实测沿用施工阶段隔离副本结果。
+- **透明未覆盖项**　本轮未消耗真实收费 LLM API 执行在线端到端流式生成（PL-01 ~ PL-23 使用本地 Mock LLM 与隔离临时目录）；V2 页面实测沿用施工阶段隔离副本结果。
 - **本地旧数据注意**　`SAVE_SCHEMA_VERSION = 10` 零向后兼容：旧 v9 存档不匹配时由 `PRAGMA user_version` 报错拒绝加载，需按仓库规则重建/离线处理；本次未改动真实 `data/saves/`。
 - **后续建议**　可在下一次提交前按 `git status` 复核并提交 v0.16 全量改动（注意排除 `data/`、`.env`、`logs/`、`dist/`、`plugins/` 运行期数据）；若后续引入 v0.17 方案，按三态前缀在 `docs/design/` 新建并同步契约与索引。

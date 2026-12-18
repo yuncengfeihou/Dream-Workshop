@@ -2,7 +2,7 @@
  * DreamForge（造梦工坊）v0.16 应用插件开发者类型声明 —— 唯一真源（Single Source of Truth）。
  *
  * 本文件仅包含类型声明，不含任何运行时代码；插件 `server.mjs` / `client.mjs` 可直接通过 JSDoc
- * `@typedef {import('../plugins/dreamforge-plugin.js').DreamForgeServerSdk} ServerSdk` 引用。
+ * `@typedef {import('../dreamforge-plugin.js').DreamForgeServerSdk} ServerSdk` 引用。
  *
  * 运行模式切换（Android/Termux 低内存或 Phantom Process Killer 环境）：
  *   环境变量 `DF_PLUGIN_RUNTIME_MODE=host_process | in_process`（默认 `host_process`）。

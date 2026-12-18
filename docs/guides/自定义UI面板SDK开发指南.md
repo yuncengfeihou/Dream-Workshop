@@ -76,7 +76,7 @@ interface DreamForgeWidgetSnapshot {
     title: string;
     description?: string;
     protagonistName: string;
-    companionName?: string;
+    protagonistMode: 'fixed' | 'customizable';
     capabilities?: WorldPackCapabilities;
     meters: CustomMeterDef[];
     characterMetrics?: CustomMeterDef[];

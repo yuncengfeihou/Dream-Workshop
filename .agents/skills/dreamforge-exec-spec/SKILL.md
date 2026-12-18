@@ -65,7 +65,7 @@ description: >-
 
 ### 6. 量化回归用例与验收门禁（交差标准）
 - 明确列出第三方 Agent **必须补充的自动化回归断言**（写清目标测试脚本路径，如 `scripts/suites/verify-phase3.ts` / `verify-invariants.ts`，同时覆盖正常落盘 + 清空落盘 + 非法输入 400/409 负例）；
-- 列出本次必须全绿的命令清单（首推一键离线全量门禁 **`pnpm run verify:all`**，覆盖 `tsc --noEmit`、`lint:worldpack`、`test:invariants`、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:phase3`、`test:phase4` 与 `vite build`）；
+- 列出本次必须全绿的命令清单（首推一键离线全量门禁 **`pnpm run verify:all`**，覆盖 `tsc --noEmit`、`lint:worldpack`、`test:text-llm`、`test:invariants`、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:plugins`、`test:phase3`、`test:phase4` 与 `vite build`）；
 - 若改动了可运行前后端代码，明确要求第三方汇报改动文件清单、跑过的命令与原始结果（以及未覆盖项），再交由 Antigravity 按 [dreamforge-audit](../dreamforge-audit/SKILL.md) 模式 B 独立验收与 `pnpm run server:restart` 重启交付。
 
 ---

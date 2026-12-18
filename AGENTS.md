@@ -15,9 +15,11 @@
 ├── 造梦工坊及小说改编角色卡开发经验文档.md          # 引擎调优、记忆边界与 WorldPack 实战避坑主库
 ├── .env / .env.example                            # 本地模型密钥与可选外部只读素材路径（.env 严禁提交 Git）
 ├── docs/                                          # 统一文档中心（README.md 总索引 + guides/ + design/ + reports/）
+├── plugins/                                       # v0.16 应用插件源码目录与唯一类型真源（dreamforge-plugin.d.ts）
+├── .agents/skills/                                # 工作区专项工程审查与第三方施工方案编写技能
 ├── src/                                           # TypeScript 全栈源码（shared / server / web）
 ├── scripts/                                       # 自动化回归套件（suites/）与千轮评测（benchmarks/）
-└── data/                                          # 本地运行数据（worldpacks / presets / saves / benchmarks / assets）
+└── data/                                          # 本地运行数据（worldpacks / presets / saves / personas / plugins / assets）
 ```
 
 ---
@@ -44,8 +46,9 @@
 2. **主笔纯净写作与状态边界红线**：
    - 全部状态变更唯一归口 Pass 3 后台场记与确定性系统规则（`layer = 0`），**严禁退回让 Pass 2 主笔在正文输出状态更新标签（如 `<UpdateVariable>` / JSONPatch），也严禁引入 EJS / 自由 JS 脚本直接读写状态树或拼装 Prompt**；纯视觉美化标签仅限 `for_display` 与沙盒 iframe 微件。
    - 创作者自定义状态模块严格锁定扁平原子容器（`kv_map` / `metric_map` / `item_list`），Pass 2/3 Prompt 按世界包已启用能力与活跃模块动态裁剪，守住场记单次严格 JSON 高成功率。
+   - **应用插件边界（v0.16）**：插件严禁直连宿主 SQLite 或绕过引擎事务修改核心 `LiveWorldState`；剧情相关插件状态仅走 `plugin_turn_states`（仅入 L2 热区），异步回合附件走 `turn_attachments` + `taskToken` + `attachment_revision` 正交通道，非剧情存档级偏好走 `plugin_save_kv`；前端插件仅限 Shadow DOM 挂载槽与 `sandbox="allow-scripts"` 只读 iframe（严禁 `allow-same-origin` 或宿主写入桥）。
 3. **密钥安全与隐私隔离**：
-   - 所有 API Key 仅存放在本地 `.env` 或服务端 `data/engine-settings.json`（均已被 `.gitignore` 忽略），严禁硬编码写入源码、文档或终端日志；推送公开仓库前必须确认无个人存档、隐私状态或第三方私有资产混入暂存区。
+   - 所有 API Key 仅存放在本地 `.env` 或服务端 `data/engine-settings.json`（连同 `data/personas.json`、`data/plugins/`、`data/saves/` 均已被 `.gitignore` 忽略），严禁硬编码写入源码、文档或终端日志；推送公开仓库前必须确认无个人存档、面具隐私状态或第三方私有资产混入暂存区。
 4. **零向后兼容、不计 API 成本与数据库版本守卫**：
    - 本引擎为本地自用持续演进项目，**无需保留旧格式、旧字段、已淘汰开关的向后兼容分支或 `ALTER TABLE` 渐进迁移逻辑**，也不得为省模型费而跳过真模型验证或阉割召回精度。
    - 全部 SQLite 存储（`SaveStore` / `WorldPackStore` / `CanonRagStore`）统一受 [src/server/db/schema-version.ts](./src/server/db/schema-version.ts) 的 `PRAGMA user_version` 守卫：调整表结构或不兼容字段时**必须同步递增对应 `*_SCHEMA_VERSION`**；旧文件版本不匹配时直接报错拒绝加载，由用户删除重建。
@@ -57,7 +60,7 @@
 6. **数据存储全本地服务端化（严禁浏览器业务存储）**：
    - 全部持久化数据（存档、世界包、资产、主题偏好、草稿、阅读位置等）一律存储在本地服务端（SQLite 或 `data/`），**严禁使用 `localStorage` / `sessionStorage` / `IndexedDB` 存放业务数据**（唯一必要例外：服务端不可达时前端日志补传队列 `src/web/logger.ts` 的临时断网缓冲）。新增偏好/草稿类状态统一走 `/api/ui-state` 落盘 `data/ui-state.json`。
 7. **上下文与世界包契约守卫（含架构/交接必审门禁）**：
-   - 凡改动上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2/FTS/向量）、状态投影、路由、导演或 WorldPack 导入/校验相关代码，动工前必须先核对 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 中的 **数学不变量、状态转换矩阵、生命周期铁律、WorldPack 正交契约与「契约影响五问」**；改动后必须通过 `pnpm run test:invariants` 与 `pnpm run lint:worldpack`。
+   - 凡改动上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2/FTS/向量）、状态投影、路由、导演或 WorldPack 导入/校验相关代码，动工前必须先核对 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 中的 **数学不变量、状态转换矩阵、生命周期铁律、WorldPack 正交契约与「契约影响五问」**；改动后必须通过 `pnpm run test:invariants`、`pnpm run lint:worldpack`、`pnpm run test:plugins` / `pnpm run plugin:check`（全量推荐 `pnpm run verify:all`）。
    - **契约文档同步铁律**：每次进行架构升级、数据结构/能力模型调整，或执行跨会话交接时，必须主动评估并按需更新 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)（以及 [ARCHITECTURE.md](./ARCHITECTURE.md) / [docs/README.md](./docs/README.md)），保持契约正文 100% 反映当前已验收生效的运行真源（未实施规划保留在 `docs/design/` 各自方案中，待验收通过后再正式合入），杜绝文档滞后或内部自相矛盾。
 8. **方案反过度设计、审查分级收口与源码级完备复核**：
    - **反过度设计红线**：引擎只交付通用底座与单点高杠杆原语，不内置具体玩法前端模板或历史专用兼容导入器；设计新特性前先审视是否会与 `layer = 0/1/2` 事件分层、异步 `backgroundAftermath` 及回滚/重续/重同步形成多入口交叉状态机——能用单点机制吃掉 80%+ 收益的，严禁铺开多层状态机。

@@ -3,7 +3,7 @@
   "version": "0.16.0",
   "private": true,
   "type": "module",
-  "description": "造梦工坊 — 长篇小说改编 AI 文游独立引擎（三段式 Multi-Pass + Event Sourcing SQLite + 多路预设路由 + 批处理 KV Cache）",
+  "description": "造梦工坊 — 面向长篇小说改编与纯原创设定集的 AI 交互文游独立引擎（Pass 0–3 Multi-Pass + Event Sourcing SQLite + 七槽预设 + 全栈插件宿主）",
   "scripts": {
     "dev": "concurrently -k -n api,web -c cyan,magenta \"tsx watch src/server/index.ts\" \"vite\"",
     "dev:server": "tsx watch src/server/index.ts",

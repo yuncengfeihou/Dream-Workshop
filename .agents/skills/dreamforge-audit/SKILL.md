@@ -23,7 +23,7 @@ description: >-
    - 检查路由删除、类型变更、导出符号或测试套件依赖时，**严禁**在 PowerShell 使用浅层 `src\**\*.ts`（会漏检 `src/web/components/`、`src/server/importers/` 等深层目录）；
    - 必须使用递归检索：`Get-ChildItem -Path src,scripts,package.json,docs -Recurse -Include *.ts,*.tsx,*.json,*.md | Select-String -Pattern "<正则>"`。
 3. **重度跨模块全仓审计的分工**：
-   - 若审查覆盖超过 10 个核心模块或需梳理长调用链，优先直连 `qoder-subagent`（`preset: "code-review"` 或 `"arch"`，`mode: "readonly_script"`）做并发初筛，再对每条疑点由主代理实读源码复核定级。
+   - 若审查覆盖超过 10 个核心模块或需梳理长调用链，优先调用可用的只读代码审查子代理或外部审查 MCP 工具做并发初筛，再对每条疑点由主代理实读源码复核定级。
 
 ---
 
@@ -59,7 +59,7 @@ description: >-
    - 每条发现必须写明：**① 代码事实**（精确文件路径 + 行号 + 稳定复现条件）；**② 触发与生命周期**（单点快照 / 持续污染 / 能否自愈）；**③ 产品定级**（`P0 阻断数据损坏或安全漏洞` / `P1 违背契约或日常高频功能损坏` / `P2 体验或局部边界缺口` / `顺手优化`）。
    - 严禁把单点提示瑕疵夸大为 P0/P1；严禁把未核实猜测当实锤。
 2. **必查清单（按需勾选本轮涉及范围）**：
-   - **核心不变量与零硬编码**：推荐一键离线全量门禁 `pnpm run verify:all`（覆盖 `typecheck`、`lint:worldpack`、`test:invariants`、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:phase3`、`test:phase4` 与 `vite build`），重启服务与健康核验统一使用 `pnpm run server:restart`；
+   - **核心不变量与零硬编码**：推荐一键离线全量门禁 `pnpm run verify:all`（覆盖 `typecheck`、`lint:worldpack`、`test:text-llm`、`test:invariants`、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:plugins`、`test:phase3`、`test:phase4` 与 `vite build`），重启服务与健康核验统一使用 `pnpm run server:restart`；
    - **并发与写策略收口**：确认 `src/server/index.ts` 路由层未绕过 `SaveLifecycleService` 散写取消/锁顺序；
    - **安全与隐私隔离**：无硬编码密钥、无浏览器 `localStorage`/`IndexedDB` 业务存储（除 `src/web/logger.ts` 断网缓冲例外）、iframe 保持 `sandbox="allow-scripts"` 无 `allow-same-origin`、无作品名硬编码；
    - **历史包袱与死代码**：检查是否存在无人消费的配置项、双路由、废弃类型别名或滞后契约文档。

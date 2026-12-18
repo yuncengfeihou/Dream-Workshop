@@ -6,6 +6,7 @@ model.md
 data/engine-settings.json
 data/log-settings.json
 data/ui-state.json
+data/personas.json
 data/assets/
 data/tmp/
 data/ai-context/
@@ -17,7 +18,6 @@ data/worldpacks/*.sqlite
 data/worldpacks/*.sqlite-wal
 data/worldpacks/*.sqlite-shm
 data/presets/*.preset.json
-!data/presets/dreamforge-native-v2.preset.json
 data/plugins/
 *.log
 logs/
