@@ -44,6 +44,15 @@ import {
   type SaveUiStateRecord,
 } from '../../shared/ui-state.js';
 import { projectWorldState, type ProjectStateContext, type ProjectStateMetaInput } from '../engine/state-projector.js';
+import type {
+  ActionPluginStateOp,
+  ActionPluginStateOpCore,
+  AttachmentInvalidationPolicy,
+  AttachmentKind,
+  PluginTurnStateRecord,
+  ProjectedPluginState,
+  TurnAttachmentRecord,
+} from '../../shared/plugin-types.js';
 import { buildConjunctiveFtsQueries, type AliasGroupIndex } from '../engine/recall-primitives.js';
 import {
   RecallGraphCache,
@@ -148,6 +157,18 @@ export class RevisionConflictError extends Error {
   }
 }
 
+export type AttachmentWriteErrorCode = 'STALE_TARGET' | 'STALE_PROSE_VERSION' | 'INVALID_ATTACHMENT';
+
+export class AttachmentWriteError extends Error {
+  public readonly code: AttachmentWriteErrorCode;
+
+  constructor(code: AttachmentWriteErrorCode, message: string) {
+    super(message);
+    this.name = 'AttachmentWriteError';
+    this.code = code;
+  }
+}
+
 export interface TurnL1CatchupSnapshot {
   turnId: string;
   turnIndex: number;
@@ -241,6 +262,7 @@ export class SaveStore {
           REFERENCES turns(id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED,
         timeline_revision INTEGER NOT NULL DEFAULT 0,
         content_revision INTEGER NOT NULL DEFAULT 0,
+        attachment_revision INTEGER NOT NULL DEFAULT 0,
         opening_id TEXT NOT NULL,
         initial_state_json TEXT NOT NULL,
         persona_json TEXT NOT NULL,
@@ -366,6 +388,59 @@ export class SaveStore {
         draft_text TEXT NOT NULL DEFAULT '',
         draft_director_note TEXT NOT NULL DEFAULT '',
         updated_at INTEGER NOT NULL
+      );
+
+      -- v0.16 应用插件：时间线绑定状态（事件溯源，沿 turns.turn_index 线性父血统重放）
+      CREATE TABLE IF NOT EXISTS plugin_turn_states (
+        id TEXT PRIMARY KEY,
+        turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+        plugin_id TEXT NOT NULL,
+        state_key TEXT NOT NULL,
+        op TEXT NOT NULL CHECK (op IN ('set', 'remove')),
+        value_json TEXT,
+        prompt_text TEXT,
+        expires_after_turn_index INTEGER,
+        seq INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(turn_id, plugin_id, seq)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_plugin_turn_states_lookup
+        ON plugin_turn_states(turn_id, plugin_id, seq);
+
+      -- v0.16 应用插件：回合附件（小剧场 HTML/Markdown/JSON 直存库内，大图/音频存 .media/ 仅记文件名与字节数）
+      CREATE TABLE IF NOT EXISTS turn_attachments (
+        id TEXT PRIMARY KEY,
+        turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+        turn_prose_version INTEGER NOT NULL,
+        plugin_id TEXT NOT NULL,
+        slot_key TEXT,
+        kind TEXT NOT NULL CHECK (kind IN ('image', 'audio', 'sandboxed_html', 'markdown', 'json')),
+        invalidation_policy TEXT NOT NULL DEFAULT 'prose_bound'
+          CHECK (invalidation_policy IN ('prose_bound', 'turn_bound')),
+        title TEXT,
+        mime_type TEXT,
+        text_content TEXT,
+        json_data TEXT,
+        media_file TEXT,
+        media_bytes INTEGER,
+        meta_json TEXT,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_turn_attachments_turn
+        ON turn_attachments(turn_id, created_at ASC);
+
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_turn_attachments_slot
+        ON turn_attachments(plugin_id, turn_id, slot_key) WHERE slot_key IS NOT NULL;
+
+      -- v0.16 应用插件：存档级非剧情配置 KV（严禁存放随时间线演进的玩法状态）
+      CREATE TABLE IF NOT EXISTS plugin_save_kv (
+        plugin_id TEXT NOT NULL,
+        kv_key TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (plugin_id, kv_key)
       );
 
       CREATE TRIGGER IF NOT EXISTS trg_turns_after_delete
@@ -527,6 +602,7 @@ export class SaveStore {
       headTurnId: String(r.head_turn_id),
       timelineRevision: Number(r.timeline_revision ?? 0),
       contentRevision: Number(r.content_revision ?? 0),
+      attachmentRevision: Number(r.attachment_revision ?? 0),
       openingId: String(r.opening_id),
       persona: normalizeSavePersonaSnapshot(personaRaw, fallbackName),
       forkedFromSaveId: r.forked_from_save_id ? String(r.forked_from_save_id) : null,
@@ -581,7 +657,7 @@ export class SaveStore {
     initialState: LiveWorldState;
     title?: string;
     expectedRevision?: number;
-  }): { meta: SaveMeta; rootTurn: TurnRecord } {
+  }): { meta: SaveMeta; rootTurn: TurnRecord; removedMediaFiles: string[] } {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const curMeta = this.getMeta();
@@ -604,6 +680,10 @@ export class SaveStore {
       if (!root || Number(root.turn_index) !== 0 || root.parent_id !== null) {
         throw new Error('仅在序幕阶段（尚未开始第 1 回合）支持切换开场白');
       }
+      const mediaRows = this.db
+        .prepare('SELECT media_file FROM turn_attachments WHERE turn_id = ? AND media_file IS NOT NULL')
+        .all(root.id) as Array<{ media_file: string }>;
+      const removedMediaFiles = mediaRows.map((r) => String(r.media_file));
       const now = Date.now();
       if (params.title?.trim()) {
         this.db
@@ -618,11 +698,13 @@ export class SaveStore {
           )
           .run(params.openingId, JSON.stringify(params.initialState), now);
       }
-      // 切换开场白等价于重置第 0 回起点：清空锚定在旧序幕上的状态事件、记忆、收藏、Copilot 话题及草稿
+      // 切换开场白等价于重置第 0 回起点：清空锚定在旧序幕上的状态事件、记忆、收藏、Copilot 话题、插件状态/附件及草稿
       this.db.prepare('DELETE FROM domain_events WHERE turn_id = ?').run(root.id);
       this.db.prepare('DELETE FROM bookmarks WHERE turn_id = ?').run(root.id);
       this.db.prepare('DELETE FROM memory_l1 WHERE turn_id = ?').run(root.id);
       this.db.prepare('DELETE FROM copilot_topics WHERE anchor_turn_id = ?').run(root.id);
+      this.db.prepare('DELETE FROM plugin_turn_states WHERE turn_id = ?').run(root.id);
+      this.db.prepare('DELETE FROM turn_attachments WHERE turn_id = ?').run(root.id);
       this.db
         .prepare(
           "UPDATE save_ui_state SET reading_turn_id = ?, reading_offset = 0, reading_at_bottom = 1, draft_text = '', draft_director_note = '', updated_at = ? WHERE id = 1",
@@ -634,7 +716,7 @@ export class SaveStore {
       this.syncTurnProseFts(root.id, '', params.openingProse);
       this.assertForeignKeysCleanNoTx();
       this.db.exec('COMMIT');
-      return { meta: this.getMeta(), rootTurn: this.getTurn(root.id)! };
+      return { meta: this.getMeta(), rootTurn: this.getTurn(root.id)!, removedMediaFiles };
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
@@ -1040,6 +1122,7 @@ export class SaveStore {
       if (params.initialSystemEvents && params.initialSystemEvents.length > 0) {
         this.appendDomainEventsNoTx(id, params.initialSystemEvents);
       }
+      this.insertPluginStateOpsNoTx(id, params.actionIntent?.pluginStateOps, null, now);
 
       this.db
         .prepare(
@@ -1130,11 +1213,19 @@ export class SaveStore {
     restoreDraft?: { text: string; directorNote: string };
     clearDraft?: boolean;
     now: number;
-  }): string[] {
+  }): { removedTurnIds: string[]; removedMediaFiles: string[] } {
     const toRemoveRows = this.db
       .prepare('SELECT id FROM turns WHERE turn_index >= ? ORDER BY turn_index ASC')
       .all(params.cutTurnIndex) as Array<{ id: string }>;
     const removedTurnIds = toRemoveRows.map((r) => String(r.id));
+    const mediaRows = this.db
+      .prepare(
+        `SELECT DISTINCT ta.media_file AS media_file
+         FROM turn_attachments ta JOIN turns t ON t.id = ta.turn_id
+         WHERE t.turn_index >= ? AND ta.media_file IS NOT NULL`,
+      )
+      .all(params.cutTurnIndex) as Array<{ media_file: string }>;
+    const removedMediaFiles = mediaRows.map((r) => String(r.media_file));
 
     this.db
       .prepare(
@@ -1171,7 +1262,57 @@ export class SaveStore {
       this.db.prepare('DELETE FROM turns WHERE turn_index >= ?').run(params.cutTurnIndex);
     }
 
-    return removedTurnIds;
+    return { removedTurnIds, removedMediaFiles };
+  }
+
+  private insertPluginStateOpsNoTx(
+    turnId: string,
+    ops: Array<ActionPluginStateOp | ActionPluginStateOpCore & { pluginId?: string }> | undefined,
+    pluginIdOverride: string | null,
+    now: number,
+    startSeq = 0,
+  ): number {
+    if (!ops || ops.length === 0) return startSeq;
+    const stmt = this.db.prepare(
+      `INSERT INTO plugin_turn_states (
+        id, turn_id, plugin_id, state_key, op, value_json, prompt_text,
+        expires_after_turn_index, seq, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    let seq = startSeq;
+    for (const raw of ops) {
+      const pluginId = String(
+        pluginIdOverride ?? (raw as ActionPluginStateOp).pluginId ?? '',
+      ).trim();
+      const stateKey = String(raw.stateKey || '').trim().slice(0, 80);
+      if (!/^[a-z0-9][a-z0-9_-]{1,47}$/.test(pluginId) || !stateKey) continue;
+      const op = raw.op === 'remove' ? 'remove' : 'set';
+      seq += 1;
+      const valueJson = op === 'set' ? JSON.stringify(raw.value ?? null) : null;
+      const promptText =
+        op === 'set' && typeof raw.promptText === 'string' && raw.promptText.trim()
+          ? raw.promptText.trim().slice(0, 2000)
+          : null;
+      const expires =
+        op === 'set' &&
+        typeof raw.expiresAfterTurnIndex === 'number' &&
+        Number.isInteger(raw.expiresAfterTurnIndex)
+          ? raw.expiresAfterTurnIndex
+          : null;
+      stmt.run(
+        `pts_${crypto.randomBytes(8).toString('hex')}`,
+        turnId,
+        pluginId,
+        stateKey,
+        op,
+        valueJson,
+        promptText,
+        expires,
+        seq,
+        now,
+      );
+    }
+    return seq;
   }
 
   public deleteTurnAndDescendants(params: {
@@ -1179,6 +1320,7 @@ export class SaveStore {
     expectedRevision?: number;
   }): {
     removedTurnIds: string[];
+    removedMediaFiles: string[];
     removedCount: number;
     restoredDraft: { text: string; directorNote: string };
     meta: SaveMeta;
@@ -1186,6 +1328,7 @@ export class SaveStore {
   } {
     const now = Date.now();
     let removedTurnIds: string[] = [];
+    let removedMediaFiles: string[] = [];
     let restoredDraft = { text: '', directorNote: '' };
 
     this.db.exec('BEGIN IMMEDIATE');
@@ -1210,7 +1353,7 @@ export class SaveStore {
         directorNote: sanitizeDraftNote(target.actionIntent?.directorNote ?? ''),
       };
 
-      removedTurnIds = this.truncateTimelineFromTurnTxn({
+      const truncated = this.truncateTimelineFromTurnTxn({
         cutTurnIndex: target.turnIndex,
         newHeadTurnId: parent.id,
         nextRevision: meta.timelineRevision + 1,
@@ -1218,6 +1361,8 @@ export class SaveStore {
         restoreDraft: restoredDraft,
         now,
       });
+      removedTurnIds = truncated.removedTurnIds;
+      removedMediaFiles = truncated.removedMediaFiles;
 
       this.assertForeignKeysCleanNoTx();
       this.db.exec('COMMIT');
@@ -1229,6 +1374,7 @@ export class SaveStore {
     this.assertLinearTimeline();
     return {
       removedTurnIds,
+      removedMediaFiles,
       removedCount: removedTurnIds.length,
       restoredDraft,
       meta: this.getMeta(),
@@ -1254,6 +1400,7 @@ export class SaveStore {
   }): {
     newTurn: TurnRecord;
     removedTurnIds: string[];
+    removedMediaFiles: string[];
     meta: SaveMeta;
     uiState: SaveUiStateRecord;
   } {
@@ -1267,6 +1414,7 @@ export class SaveStore {
         ? Math.max(0, Math.round(params.thinkingMs))
         : null;
     let removedTurnIds: string[] = [];
+    let removedMediaFiles: string[] = [];
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -1287,7 +1435,7 @@ export class SaveStore {
       const parent = this.getTurn(params.expectedParentId);
       if (!parent) throw new Error(`Parent turn not found: ${params.expectedParentId}`);
 
-      removedTurnIds = this.truncateTimelineFromTurnTxn({
+      const truncated = this.truncateTimelineFromTurnTxn({
         cutTurnIndex: target.turnIndex,
         newHeadTurnId: parent.id,
         nextRevision: meta.timelineRevision,
@@ -1295,6 +1443,8 @@ export class SaveStore {
         clearDraft: true,
         now,
       });
+      removedTurnIds = truncated.removedTurnIds;
+      removedMediaFiles = truncated.removedMediaFiles;
 
       this.db
         .prepare(
@@ -1338,6 +1488,7 @@ export class SaveStore {
       if (params.initialSystemEvents && params.initialSystemEvents.length > 0) {
         this.appendDomainEventsNoTx(newId, params.initialSystemEvents);
       }
+      this.insertPluginStateOpsNoTx(newId, params.actionIntent?.pluginStateOps, null, now);
 
       this.db
         .prepare(
@@ -1362,6 +1513,7 @@ export class SaveStore {
     return {
       newTurn: this.getTurn(newId)!,
       removedTurnIds,
+      removedMediaFiles,
       meta: this.getMeta(),
       uiState: this.getSaveUiState(),
     };
@@ -3837,6 +3989,561 @@ export class SaveStore {
       .prepare('SELECT snapshot_json FROM turn_inspect_snapshots WHERE turn_id = ?')
       .get(turnId) as { snapshot_json: string } | undefined;
     return row ? (JSON.parse(row.snapshot_json) as TurnInspectSnapshot) : null;
+  }
+
+  // ==================== v0.16 应用插件：状态投影 / 附件 / KV ====================
+
+  /**
+   * 插件时间线状态确定性投影：
+   * 1) 沿 targetTurnId 的线性父血统严格按 turns.turn_index ASC, plugin_id ASC, seq ASC 重放；
+   * 2) 后写 set 完全覆盖前写，remove 从中间态 Map 删除；
+   * 3) 全部重放完毕后统一按 evalTurnIndex 筛除过期项（expiresAfterTurnIndex < evalTurnIndex），
+   *    过期不复活此前被覆盖的旧值；
+   * 4) 可选 enabledPluginIds：仅保留仍启用的插件的状态（禁用/删除插件不再注入）。
+   */
+  public projectPluginStatesAt(
+    targetTurnId?: string,
+    evalTurnIndex?: number,
+    options?: { enabledPluginIds?: Set<string> | null },
+  ): ProjectedPluginState[] {
+    const targetId = targetTurnId || this.getMeta().headTurnId;
+    const targetRow = this.db
+      .prepare('SELECT turn_index FROM turns WHERE id = ?')
+      .get(targetId) as { turn_index: number } | undefined;
+    if (!targetRow) return [];
+    const effectiveEvalIndex =
+      typeof evalTurnIndex === 'number' && Number.isFinite(evalTurnIndex)
+        ? Math.floor(evalTurnIndex)
+        : Number(targetRow.turn_index);
+    const rows = this.db
+      .prepare(
+        `WITH RECURSIVE chain(id, parent_id, turn_index, d) AS (
+           SELECT id, parent_id, turn_index, 0 FROM turns WHERE id = ?
+           UNION ALL
+           SELECT t.id, t.parent_id, t.turn_index, chain.d + 1
+           FROM turns t JOIN chain ON t.id = chain.parent_id
+           WHERE chain.parent_id IS NOT NULL
+         )
+         SELECT p.id, p.turn_id, p.plugin_id, p.state_key, p.op, p.value_json,
+                p.prompt_text, p.expires_after_turn_index, p.seq, p.created_at
+         FROM plugin_turn_states p JOIN chain ON chain.id = p.turn_id
+         ORDER BY chain.turn_index ASC, p.plugin_id ASC, p.seq ASC`,
+      )
+      .all(targetId) as Array<Record<string, unknown>>;
+
+    const states = new Map<string, ProjectedPluginState>();
+    for (const row of rows) {
+      const pluginId = String(row.plugin_id);
+      const stateKey = String(row.state_key);
+      const key = `${pluginId}\u0000${stateKey}`;
+      const op = String(row.op);
+      if (op === 'remove') {
+        states.delete(key);
+        continue;
+      }
+      let value: unknown = undefined;
+      if (row.value_json !== null && row.value_json !== undefined) {
+        try {
+          value = JSON.parse(String(row.value_json));
+        } catch {
+          value = undefined;
+        }
+      }
+      const promptText =
+        typeof row.prompt_text === 'string' && row.prompt_text.trim()
+          ? row.prompt_text
+          : undefined;
+      states.set(key, {
+        pluginId,
+        stateKey,
+        ...(value !== undefined ? { value } : {}),
+        ...(promptText !== undefined ? { promptText } : {}),
+        expiresAfterTurnIndex:
+          row.expires_after_turn_index !== null && row.expires_after_turn_index !== undefined
+            ? Number(row.expires_after_turn_index)
+            : null,
+        sourceTurnId: String(row.turn_id),
+        seq: Number(row.seq),
+      });
+    }
+
+    const enabled = options?.enabledPluginIds ?? null;
+    const out: ProjectedPluginState[] = [];
+    for (const state of states.values()) {
+      if (
+        state.expiresAfterTurnIndex !== null &&
+        state.expiresAfterTurnIndex < effectiveEvalIndex
+      ) {
+        continue;
+      }
+      if (enabled && !enabled.has(state.pluginId)) continue;
+      out.push(state);
+    }
+    out.sort((a, b) => {
+      if (a.pluginId !== b.pluginId) return a.pluginId < b.pluginId ? -1 : 1;
+      if (a.stateKey !== b.stateKey) return a.stateKey < b.stateKey ? -1 : 1;
+      return a.seq - b.seq;
+    });
+    return out;
+  }
+
+  public getPluginTurnStateRecords(turnId: string): PluginTurnStateRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM plugin_turn_states WHERE turn_id = ?
+         ORDER BY plugin_id ASC, seq ASC`,
+      )
+      .all(turnId) as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      let value: unknown = undefined;
+      if (r.value_json !== null && r.value_json !== undefined) {
+        try {
+          value = JSON.parse(String(r.value_json));
+        } catch {
+          value = undefined;
+        }
+      }
+      return {
+        id: String(r.id),
+        turnId: String(r.turn_id),
+        pluginId: String(r.plugin_id),
+        stateKey: String(r.state_key),
+        op: String(r.op) === 'remove' ? 'remove' : 'set',
+        ...(value !== undefined ? { value } : {}),
+        ...(typeof r.prompt_text === 'string' && r.prompt_text ? { promptText: r.prompt_text } : {}),
+        expiresAfterTurnIndex:
+          r.expires_after_turn_index !== null && r.expires_after_turn_index !== undefined
+            ? Number(r.expires_after_turn_index)
+            : null,
+        seq: Number(r.seq),
+        createdAt: Number(r.created_at),
+      };
+    });
+  }
+
+  /**
+   * 回合间在 HEAD 回合追加插件状态操作（applyHeadStateOps / REST state-ops）。
+   * 仅写 plugin_turn_states；bumpContentRevision 为 true 时递增 content_revision。
+   */
+  public appendPluginStateOpsAtTurn(params: {
+    turnId: string;
+    pluginId: string;
+    ops: ActionPluginStateOpCore[];
+    bumpContentRevision?: boolean;
+  }): { insertedCount: number; contentRevision: number } {
+    const now = Date.now();
+    let insertedCount = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const turn = this.db
+        .prepare('SELECT id FROM turns WHERE id = ?')
+        .get(params.turnId) as { id: string } | undefined;
+      if (!turn) throw new AttachmentWriteError('STALE_TARGET', `Turn not found: ${params.turnId}`);
+      const maxRow = this.db
+        .prepare(
+          'SELECT COALESCE(MAX(seq), 0) AS max_seq FROM plugin_turn_states WHERE turn_id = ? AND plugin_id = ?',
+        )
+        .get(params.turnId, params.pluginId) as { max_seq: number } | undefined;
+      const startSeq = Number(maxRow?.max_seq ?? 0);
+      const stmt = this.db.prepare(
+        `INSERT INTO plugin_turn_states (
+          id, turn_id, plugin_id, state_key, op, value_json, prompt_text,
+          expires_after_turn_index, seq, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      let seq = startSeq;
+      for (const raw of params.ops) {
+        const op = raw.op === 'remove' ? 'remove' : 'set';
+        const stateKey = String(raw.stateKey || '').trim().slice(0, 80);
+        if (!stateKey) continue;
+        seq += 1;
+        const valueJson = op === 'set' ? JSON.stringify(raw.value ?? null) : null;
+        const promptText =
+          op === 'set' && typeof raw.promptText === 'string' && raw.promptText.trim()
+            ? raw.promptText.trim().slice(0, 2000)
+            : null;
+        const expires =
+          op === 'set' &&
+          typeof raw.expiresAfterTurnIndex === 'number' &&
+          Number.isInteger(raw.expiresAfterTurnIndex)
+            ? raw.expiresAfterTurnIndex
+            : null;
+        stmt.run(
+          `pts_${crypto.randomBytes(8).toString('hex')}`,
+          params.turnId,
+          params.pluginId,
+          stateKey,
+          op,
+          valueJson,
+          promptText,
+          expires,
+          seq,
+          now,
+        );
+        insertedCount += 1;
+      }
+      if (params.bumpContentRevision && insertedCount > 0) {
+        this.bumpContentRevisionNoTx(now);
+      }
+      this.assertForeignKeysCleanNoTx();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return { insertedCount, contentRevision: this.getMeta().contentRevision };
+  }
+
+  private mapAttachmentRow(r: Record<string, unknown>): TurnAttachmentRecord {
+    const invalidationPolicy: AttachmentInvalidationPolicy =
+      String(r.invalidation_policy) === 'turn_bound' ? 'turn_bound' : 'prose_bound';
+    const kindRaw = String(r.kind);
+    const kind: AttachmentKind =
+      kindRaw === 'image' ||
+      kindRaw === 'audio' ||
+      kindRaw === 'sandboxed_html' ||
+      kindRaw === 'markdown' ||
+      kindRaw === 'json'
+        ? kindRaw
+        : 'json';
+    let jsonData: unknown = null;
+    if (r.json_data !== null && r.json_data !== undefined) {
+      try {
+        jsonData = JSON.parse(String(r.json_data));
+      } catch {
+        jsonData = null;
+      }
+    }
+    let meta: Record<string, unknown> | null = null;
+    if (r.meta_json !== null && r.meta_json !== undefined) {
+      try {
+        const parsed = JSON.parse(String(r.meta_json));
+        meta =
+          parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : null;
+      } catch {
+        meta = null;
+      }
+    }
+    const turnProseVersion = Number(r.turn_prose_version);
+    const currentProseVersion =
+      r.current_prose_version !== undefined && r.current_prose_version !== null
+        ? Number(r.current_prose_version)
+        : turnProseVersion;
+    return {
+      id: String(r.id),
+      turnId: String(r.turn_id),
+      turnProseVersion,
+      pluginId: String(r.plugin_id),
+      slotKey: r.slot_key !== null && r.slot_key !== undefined ? String(r.slot_key) : null,
+      kind,
+      invalidationPolicy,
+      title: r.title !== null && r.title !== undefined ? String(r.title) : null,
+      mimeType: r.mime_type !== null && r.mime_type !== undefined ? String(r.mime_type) : null,
+      textContent:
+        r.text_content !== null && r.text_content !== undefined ? String(r.text_content) : null,
+      jsonData,
+      mediaFile: r.media_file !== null && r.media_file !== undefined ? String(r.media_file) : null,
+      mediaBytes:
+        r.media_bytes !== null && r.media_bytes !== undefined ? Number(r.media_bytes) : null,
+      meta,
+      createdAt: Number(r.created_at),
+      stale: invalidationPolicy === 'prose_bound' && currentProseVersion !== turnProseVersion,
+    };
+  }
+
+  public listTurnAttachments(filter?: {
+    turnId?: string;
+    pluginId?: string;
+  }): TurnAttachmentRecord[] {
+    const clauses: string[] = [];
+    const args: Array<string> = [];
+    if (filter?.turnId) {
+      clauses.push('a.turn_id = ?');
+      args.push(filter.turnId);
+    }
+    if (filter?.pluginId) {
+      clauses.push('a.plugin_id = ?');
+      args.push(filter.pluginId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(
+        `SELECT a.*, t.prose_version AS current_prose_version
+         FROM turn_attachments a JOIN turns t ON t.id = a.turn_id
+         ${where}
+         ORDER BY a.created_at ASC, a.id ASC`,
+      )
+      .all(...args) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAttachmentRow(r));
+  }
+
+  public getTurnAttachment(attachmentId: string): TurnAttachmentRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT a.*, t.prose_version AS current_prose_version
+         FROM turn_attachments a JOIN turns t ON t.id = a.turn_id
+         WHERE a.id = ?`,
+      )
+      .get(attachmentId) as Record<string, unknown> | undefined;
+    return row ? this.mapAttachmentRow(row) : null;
+  }
+
+  public findAttachmentByMediaFile(mediaFile: string): TurnAttachmentRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT a.*, t.prose_version AS current_prose_version
+         FROM turn_attachments a JOIN turns t ON t.id = a.turn_id
+         WHERE a.media_file = ? LIMIT 1`,
+      )
+      .get(mediaFile) as Record<string, unknown> | undefined;
+    return row ? this.mapAttachmentRow(row) : null;
+  }
+
+  public listAllMediaFiles(): string[] {
+    const rows = this.db
+      .prepare(
+        "SELECT DISTINCT media_file FROM turn_attachments WHERE media_file IS NOT NULL AND media_file != ''",
+      )
+      .all() as Array<{ media_file: string }>;
+    return rows.map((r) => String(r.media_file));
+  }
+
+  /**
+   * 事务 C 的存储层：仅递增 attachment_revision（绝不触碰 content/timeline revision）。
+   * taskToken 四重校验位于 PluginManager / 路由编排层；本方法负责：
+   * - 核验 turn 仍存在（否则 STALE_TARGET）
+   * - prose_bound 且传入 expectedProseVersion 时核验 turn.prose_version（否则 STALE_PROSE_VERSION）
+   * - slotKey 非空时原子替换同 (plugin_id, turn_id, slot_key) 旧行并返回其 media_file 供提交后删除。
+   */
+  public upsertTurnAttachment(params: {
+    id?: string;
+    turnId: string;
+    pluginId: string;
+    slotKey?: string | null;
+    kind: AttachmentKind;
+    invalidationPolicy?: AttachmentInvalidationPolicy;
+    title?: string | null;
+    mimeType?: string | null;
+    textContent?: string | null;
+    jsonData?: unknown;
+    mediaFile?: string | null;
+    mediaBytes?: number | null;
+    meta?: Record<string, unknown> | null;
+    expectedProseVersion?: number;
+  }): {
+    attachment: TurnAttachmentRecord;
+    replacedMediaFile: string | null;
+    replaced: boolean;
+    attachmentRevision: number;
+  } {
+    const kind = params.kind;
+    if (kind !== 'image' && kind !== 'audio' && kind !== 'sandboxed_html' && kind !== 'markdown' && kind !== 'json') {
+      throw new AttachmentWriteError('INVALID_ATTACHMENT', `不支持的附件类型：${String(kind)}`);
+    }
+    const invalidationPolicy: AttachmentInvalidationPolicy =
+      params.invalidationPolicy === 'turn_bound' ? 'turn_bound' : 'prose_bound';
+    const slotKey =
+      typeof params.slotKey === 'string' && params.slotKey.trim()
+        ? params.slotKey.trim().slice(0, 80)
+        : null;
+    const attachmentId =
+      params.id && /^[A-Za-z0-9_-]{4,96}$/.test(params.id)
+        ? params.id
+        : `att_${crypto.randomBytes(8).toString('hex')}`;
+    const now = Date.now();
+    let replacedMediaFile: string | null = null;
+    let replaced = false;
+    let attachmentRevision = 0;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const turnRow = this.db
+        .prepare('SELECT id, prose_version FROM turns WHERE id = ?')
+        .get(params.turnId) as { id: string; prose_version: number } | undefined;
+      if (!turnRow) {
+        throw new AttachmentWriteError('STALE_TARGET', `目标回合不存在: ${params.turnId}`);
+      }
+      const currentProseVersion = Number(turnRow.prose_version || 1);
+      if (
+        invalidationPolicy === 'prose_bound' &&
+        params.expectedProseVersion !== undefined &&
+        Number(params.expectedProseVersion) !== currentProseVersion
+      ) {
+        throw new AttachmentWriteError(
+          'STALE_PROSE_VERSION',
+          `目标回合正文已变更（期望 proseVersion=${params.expectedProseVersion}，当前=${currentProseVersion}）`,
+        );
+      }
+
+      if (slotKey !== null) {
+        const existing = this.db
+          .prepare(
+            `SELECT id, media_file FROM turn_attachments
+             WHERE plugin_id = ? AND turn_id = ? AND slot_key = ?`,
+          )
+          .get(params.pluginId, params.turnId, slotKey) as
+          | { id: string; media_file: string | null }
+          | undefined;
+        if (existing) {
+          replaced = true;
+          replacedMediaFile = existing.media_file ? String(existing.media_file) : null;
+          this.db.prepare('DELETE FROM turn_attachments WHERE id = ?').run(existing.id);
+        }
+      }
+
+      const title =
+        typeof params.title === 'string' && params.title.trim()
+          ? params.title.trim().slice(0, 120)
+          : null;
+      const mimeType =
+        typeof params.mimeType === 'string' && params.mimeType.trim()
+          ? params.mimeType.trim().slice(0, 120)
+          : null;
+      let textContent: string | null = null;
+      if (typeof params.textContent === 'string') {
+        if (params.textContent.length > 200_000) {
+          throw new AttachmentWriteError('INVALID_ATTACHMENT', 'textContent 超过 200000 字符上限');
+        }
+        textContent = params.textContent;
+      }
+      let jsonDataText: string | null = null;
+      if (params.jsonData !== undefined) {
+        jsonDataText = JSON.stringify(params.jsonData);
+      }
+      const metaJson = params.meta !== undefined && params.meta !== null ? JSON.stringify(params.meta) : null;
+      const mediaFile =
+        typeof params.mediaFile === 'string' && params.mediaFile.trim()
+          ? params.mediaFile.trim()
+          : null;
+      const mediaBytes =
+        typeof params.mediaBytes === 'number' && Number.isFinite(params.mediaBytes)
+          ? Math.max(0, Math.round(params.mediaBytes))
+          : null;
+
+      this.db
+        .prepare(
+          `INSERT INTO turn_attachments (
+            id, turn_id, turn_prose_version, plugin_id, slot_key, kind, invalidation_policy,
+            title, mime_type, text_content, json_data, media_file, media_bytes, meta_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          attachmentId,
+          params.turnId,
+          currentProseVersion,
+          params.pluginId,
+          slotKey,
+          kind,
+          invalidationPolicy,
+          title,
+          mimeType,
+          textContent,
+          jsonDataText,
+          mediaFile,
+          mediaBytes,
+          metaJson,
+          now,
+        );
+
+      this.db
+        .prepare('UPDATE save_meta SET attachment_revision = attachment_revision + 1')
+        .run();
+      attachmentRevision = this.getMeta().attachmentRevision;
+
+      this.assertForeignKeysCleanNoTx();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      attachment: this.getTurnAttachment(attachmentId)!,
+      replacedMediaFile,
+      replaced,
+      attachmentRevision,
+    };
+  }
+
+  public deleteTurnAttachment(attachmentId: string): {
+    deleted: boolean;
+    mediaFile: string | null;
+    attachmentRevision: number;
+    attachment?: TurnAttachmentRecord;
+  } {
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.getTurnAttachment(attachmentId);
+      if (!existing) {
+        this.db.exec('COMMIT');
+        return {
+          deleted: false,
+          mediaFile: null,
+          attachmentRevision: this.getMeta().attachmentRevision,
+        };
+      }
+      this.db.prepare('DELETE FROM turn_attachments WHERE id = ?').run(attachmentId);
+      this.db
+        .prepare('UPDATE save_meta SET attachment_revision = attachment_revision + 1')
+        .run();
+      void now;
+      this.db.exec('COMMIT');
+      return {
+        deleted: true,
+        mediaFile: existing.mediaFile,
+        attachmentRevision: this.getMeta().attachmentRevision,
+        attachment: existing,
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // ==================== 插件存档级 KV（非剧情配置） ====================
+
+  public getPluginKv(pluginId: string): Record<string, unknown> {
+    const rows = this.db
+      .prepare('SELECT kv_key, value_json FROM plugin_save_kv WHERE plugin_id = ? ORDER BY kv_key ASC')
+      .all(pluginId) as Array<{ kv_key: string; value_json: string }>;
+    const out: Record<string, unknown> = {};
+    for (const row of rows) {
+      let value: unknown;
+      try {
+        value = JSON.parse(row.value_json);
+      } catch {
+        value = null;
+      }
+      // 使用 defineProperty 避免 __proto__ 等特殊键触发原型 setter 导致键丢失或原型污染
+      Object.defineProperty(out, row.kv_key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  }
+
+  public setPluginKv(pluginId: string, key: string, value: unknown): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO plugin_save_kv (plugin_id, kv_key, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(plugin_id, kv_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      )
+      .run(pluginId, key, JSON.stringify(value ?? null), now);
+  }
+
+  public deletePluginKv(pluginId: string, key: string): boolean {
+    const res = this.db
+      .prepare('DELETE FROM plugin_save_kv WHERE plugin_id = ? AND kv_key = ?')
+      .run(pluginId, key);
+    return Number(res.changes || 0) > 0;
   }
 
   public close(): void {

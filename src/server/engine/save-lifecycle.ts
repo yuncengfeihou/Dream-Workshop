@@ -11,6 +11,15 @@ import type {
   TurnSSEEvent,
 } from '../../shared/types.js';
 import { RevisionConflictError, SaveStore } from '../db/save-store.js';
+import {
+  cleanupOrphanMediaFiles,
+  getSaveMediaDir,
+  linkOrCopyMediaFiles,
+  removeSaveMediaDir,
+  unlinkMediaFilesQuietly,
+} from '../db/save-media.js';
+import type { EngineEventBus } from '../plugins/event-bus.js';
+import type { PluginTaskEpochManager } from '../plugins/task-epoch.js';
 import type { WorldPackStore } from '../db/worldpack.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
 import type { AftermathQueueManager } from './aftermath-queue.js';
@@ -22,13 +31,13 @@ import {
 } from './orchestrator.js';
 
 export class SaveLifecycleHttpError extends Error {
-  public readonly status: 400 | 404 | 409 | 502;
+  public readonly status: 400 | 401 | 403 | 404 | 409 | 416 | 500 | 502 | 504;
   public readonly code?: string;
   public readonly currentRevision?: number;
 
   constructor(
     message: string,
-    status: 400 | 404 | 409 | 502,
+    status: 400 | 401 | 403 | 404 | 409 | 416 | 500 | 502 | 504,
     code?: string,
     currentRevision?: number,
   ) {
@@ -53,6 +62,8 @@ export interface SaveLifecycleDeps {
   coordinator: SaveMutationCoordinator;
   aftermathQueue: AftermathQueueManager;
   onSaveDeleted?: (saveId: string) => void;
+  eventBus?: EngineEventBus;
+  taskEpoch?: PluginTaskEpochManager;
 }
 
 /**
@@ -68,6 +79,8 @@ export class SaveLifecycleService {
   private readonly coordinator: SaveMutationCoordinator;
   private readonly aftermathQueue: AftermathQueueManager;
   private readonly onSaveDeleted?: SaveLifecycleDeps['onSaveDeleted'];
+  private readonly eventBus?: EngineEventBus;
+  private readonly taskEpoch?: PluginTaskEpochManager;
 
   constructor(deps: SaveLifecycleDeps) {
     this.openSave = deps.openSave;
@@ -77,6 +90,13 @@ export class SaveLifecycleService {
     this.coordinator = deps.coordinator;
     this.aftermathQueue = deps.aftermathQueue;
     this.onSaveDeleted = deps.onSaveDeleted;
+    this.eventBus = deps.eventBus;
+    this.taskEpoch = deps.taskEpoch;
+  }
+
+  private removeMediaForSave(saveId: string, mediaFiles: string[]): void {
+    if (mediaFiles.length === 0) return;
+    unlinkMediaFilesQuietly(getSaveMediaDir(this.getSavesDir(), saveId), mediaFiles);
   }
 
   public isBusy(saveId: string): boolean {
@@ -125,7 +145,9 @@ export class SaveLifecycleService {
     clearDraft?: boolean;
     signal?: AbortSignal;
     emit: (ev: TurnSSEEvent) => void;
+    enabledPluginIds?: Set<string>;
   }): Promise<void> {
+    const saveId = params.store.getMeta().id;
     await executeTurnPipeline({
       worldPack: params.worldPack,
       saveStore: params.store,
@@ -138,6 +160,10 @@ export class SaveLifecycleService {
       emit: params.emit,
       coordinator: this.coordinator,
       aftermathQueue: this.aftermathQueue,
+      enabledPluginIds: params.enabledPluginIds,
+      eventBus: this.eventBus,
+      taskEpoch: this.taskEpoch,
+      onRemovedMediaFiles: (files) => this.removeMediaForSave(saveId, files),
     });
   }
 
@@ -175,7 +201,9 @@ export class SaveLifecycleService {
     expectedRevision?: number;
     signal?: AbortSignal;
     emit: (ev: TurnSSEEvent) => void;
+    enabledPluginIds?: Set<string>;
   }): Promise<void> {
+    const saveId = params.store.getMeta().id;
     await executeRegeneratePipeline({
       worldPack: params.worldPack,
       saveStore: params.store,
@@ -189,6 +217,10 @@ export class SaveLifecycleService {
       emit: params.emit,
       coordinator: this.coordinator,
       aftermathQueue: this.aftermathQueue,
+      enabledPluginIds: params.enabledPluginIds,
+      eventBus: this.eventBus,
+      taskEpoch: this.taskEpoch,
+      onRemovedMediaFiles: (files) => this.removeMediaForSave(saveId, files),
     });
   }
 
@@ -230,6 +262,20 @@ export class SaveLifecycleService {
       const result = store.deleteTurnAndDescendants({
         turnId: target.id,
         expectedRevision: params.expectedRevision,
+      });
+      this.taskEpoch?.invalidateTurnRange(saveId, target.turnIndex, 'timeline_truncated');
+      this.removeMediaForSave(saveId, result.removedMediaFiles);
+      this.eventBus?.publish({
+        type: 'timeline.truncated',
+        saveId,
+        turnId: target.id,
+        turnIndex: target.turnIndex,
+        payload: {
+          operation: 'delete_turn',
+          removedTurnIds: result.removedTurnIds,
+          removedCount: result.removedCount,
+          timelineRevision: result.meta.timelineRevision,
+        },
       });
       return { store, result };
     });
@@ -276,6 +322,20 @@ export class SaveLifecycleService {
       const switched = store.switchOpening({
         ...prepared,
         expectedRevision: params.expectedRevision,
+      });
+      this.taskEpoch?.invalidateTurnRange(saveId, 0, 'switch_opening');
+      this.removeMediaForSave(saveId, switched.removedMediaFiles);
+      this.eventBus?.publish({
+        type: 'timeline.truncated',
+        saveId,
+        turnId: switched.rootTurn.id,
+        turnIndex: 0,
+        payload: {
+          operation: 'switch_opening',
+          openingId: switched.meta.openingId,
+          removedMediaFiles: switched.removedMediaFiles.length,
+          timelineRevision: switched.meta.timelineRevision,
+        },
       });
       return { store, switched };
     });
@@ -324,6 +384,14 @@ export class SaveLifecycleService {
           sourceSaveId: sourceMeta.id,
           sourceTitle: sourceMeta.title,
         });
+        const retainedMediaFiles = cloneStore.listAllMediaFiles();
+        if (retainedMediaFiles.length > 0) {
+          linkOrCopyMediaFiles(
+            getSaveMediaDir(savesDir, sourceMeta.id),
+            getSaveMediaDir(savesDir, newSaveId),
+            retainedMediaFiles,
+          );
+        }
         cloneStore.checkpointAndPrepareForMove();
         cloneStore = null;
         for (const ext of ['-wal', '-shm']) {
@@ -341,10 +409,36 @@ export class SaveLifecycleService {
         for (const p of [tmpPath, `${tmpPath}-wal`, `${tmpPath}-shm`, finalPath]) {
           await this.unlinkWithRetry(p).catch(() => undefined);
         }
+        removeSaveMediaDir(savesDir, newSaveId);
         throw err;
       }
 
-      const newStore = this.openSave(newSaveId);
+      let newStore: SaveStore;
+      try {
+        newStore = this.openSave(newSaveId);
+      } catch (err) {
+        // 打开新库失败：关闭新库、删除新库文件与新媒体目录，绝不残留半成品
+        try {
+          this.closeAndEvictSave(newSaveId);
+        } catch {
+          // ignore cleanup failure
+        }
+        for (const ext of ['.sqlite', '.sqlite-wal', '.sqlite-shm']) {
+          await this.unlinkWithRetry(path.join(savesDir, `${newSaveId}${ext}`)).catch(() => undefined);
+        }
+        removeSaveMediaDir(savesDir, newSaveId);
+        throw err;
+      }
+
+      this.eventBus?.publish({
+        type: 'save.forked',
+        saveId: newSaveId,
+        payload: {
+          forkedFromSaveId: sourceMeta.id,
+          targetTurnId: target.id,
+          targetTurnIndex: target.turnIndex,
+        },
+      });
       return {
         newSaveId,
         title: newTitle,
@@ -425,6 +519,7 @@ export class SaveLifecycleService {
     proseVersion: number;
     operation: AftermathOperation;
     task: (signal: AbortSignal) => Promise<{ aborted?: boolean; degraded?: boolean } | void>;
+    onAborted?: (reason: string) => void;
   }): Promise<Awaited<ReturnType<AftermathQueueManager['enqueue']>>> {
     return this.aftermathQueue.enqueue(params);
   }
@@ -438,7 +533,7 @@ export class SaveLifecycleService {
   }
 
   /**
-   * 策略 5：安全销毁整份存档（先停 Copilot / 主线 / 后台场记，再关句柄并删库文件）
+   * 策略 5：安全销毁整份存档（先停 Copilot / 主线 / 后台场记，再关句柄并删库文件与 .media/）
    */
   public async deleteSaveCompletely(rawSaveId: string): Promise<void> {
     const id = rawSaveId.replace(/[^a-zA-Z0-9_\-]/g, '_');
@@ -446,11 +541,52 @@ export class SaveLifecycleService {
     this.aftermathQueue.cancelAllForSave(id);
     await this.aftermathQueue.waitForSaveIdle(id);
     this.aftermathQueue.clearStatusForSave(id);
+    this.taskEpoch?.invalidateSave(id, 'save_deleted');
     this.closeAndEvictSave(id);
     const savesDir = this.getSavesDir();
     for (const ext of ['.sqlite', '.sqlite-wal', '.sqlite-shm']) {
       await this.unlinkWithRetry(path.join(savesDir, `${id}${ext}`));
     }
+    removeSaveMediaDir(savesDir, id);
     this.onSaveDeleted?.(id);
+    this.eventBus?.publish({ type: 'save.deleted', saveId: id });
+  }
+
+  /**
+   * 清理孤儿媒体与 .tmp_* 残留（60s mtime 保护在途文件）；不传 saveId 时扫描全部存档。
+   */
+  public cleanupOrphans(rawSaveId?: string): Array<{
+    saveId: string;
+    removed: string[];
+    skippedRecent: string[];
+    kept: string[];
+  }> {
+    const savesDir = this.getSavesDir();
+    const ids: string[] = [];
+    if (rawSaveId) {
+      const id = rawSaveId.replace(/[^a-zA-Z0-9_\-]/g, '_');
+      ids.push(id);
+    } else if (fs.existsSync(savesDir)) {
+      for (const file of fs.readdirSync(savesDir)) {
+        if (file.endsWith('.sqlite')) ids.push(file.replace(/\.sqlite$/, ''));
+      }
+    }
+    const results: Array<{
+      saveId: string;
+      removed: string[];
+      skippedRecent: string[];
+      kept: string[];
+    }> = [];
+    for (const id of ids) {
+      try {
+        const store = this.openSave(id);
+        const mediaDir = getSaveMediaDir(savesDir, id);
+        const res = cleanupOrphanMediaFiles(store, mediaDir);
+        results.push({ saveId: id, ...res });
+      } catch {
+        // skip unreadable/never-opened saves
+      }
+    }
+    return results;
   }
 }

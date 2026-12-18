@@ -50,14 +50,23 @@ import {
   type LiveContextInfo,
   type LiveUsageInfo,
 } from './TurnTelemetryBar.js';
+import type { ActionPluginStateOp, ExtensionSource } from '../../shared/plugin-types.js';
+import { PluginMountSlot, useOptionalPluginRuntime } from '../plugins/plugin-runtime.js';
+import { stagedPayloadSlotKey } from '../draft-submit.js';
 
 export interface StagedWidgetTurnPayload {
   extensionId: string;
   extensionTitle: string;
+  /** 缺省按 'worldpack_widget' 处理；应用插件暂存载荷固定为 'application_plugin'。 */
+  source?: ExtensionSource;
   extensionContext?: ActionExtensionContextItem;
   extensionBadge?: ActionExtensionBadge;
   stagedStateEvents?: DomainEventPayload[];
+  /** 应用插件暂存的本回冻结状态操作（微件载荷恒为空）。 */
+  pluginStateOps?: ActionPluginStateOp[];
 }
+
+export { stagedPayloadSlotKey };
 
 export interface ExternalActionDraft {
   nonce: number;
@@ -116,7 +125,7 @@ interface Props {
   liveContext?: LiveContextInfo | null;
   liveUsage?: LiveUsageInfo | null;
   stagedPayloads?: StagedWidgetTurnPayload[];
-  onRemoveStagedPayload?: (extensionId: string) => void;
+  onRemoveStagedPayload?: (slotKey: string) => void;
   widgetSnapshot?: DreamForgeWidgetSnapshot;
   widgetHostActions?: WidgetHostActions;
   onOpenInspect?: (
@@ -201,6 +210,9 @@ export const ActionDock: React.FC<Props> = ({
   const [activePopoverExtId, setActivePopoverExtId] = useState<string | null>(null);
   const [mountedPopoverIds, setMountedPopoverIds] = useState<string[]>([]);
   const [popoverMenuOpen, setPopoverMenuOpen] = useState(false);
+  const [activePluginPopoverKey, setActivePluginPopoverKey] = useState<string | null>(null);
+  const [mountedPluginPopoverKeys, setMountedPluginPopoverKeys] = useState<string[]>([]);
+  const [pluginPopoverMenuOpen, setPluginPopoverMenuOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [sparkControlOpen, setSparkControlOpen] = useState(false);
   const [noteFocused, setNoteFocused] = useState(false);
@@ -234,7 +246,13 @@ export const ActionDock: React.FC<Props> = ({
   const widgetPopoverHostRef = useRef<HTMLDivElement>(null);
   const widgetPopoverBtnsRef = useRef<HTMLDivElement>(null);
   const widgetPopoverMenuRef = useRef<HTMLDivElement>(null);
+  const pluginPopoverHostRef = useRef<HTMLDivElement>(null);
+  const pluginPopoverBtnsRef = useRef<HTMLDivElement>(null);
+  const pluginPopoverMenuRef = useRef<HTMLDivElement>(null);
   const optionsStripRef = useRef<HTMLDivElement>(null);
+  const pluginRuntimeCtx = useOptionalPluginRuntime();
+  const pluginRuntime = pluginRuntimeCtx?.runtime ?? null;
+  const pluginRuntimeVersion = pluginRuntimeCtx?.version ?? 0;
   // externalDraft 是跨组件异步通道：effect 闭包必须读取最新草稿，避免互相覆盖
   const textRef = useRef(text);
   const noteRef = useRef(directorNote);
@@ -311,13 +329,61 @@ export const ActionDock: React.FC<Props> = ({
     [worldPackMeta.uiExtensions],
   );
 
+  const pluginPopoverEntries = useMemo(() => {
+    const list: Array<{
+      key: string;
+      pluginId: string;
+      popoverId: string;
+      title: string;
+      label: string;
+      description?: string;
+      icon?: string;
+      pluginName: string;
+    }> = [];
+    if (!pluginRuntime) return list;
+    for (const plugin of pluginRuntime.getPlugins()) {
+      if (!plugin.enabled || !plugin.valid || plugin.circuitBroken) continue;
+      for (const pop of plugin.ui?.actionPopovers || []) {
+        if (!pluginRuntime.hasSlotRenderer(plugin.id, 'action_popover', pop.id)) continue;
+        list.push({
+          key: `${plugin.id}:${pop.id}`,
+          pluginId: plugin.id,
+          popoverId: pop.id,
+          title: pop.title,
+          label: pop.label || pop.title,
+          description: pop.description,
+          icon: pop.icon,
+          pluginName: plugin.name,
+        });
+      }
+    }
+    return list;
+  }, [pluginRuntime, pluginRuntimeVersion]);
+
+  const closePluginPopoverState = useCallback(() => {
+    setActivePluginPopoverKey(null);
+    setPluginPopoverMenuOpen(false);
+  }, []);
+
   const togglePopoverExtension = useCallback((extId: string) => {
     setSkillOpen(false);
     setTelemetryOpen(false);
     setDirectorMenuOpen(false);
     setPopoverMenuOpen(false);
+    closePluginPopoverState();
     setMountedPopoverIds((prev) => (prev.includes(extId) ? prev : [...prev, extId]));
     setActivePopoverExtId((cur) => (cur === extId ? null : extId));
+  }, [closePluginPopoverState]);
+
+  const togglePluginPopover = useCallback((entryKey: string) => {
+    setSkillOpen(false);
+    setTelemetryOpen(false);
+    setDirectorMenuOpen(false);
+    setPopoverMenuOpen(false);
+    setActivePopoverExtId(null);
+    setPluginPopoverMenuOpen(false);
+    setMountedPluginPopoverKeys((prev) => (prev.includes(entryKey) ? prev : [...prev, entryKey]));
+    setActivePluginPopoverKey((cur) => (cur === entryKey ? null : entryKey));
   }, []);
 
   useEffect(() => {
@@ -325,6 +391,9 @@ export const ActionDock: React.FC<Props> = ({
     setActivePopoverExtId(null);
     setMountedPopoverIds([]);
     setPopoverMenuOpen(false);
+    setActivePluginPopoverKey(null);
+    setMountedPluginPopoverKeys([]);
+    setPluginPopoverMenuOpen(false);
   }, [saveId]);
 
   useEffect(() => {
@@ -332,6 +401,13 @@ export const ActionDock: React.FC<Props> = ({
     setMountedPopoverIds((prev) => prev.filter((id) => validIds.has(id)));
     setActivePopoverExtId((cur) => (cur && validIds.has(cur) ? cur : null));
   }, [popoverExtensions]);
+
+  useEffect(() => {
+    const validKeys = new Set(pluginPopoverEntries.map((e) => e.key));
+    setMountedPluginPopoverKeys((prev) => prev.filter((key) => validKeys.has(key)));
+    setActivePluginPopoverKey((cur) => (cur && validKeys.has(cur) ? cur : null));
+    setPluginPopoverMenuOpen((open) => (open && pluginPopoverEntries.length > 0 ? open : false));
+  }, [pluginPopoverEntries]);
 
   useEffect(() => {
     if (!draftSeed) return;
@@ -370,7 +446,15 @@ export const ActionDock: React.FC<Props> = ({
   }, [activeNote, noteOpen]);
 
   useEffect(() => {
-    if (!skillOpen && !telemetryOpen && !directorMenuOpen && !activePopoverExtId && !popoverMenuOpen) {
+    if (
+      !skillOpen &&
+      !telemetryOpen &&
+      !directorMenuOpen &&
+      !activePopoverExtId &&
+      !popoverMenuOpen &&
+      !activePluginPopoverKey &&
+      !pluginPopoverMenuOpen
+    ) {
       return;
     }
     const onPointerDown = (ev: MouseEvent) => {
@@ -402,18 +486,36 @@ export const ActionDock: React.FC<Props> = ({
         ) {
           return;
         }
+        if (
+          (activePluginPopoverKey || pluginPopoverMenuOpen) &&
+          (pluginPopoverHostRef.current?.contains(target) ||
+            pluginPopoverBtnsRef.current?.contains(target) ||
+            pluginPopoverMenuRef.current?.contains(target))
+        ) {
+          return;
+        }
       }
       setSkillOpen(false);
       setTelemetryOpen(false);
       setDirectorMenuOpen(false);
       setActivePopoverExtId(null);
       setPopoverMenuOpen(false);
+      setActivePluginPopoverKey(null);
+      setPluginPopoverMenuOpen(false);
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => {
       document.removeEventListener('mousedown', onPointerDown);
     };
-  }, [skillOpen, telemetryOpen, directorMenuOpen, activePopoverExtId, popoverMenuOpen]);
+  }, [
+    skillOpen,
+    telemetryOpen,
+    directorMenuOpen,
+    activePopoverExtId,
+    popoverMenuOpen,
+    activePluginPopoverKey,
+    pluginPopoverMenuOpen,
+  ]);
 
   useEscapeKey(() => {
     setSkillOpen(false);
@@ -421,14 +523,26 @@ export const ActionDock: React.FC<Props> = ({
     setDirectorMenuOpen(false);
     setActivePopoverExtId(null);
     setPopoverMenuOpen(false);
+    setActivePluginPopoverKey(null);
+    setPluginPopoverMenuOpen(false);
     setNoteOpen(false);
-  }, Boolean(skillOpen || telemetryOpen || directorMenuOpen || activePopoverExtId || popoverMenuOpen || noteOpen));
+  }, Boolean(
+    skillOpen ||
+      telemetryOpen ||
+      directorMenuOpen ||
+      activePopoverExtId ||
+      popoverMenuOpen ||
+      activePluginPopoverKey ||
+      pluginPopoverMenuOpen ||
+      noteOpen,
+  ));
 
   useEffect(() => {
     if (!streaming) return;
     setTelemetryOpen(false);
     setDirectorMenuOpen(false);
     setPopoverMenuOpen(false);
+    setPluginPopoverMenuOpen(false);
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [streaming]);
@@ -586,14 +700,36 @@ export const ActionDock: React.FC<Props> = ({
     const extensionContexts: ActionExtensionContextItem[] = [];
     const extensionBadges: ActionExtensionBadge[] = [];
     const stagedStateEvents: DomainEventPayload[] = [];
+    const pluginStateOps: ActionPluginStateOp[] = [];
     for (const slot of stagedPayloads) {
-      if (slot.extensionContext) extensionContexts.push(slot.extensionContext);
-      if (slot.extensionBadge && extensionBadges.length < 6) {
-        extensionBadges.push(slot.extensionBadge);
+      const slotSource: ExtensionSource = slot.source || 'worldpack_widget';
+      if (slot.extensionContext) {
+        extensionContexts.push(
+          slotSource === 'application_plugin'
+            ? { ...slot.extensionContext, source: slot.extensionContext.source || 'application_plugin' }
+            : slot.extensionContext,
+        );
       }
-      if (slot.stagedStateEvents?.length) {
+      if (slot.extensionBadge && extensionBadges.length < 6) {
+        extensionBadges.push(
+          slotSource === 'application_plugin'
+            ? { ...slot.extensionBadge, source: slot.extensionBadge.source || 'application_plugin' }
+            : slot.extensionBadge,
+        );
+      }
+      if (slotSource === 'worldpack_widget' && slot.stagedStateEvents?.length) {
         for (const ev of slot.stagedStateEvents) {
           if (stagedStateEvents.length < 20) stagedStateEvents.push(ev);
+        }
+      }
+      if (slotSource === 'application_plugin' && slot.pluginStateOps?.length) {
+        for (const op of slot.pluginStateOps) {
+          if (pluginStateOps.length < 20) {
+            pluginStateOps.push({
+              ...op,
+              pluginId: op.pluginId || slot.extensionId,
+            });
+          }
         }
       }
     }
@@ -617,12 +753,15 @@ export const ActionDock: React.FC<Props> = ({
       ...(extensionContexts.length > 0 ? { extensionContexts } : {}),
       ...(extensionBadges.length > 0 ? { extensionBadges } : {}),
       ...(stagedStateEvents.length > 0 ? { stagedStateEvents } : {}),
+      ...(pluginStateOps.length > 0 ? { pluginStateOps } : {}),
     };
     setSkillOpen(false);
     setTelemetryOpen(false);
     setDirectorMenuOpen(false);
     setActivePopoverExtId(null);
     setPopoverMenuOpen(false);
+    setActivePluginPopoverKey(null);
+    setPluginPopoverMenuOpen(false);
     // 流式推演期间冻结草稿与暂存槽；仅在 prose_done 确认新回合落盘后统一清空（报错/中止无损恢复）
     await onSubmit(intent);
   };
@@ -837,7 +976,10 @@ export const ActionDock: React.FC<Props> = ({
             data-staged-payloads="true"
           >
             {stagedPayloads.map((slot) => {
+              const slotSource: ExtensionSource = slot.source || 'worldpack_widget';
+              const slotKey = stagedPayloadSlotKey(slot);
               const evCount = slot.stagedStateEvents?.length ?? 0;
+              const pluginOpCount = slot.pluginStateOps?.length ?? 0;
               const badgeTone = slot.extensionBadge?.tone;
               const toneStyle =
                 badgeTone === 'success'
@@ -864,13 +1006,19 @@ export const ActionDock: React.FC<Props> = ({
                           color: 'var(--accent-primary)',
                         };
               const labelText = slot.extensionBadge?.text || slot.extensionTitle;
-              const hiddenBadge = Boolean(slot.extensionBadge?.spoiler && !revealedBadgeIds.has(slot.extensionId));
+              const hiddenBadge = Boolean(slot.extensionBadge?.spoiler && !revealedBadgeIds.has(slotKey));
               const detailParts: string[] = [];
+              if (slotSource === 'application_plugin') {
+                detailParts.push('应用插件');
+              }
               if (slot.extensionContext) detailParts.push('附上下文');
               if (evCount > 0) detailParts.push(`${evCount} 项状态`);
+              if (pluginOpCount > 0) detailParts.push(`${pluginOpCount} 项插件态`);
               return (
                 <span
-                  key={slot.extensionId}
+                  key={slotKey}
+                  data-staged-payload={slotKey}
+                  data-staged-source={slotSource}
                   className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium"
                   style={toneStyle}
                   title={hiddenBadge ? '点击揭晓盲盒附注' : slot.extensionContext?.content || `${slot.extensionTitle} 已暂存本回合内容`}
@@ -881,7 +1029,7 @@ export const ActionDock: React.FC<Props> = ({
                     disabled={!slot.extensionBadge?.spoiler}
                     onClick={() => {
                       if (!slot.extensionBadge?.spoiler) return;
-                      setRevealedBadgeIds((prev) => new Set(prev).add(slot.extensionId));
+                      setRevealedBadgeIds((prev) => new Set(prev).add(slotKey));
                     }}
                     className="max-w-[200px] truncate text-left leading-none disabled:cursor-default"
                   >
@@ -896,8 +1044,8 @@ export const ActionDock: React.FC<Props> = ({
                     <button
                       type="button"
                       disabled={streaming || resyncing}
-                      onClick={() => onRemoveStagedPayload(slot.extensionId)}
-                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-75 transition-opacity hover:opacity-100 disabled:opacity-35"
+                      onClick={() => onRemoveStagedPayload(slotKey)}
+                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded opacity-75 transition-opacity hover:opacity-100 disabled:opacity-35"
                       title={`移除「${slot.extensionTitle}」本回合暂存`}
                       aria-label={`移除 ${slot.extensionTitle} 暂存`}
                     >
@@ -1537,7 +1685,7 @@ export const ActionDock: React.FC<Props> = ({
                   {(!isMobile ? popoverExtensions.slice(0, 2) : popoverExtensions.length === 1 ? popoverExtensions : []).map(
                     (ext) => {
                       const isOpen = activePopoverExtId === ext.id;
-                      const hasStaged = stagedPayloads.some((s) => s.extensionId === ext.id);
+                      const hasStaged = stagedPayloads.some((s) => (s.source || 'worldpack_widget') === 'worldpack_widget' && s.extensionId === ext.id);
                       return (
                         <button
                           key={ext.id}
@@ -1589,6 +1737,88 @@ export const ActionDock: React.FC<Props> = ({
                       <Puzzle className="h-3.5 w-3.5 shrink-0" />
                       <span className="hidden leading-none sm:inline">
                         更多({popoverExtensions.length - 2})
+                      </span>
+                      <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* 应用插件 action_popover 入口（按插件作用域隔离，不与同名世界包微件串槽） */}
+              {pluginPopoverEntries.length > 0 && (
+                <div ref={pluginPopoverBtnsRef} className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+                  {(!isMobile
+                    ? pluginPopoverEntries.slice(0, 2)
+                    : pluginPopoverEntries.length === 1
+                      ? pluginPopoverEntries
+                      : []
+                  ).map((entry) => {
+                    const isOpen = activePluginPopoverKey === entry.key;
+                    const hasStaged = stagedPayloads.some(
+                      (s) =>
+                        (s.source || 'worldpack_widget') === 'application_plugin' &&
+                        s.extensionId === entry.pluginId,
+                    );
+                    return (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        onClick={() => togglePluginPopover(entry.key)}
+                        aria-expanded={isOpen}
+                        data-action-popover-trigger={`plugin:${entry.key}`}
+                        data-plugin-id={entry.pluginId}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-0 text-[11.5px] font-medium transition-colors sm:w-auto sm:px-2.5"
+                        style={{
+                          touchAction: 'manipulation',
+                          background: isOpen
+                            ? 'var(--accent-primary-soft)'
+                            : hasStaged
+                              ? 'var(--accent-secondary-soft)'
+                              : 'transparent',
+                          color: isOpen
+                            ? 'var(--accent-primary)'
+                            : hasStaged
+                              ? 'var(--accent-secondary)'
+                              : 'var(--text-secondary)',
+                        }}
+                        title={entry.description || `打开插件面板：${entry.title}（${entry.pluginName}）`}
+                      >
+                        {entry.icon ? (
+                          <span aria-hidden="true" className="text-[13px] leading-none">{entry.icon}</span>
+                        ) : (
+                          <Puzzle className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span className="hidden max-w-[96px] truncate leading-none sm:inline">
+                          {entry.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {((!isMobile && pluginPopoverEntries.length > 2) ||
+                    (isMobile && pluginPopoverEntries.length > 1)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSkillOpen(false);
+                        setTelemetryOpen(false);
+                        setDirectorMenuOpen(false);
+                        setActivePopoverExtId(null);
+                        setPopoverMenuOpen(false);
+                        setActivePluginPopoverKey(null);
+                        setPluginPopoverMenuOpen((v) => !v);
+                      }}
+                      aria-expanded={pluginPopoverMenuOpen}
+                      data-action-popover-more="plugins"
+                      className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium transition-colors sm:px-2"
+                      style={{
+                        background: pluginPopoverMenuOpen ? 'var(--bg-elevated)' : 'transparent',
+                        color: pluginPopoverMenuOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                      }}
+                      title="更多插件面板"
+                    >
+                      <Puzzle className="h-3.5 w-3.5 shrink-0" />
+                      <span className="hidden leading-none sm:inline">
+                        插件({isMobile ? pluginPopoverEntries.length : pluginPopoverEntries.length - 2})
                       </span>
                       <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
                     </button>
@@ -1734,7 +1964,7 @@ export const ActionDock: React.FC<Props> = ({
             >
               <div className="space-y-0.5">
                 {(isMobile ? popoverExtensions : popoverExtensions.slice(2)).map((ext) => {
-                  const hasStaged = stagedPayloads.some((s) => s.extensionId === ext.id);
+                  const hasStaged = stagedPayloads.some((s) => (s.source || 'worldpack_widget') === 'worldpack_widget' && s.extensionId === ext.id);
                   return (
                     <button
                       key={ext.id}
@@ -1805,6 +2035,117 @@ export const ActionDock: React.FC<Props> = ({
                         visible={isOpen}
                         {...widgetHostActions}
                         onClosePopover={() => setActivePopoverExtId(null)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 应用插件 action_popover 更多下拉菜单 */}
+          {pluginPopoverMenuOpen && pluginPopoverEntries.length > 0 && (
+            <div
+              ref={pluginPopoverMenuRef}
+              className="df-popover df-popover-in absolute bottom-full left-0 z-30 mb-2 w-[min(260px,100%)] p-1.5 text-xs"
+            >
+              <div className="space-y-0.5">
+                {(isMobile ? pluginPopoverEntries : pluginPopoverEntries.slice(2)).map((entry) => {
+                  const hasStaged = stagedPayloads.some(
+                    (s) =>
+                      (s.source || 'worldpack_widget') === 'application_plugin' &&
+                      s.extensionId === entry.pluginId,
+                  );
+                  return (
+                    <button
+                      key={entry.key}
+                      type="button"
+                      data-action-popover-trigger={`plugin:${entry.key}`}
+                      onClick={() => togglePluginPopover(entry.key)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: hasStaged ? 'var(--accent-secondary)' : 'var(--text-main)' }}
+                    >
+                      <span className="flex min-w-0 items-center gap-2 font-medium">
+                        {entry.icon ? (
+                          <span aria-hidden="true">{entry.icon}</span>
+                        ) : (
+                          <Puzzle className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">{entry.label}</span>
+                        <span className="truncate text-[10px] opacity-70">{entry.pluginName}</span>
+                      </span>
+                      {hasStaged && (
+                        <span className="shrink-0 text-[10px]" style={{ color: 'var(--accent-secondary)' }}>
+                          已暂存
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 应用插件 action_popover 懒挂载面板（Shadow DOM 隔离） */}
+          {mountedPluginPopoverKeys.length > 0 && (
+            <div
+              ref={pluginPopoverHostRef}
+              className={
+                activePluginPopoverKey
+                  ? 'df-popover df-popover-in absolute bottom-full left-0 z-30 mb-2 w-[min(480px,100%)] overflow-hidden'
+                  : 'hidden'
+              }
+            >
+              {mountedPluginPopoverKeys.map((entryKey) => {
+                const entry = pluginPopoverEntries.find((e) => e.key === entryKey);
+                if (!entry || !pluginRuntime) return null;
+                const isOpen = activePluginPopoverKey === entry.key;
+                const snap = pluginRuntime.getSnapshot();
+                return (
+                  <div
+                    key={entry.key}
+                    className={isOpen ? 'flex max-h-[70vh] flex-col' : 'hidden'}
+                    data-plugin-action-popover-panel={entry.key}
+                    data-plugin-id={entry.pluginId}
+                  >
+                    <div
+                      className="flex h-9 shrink-0 items-center justify-between gap-2 border-b px-3 text-xs"
+                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-panel)' }}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5 font-semibold" style={{ color: 'var(--text-main)' }}>
+                        {entry.icon ? (
+                          <span aria-hidden="true">{entry.icon}</span>
+                        ) : (
+                          <Puzzle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                        )}
+                        <span className="truncate">{entry.title}</span>
+                        <span className="truncate text-[10px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                          · {entry.pluginName}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActivePluginPopoverKey(null)}
+                        className="df-btn-ghost h-7 w-7 p-0"
+                        title="关闭面板（ESC）"
+                        aria-label="关闭插件浮层"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                      <PluginMountSlot
+                        pluginId={entry.pluginId}
+                        slotType="action_popover"
+                        slotId={entry.popoverId}
+                        context={{
+                          saveId: snap.saveId,
+                          headTurnId: snap.headTurnId,
+                          headTurnIndex: snap.headTurnIndex,
+                          popoverId: entry.popoverId,
+                        }}
+                        contextKey={`${snap.saveId ?? ''}:${entry.key}:${snap.headTurnId ?? ''}:${snap.headTurnIndex ?? ''}`}
+                        className="min-w-0"
                       />
                     </div>
                   </div>

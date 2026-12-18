@@ -28,6 +28,9 @@ import {
   ASSETS_DIR,
   getEngineConfig,
   PERSONAS_PATH,
+  PLUGIN_DATA_DIR,
+  PLUGINS_DIR,
+  PLUGINS_REGISTRY_PATH,
   PRESETS_DIR,
   PROJECT_ROOT,
   SAVES_DIR,
@@ -80,8 +83,16 @@ import { registerSaveRoutes } from './routes/saves.js';
 import { registerSaveMemoryRoutes } from './routes/saves-memory.js';
 import { registerSaveTurnRoutes } from './routes/saves-turns.js';
 import { registerSavePromoteRoutes } from './routes/saves-promote.js';
+import { registerEventRoutes } from './routes/events.js';
+import { registerPluginRoutes } from './routes/plugins.js';
+import { registerSavePluginRoutes } from './routes/saves-plugins.js';
+import { EngineEventBus } from './plugins/event-bus.js';
+import { PluginTaskEpochManager } from './plugins/task-epoch.js';
+import { PluginRegistry } from './plugins/plugin-registry.js';
+import { PluginManager, PluginManagerError } from './plugins/plugin-manager.js';
+import type { PluginHostMode } from '../shared/plugin-types.js';
 
-export const ENGINE_VERSION = 'v0.15.0';
+export const ENGINE_VERSION = 'v0.16.0';
 
 export interface CreateAppOptions {
   savesDir?: string;
@@ -90,6 +101,11 @@ export interface CreateAppOptions {
   assetsDir?: string;
   tmpDir?: string;
   personasPath?: string;
+  /** 隔离插件目录（不传且自定义 savesDir 时默认禁用真实 plugins/ 自动扫描） */
+  pluginsDir?: string;
+  pluginDataDir?: string;
+  pluginsRegistryPath?: string;
+  pluginRuntimeMode?: PluginHostMode;
   aftermathQueue?: AftermathQueueManager;
   coordinator?: SaveMutationCoordinator;
   skipProcessHooks?: boolean;
@@ -104,6 +120,15 @@ export function createAppContext(options: CreateAppOptions = {}) {
   const personasPath = options.personasPath ?? PERSONAS_PATH;
   const queue = options.aftermathQueue ?? aftermathQueue;
   const coordinator = options.coordinator ?? saveMutationCoordinator;
+  const hasCustomSavesDir =
+    options.savesDir !== undefined && path.resolve(options.savesDir) !== path.resolve(SAVES_DIR);
+  const pluginsScanEnabled = options.pluginsDir !== undefined || !hasCustomSavesDir;
+  const pluginsDir = pluginsScanEnabled ? (options.pluginsDir ?? PLUGINS_DIR) : null;
+  const pluginDataDir =
+    options.pluginDataDir ??
+    (hasCustomSavesDir ? path.join(savesDir, '.plugin-data') : PLUGIN_DATA_DIR);
+  const pluginsRegistryPath =
+    options.pluginsRegistryPath ?? path.join(pluginDataDir, '_registry.json');
 
   if (!options.skipProcessHooks) {
     installProcessHooks();
@@ -212,6 +237,9 @@ app.onError((err, c) => {
   }
   if (err instanceof RevisionConflictError) {
     return c.json({ error: message, code: 'REVISION_CONFLICT', currentRevision: err.currentRevision }, 409);
+  }
+  if (err instanceof PluginManagerError) {
+    return c.json({ error: message, code: err.code }, err.status);
   }
   const status = /not found/i.test(message) ? 404 : 400;
   log.error('http.exception', `${c.req.method} ${new URL(c.req.url).pathname}：${message}`, err);
@@ -357,6 +385,14 @@ function listAvailableWorldPackIds(): string[] {
     .map((f) => f.replace(/\.worldpack\.sqlite$/, ''));
 }
 
+function listSaveFiles(): string[] {
+  if (!fs.existsSync(savesDir)) return [];
+  return fs
+    .readdirSync(savesDir)
+    .filter((f) => f.endsWith('.sqlite'))
+    .map((f) => f.replace(/\.sqlite$/, ''));
+}
+
 function openWorldPack(id: string): WorldPackStore {
   const safe = safeWorldPackKey(id);
   if (!worldPackCache.has(safe)) {
@@ -402,6 +438,20 @@ function closeAndEvictSave(id: string): void {
   }
 }
 
+const eventBus = new EngineEventBus();
+const taskEpoch = new PluginTaskEpochManager();
+const pluginRegistry = new PluginRegistry({
+  pluginsDir,
+  pluginDataDir,
+  registryPath: pluginsRegistryPath,
+  onWarn: (message) => {
+    try {
+      log.warn('plugins.registry', message);
+    } catch {
+      // ignore logger failure
+    }
+  },
+});
 const lifecycle = new SaveLifecycleService({
   openSave,
   closeAndEvictSave,
@@ -410,6 +460,19 @@ const lifecycle = new SaveLifecycleService({
   coordinator,
   aftermathQueue: queue,
   onSaveDeleted: dropUiStateForSave,
+  eventBus,
+  taskEpoch,
+});
+const pluginManager = new PluginManager({
+  registry: pluginRegistry,
+  taskEpoch,
+  eventBus,
+  openSave,
+  listSaveIds: () => listSaveFiles(),
+  openWorldPack,
+  listWorldPackIds: listAvailableWorldPackIds,
+  lifecycle,
+  runtimeMode: options.pluginRuntimeMode,
 });
 
 function projectCanonicalState(store: SaveStore, wp: WorldPackStore, targetTurnId?: string) {
@@ -574,6 +637,13 @@ function buildSaveDetailResponse(
     recentFloorMemories: store.getLineageFloorMemories(meta.headTurnId, 30),
     aftermathStatus,
     degradedMemoryTurnIds,
+    attachments: store.listTurnAttachments(),
+    pluginStates: (() => {
+      const headTurn = store.getTurn(meta.headTurnId);
+      return headTurn
+        ? store.projectPluginStatesAt(headTurn.id, headTurn.turnIndex)
+        : [];
+    })(),
   };
 }
 
@@ -705,6 +775,8 @@ registerSaveTurnRoutes({
   buildSaveDetailResponse,
   appendAutoResolvedDirectivesAfterUserEdit,
   safeWorldPackKey,
+  eventBus,
+  taskEpoch,
 });
 
 // ==================== Batch D-3: 动态实体与野生 NPC 一键固化升格 ====================
@@ -713,7 +785,21 @@ registerSavePromoteRoutes({ app, openWorldPack, lifecycle, projectCanonicalState
 
 // ==================== Event Toggle ("上帝微调胶囊") ====================
 
-registerSaveStreamRoutes({ app, lifecycle, presetEngine, openWorldPack });
+registerSaveStreamRoutes({
+  app,
+  lifecycle,
+  presetEngine,
+  openWorldPack,
+  pluginManager,
+  taskEpoch,
+  eventBus,
+});
+
+// ==================== v0.16 应用插件系统（18 条静态路由） ====================
+
+registerEventRoutes({ app, eventBus });
+registerPluginRoutes({ app, pluginManager, pluginRegistry });
+registerSavePluginRoutes({ app, savesDir, openSave, lifecycle, pluginManager, eventBus });
 
 // ==================== Production Static Web Serving ====================
 
@@ -750,6 +836,8 @@ const closeAll = () => {
     }
   }
   canonRagCache.clear();
+  const shutdownPromise = pluginManager.shutdown().catch(() => undefined);
+  return shutdownPromise;
 };
 
 return {
@@ -757,6 +845,10 @@ return {
   lifecycle,
   presetEngine,
   personaStore,
+  eventBus,
+  taskEpoch,
+  pluginRegistry,
+  pluginManager,
   closeAll,
   listAvailableWorldPackIds,
 };

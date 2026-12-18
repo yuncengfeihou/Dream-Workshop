@@ -1,6 +1,6 @@
 /**
  * DreamForge 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T83：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13/v0.14/v0.15 交互契约回归。
+ * 覆盖 T1–T87：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13/v0.14/v0.15 交互契约回归。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -78,6 +78,8 @@ import {
   WORLDPACKS_DIR,
 } from '../../src/server/config.js';
 import { createAppContext } from '../../src/server/index.js';
+import { runPluginInvariantTests } from './plugin-invariants-helper.js';
+import { runBaselineT1 } from './invariants-baseline-t1.js';
 import { RevisionConflictError, SaveStore, type MemoryL2Volume } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
@@ -623,7 +625,7 @@ function moduleItemsOf(state: LiveWorldState, moduleId: string): Array<{ name: s
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.15.0 不变量与资产契约对抗测试（T1–T83）...\n');
+    console.log('🛡️ 启动 DreamForge v0.16.0 不变量与资产契约对抗测试（T1–T87）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -728,86 +730,8 @@ async function runTests() {
     const preset = buildDefaultNativePreset();
 
     try {
-    // ==================== T1 (A1): 空正文清洗规则与历史空正文占位 ====================
-    {
-      const rules = mergeTextRules(DEFAULT_GLOBAL_TEXT_RULES);
-      assert.equal(applyTextRules('<Thoughtchain>纯思维链未闭合', rules, 'on_store').trim(), '');
-      assert.equal(applyTextRules('<think>只有思考</think>', rules, 'on_store').trim(), '');
-      assert.equal(applyTextRules('她冷笑一声，转身离去。', rules, 'on_store').trim(), '她冷笑一声，转身离去。');
-
-      const s = new SaveStore(path.join(tmpDir, 't1.sqlite'));
-      openStores.push(s);
-      try {
-        const { rootTurn } = s.initNewSave({
-          id: 't1', title: 't1', worldPackId: meta.id, presetId: preset.id,
-          openingId: 'op_1', openingProse: '序幕文本', initialState: initState,
-        });
-        const emptyTurn = s.appendTurn({
-          parentId: rootTurn.id, userInput: '试探提问', actionIntent: null,
-          proseText: '', directorSheet: null, activatedLoreIds: [], metrics: {},
-        });
-        const compiled = await runPass0Compiler({
-          worldPack: wp, meta, saveStore: s, state: initState,
-          lineageTurns: [rootTurn, emptyTurn], actionIntent: { text: '继续' },
-          l1WindowTurnIds: new Set([rootTurn.id, emptyTurn.id]),
-          routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
-        });
-        const prompt = assemblePass2WriterPrompt({
-          meta, constantEntities: [], preset, presetEngine, state: initState,
-          l2Volumes: [], windowTurns: [rootTurn, emptyTurn], compiled,
-          directorSheet: {
-            generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['沈砚'],
-            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
-            skillDecision: { allowed: false, skillId: null, cost: 0 },
-            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
-          },
-          actionIntent: { text: '继续' },
-        });
-        const lastAssistant = prompt.messages.filter((m) => m.role === 'assistant').slice(-1)[0];
-        assert(lastAssistant && Array.isArray(lastAssistant.content), '最后历史回回应带缓存锚点块');
-        assert.equal(lastAssistant.content[0].text, '（本回正文为空）', 'T1: 历史空正文必须填充安全非空占位防 400');
-
-        // v0.4.9 R3：第 0 回（序幕）空正文同样补安全占位，透视镜分段须与送模内容一致
-        s.updateTurnProse(rootTurn.id, '');
-        const emptyRoot = s.getTurn(rootTurn.id);
-        assert(emptyRoot, 'T1: 第 0 回记录必须仍可读取');
-        const prompt0 = assemblePass2WriterPrompt({
-          meta, constantEntities: [], preset, presetEngine, state: initState,
-          l2Volumes: [], windowTurns: [emptyRoot, emptyTurn], compiled,
-          directorSheet: {
-            generatedBy: 'turbo_deterministic', sceneSummary: 's', presentCharacters: ['沈砚'],
-            beats: [{ act: 1, goal: 'g', tensionOrTwist: 't', characterAgendas: [] }],
-            skillDecision: { allowed: false, skillId: null, cost: 0 },
-            antiComplianceNotes: [], safetyNails: [], handoffHook: 'h', targetMinChars: 1200,
-          },
-          actionIntent: { text: '继续' },
-        });
-        const openingAssistant = prompt0.messages.find((m) => m.role === 'assistant');
-        assert(openingAssistant && typeof openingAssistant.content === 'string');
-        assert.equal(openingAssistant.content, '（本回正文为空）', 'T1: 第 0 回序幕空正文必须补安全占位防严格网关 400');
-        const l1Seg0User = prompt0.promptSegments.find(
-          (seg) => seg.layer === 'L1_window' && seg.turnIndex === 0 && seg.role === 'user',
-        );
-        const l1Seg0Assistant = prompt0.promptSegments.find(
-          (seg) => seg.layer === 'L1_window' && seg.turnIndex === 0 && seg.role === 'assistant',
-        );
-        assert.equal(l1Seg0User?.content, '<session_start />', 'T1: 透视镜第 0 回 user 段必须为 <session_start />');
-        assert.equal(l1Seg0Assistant?.content, '（本回正文为空）', 'T1: 透视镜第 0 回 assistant 段必须与送模占位一致');
-
-        const copilotPrompt = assembleCopilotPrompt({
-          meta, constantEntities: [], preset, state: initState, l2Volumes: [],
-          windowTurns: [emptyRoot], compiled: makeMinimalCompiled(), history: [], question: '回看序幕',
-        });
-        const copilotSystem = copilotPrompt.systemBlocks.map((b) => b.text).join('\n');
-        assert(
-          copilotSystem.includes('<turn index="0" type="opening">\n<prose>\n（本回正文为空）\n</prose>\n</turn>'),
-          'T1: Copilot 第 0 回空序幕必须同源补 XML 安全占位',
-        );
-        console.log('✅ T1 (A1) 清洗空正文规则 + 11字放行 + 历史空串安全占位 + 第0回序幕同源占位 PASSED');
-      } finally {
-        s.close();
-      }
-    }
+    await runPluginInvariantTests({ tmpDir, meta, initState, preset, presetEngine, compiled: makeMinimalCompiled(), openStores });
+    await runBaselineT1({ tmpDir, meta, initState, wp, preset, presetEngine, compiled: makeMinimalCompiled(), openStores });
 
     // ==================== T2 (A2): 删记忆 suppress 墓碑防复活 & purge 可重抽 ====================
     {
@@ -8579,7 +8503,7 @@ async function runTests() {
     // ==================== T60: 前端重抽单调合入与正文版本基准 ====================
     {
       const detail60: SaveDetailPayload = {
-        meta: { id: 'save60', title: 't60', worldPackId: 'wp60', presetId: 'p60', headTurnId: 'turn60', timelineRevision: 1, contentRevision: 5, openingId: 'op60', persona: { source: 'worldpack_default', name: '主角', profile: '' }, createdAt: 1, updatedAt: 1 },
+        meta: { id: 'save60', title: 't60', worldPackId: 'wp60', presetId: 'p60', headTurnId: 'turn60', timelineRevision: 1, contentRevision: 5, attachmentRevision: 0, openingId: 'op60', persona: { source: 'worldpack_default', name: '主角', profile: '' }, createdAt: 1, updatedAt: 1 },
         worldPackMeta: makeGenericMeta(false), hasReferenceCanon: false,
         turns: [{ id: 'turn60', parentId: 'root60', turnIndex: 1, proseVersion: 3, userInput: '继续', actionIntent: null, proseText: '正文', directorSheet: null, options: [], guardrailAlerts: [], activatedLoreIds: [], metrics: {}, aftermathStatus: 'complete', createdAt: 1 }],
         eventsByTurn: { turn60: [] }, totalTurns: 1, hasMoreBefore: false, hasMoreAfter: false,
@@ -11172,7 +11096,7 @@ async function runTests() {
           engine: string;
           models: { writer: { contextWindowTokens?: number } };
         };
-        assert.ok(health68.engine.includes('v0.15.0'), 'T68: 引擎版本必须收口到 v0.15.0');
+        assert.ok(health68.engine.includes('v0.16.0'), 'T68: 引擎版本必须收口到 v0.16.0');
         assert.equal(health68.models.writer.contextWindowTokens, 200000, 'T68: /api/health 必须暴露当前窗口上限');
 
         const inspect68 = await request68(`/api/saves/${created68.meta.id}/turns/${t2.id}/inspect`);
@@ -13547,7 +13471,7 @@ async function runTests() {
       console.log('✅ T83 fixed 作品拦截非默认面具 + initialBaseAge 落盘与 switchOpening 保留 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.15.0 全局面具库、主角档案解耦与 User 占位符契约对抗套件（T1–T83）全部通过！');
+    console.log('\n🎉 DreamForge v0.16.0 应用插件系统契约对抗套件（T1–T87）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

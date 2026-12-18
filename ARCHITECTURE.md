@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
-> **架构状态**：当前已实现 **`DreamForge v0.15.0`**（`SAVE_SCHEMA_VERSION = 9` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`；静态业务路由 `124` 条；在 v0.14.0 底座之上完成**主角档案解耦（`protagonistMode` + `defaultProtagonistProfile`）**、**服务端全局面具库（`data/personas.json` + `/api/personas` 四路由 + `personas` 头像作用域隔离）**、**存档级冻结身份快照（`save_meta.persona_json` 四模式建档 + `calendarAging` 可选开局年龄 + 游玩期锁定）**、**L0 `<protagonist_persona>` 三入口逐字节同源注入**与**`{{user}}` / `{{protagonist}}` 七链路全贯通**）。
+> **架构状态**：当前已实现 **`DreamForge v0.16.0`**（`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`；静态业务路由 `142` 条；在 v0.15.0 底座之上新增**应用插件系统**：`plugins/<pluginId>/` 全栈插件目录、共享 Plugin Host 子进程（心跳超时重启 / 归因熔断 / 安全停机 / `DF_PLUGIN_RUNTIME_MODE=in_process`）、确定性重放 `plugin_turn_states` 仅入 L2 热区、`turn_attachments` 异步附件与写后不可变媒体库（硬链接优先跨盘自动复制）、`attachment_revision` 与正文/时间线版本三版本正交、安全模式 `?safeMode=1` 与 Shadow DOM / 只读沙盒前端运行时）。
 > **体验第一性原理**：**`记忆力 > 生成速度（请求到正文落完，后台不算） >> 缓存率`**；千轮长会话总上下文控制在 **`≤ 300K tokens`** 均可接受（宁给高信号证据留足空间，绝不为省几千 Token 饿死记忆力）。
 
 ---
@@ -33,6 +33,13 @@ flowchart TB
     subgraph Studio["4. 全透视工作台前端（工坊4分区/作品5页签 + 单调状态机 + 3套主题）"]
         UI["Library 作品书架 | Play 游玩台 | Studio 创作工坊（作品5页签·预设·正则·1.5层上下文总览 + Ctrl+K搜索） | Memory & 档案室 | Settings（折叠6模型卡+3协议草稿探测·3层记忆与Diff重置）"]
         EXT["双层 UI：90% 声明式主题/术语/组件 + 10% 沙盒 iframe 微件槽 SDK + saveStateReducer"]
+        PLG["应用插件运行时（v0.16）\nplugins/<pluginId>/ 全栈目录 · Plugin Host 子进程 · Shadow DOM 挂载槽 · ?safeMode=1"]
+    end
+
+    subgraph Plugins["6. 应用插件宿主与安全隔离层（v0.16）"]
+        PH["PluginManager + PluginRegistry\nmanifest 严格校验 · _registry.json/settings.json 原子写盘 · 事件总线"]
+        PW["共享 Plugin Host 子进程（白名单 env · IPC · 心跳 · SIGTERM→SIGKILL）\n0 启用服务端插件不启动子进程 · 首次异常重启 / 30s 内二次熔断"]
+        PA["turn_attachments + .media 写后不可变媒体库\nattachment_revision 正交 · taskToken 四重校验 · 孤儿清理"]
     end
 
     Assets --> P0
@@ -42,6 +49,11 @@ flowchart TB
     P2 -.->|"入队后台串行执行"| P3 --> DB
     DB --> UI
     UI --- EXT
+    EXT --- PLG
+    PLG <--> PH
+    PH <--> PW
+    PH --> PA
+    PA --- DB
 ```
 
 ---
@@ -87,7 +99,7 @@ flowchart TB
 * **克制的通用状态与条件模型**：`ConditionSpec` 统一承载时间、阶段、大区、账本、四作用域指标、模块键值/列表、角色状态、动态实体与前置指令条件，`anyOf` 深度仅 1；题材扩展状态收敛为 `worldEntities`（具名持久实体）、`customModules`（`kv_map / metric_map / item_list` 三种扁平原子容器）与宏观 `buckets`，全部经 Pass 3 后台场记或确定性系统规则写入，兼顾通用性与场记 99%+ 合法 JSON 落库率。
 
 * **唯一生命周期写内核与线性时间线（v0.5/v0.6/v0.7）**：单个 `.sqlite` 仅维护一条单根单链线性时间线（`turns.parent_id UNIQUE` + `uq_turns_single_root`），全部派生表通过外键 `ON DELETE CASCADE` 与删除触发器级联清理；`SaveLifecycleService` 统一收口 4 类封闭写策略（`appendOrReplaceTimeline` / `truncateTimeline` / `snapshotClone` / `mutateContentInPlace` + `deleteSaveCompletely`），支撑物理回滚、原子覆盖重续、`VACUUM INTO` 物理分叉与第 0 回原地切换开场白；`domain_events.layer (0/1/2)` 中，回合诞生确定性事件原子落 `layer = 0`，正常后场只写 `layer = 1`，重同步仅替换 `layer = 1` 并保留 `layer = 0` 与用户禁用开关，`layer = 2` 的 `user_edit` 永不覆盖；`context-frame.ts` + `entity-gate.ts` + `entity-renderer.ts` 统一 Pass 0/1/2 与 Copilot 准入及渲染。
-* **零向后兼容与 `PRAGMA user_version` 版本守卫**：自用迭代引擎不在代码内堆叠旧档/旧字段兼容分支（已清理 `branches` 多分支切换、`WORLD_TICK` 旧事件、无快照降级视图、`ALTER TABLE` 渐进补列、`styleFingerprint` 与旧目录 A/B 分支）；所有 `.sqlite` 由 [schema-version.ts](./src/server/db/schema-version.ts) 强校验 `user_version`（当前 `SAVE=9, WORLDPACK=6, CANON=1`，预设文档 `PRESET=5`），改表即递增版本常量并重建文件；本地旧资产仅由 `upgrade:assets` 离线备份升级。
+* **零向后兼容与 `PRAGMA user_version` 版本守卫**：自用迭代引擎不在代码内堆叠旧档/旧字段兼容分支（已清理 `branches` 多分支切换、`WORLD_TICK` 旧事件、无快照降级视图、`ALTER TABLE` 渐进补列、`styleFingerprint` 与旧目录 A/B 分支）；所有 `.sqlite` 由 [schema-version.ts](./src/server/db/schema-version.ts) 强校验 `user_version`（当前 `SAVE=10, WORLDPACK=6, CANON=1`，预设文档 `PRESET=5`），改表即递增版本常量并重建文件；本地旧资产仅由 `upgrade:assets` 离线备份升级。
 * **v0.7 微内核与统一世界状态**：`WorldPackCapabilities` 提供 `referenceTimeline / storyPhases / calendarAging / regions / worldEntities / entityMetrics / directives` 七项正交开关，缺省全关；`resolveWorldCapabilities` 统一解析，`resolveTargetCharBounds` 保证短句优先与 Pass 1 最低 50 字，无伴侣名使用中性插值。
 * **v0.7 动态实体、模块与指令**：`WorldEntityLiveState` 以 `${kind}:${canonicalName}` 为主键，由按 `kind` 分域的 `WorldEntityCanonicalizer` 归一化并在重放中注册；`CustomModuleDef` 仅承载 `kv_map / metric_map / item_list`，活跃模块只入 Pass 2 `L2_hot` 与 Pass 3 `user`；`ConditionSpec + StoryDirective` 以纯声明式条件驱动阶段、规则与结局，Copilot 未开天眼仅透出 `condition_rule`。
 * **v0.7 持久化与区域闭环**：`appendTurn` / `replaceTurnSuffixAtomic` 原子写 `layer = 0` 的指令消费与技能扣费，正常后场写 `layer = 1`（未落盘正则技能仅作 `layer = 0` 幂等补录），`resyncTurnAftermath` 仅替换 `layer = 1`；`state.world.region`、`CharacterLiveState.region`、动态 `place.region` 与 `memory_l1.region` 闭环支持多区/无限流，同区记忆温和加权但不硬屏蔽跨区回忆。
@@ -100,7 +112,7 @@ flowchart TB
 * **`for_display`**：流式安全地将特定标签/正则映射为内置语义组件（`scene_banner` / `system_callout` / `info_card` / `chat_bubble` / `letter` / `collapsible`）或样式隔离的 `sandbox_html` 模板；导出 Markdown 自动优雅降级。v0.10 将 12 条防思考/控制标签规则固化为不可变 `SYSTEM_BUILTIN_CLEANUP_RULES`（全局层级默认折叠只读透视），`DEFAULT_GLOBAL_TEXT_RULES=[]`，常用组件与配套 `<df-ornament>` 防回灌隐藏规则保存为 `TEXT_RULE_COMPONENT_TEMPLATES`，支持单条新建或一键批量启用。
 
 ### 5. 全透视 6 工作区前端 ＋ 双层通用/专属 GUI
-* **6 大工作区（左侧极窄可收起 Rail）**：作品书架（封面/存档/新建·克隆·导入·导出·删除，第 6 区） / 游玩台 / 世界百科工坊（实体/关系/开场白/规则在线查看与编辑） / 预设与规则台 / 记忆与分支档案室（全量 `FloorMemory` 搜索编辑、手动勾销 `Open Loops`） / 系统设置（仅「模型与记忆」「系统诊断」两页：任意回合完整 L0/L1/L2 Prompt、路由打分与处理流程透视、运行日志、模型与检索策略配置）；**`TurnTrace` 实时管线面板**在推演中逐项推送「输入改写 → 多路召回 → 精排终审 → 档案路由 → Prompt 组装 → 主笔写作」耗时与明细，并在 `context_ready` 到达后（主笔仍在出字时）即可实时弹窗查看完整组装 Prompt 与召回详情；
+* **6 大工作区（左侧极窄可收起 Rail）**：作品书架（封面/存档/新建·克隆·导入·导出·删除，第 6 区） / 游玩台 / 世界百科工坊（实体/关系/开场白/规则在线查看与编辑） / 预设与规则台 / 记忆与分支档案室（全量 `FloorMemory` 搜索编辑、手动勾销 `Open Loops`） / 系统设置（「模型与记忆」「系统诊断」「插件扩展」三页：任意回合完整 L0/L1/L2 Prompt、路由打分与处理流程透视、运行日志、模型与检索策略配置、应用插件托管/设置/状态）；**`TurnTrace` 实时管线面板**在推演中逐项推送「输入改写 → 多路召回 → 精排终审 → 档案路由 → Prompt 组装 → 主笔写作」耗时与明细，并在 `context_ready` 到达后（主笔仍在出字时）即可实时弹窗查看完整组装 Prompt 与召回详情；
 * **服务端与存档级 UI 状态 + 前端单调状态机**：`UiStateDocument v2` 的全局主题、氛围、输入偏好、书架状态与上次打开的存档 ID 存 `data/ui-state.json`（`/api/ui-state`，无损单飞 `uiState.ts` 队列；启动优先恢复有效 `activeSaveId`，失效时回退最近存档），已删除 `features` 与 `ambience.quoteHighlight` 旧字段；全文检索、整回收藏、灵感助手、引用双色与后台行动建议固定开启，ActionDock「灵感」仅临时折叠建议展示。存档级阅读锚点与输入草稿落盘 SQLite `save_ui_state` 并受 `baseTimelineRevision` CAS 保护；前端经 `saveStateReducer.ts` 强校验 `saveId` 与 `timelineRevision`/`contentRevision` 单调合入；游玩台挂载一次并在切工作区时保活；阅读位置用「回合锚点 + 卡片内偏移」记录，锚点落在窗口外时经 `?aroundTurnIndex=` 预载恢复；章节目录复用同一跳转链路并补齐 `?afterTurnIndex=` 向下分页。
 * **本地视觉资产**：封面、作品默认背景与分大区背景存 `data/assets/<scope>/`（拒 SVG、≤10MB、白名单防穿越、`nosniff`）；`WorldPackMeta.uiConfig` 仅存资产 id，绝不把大图 base64 塞进 SQLite。
 * **90% 声明式题材皮肤/术语/组件布局**（引擎默认中性现代风，`modern_neutral / classic_ink / cyber_terminal` 3 套核心主题随卡切换）＋ **10% 受控沙盒微件槽 `uiExtensions`**（`sidebar_tab` & `inline_widget` 跑在 `sandbox="allow-scripts"` iframe + `DreamForgeUI` `postMessage` SDK）。
@@ -110,6 +122,7 @@ flowchart TB
 ## 四、延伸文档索引
 
 * **上下文生命周期与世界包核心契约（SSOT）**：[./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
+* **v0.16 应用插件系统、回合附件与安全模式**：`plugins/<pluginId>/` 全栈插件、Plugin Host 子进程隔离与心跳熔断、确定性重放 `plugin_turn_states`（仅 L2 热区）、`turn_attachments` + `.media/` 硬链接媒体库、三版本正交与 `?safeMode=1`；开发指南：[./docs/guides/应用插件开发指南.md](./docs/guides/应用插件开发指南.md)；施工方案（已验收归档）：[./docs/design/archive/[已完成]造梦工坊v0.16应用插件系统架构与施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.16应用插件系统架构与施工方案.md)；主审核复核与验收报告：[./docs/reports/造梦工坊v0.16.0独立复核与验收报告.md](./docs/reports/造梦工坊v0.16.0独立复核与验收报告.md)
 * **v0.15 全局面具库、主角档案解耦与 `{{user}}` 全链路贯通**：[`protagonistMode` + `defaultProtagonistProfile`] 与 `ent_core_protagonist` 剥离，服务端全局面具库（`data/personas.json` + `/api/personas` 四路由 + `personas` 头像作用域）、建档四模式冻结快照（`save_meta.persona_json` + 可选 `initialBaseAge` 跨切开场白保留）、L0 `<protagonist_persona>` 三入口逐字节同源注入，以及 `{{user}}` / `{{protagonist}}` 7 链路全贯通；施工方案（Batch 1–6 & T78–T83 / V1–V3 已验收归档）：[./docs/design/archive/[已完成]造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)
 * **v0.14 创作工坊减负重组与叙事模式透明化**：作品五页签固定为「作品档案 → 主角与开局 → 设定词条 → 人物关系 → 玩法与规则」，拆除独立「外观与界面」页签并由 `config/opening/mechanics` 三切片精确隔离；玩法与规则采用「常用 4 卡 + 默认折叠进阶区」并支持停用保留草稿；开场白支持稀疏局部覆盖 `initialStateOverrides` 与同源实时预览；桌面侧栏默认展开偏好 `sidebarDefaultOpen` 迁入 `/api/ui-state`，作品 `sidebarLayout` 仅留 `hiddenSections` 四白名单；预设工坊「叙事模式」直显判定依据、导演节奏摘要与 `injectCadencePrompt` 显式开关。
 * **v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案（Batch 1–6 & T74–T77 / V1–V3 已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)

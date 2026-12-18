@@ -34,6 +34,8 @@ import { formatEventLedgerItem } from '../domainLabels.js';
 import type { WidgetHostActions } from './SandboxWidgetFrame.js';
 import { ThinkingBlock } from './ThinkingBlock.js';
 import type { WorldPackOpening } from '../../shared/types.js';
+import type { TurnAttachmentRecord } from '../../shared/plugin-types.js';
+import { TurnPluginFooter } from './TurnPluginFooter.js';
 
 interface TurnProseEditorProps {
   initialProse: string;
@@ -161,6 +163,7 @@ export interface TurnCardProps {
   mergedDisplayRules: TextTransformRule[];
   widgetSnapshot: DreamForgeWidgetSnapshot;
   widgetHostActions: WidgetHostActions;
+  attachments?: TurnAttachmentRecord[];
   colorMode: UiColorMode;
   quoteHighlight?: boolean;
   streaming: boolean;
@@ -206,6 +209,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   mergedDisplayRules,
   widgetSnapshot,
   widgetHostActions,
+  attachments = [],
   colorMode,
   quoteHighlight = true,
   streaming,
@@ -933,6 +937,13 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           )}
         </div>
       )}
+      <TurnPluginFooter
+        saveId={saveId}
+        turnId={turn.id}
+        turnIndex={turn.turnIndex}
+        proseVersion={turn.proseVersion}
+        attachments={attachments}
+      />
       </article>
       <ConfirmDialog
         open={regenerateConfirm}

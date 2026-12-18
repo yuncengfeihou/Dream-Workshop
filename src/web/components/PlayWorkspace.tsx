@@ -35,10 +35,20 @@ import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
 import { api, type PromoteEntityPayload, type SaveDetailPayload } from '../api.js';
 import {
   applyPersistentDirectorPrefs,
+  buildPluginDirectIntent,
+  buildPluginIntentFromSdkInput,
   buildWidgetDirectIntent,
   buildWidgetSkillIntent,
+  filterEnabledPluginStagedPayloads,
+  type PluginDirectIntentInput,
   type TurnSubmitSource,
 } from '../draft-submit.js';
+import type {
+  ActionPluginStateOp,
+  PluginStageTurnPayloadPatch,
+  TurnAttachmentRecord,
+} from '../../shared/plugin-types.js';
+import { useOptionalPluginRuntime } from '../plugins/plugin-runtime.js';
 import { getUiStateCache } from '../uiState.js';
 import { resolveHeadContext, selectStreamBaselineTurnId } from '../turn-selection.js';
 import {
@@ -271,6 +281,9 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [scrollIdleDim, setScrollIdleDim] = useState(false);
   const [newTurnReadyHint, setNewTurnReadyHint] = useState<{ turnIndex: number; turnId: string } | null>(null);
+  const pluginRuntimeCtx = useOptionalPluginRuntime();
+  const pluginRuntime = pluginRuntimeCtx?.runtime ?? null;
+  const pluginRuntimeVersion = pluginRuntimeCtx?.version ?? 0;
 
   useEscapeKey(() => {
     if (copilotOpen) onToggleCopilot(false);
@@ -676,6 +689,15 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     [activeSave.degradedMemoryTurnIds],
   );
 
+  const attachmentsByTurn = useMemo(() => {
+    const map: Record<string, TurnAttachmentRecord[]> = {};
+    for (const attachment of activeSave.attachments || []) {
+      if (!map[attachment.turnId]) map[attachment.turnId] = [];
+      map[attachment.turnId].push(attachment);
+    }
+    return map;
+  }, [activeSave.attachments]);
+
   const windowTailTurn = activeSave.turns[activeSave.turns.length - 1] || null;
   const { headTurnId, headTurn, latestOptions, latestEvents } = resolveHeadContext(activeSave);
 
@@ -807,23 +829,61 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     [activeSave.meta.headTurnId, onRegenerateTurn, scrollMode, alignStreamingCardTop],
   );
 
-  // Batch 8A-3: 按 extensionId 分槽暂存本回合载荷（切档/删回/切开场白/prose_done 统一清空）
+  // v0.16: 暂存载荷按 `${source}:${extensionId}` 分槽（应用插件与同名世界包微件互不干扰）
   const [stagedPayloads, setStagedPayloads] = useState<Record<string, StagedWidgetTurnPayload>>({});
+  const stagedPayloadsRef = useRef<Record<string, StagedWidgetTurnPayload>>({});
+  const updateStagedPayloads = useCallback(
+    (
+      updater:
+        | Record<string, StagedWidgetTurnPayload>
+        | ((prev: Record<string, StagedWidgetTurnPayload>) => Record<string, StagedWidgetTurnPayload>),
+    ) => {
+      const next = typeof updater === 'function' ? updater(stagedPayloadsRef.current) : updater;
+      stagedPayloadsRef.current = next;
+      setStagedPayloads(next);
+    },
+    [],
+  );
   useEffect(() => {
-    setStagedPayloads({});
-  }, [activeSave.meta.id, clearStagedNonce]);
+    updateStagedPayloads({});
+  }, [activeSave.meta.id, clearStagedNonce, updateStagedPayloads]);
 
-  const stagedExtensionIds = useMemo(() => Object.keys(stagedPayloads), [stagedPayloads]);
+  const stagedExtensionIds = useMemo(
+    () =>
+      Object.values(stagedPayloads)
+        .filter((s) => (s.source || 'worldpack_widget') === 'worldpack_widget')
+        .map((s) => s.extensionId),
+    [stagedPayloads],
+  );
   const stagedPayloadList = useMemo(() => Object.values(stagedPayloads), [stagedPayloads]);
 
-  const handleRemoveStagedPayload = useCallback((extensionId: string) => {
-    setStagedPayloads((prev) => {
-      if (!prev[extensionId]) return prev;
-      const next = { ...prev };
-      delete next[extensionId];
-      return next;
-    });
-  }, []);
+  const handleRemoveStagedPayload = useCallback(
+    (slotKey: string) => {
+      updateStagedPayloads((prev) => {
+        if (!prev[slotKey]) return prev;
+        const next = { ...prev };
+        delete next[slotKey];
+        return next;
+      });
+    },
+    [updateStagedPayloads],
+  );
+
+  // 禁用/删除/熔断插件时清掉该插件未发暂存胶囊（绝不影响同名世界包微件）
+  const enabledPluginIdsKey = useMemo(() => {
+    if (!pluginRuntime) return '';
+    return pluginRuntime
+      .getPlugins()
+      .filter((p) => p.enabled && p.valid && !p.circuitBroken)
+      .map((p) => p.id)
+      .sort()
+      .join('|');
+  }, [pluginRuntime, pluginRuntimeVersion]);
+  useEffect(() => {
+    if (!pluginRuntime) return;
+    const enabled = new Set(enabledPluginIdsKey ? enabledPluginIdsKey.split('|') : []);
+    updateStagedPayloads((prev) => filterEnabledPluginStagedPayloads(prev, enabled));
+  }, [pluginRuntime, enabledPluginIdsKey, updateStagedPayloads]);
 
   // P4.1 / v0.8 构建标准化只读微件快照
   const widgetSnapshot = useMemo(
@@ -890,100 +950,100 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         if (streaming || Boolean(resyncingTurnId)) {
           return { ok: false, error: '当前回合推演或重同步期间无法暂存内容' };
         }
-        let errorMsg: string | undefined;
-        setStagedPayloads((prev) => {
-          const cur: StagedWidgetTurnPayload = prev[extensionId]
-            ? { ...prev[extensionId], extensionTitle }
-            : { extensionId, extensionTitle };
+        const slotKey = `worldpack_widget:${extensionId}`;
+        const prev = stagedPayloadsRef.current;
+        const cur: StagedWidgetTurnPayload = prev[slotKey]
+          ? { ...prev[slotKey], extensionTitle, source: 'worldpack_widget' }
+          : { extensionId, extensionTitle, source: 'worldpack_widget' };
 
-          if ('extensionContext' in patch) {
-            const rawCtx = patch.extensionContext;
-            if (rawCtx === null) {
+        if ('extensionContext' in patch) {
+          const rawCtx = patch.extensionContext;
+          if (rawCtx === null) {
+            delete cur.extensionContext;
+          } else if (typeof rawCtx === 'string') {
+            const content = rawCtx.trim().slice(0, 2000);
+            if (content) {
+              cur.extensionContext = {
+                extensionId,
+                title: extensionTitle.slice(0, 80),
+                content,
+              };
+            } else {
               delete cur.extensionContext;
-            } else if (typeof rawCtx === 'string') {
-              const content = rawCtx.trim().slice(0, 2000);
-              if (content) {
-                cur.extensionContext = {
-                  extensionId,
-                  title: extensionTitle.slice(0, 80),
-                  content,
-                };
-              } else {
-                delete cur.extensionContext;
-              }
-            } else if (rawCtx && typeof rawCtx === 'object') {
-              const content =
-                typeof rawCtx.content === 'string' ? rawCtx.content.trim().slice(0, 2000) : '';
-              if (content) {
-                cur.extensionContext = {
-                  extensionId,
-                  title:
-                    typeof rawCtx.title === 'string' && rawCtx.title.trim()
-                      ? rawCtx.title.trim().slice(0, 80)
-                      : extensionTitle.slice(0, 80),
-                  content,
-                };
-              } else {
-                delete cur.extensionContext;
-              }
+            }
+          } else if (rawCtx && typeof rawCtx === 'object') {
+            const content =
+              typeof rawCtx.content === 'string' ? rawCtx.content.trim().slice(0, 2000) : '';
+            if (content) {
+              cur.extensionContext = {
+                extensionId,
+                title:
+                  typeof rawCtx.title === 'string' && rawCtx.title.trim()
+                    ? rawCtx.title.trim().slice(0, 80)
+                    : extensionTitle.slice(0, 80),
+                content,
+              };
+            } else {
+              delete cur.extensionContext;
             }
           }
-
-          if ('extensionBadge' in patch) {
-            const rawBadge = patch.extensionBadge;
-            if (rawBadge === null) {
-              delete cur.extensionBadge;
-            } else if (typeof rawBadge === 'string') {
-              const bText = rawBadge.trim().slice(0, 120);
-              if (bText) cur.extensionBadge = { extensionId, text: bText };
-              else delete cur.extensionBadge;
-            } else if (rawBadge && typeof rawBadge === 'object') {
-              const bText =
-                typeof rawBadge.text === 'string' ? rawBadge.text.trim().slice(0, 120) : '';
-              const tone =
-                rawBadge.tone === 'success' ||
-                rawBadge.tone === 'warn' ||
-                rawBadge.tone === 'danger' ||
-                rawBadge.tone === 'neutral'
-                  ? rawBadge.tone
-                  : undefined;
-              if (bText) {
-                cur.extensionBadge = { extensionId, text: bText, ...(tone ? { tone } : {}), ...(rawBadge.spoiler === true ? { spoiler: true } : {}) };
-              } else {
-                delete cur.extensionBadge;
-              }
-            }
-          }
-
-          if ('stagedStateEvents' in patch) {
-            const rawEvents = patch.stagedStateEvents;
-            if (rawEvents === null || (Array.isArray(rawEvents) && rawEvents.length === 0)) {
-              delete cur.stagedStateEvents;
-            } else if (Array.isArray(rawEvents)) {
-              const otherCount = Object.entries(prev).reduce(
-                (acc, [id, slot]) => (id === extensionId ? acc : acc + (slot.stagedStateEvents?.length ?? 0)),
-                0,
-              );
-              if (otherCount + rawEvents.length > 20) {
-                errorMsg = '全回合暂存状态事件累计最多 20 条';
-                return prev;
-              }
-              cur.stagedStateEvents = rawEvents.slice(0, 20);
-            }
-          }
-
-          const next = { ...prev };
-          if (!cur.extensionContext && !cur.extensionBadge && !cur.stagedStateEvents?.length) {
-            delete next[extensionId];
-          } else {
-            next[extensionId] = cur;
-          }
-          return next;
-        });
-
-        if (errorMsg) {
-          return { ok: false, error: errorMsg };
         }
+
+        if ('extensionBadge' in patch) {
+          const rawBadge = patch.extensionBadge;
+          if (rawBadge === null) {
+            delete cur.extensionBadge;
+          } else if (typeof rawBadge === 'string') {
+            const bText = rawBadge.trim().slice(0, 120);
+            if (bText) cur.extensionBadge = { extensionId, text: bText };
+            else delete cur.extensionBadge;
+          } else if (rawBadge && typeof rawBadge === 'object') {
+            const bText =
+              typeof rawBadge.text === 'string' ? rawBadge.text.trim().slice(0, 120) : '';
+            const tone =
+              rawBadge.tone === 'success' ||
+              rawBadge.tone === 'warn' ||
+              rawBadge.tone === 'danger' ||
+              rawBadge.tone === 'neutral'
+                ? rawBadge.tone
+                : undefined;
+            if (bText) {
+              cur.extensionBadge = {
+                extensionId,
+                text: bText,
+                ...(tone ? { tone } : {}),
+                ...(rawBadge.spoiler === true ? { spoiler: true } : {}),
+              };
+            } else {
+              delete cur.extensionBadge;
+            }
+          }
+        }
+
+        if ('stagedStateEvents' in patch) {
+          const rawEvents = patch.stagedStateEvents;
+          if (rawEvents === null || (Array.isArray(rawEvents) && rawEvents.length === 0)) {
+            delete cur.stagedStateEvents;
+          } else if (Array.isArray(rawEvents)) {
+            const otherCount = Object.entries(prev).reduce(
+              (acc, [id, slot]) => (id === slotKey ? acc : acc + (slot.stagedStateEvents?.length ?? 0)),
+              0,
+            );
+            if (otherCount + rawEvents.length > 20) {
+              return { ok: false, error: '全回合暂存状态事件累计最多 20 条' };
+            }
+            cur.stagedStateEvents = rawEvents.slice(0, 20);
+          }
+        }
+
+        const next = { ...prev };
+        if (!cur.extensionContext && !cur.extensionBadge && !cur.stagedStateEvents?.length) {
+          delete next[slotKey];
+        } else {
+          next[slotKey] = cur;
+        }
+        updateStagedPayloads(next);
+
         if (typeof patch.text === 'string' && patch.text.trim()) {
           draftNonceRef.current += 1;
           setExternalDraft({
@@ -1071,8 +1131,252 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       activeSave.state.protagonist.meters,
       handleSubmitAndScroll,
       onWidgetEmitStateEvents,
+      updateStagedPayloads,
     ],
   );
+
+  // ==================== v0.16 应用插件宿主桥：暂存、直发与填入草稿 ====================
+
+  const isPluginEnabledNow = useCallback(
+    (pluginId: string): boolean => {
+      if (!pluginRuntime) return false;
+      return pluginRuntime
+        .getPlugins()
+        .some((p) => p.id === pluginId && p.enabled && p.valid && !p.circuitBroken);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pluginRuntime, pluginRuntimeVersion],
+  );
+
+  const handlePluginStageTurnPayload = useCallback(
+    (
+      pluginId: string,
+      pluginTitle: string,
+      patch: PluginStageTurnPayloadPatch,
+    ): { ok: boolean; error?: string } => {
+      if (!isPluginEnabledNow(pluginId)) {
+        return { ok: false, error: '插件已停用、已熔断或不存在' };
+      }
+      if (streaming || Boolean(resyncingTurnId)) {
+        return { ok: false, error: '当前回合推演或重同步期间无法暂存内容' };
+      }
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        return { ok: false, error: '暂存载荷必须为对象' };
+      }
+      const slotKey = `application_plugin:${pluginId}`;
+      const prev = stagedPayloadsRef.current;
+      const cur: StagedWidgetTurnPayload = prev[slotKey]
+        ? { ...prev[slotKey], extensionTitle: pluginTitle, source: 'application_plugin' }
+        : {
+            extensionId: pluginId,
+            extensionTitle: pluginTitle,
+            source: 'application_plugin',
+          };
+
+      if ('extensionContext' in patch) {
+        const rawCtx = patch.extensionContext;
+        if (rawCtx === null) {
+          delete cur.extensionContext;
+        } else if (typeof rawCtx === 'string') {
+          const content = rawCtx.trim().slice(0, 2000);
+          if (content) {
+            cur.extensionContext = {
+              extensionId: pluginId,
+              title: pluginTitle.slice(0, 80),
+              content,
+              source: 'application_plugin',
+            };
+          } else {
+            delete cur.extensionContext;
+          }
+        } else if (rawCtx && typeof rawCtx === 'object') {
+          const content =
+            typeof rawCtx.content === 'string' ? rawCtx.content.trim().slice(0, 2000) : '';
+          if (content) {
+            cur.extensionContext = {
+              extensionId: pluginId,
+              title:
+                typeof rawCtx.title === 'string' && rawCtx.title.trim()
+                  ? rawCtx.title.trim().slice(0, 80)
+                  : pluginTitle.slice(0, 80),
+              content,
+              source: 'application_plugin',
+            };
+          } else {
+            delete cur.extensionContext;
+          }
+        }
+      }
+
+      if ('extensionBadge' in patch) {
+        const rawBadge = patch.extensionBadge;
+        if (rawBadge === null) {
+          delete cur.extensionBadge;
+        } else if (typeof rawBadge === 'string') {
+          const bText = rawBadge.trim().slice(0, 120);
+          if (bText) {
+            cur.extensionBadge = { extensionId: pluginId, text: bText, source: 'application_plugin' };
+          } else {
+            delete cur.extensionBadge;
+          }
+        } else if (rawBadge && typeof rawBadge === 'object') {
+          const bText =
+            typeof rawBadge.text === 'string' ? rawBadge.text.trim().slice(0, 120) : '';
+          const tone =
+            rawBadge.tone === 'success' ||
+            rawBadge.tone === 'warn' ||
+            rawBadge.tone === 'danger' ||
+            rawBadge.tone === 'neutral'
+              ? rawBadge.tone
+              : undefined;
+          if (bText) {
+            cur.extensionBadge = {
+              extensionId: pluginId,
+              text: bText,
+              source: 'application_plugin',
+              ...(tone ? { tone } : {}),
+              ...(rawBadge.spoiler === true ? { spoiler: true } : {}),
+            };
+          } else {
+            delete cur.extensionBadge;
+          }
+        }
+      }
+
+      if ('pluginStateOps' in patch) {
+        const rawOps = patch.pluginStateOps;
+        if (rawOps === null || (Array.isArray(rawOps) && rawOps.length === 0)) {
+          delete cur.pluginStateOps;
+        } else if (Array.isArray(rawOps)) {
+          const otherCount = Object.entries(prev).reduce(
+            (acc, [id, slot]) =>
+              id === slotKey ? acc : acc + (slot.pluginStateOps?.length ?? 0),
+            0,
+          );
+          if (otherCount + rawOps.length > 20) {
+            return { ok: false, error: '全回合暂存插件状态操作累计最多 20 条' };
+          }
+          const built: ActionPluginStateOp[] = [];
+          for (const rawOp of rawOps.slice(0, 20)) {
+            if (!rawOp || typeof rawOp.stateKey !== 'string') {
+              return { ok: false, error: '插件状态操作 stateKey 非法' };
+            }
+            const stateKey = rawOp.stateKey.trim().slice(0, 80);
+            if (!stateKey) {
+              return { ok: false, error: '插件状态操作 stateKey 不能为空' };
+            }
+            if (rawOp.op === 'set') {
+              const exp = rawOp.expiresAfterTurnIndex;
+              built.push({
+                pluginId,
+                stateKey,
+                op: 'set',
+                ...(rawOp.value !== undefined ? { value: rawOp.value } : {}),
+                ...(typeof rawOp.promptText === 'string'
+                  ? { promptText: rawOp.promptText.slice(0, 2000) }
+                  : {}),
+                expiresAfterTurnIndex:
+                  typeof exp === 'number' && Number.isInteger(exp) && exp >= 0 && exp <= 10_000_000
+                    ? exp
+                    : null,
+              });
+            } else if (rawOp.op === 'remove') {
+              built.push({ pluginId, stateKey, op: 'remove', expiresAfterTurnIndex: null });
+            } else {
+              return { ok: false, error: '插件状态操作 op 非法' };
+            }
+          }
+          if (built.length > 0) cur.pluginStateOps = built;
+          else delete cur.pluginStateOps;
+        }
+      }
+
+      const next = { ...prev };
+      if (
+        !cur.extensionContext &&
+        !cur.extensionBadge &&
+        !cur.pluginStateOps?.length
+      ) {
+        delete next[slotKey];
+      } else {
+        next[slotKey] = cur;
+      }
+      updateStagedPayloads(next);
+
+      if (typeof patch?.text === 'string' && patch.text.trim()) {
+        draftNonceRef.current += 1;
+        setExternalDraft({
+          nonce: draftNonceRef.current,
+          text: patch.text.slice(0, 4000),
+          onlyIfEmpty: patch.overwriteText !== true,
+          toast: `插件「${pluginTitle}」已暂存本回合内容`,
+        });
+      }
+      return { ok: true };
+    },
+    [isPluginEnabledNow, streaming, resyncingTurnId, updateStagedPayloads],
+  );
+
+  const handlePluginSubmitAction = useCallback(
+    async (
+      pluginId: string,
+      input: PluginDirectIntentInput,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isPluginEnabledNow(pluginId)) {
+        return { ok: false, error: '插件已停用、已熔断或不存在' };
+      }
+      if (streaming || Boolean(resyncingTurnId)) {
+        return { ok: false, error: '当前回合正在推演或重同步场记中，请稍候' };
+      }
+      if (aftermathPending) {
+        return {
+          ok: false,
+          error:
+            aftermathPhase === 'uncertain'
+              ? '暂时无法确认后台进度，请先重新检查状态'
+              : '上一轮场记正在结算中，请稍候完成后再提交',
+        };
+      }
+      if (!input || typeof input.text !== 'string' || !input.text.trim()) {
+        return { ok: false, error: '行动内容不能为空' };
+      }
+      // 插件一键直发仅发送自身 pluginId 的载荷，绝不吞并同名微件或其它插件暂存胶囊
+      const sdkIntent = buildPluginIntentFromSdkInput(pluginId, input);
+      const direct = buildPluginDirectIntent(sdkIntent, pluginId, activeSave.meta.id, getUiStateCache());
+      return handleSubmitAndScroll(
+        { ...direct, directorMode: direct.directorMode ?? directorMode },
+        { source: 'plugin_action', clearDraft: false },
+      );
+    },
+    [
+      isPluginEnabledNow,
+      streaming,
+      resyncingTurnId,
+      aftermathPending,
+      aftermathPhase,
+      activeSave.meta.id,
+      directorMode,
+      handleSubmitAndScroll,
+    ],
+  );
+
+  useEffect(() => {
+    if (!pluginRuntime || !active) return;
+    return pluginRuntime.registerHostBridge({
+      stageTurnPayload: (pluginId, pluginTitle, patch) =>
+        Promise.resolve(handlePluginStageTurnPayload(pluginId, pluginTitle, patch)),
+      submitAction: (pluginId, intent) => handlePluginSubmitAction(pluginId, intent),
+      fillInput: (text: string) => {
+        draftNonceRef.current += 1;
+        setExternalDraft({
+          nonce: draftNonceRef.current,
+          text: String(text ?? '').slice(0, 4000),
+          toast: '插件已填入行动草稿，可直接微调或发送',
+        });
+        return { ok: true };
+      },
+    });
+  }, [pluginRuntime, active, handlePluginStageTurnPayload, handlePluginSubmitAction]);
 
   const streamingCardMinHeight =
     streaming && scrollMode === 'lock_turn_start'
@@ -1305,6 +1609,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   mergedDisplayRules={mergedDisplayRules}
                   widgetSnapshot={widgetSnapshot}
                   widgetHostActions={widgetHostActions}
+                  attachments={attachmentsByTurn[turn.id]}
                   colorMode={colorMode}
                   streaming={streaming}
                   aftermathLocked={aftermathLocked}

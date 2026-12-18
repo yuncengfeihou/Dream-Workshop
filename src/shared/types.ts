@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ActionPluginStateOp, ExtensionSource } from './plugin-types.js';
 
 // ==================== Life Status & Entities ====================
 
@@ -652,11 +653,13 @@ export interface DreamForgeWidgetInlineContext {
 }
 
 export interface ActionExtensionContextItem {
-  /** 由宿主按微件真实 extension.id 自动注入，防伪造 */
+  /** 由宿主按微件真实 extension.id 自动注入，防伪造；应用插件场景固定为真实 pluginId */
   extensionId: string;
   title?: string;
   /** 统一注入 Pass 1 深谋导演与 Pass 2 L2 热区（单条 ≤ 2000 字，全回合计 ≤ 6000 字） */
   content: string;
+  /** 来源：缺省默认 worldpack_widget；application_plugin 为本地应用插件贡献 */
+  source?: ExtensionSource;
 }
 
 export interface ActionExtensionBadge {
@@ -665,6 +668,8 @@ export interface ActionExtensionBadge {
   text: string;
   tone?: 'neutral' | 'success' | 'warn' | 'danger';
   spoiler?: boolean;
+  /** 来源：缺省默认 worldpack_widget；application_plugin 为本地应用插件贡献 */
+  source?: ExtensionSource;
 }
 
 export interface DreamForgeStageTurnPayloadPatch {
@@ -1302,6 +1307,8 @@ export interface ActionIntent {
   extensionContexts?: ActionExtensionContextItem[];
   extensionBadges?: ActionExtensionBadge[];
   stagedStateEvents?: DomainEventPayload[];
+  /** 应用插件随回合原子绑定的插件状态操作（写入 plugin_turn_states，不直接修改 LiveWorldState） */
+  pluginStateOps?: ActionPluginStateOp[];
 }
 
 export interface CanonExcerpt {
@@ -1583,6 +1590,13 @@ export interface TurnInspectSnapshot {
   activeOpenLoopsCount: number;
   relationsCount: number;
   promptSegments: TurnInspectPromptSegment[];
+  /** 应用插件注入 L2 热区的只读贡献快照（state=投影状态，staged=本回暂存上下文） */
+  pluginContexts?: Array<{
+    pluginId: string;
+    title: string;
+    content: string;
+    source: 'state' | 'staged';
+  }>;
   trace?: TurnTraceStep[];
   notices?: PipelineNotice[];
 }
@@ -1670,6 +1684,8 @@ export interface SaveMeta {
   headTurnId: string;
   timelineRevision: number;
   contentRevision: number;
+  /** 仅管理回合附件增删改（与 timeline/content 严格正交） */
+  attachmentRevision: number;
   openingId: string;
   persona: SavePersonaSnapshot;
   forkedFromSaveId?: string | null;

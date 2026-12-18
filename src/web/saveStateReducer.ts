@@ -6,6 +6,7 @@ import type {
   TurnRecord,
 } from '../shared/types.js';
 import type { SaveUiStateRecord } from '../shared/ui-state.js';
+import type { ProjectedPluginState, TurnAttachmentRecord } from '../shared/plugin-types.js';
 import type { SaveDetailPayload, SaveTurnsPagePayload } from './api.js';
 
 export type ActiveSaveMergeAction =
@@ -31,6 +32,7 @@ export type ActiveSaveMergeAction =
       uiState?: SaveUiStateRecord;
       timelineRevision?: number;
       contentRevision?: number;
+      attachmentRevision?: number;
     }
   | {
       type: 'APPLY_TURN_UPDATE';
@@ -70,6 +72,35 @@ export type ActiveSaveMergeAction =
       type: 'PATCH_UI_STATE';
       saveId: string;
       uiState: SaveUiStateRecord;
+    }
+  | {
+      type: 'APPLY_ATTACHMENTS';
+      saveId: string;
+      attachments?: TurnAttachmentRecord[];
+      pluginStates?: ProjectedPluginState[];
+      attachmentRevision?: number;
+    }
+  | {
+      type: 'APPLY_ATTACHMENT_UPSERT';
+      saveId: string;
+      attachment: TurnAttachmentRecord;
+      attachmentRevision?: number;
+    }
+  | {
+      type: 'REMOVE_ATTACHMENT';
+      saveId: string;
+      attachmentId: string;
+      attachmentRevision?: number;
+    }
+  | {
+      type: 'REPLACE_PLUGIN_STATES';
+      saveId: string;
+      pluginStates: ProjectedPluginState[];
+    }
+  | {
+      type: 'PATCH_ATTACHMENT_REVISION';
+      saveId: string;
+      attachmentRevision: number;
     };
 
 function sortAndDedupTurns(turns: TurnRecord[]): TurnRecord[] {
@@ -102,6 +133,13 @@ export function reduceActiveSave(
         if (
           next.meta.timelineRevision === current.meta.timelineRevision &&
           next.meta.contentRevision < current.meta.contentRevision
+        ) {
+          return current;
+        }
+        if (
+          next.meta.timelineRevision === current.meta.timelineRevision &&
+          next.meta.contentRevision === current.meta.contentRevision &&
+          (next.meta.attachmentRevision ?? 0) < (current.meta.attachmentRevision ?? 0)
         ) {
           return current;
         }
@@ -246,6 +284,10 @@ export function reduceActiveSave(
           headTurnId: action.turn.id,
           timelineRevision: Math.max(current.meta.timelineRevision, incomingTlRev),
           contentRevision: Math.max(current.meta.contentRevision, incomingContentRev),
+          attachmentRevision: Math.max(
+            current.meta.attachmentRevision ?? 0,
+            action.attachmentRevision ?? current.meta.attachmentRevision ?? 0,
+          ),
           updatedAt: action.turn.createdAt,
         },
         turns: nextTurns,
@@ -261,6 +303,12 @@ export function reduceActiveSave(
         degradedMemoryTurnIds: action.isReplace
           ? (current.degradedMemoryTurnIds || []).filter((id) => !removedSet.has(id))
           : current.degradedMemoryTurnIds,
+        attachments: action.isReplace && current.attachments
+          ? current.attachments.filter((att) => !removedSet.has(att.turnId))
+          : current.attachments,
+        pluginStates: action.isReplace && current.pluginStates
+          ? current.pluginStates.filter((state) => !removedSet.has(state.sourceTurnId))
+          : current.pluginStates,
         ...(action.isReplace && current.tree
           ? {
               tree: current.tree.filter(
@@ -296,6 +344,13 @@ export function reduceActiveSave(
         return current;
       }
       const nextTurns = current.turns.map((t) => (t.id === action.turn.id ? action.turn : t));
+      const nextAttachments = current.attachments
+        ? current.attachments.map((att) =>
+            att.turnId === action.turn.id && att.invalidationPolicy === 'prose_bound'
+              ? { ...att, stale: action.turn.proseVersion !== att.turnProseVersion }
+              : att,
+          )
+        : current.attachments;
       return {
         ...current,
         meta: {
@@ -306,6 +361,7 @@ export function reduceActiveSave(
               : current.meta.contentRevision + 1,
         },
         turns: nextTurns,
+        ...(nextAttachments !== undefined ? { attachments: nextAttachments } : {}),
       };
     }
 
@@ -323,6 +379,13 @@ export function reduceActiveSave(
         return current;
       }
       const nextTurns = current.turns.map((t) => (t.id === action.turn.id ? action.turn : t));
+      const nextAttachments = current.attachments
+        ? current.attachments.map((att) =>
+            att.turnId === action.turn.id && att.invalidationPolicy === 'prose_bound'
+              ? { ...att, stale: action.turn.proseVersion !== att.turnProseVersion }
+              : att,
+          )
+        : current.attachments;
       return {
         ...current,
         meta: {
@@ -338,6 +401,7 @@ export function reduceActiveSave(
           [action.turn.id]: action.events,
         },
         state: action.state,
+        ...(nextAttachments !== undefined ? { attachments: nextAttachments } : {}),
       };
     }
 
@@ -374,6 +438,13 @@ export function reduceActiveSave(
       ) {
         return current;
       }
+      if (
+        action.meta.timelineRevision === current.meta.timelineRevision &&
+        action.meta.contentRevision === current.meta.contentRevision &&
+        (action.meta.attachmentRevision ?? 0) < (current.meta.attachmentRevision ?? 0)
+      ) {
+        return current;
+      }
       return { ...current, meta: action.meta };
     }
 
@@ -391,6 +462,87 @@ export function reduceActiveSave(
     case 'PATCH_UI_STATE': {
       if (!current || current.meta.id !== action.saveId) return current;
       return { ...current, uiState: action.uiState };
+    }
+
+    case 'APPLY_ATTACHMENTS': {
+      if (!current || current.meta.id !== action.saveId) return current;
+      return {
+        ...current,
+        meta: {
+          ...current.meta,
+          attachmentRevision:
+            action.attachmentRevision !== undefined
+              ? Math.max(current.meta.attachmentRevision ?? 0, action.attachmentRevision)
+              : current.meta.attachmentRevision ?? 0,
+        },
+        ...(action.attachments !== undefined ? { attachments: action.attachments } : {}),
+        ...(action.pluginStates !== undefined ? { pluginStates: action.pluginStates } : {}),
+      };
+    }
+
+    case 'APPLY_ATTACHMENT_UPSERT': {
+      if (!current || current.meta.id !== action.saveId) return current;
+      const existing = current.attachments || [];
+      const next = existing.filter((att) => {
+        if (att.id === action.attachment.id) return false;
+        if (
+          action.attachment.slotKey !== null &&
+          action.attachment.slotKey !== undefined &&
+          att.pluginId === action.attachment.pluginId &&
+          att.turnId === action.attachment.turnId &&
+          att.slotKey === action.attachment.slotKey
+        ) {
+          return false;
+        }
+        return true;
+      });
+      next.push(action.attachment);
+      next.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      return {
+        ...current,
+        meta: {
+          ...current.meta,
+          attachmentRevision:
+            action.attachmentRevision !== undefined
+              ? Math.max(current.meta.attachmentRevision ?? 0, action.attachmentRevision)
+              : current.meta.attachmentRevision ?? 0,
+        },
+        attachments: next,
+      };
+    }
+
+    case 'REMOVE_ATTACHMENT': {
+      if (!current || current.meta.id !== action.saveId) return current;
+      return {
+        ...current,
+        meta: {
+          ...current.meta,
+          attachmentRevision:
+            action.attachmentRevision !== undefined
+              ? Math.max(current.meta.attachmentRevision ?? 0, action.attachmentRevision)
+              : current.meta.attachmentRevision ?? 0,
+        },
+        attachments: (current.attachments || []).filter((att) => att.id !== action.attachmentId),
+      };
+    }
+
+    case 'REPLACE_PLUGIN_STATES': {
+      if (!current || current.meta.id !== action.saveId) return current;
+      return { ...current, pluginStates: action.pluginStates };
+    }
+
+    case 'PATCH_ATTACHMENT_REVISION': {
+      if (!current || current.meta.id !== action.saveId) return current;
+      return {
+        ...current,
+        meta: {
+          ...current.meta,
+          attachmentRevision: Math.max(
+            current.meta.attachmentRevision ?? 0,
+            action.attachmentRevision,
+          ),
+        },
+      };
     }
 
     default:

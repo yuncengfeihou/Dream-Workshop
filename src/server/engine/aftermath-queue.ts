@@ -49,11 +49,20 @@ export class AftermathQueueManager {
     operation?: AftermathOperation;
     task: (signal: AbortSignal) => Promise<{ aborted?: boolean; degraded?: boolean } | void>;
     onTurnFailed?: (turnId: string) => void;
+    /** 任务在开始前即被取消、或运行中因中止信号抛错时触发（确保订阅者收到 aftermath.aborted） */
+    onAborted?: (reason: string) => void;
   }): Promise<AftermathTaskResult> {
-    const { saveId, turnId, proseVersion, task, onTurnFailed } = params;
+    const { saveId, turnId, proseVersion, task, onTurnFailed, onAborted } = params;
     const operation = params.operation ?? 'initial';
     const turnIndex = Math.max(0, Math.floor(params.turnIndex ?? 0));
     const key = this.turnKey(saveId, turnId);
+    const notifyAborted = (reason: string): void => {
+      try {
+        onAborted?.(reason);
+      } catch {
+        // 事件回调异常不得影响队列状态机
+      }
+    };
 
     // 若同 turnId 已有旧任务在排队或执行，先触发中止（不提前移出 activeByTurn，待其 finally 退出时自清理）
     this.cancelForTurn(saveId, turnId);
@@ -78,6 +87,7 @@ export class AftermathQueueManager {
         try {
           if (controller.signal.aborted) {
             status.state = 'aborted';
+            notifyAborted('cancelled_before_start');
             return { state: 'aborted' };
           }
           status.state = 'running';
@@ -93,10 +103,12 @@ export class AftermathQueueManager {
           const errMsg = err instanceof Error ? err.message : String(err);
           const isAbort =
             controller.signal.aborted ||
+            (err instanceof Error && err.name === 'AbortError') ||
             errMsg.includes('L2_TURN_DELETED') ||
             errMsg.includes('FOREIGN KEY constraint failed');
           if (isAbort) {
             status.state = 'aborted';
+            notifyAborted('aborted_during_run');
             return { state: 'aborted' };
           }
           status.state = 'failed';

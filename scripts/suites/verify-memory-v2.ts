@@ -252,7 +252,7 @@ function makeTestEntities(): WorldPackEntity[] {
 
 async function main() {
   console.log('🧪 启动造梦工坊 v0.6.0 记忆架构与线性时间线回归套件...\n');
-  assert.equal(SAVE_SCHEMA_VERSION, 9, 'SAVE_SCHEMA_VERSION 必须已升至 9（v0.15 面具快照落盘）');
+  assert.equal(SAVE_SCHEMA_VERSION, 10, 'SAVE_SCHEMA_VERSION 必须已升至 10（v0.16 应用插件系统落盘）');
   const tmpDir = createTempDir();
   let wp: WorldPackStore | undefined;
   let store: SaveStore | undefined;
@@ -1414,7 +1414,22 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.ok(!/SCAN\s+turns\b/i.test(planSummary), `B3-1: 递归 CTE 不得触发 SCAN turns，实际计划：${planSummary}`);
 
     // 若千轮基准库存在，实测最近 30 回与状态投影冷读耗时
-    if (fs.existsSync(R2_REALISTIC_DB_PATH)) {
+    // （零向后兼容：旧 schema 版本基准库跳过并提示重建，绝不修改该本地归档文件）
+    let r2BenchmarkUsable = fs.existsSync(R2_REALISTIC_DB_PATH);
+    if (r2BenchmarkUsable) {
+      try {
+        const probeDb = new DatabaseSync(R2_REALISTIC_DB_PATH, { readOnly: true });
+        const probeRow = probeDb.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+        probeDb.close();
+        if (Number(probeRow?.user_version ?? 0) !== SAVE_SCHEMA_VERSION) {
+          r2BenchmarkUsable = false;
+          console.log(`   ⚠️ 千轮基准库 schema v${Number(probeRow?.user_version ?? 0)} 与当前 v${SAVE_SCHEMA_VERSION} 不一致，已跳过实测（零向后兼容；可用 pnpm run bench:build 重建）`);
+        }
+      } catch {
+        r2BenchmarkUsable = false;
+      }
+    }
+    if (r2BenchmarkUsable) {
       const r2Store = new SaveStore(R2_REALISTIC_DB_PATH);
       const t0 = performance.now();
       const head = r2Store.getMeta().headTurnId;

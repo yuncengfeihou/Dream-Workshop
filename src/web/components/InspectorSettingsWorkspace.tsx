@@ -10,6 +10,7 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  Puzzle,
   RefreshCw,
   RotateCcw,
   Save,
@@ -43,8 +44,9 @@ import { UI_DOMAIN_TERMS } from '../domainLabels.js';
 import { DfSelect } from './DfSelect.js';
 import { LogsPanel } from './LogsPanel.js';
 import { TurnInspectContent } from './TurnInspectContent.js';
+import { PluginManagerPanel } from './PluginManagerPanel.js';
 
-export type SettingsTab = 'engine' | 'diagnostics';
+export type SettingsTab = 'engine' | 'diagnostics' | 'plugins';
 
 export interface SettingsJumpRequest {
   tab: SettingsTab;
@@ -781,7 +783,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
             <div>
               <h1 className="text-sm font-bold">系统设置</h1>
               <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                模型接口与记忆策略 · 回合透视与运行日志
+                模型接口与记忆策略 · 回合透视与运行日志 · 应用插件扩展
               </p>
             </div>
           </div>
@@ -790,12 +792,13 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
         <div
           role="tablist"
           aria-label="系统设置分类"
-          className="grid w-full grid-cols-2 px-1 sm:df-hscroll sm:flex sm:w-auto sm:items-center sm:gap-1 sm:px-6"
+          className="grid w-full grid-cols-3 px-1 sm:df-hscroll sm:flex sm:w-auto sm:items-center sm:gap-1 sm:px-6"
         >
           {(
             [
               ['engine', '模型与记忆', Cpu],
               ['diagnostics', '系统诊断', Activity],
+              ['plugins', '插件扩展', Puzzle],
             ] as const
           ).map(([id, label, Icon]) => {
             const active = tab === id;
@@ -821,7 +824,12 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* ==================== TAB 3: 系统诊断（回合透视 + 运行日志） ==================== */}
+      {/* ==================== TAB 3: 插件扩展（应用插件管理） ==================== */}
+      {tab === 'plugins' && (
+        <PluginManagerPanel onToast={(msg) => showToast(msg)} />
+      )}
+
+      {/* ==================== TAB 4: 系统诊断（回合透视 + 运行日志） ==================== */}
       {tab === 'diagnostics' && (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {isMobile ? (

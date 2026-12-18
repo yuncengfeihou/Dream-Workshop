@@ -18,6 +18,7 @@ data/worldpacks/*.sqlite-wal
 data/worldpacks/*.sqlite-shm
 data/presets/*.preset.json
 !data/presets/dreamforge-native-v2.preset.json
+data/plugins/
 *.log
 logs/
 browser_evidence/

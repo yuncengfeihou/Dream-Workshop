@@ -18,6 +18,11 @@ import type { EntityCanonicalizer, WorldEntityCanonicalizer } from '../engine/en
 import type { SaveLiveDiagnostics } from '../engine/context/live-diagnostics.js';
 import type { PresetEngine } from '../preset/preset-engine.js';
 import type { PersonaStore } from '../personas.js';
+import type { ProjectedPluginState, TurnAttachmentRecord } from '../../shared/plugin-types.js';
+import type { EngineEventBus } from '../plugins/event-bus.js';
+import type { PluginManager } from '../plugins/plugin-manager.js';
+import type { PluginRegistry } from '../plugins/plugin-registry.js';
+import type { PluginTaskEpochManager } from '../plugins/task-epoch.js';
 
 export type WorldPackEntityInput = Omit<
   Partial<WorldPackEntity>,
@@ -127,6 +132,8 @@ export interface SaveDetailResponse {
   recentFloorMemories: ReturnType<SaveStore['getLineageFloorMemories']>;
   aftermathStatus: ReturnType<SaveLifecycleService['getAftermathStatus']>;
   degradedMemoryTurnIds: string[];
+  attachments: TurnAttachmentRecord[];
+  pluginStates: ProjectedPluginState[];
 }
 
 export interface AppendAutoResolvedDirectivesParams {
@@ -147,6 +154,9 @@ export interface SaveStreamRouteDeps {
   lifecycle: SaveLifecycleService;
   presetEngine: PresetEngine;
   openWorldPack: (rawId: string) => WorldPackStore;
+  pluginManager: PluginManager;
+  taskEpoch: PluginTaskEpochManager;
+  eventBus: EngineEventBus;
 }
 
 export interface SaveCoreRouteDeps {
@@ -191,6 +201,23 @@ export interface SaveTurnRouteDeps {
     state: LiveWorldState;
   };
   safeWorldPackKey: (id: string) => string;
+  eventBus: EngineEventBus;
+  taskEpoch: PluginTaskEpochManager;
+}
+
+export interface PluginRouteDeps {
+  app: Hono;
+  pluginManager: PluginManager;
+  pluginRegistry: PluginRegistry;
+}
+
+export interface SavePluginRouteDeps {
+  app: Hono;
+  savesDir: string;
+  openSave: (rawId: string) => SaveStore;
+  lifecycle: SaveLifecycleService;
+  pluginManager: PluginManager;
+  eventBus: EngineEventBus;
 }
 
 export interface SavePromoteRouteDeps {

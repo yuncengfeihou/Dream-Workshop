@@ -1,0 +1,94 @@
+{
+  "id": "stress-test-plugin",
+  "name": "压测插件",
+  "version": "1.0.0",
+  "description": "DreamForge v0.16 应用插件综合对抗回归夹具（PL-01 ~ PL-21）",
+  "author": "DreamForge QA",
+  "serverEntry": "server.mjs",
+  "clientEntry": "client.mjs",
+  "settingsSchema": [
+    {
+      "key": "apiLabel",
+      "label": "接口标签",
+      "type": "string",
+      "defaultValue": "default-label",
+      "placeholder": "输入标签"
+    },
+    {
+      "key": "notes",
+      "label": "备注",
+      "type": "textarea",
+      "defaultValue": ""
+    },
+    {
+      "key": "secretToken",
+      "label": "密钥令牌",
+      "type": "password"
+    },
+    {
+      "key": "interval",
+      "label": "间隔",
+      "type": "number",
+      "defaultValue": 10,
+      "min": 0,
+      "max": 100
+    },
+    {
+      "key": "enabledFlag",
+      "label": "启用标记",
+      "type": "boolean",
+      "defaultValue": true
+    },
+    {
+      "key": "mode",
+      "label": "模式",
+      "type": "select",
+      "defaultValue": "balanced",
+      "options": [
+        { "label": "均衡", "value": "balanced" },
+        { "label": "激进", "value": "aggressive" }
+      ]
+    }
+  ],
+  "ui": {
+    "turnActions": [
+      {
+        "id": "echo_action",
+        "label": "插件回响",
+        "actionName": "echo",
+        "description": "调用服务端 echo action"
+      },
+      {
+        "id": "attach_note_action",
+        "label": "生成小剧场",
+        "actionName": "attachNote",
+        "description": "为当前回合生成 Markdown 附件"
+      }
+    ],
+    "floatingPanels": [
+      {
+        "id": "stress_float",
+        "title": "压测悬浮窗",
+        "icon": "🧪",
+        "width": 320,
+        "height": 260,
+        "defaultOpen": false
+      }
+    ],
+    "sidebarTabs": [
+      {
+        "id": "stress_tab",
+        "title": "压测面板",
+        "icon": "🧪"
+      }
+    ],
+    "actionPopovers": [
+      {
+        "id": "stress_popover",
+        "title": "压测动作",
+        "label": "压测",
+        "icon": "🧪"
+      }
+    ]
+  }
+}

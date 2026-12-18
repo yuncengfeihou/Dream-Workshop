@@ -53,6 +53,14 @@ import type {
   WorldPackUiConfig,
 } from '../shared/types.js';
 import type { InitialStatePatch } from '../shared/worldpack-initial-state.js';
+import type {
+  ActionPluginStateOpCore,
+  EngineLifecycleEvent,
+  PluginHostStatus,
+  PluginSummary,
+  ProjectedPluginState,
+  TurnAttachmentRecord,
+} from '../shared/plugin-types.js';
 import type { WorldPackLintReport } from '../shared/worldpack-linter.js';
 import type { WorldPackTemplateDescriptor, WorldPackTemplateId } from '../shared/worldpack-templates.js';
 import type { SaveUiStatePatch, SaveUiStateRecord, UiStateDocument, UiStatePatch } from '../shared/ui-state.js';
@@ -167,6 +175,8 @@ export interface SaveDetailPayload {
     latest: AftermathJobStatus | null;
   };
   degradedMemoryTurnIds?: string[];
+  attachments?: TurnAttachmentRecord[];
+  pluginStates?: ProjectedPluginState[];
 }
 
 export interface CopilotChatOptions {
@@ -1318,6 +1328,94 @@ export const api = {
     return req<{ meta: SaveMeta }>('/api/saves/import', { method: 'POST', body: form, headers: {} });
   },
 
+  // ==================== v0.16 应用插件系统（18 条路由封装） ====================
+  listPlugins: () =>
+    req<{ plugins: PluginSummary[]; hostStatus: PluginHostStatus }>('/api/plugins'),
+  rescanPlugins: () =>
+    req<{ plugins: PluginSummary[]; addedIds: string[]; removedIds: string[] }>(
+      '/api/plugins/rescan',
+      { method: 'POST' },
+    ),
+  restartPluginHost: () =>
+    req<{ ok: true; hostStatus: PluginHostStatus }>('/api/plugins/host/restart', {
+      method: 'POST',
+    }),
+  enablePlugin: (pluginId: string) =>
+    req<{ plugin: PluginSummary }>(`/api/plugins/${encodeURIComponent(pluginId)}/enable`, {
+      method: 'POST',
+    }),
+  disablePlugin: (pluginId: string) =>
+    req<{ plugin: PluginSummary }>(`/api/plugins/${encodeURIComponent(pluginId)}/disable`, {
+      method: 'POST',
+    }),
+  reloadPlugin: (pluginId: string) =>
+    req<{ plugin: PluginSummary }>(`/api/plugins/${encodeURIComponent(pluginId)}/reload`, {
+      method: 'POST',
+    }),
+  updatePluginSettings: (pluginId: string, settings: Record<string, unknown>) =>
+    req<{
+      settings: Record<string, unknown>;
+      hasSecret: Record<string, boolean>;
+      plugin: PluginSummary;
+    }>(`/api/plugins/${encodeURIComponent(pluginId)}/settings`, {
+      method: 'PUT',
+      body: JSON.stringify({ settings }),
+    }),
+  invokePluginAction: (pluginId: string, actionName: string, args: unknown = {}) =>
+    req<{ ok: true; result: unknown }>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/actions/${encodeURIComponent(actionName)}`,
+      { method: 'POST', body: JSON.stringify(args ?? {}) },
+    ),
+  pluginClientUrl: (pluginId: string) =>
+    `/api/plugins/${encodeURIComponent(pluginId)}/client`,
+  pluginClientAssetUrl: (pluginId: string, relPath: string) =>
+    `/api/plugins/${encodeURIComponent(pluginId)}/client-asset?path=${encodeURIComponent(relPath)}`,
+  listAttachments: (saveId: string, query?: { turnId?: string; pluginId?: string }) => {
+    const qs = new URLSearchParams();
+    if (query?.turnId) qs.set('turnId', query.turnId);
+    if (query?.pluginId) qs.set('pluginId', query.pluginId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req<{ attachments: TurnAttachmentRecord[] }>(
+      `/api/saves/${encodeURIComponent(saveId)}/attachments${suffix}`,
+    );
+  },
+  deleteAttachment: (saveId: string, attachmentId: string) =>
+    req<{ ok: true; attachmentRevision: number }>(
+      `/api/saves/${encodeURIComponent(saveId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' },
+    ),
+  mediaUrl: (saveId: string, file: string) =>
+    `/api/saves/${encodeURIComponent(saveId)}/media/${encodeURIComponent(file)}`,
+  listPluginStates: (saveId: string, turnId?: string) => {
+    const qs = turnId ? `?turnId=${encodeURIComponent(turnId)}` : '';
+    return req<{ states: ProjectedPluginState[] }>(
+      `/api/saves/${encodeURIComponent(saveId)}/plugin-states${qs}`,
+    );
+  },
+  applyPluginStateOps: (
+    saveId: string,
+    pluginId: string,
+    body: {
+      expectedHeadTurnId: string;
+      expectedTimelineRevision: number;
+      expectedContentRevision: number;
+      ops: ActionPluginStateOpCore[];
+    },
+  ) =>
+    req<{ states: ProjectedPluginState[]; contentRevision: number }>(
+      `/api/saves/${encodeURIComponent(saveId)}/plugins/${encodeURIComponent(pluginId)}/state-ops`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  getPluginKv: (saveId: string, pluginId: string) =>
+    req<{ kv: Record<string, unknown> }>(
+      `/api/saves/${encodeURIComponent(saveId)}/plugins/${encodeURIComponent(pluginId)}/kv`,
+    ),
+  setPluginKv: (saveId: string, pluginId: string, key: string, value: unknown) =>
+    req<{ ok: true; deleted?: boolean }>(
+      `/api/saves/${encodeURIComponent(saveId)}/plugins/${encodeURIComponent(pluginId)}/kv/${encodeURIComponent(key)}`,
+      { method: 'PUT', body: JSON.stringify({ value }) },
+    ),
+
   // ==================== Server-side UI State ====================
   getUiState: () => req<UiStateDocument>('/api/ui-state'),
   patchUiState: (patch: UiStatePatch) =>
@@ -1499,4 +1597,88 @@ export async function editResendCopilotMessage(
     '灵感助手编辑重发失败',
   );
   await readSseStream(res, (event, data) => onEvent({ event, data } as CopilotSSEEvent));
+}
+
+// ==================== v0.16 应用插件全局 SSE（fetch + ReadableStream 兼容 Bearer Auth 与退避重连） ====================
+
+function getClientAuthHeaders(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  const w = window as unknown as { __DF_ACCESS_TOKEN__?: string; __DF_TOKEN__?: string };
+  const token = String(w.__DF_ACCESS_TOKEN__ || w.__DF_TOKEN__ || '').trim();
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export interface GlobalEventStreamOptions {
+  signal?: AbortSignal;
+  onStatus?: (status: 'connected' | 'reconnecting') => void;
+  initialRetryMs?: number;
+  maxRetryMs?: number;
+}
+
+/**
+ * 订阅全局引擎生命周期 SSE（/api/events/stream）：
+ * 使用 fetch + ReadableStream（可携带 Bearer Auth 头），断线按指数退避自动重连。
+ * 返回关闭函数（幂等）。
+ */
+export function subscribeGlobalEvents(
+  onEvent: (event: string, data: EngineLifecycleEvent) => void,
+  options: GlobalEventStreamOptions = {},
+): () => void {
+  const controller = new AbortController();
+  const external = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (external?.aborted) controller.abort();
+  else external?.addEventListener('abort', onExternalAbort, { once: true });
+  const initialRetry = Math.max(100, options.initialRetryMs ?? 1000);
+  const maxRetry = Math.max(initialRetry, options.maxRetryMs ?? 30_000);
+  void (async () => {
+    let retry = initialRetry;
+    while (!controller.signal.aborted) {
+      try {
+        const res = await fetch('/api/events/stream', {
+          method: 'GET',
+          headers: { accept: 'text/event-stream', ...getClientAuthHeaders() },
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE HTTP ${res.status}`);
+        }
+        retry = initialRetry;
+        options.onStatus?.('connected');
+        await readSseStream(res, (event, data) => {
+          if (event === 'connected' || event === 'ping') return;
+          onEvent(event, data as EngineLifecycleEvent);
+        });
+      } catch {
+        if (controller.signal.aborted) break;
+      }
+      if (controller.signal.aborted) break;
+      options.onStatus?.('reconnecting');
+      await abortableDelay(retry, controller.signal);
+      retry = Math.min(maxRetry, retry * 2);
+    }
+  })();
+  return () => {
+    external?.removeEventListener('abort', onExternalAbort);
+    controller.abort();
+  };
 }

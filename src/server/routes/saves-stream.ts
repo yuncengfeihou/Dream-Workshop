@@ -41,7 +41,7 @@ export function collectAdmittedCriticConstantEntities(params: {
 }
 
 export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
-  const { app, lifecycle, presetEngine, openWorldPack } = deps;
+  const { app, lifecycle, presetEngine, openWorldPack, pluginManager, taskEpoch, eventBus } = deps;
 
   app.post('/api/saves/:id/turns/stream', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as unknown;
@@ -97,6 +97,7 @@ export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
           clearDraft: clearDraft !== false,
           signal: abortController.signal,
           emit: (ev) => emitToStream(ev.event, ev.data),
+          enabledPluginIds: pluginManager.getEnabledPluginIds(),
         });
         await lastWrite;
       } catch (err) {
@@ -169,6 +170,7 @@ export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
           expectedRevision: body.expectedRevision ?? meta.timelineRevision,
           signal: abortController.signal,
           emit: (ev) => emitToStream(ev.event, ev.data),
+          enabledPluginIds: pluginManager.getEnabledPluginIds(),
         });
         await lastWrite;
       } catch (err) {
@@ -257,6 +259,21 @@ export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
         await lifecycle.drainTurnBeforeCommit(meta.id, turn.id);
         const updated = store.updateTurnProse(turn.id, cleanRepaired, { clearGuardrailAlerts: true });
         if (!updated) return c.json({ error: 'Turn not found' }, 404);
+        taskEpoch.invalidateTurn(meta.id, turn.id, {
+          proseBoundOnly: true,
+          reason: 'turn_prose_repaired',
+        });
+        eventBus.publish({
+          type: 'turn.edited',
+          saveId: meta.id,
+          turnId: turn.id,
+          turnIndex: updated.turnIndex,
+          payload: {
+            source: 'repair',
+            proseVersion: updated.proseVersion,
+            contentRevision: store.getMeta().contentRevision,
+          },
+        });
         return c.json({ turn: updated, contentRevision: store.getMeta().contentRevision });
       },
     });

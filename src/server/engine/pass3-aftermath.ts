@@ -33,6 +33,7 @@ import {
   resolveWorldCapabilities,
 } from '../../shared/world-capabilities.js';
 import { applyTextRules, mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
+import type { EngineEventBus } from '../plugins/event-bus.js';
 import { interpolateProtagonistPlaceholders } from '../../shared/protagonist-placeholders.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import { getDomainEventLayer, type MemoryL2Volume, type SaveStore } from '../db/save-store.js';
@@ -1446,6 +1447,8 @@ export async function runPass3Aftermath(params: {
   onNotice?: (notice: PipelineNotice) => void;
   /** 可选依赖注入（供离线测试模拟向量失败、畸形事件、L2异常或竞态中止） */
   deps?: { embedSingle?: typeof embedSingle; callAnthropicJson?: typeof callTextLlmJson; directorCueProvider?: DirectorCueProvider };
+  /** 可选生命周期事件总线：仅在本函数 commitTurnAftermathAtomic 提交成功的唯一出口发射 aftermath.committed */
+  eventBus?: EngineEventBus;
 }): Promise<{
   aborted?: boolean;
   notApplied?: boolean;
@@ -1509,7 +1512,22 @@ export async function runPass3Aftermath(params: {
     return latestTurn.proseVersion !== expectedVersion;
   };
 
+  const publishAborted = (reason: string): void => {
+    try {
+      params.eventBus?.publish({
+        type: 'aftermath.aborted',
+        saveId: saveStore.getMeta().id,
+        turnId: turn.id,
+        turnIndex: turn.turnIndex,
+        payload: { operation: replaceExisting ? 'resync' : 'initial', reason },
+      });
+    } catch {
+      // 存档已关闭/删除时忽略事件发布失败
+    }
+  };
+
   if (isStale()) {
+    publishAborted('stale_at_start');
     return {
       aborted: true,
       events: [],
@@ -1604,6 +1622,7 @@ export async function runPass3Aftermath(params: {
   }
   // 写盘前乐观锁终检：若正文已被润色或任务已被中止，立即放弃落盘绝不写脏库
   if (isStale()) {
+    publishAborted('stale_after_extraction');
     return {
       aborted: true,
       events: [],
@@ -1883,6 +1902,7 @@ export async function runPass3Aftermath(params: {
     }
 
     if (isStale()) {
+      publishAborted('stale_after_memory');
       return {
         aborted: true,
         events: [],
@@ -1920,6 +1940,7 @@ export async function runPass3Aftermath(params: {
   }
 
   if (isStale()) {
+    publishAborted('stale_before_commit');
     return {
       aborted: true,
       events: [],
@@ -1946,6 +1967,7 @@ export async function runPass3Aftermath(params: {
     pass3Ms: Date.now() - pass3StartedAt,
   });
   if (!commitRes.committed) {
+    publishAborted('commit_rejected_stale');
     return {
       aborted: true,
       events: [],
@@ -1958,6 +1980,17 @@ export async function runPass3Aftermath(params: {
       notices,
     };
   }
+  params.eventBus?.publish({
+    type: 'aftermath.committed',
+    saveId: saveStore.getMeta().id,
+    turnId: turn.id,
+    turnIndex: turn.turnIndex,
+    payload: {
+      operation: replaceExisting ? 'resync' : 'initial',
+      contentRevision: saveStore.getMeta().contentRevision,
+      preservedUserMemory: preservedUserMemory ? true : undefined,
+    },
+  });
   const storedEvents = commitRes.events;
   const newState = saveStore.projectStateAt(turn.id, {
     meta,
@@ -2015,6 +2048,7 @@ export async function resyncTurnAftermath(params: {
   forceOverwriteUserMemory?: boolean;
   onNotice?: (notice: PipelineNotice) => void;
   signal?: AbortSignal;
+  eventBus?: EngineEventBus;
 }) {
   const {
     meta,
@@ -2026,6 +2060,7 @@ export async function resyncTurnAftermath(params: {
     forceOverwriteUserMemory = false,
     onNotice,
     signal,
+    eventBus,
   } = params;
   const turn = saveStore.getTurn(turnId);
   if (!turn || !turn.parentId) {
@@ -2068,6 +2103,7 @@ export async function resyncTurnAftermath(params: {
     forceOverwriteUserMemory,
     onNotice,
     signal,
+    eventBus,
   });
 
   return {

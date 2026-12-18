@@ -2020,7 +2020,7 @@ async function main() {
       const historyDetail: SaveDetailPayload = {
         meta: {
           id: 'save_r1b_a2', title: 'R1b A2', worldPackId: wpMeta.id, presetId: preset.id,
-          headTurnId: 'turn_100', timelineRevision: 1, contentRevision: 100, openingId: openings[0].id,
+          headTurnId: 'turn_100', timelineRevision: 1, contentRevision: 100, attachmentRevision: 0, openingId: openings[0].id,
           persona: { source: 'worldpack_default', name: '主角', profile: '' },
           createdAt: 1, updatedAt: 100,
         },

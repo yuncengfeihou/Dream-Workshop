@@ -102,6 +102,11 @@ import {
 } from './components/StudioWorkspace.js';
 import { TurnInspectModal } from './components/TurnInspectModal.js';
 import type { LiveContextInfo, LiveUsageInfo } from './components/TurnTelemetryBar.js';
+import { PluginFloatingHost } from './components/PluginFloatingHost.js';
+import {
+  PluginRuntimeProvider,
+  type PluginRuntimeSnapshot,
+} from './plugins/plugin-runtime.js';
 import {
   applyUiThemeToDocument,
   resolveUiTheme,
@@ -2689,7 +2694,65 @@ export const App: React.FC = () => {
     [effectiveSaveMenuScope, allWorkMenuOptions, currentScopeSaveOptions],
   );
 
+  const pluginRuntimeSnapshot = useMemo<PluginRuntimeSnapshot>(
+    () => ({
+      saveId: activeSave?.meta.id ?? null,
+      saveTitle: activeSave?.meta.title ?? '',
+      headTurnId: activeSave?.meta.headTurnId ?? null,
+      headTurnIndex: activeSave
+        ? (selectHeadTurn(activeSave.turns, activeSave.meta.headTurnId)?.turnIndex ?? null)
+        : null,
+      timelineRevision: activeSave?.meta.timelineRevision ?? null,
+      contentRevision: activeSave?.meta.contentRevision ?? null,
+      attachmentRevision: activeSave?.meta.attachmentRevision ?? null,
+      streaming,
+      aftermathPending: aftermathPhase !== 'idle',
+      state: activeSave?.state ?? null,
+      worldPackMetaId: activeSave?.worldPackMeta.id ?? null,
+      totalTurns: activeSave?.totalTurns,
+    }),
+    [activeSave, streaming, aftermathPhase],
+  );
+
+  const handlePluginNotify = useCallback(
+    (message: string, tone?: string) => {
+      const prefix = tone === 'danger' ? '插件错误：' : tone === 'warn' ? '插件提示：' : '';
+      pushToast(`${prefix}${message}`);
+    },
+    [pushToast],
+  );
+
+  const pendingPluginRefreshSaveIdRef = useRef<string | null>(null);
+
+  const handlePluginRefreshActiveSave = useCallback(() => {
+    const id = activeSaveIdRef.current;
+    if (!id) return;
+    if (streamingRef.current) {
+      pendingPluginRefreshSaveIdRef.current = id;
+      return;
+    }
+    pendingPluginRefreshSaveIdRef.current = null;
+    void refreshActiveSave(id, { preserveWindow: true, onlyIfCurrent: true }).catch(() => {
+      // 忽略插件触发的局部刷新失败，后续 SSE / 手动刷新会兜底
+    });
+  }, [refreshActiveSave]);
+
+  useEffect(() => {
+    if (streaming || !pendingPluginRefreshSaveIdRef.current) return;
+    const targetId = pendingPluginRefreshSaveIdRef.current;
+    pendingPluginRefreshSaveIdRef.current = null;
+    if (activeSaveIdRef.current !== targetId) return;
+    void refreshActiveSave(targetId, { preserveWindow: true, onlyIfCurrent: true }).catch(() => {
+      // 忽略流式结束补刷失败，后续 SSE / 手动刷新会兜底
+    });
+  }, [streaming, refreshActiveSave]);
+
   return (
+    <PluginRuntimeProvider
+      snapshot={pluginRuntimeSnapshot}
+      onNotify={handlePluginNotify}
+      onRefreshActiveSave={handlePluginRefreshActiveSave}
+    >
     <div
       className={`relative flex h-dvh w-screen overflow-hidden ${isMobile ? 'flex-col' : ''} ${
         immersiveActive ? 'df-immersive-chrome df-play-ambience-active' : ''
@@ -4483,6 +4546,8 @@ export const App: React.FC = () => {
         onToast={(msg) => pushToast(msg)}
       />
       {confirmDialog}
+      <PluginFloatingHost />
     </div>
+    </PluginRuntimeProvider>
   );
 };

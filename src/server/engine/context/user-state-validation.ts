@@ -5,6 +5,13 @@ import {
   resolveModuleFieldDefault,
 } from '../../../shared/world-capabilities.js';
 import {
+  ActionPluginStateOpCoreSchema,
+  ActionPluginStateOpSchema,
+  PLUGIN_ID_RE,
+  type ActionPluginStateOp,
+  type ProjectedPluginState,
+} from '../../../shared/plugin-types.js';
+import {
   DomainEventSchema,
   type ActionExtensionBadge,
   type ActionExtensionContextItem,
@@ -26,11 +33,16 @@ export const MAX_EXTENSION_CONTEXT_ITEM_CHARS = 2000;
 export const MAX_EXTENSION_CONTEXT_TOTAL_CHARS = 6000;
 export const MAX_EXTENSION_BADGES = 6;
 export const MAX_EXTENSION_BADGE_CHARS = 120;
+/** 单次 L2 注入的插件状态块数量上限（与总字符预算共同防止上下文膨胀） */
+export const MAX_PLUGIN_STATE_INJECTION_ITEMS = 32;
+
+const ExtensionSourceSchema = z.enum(['worldpack_widget', 'application_plugin']);
 
 const ActionExtensionContextItemSchema = z.object({
   extensionId: z.string().trim().min(1, 'extensionId 不能为空').max(80),
   title: z.string().trim().max(80).optional(),
   content: z.string().trim().min(1, 'extensionContexts.content 不能为空'),
+  source: ExtensionSourceSchema.optional(),
 });
 
 const ActionExtensionBadgeSchema = z.object({
@@ -38,6 +50,7 @@ const ActionExtensionBadgeSchema = z.object({
   text: z.string().trim().min(1, 'extensionBadges.text 不能为空'),
   tone: z.enum(['neutral', 'success', 'warn', 'danger']).optional(),
   spoiler: z.boolean().optional(),
+  source: ExtensionSourceSchema.optional(),
 });
 
 const StorySparkSchema = z.object({
@@ -70,6 +83,7 @@ const ActionIntentRawSchema = z.object({
   extensionContexts: z.array(ActionExtensionContextItemSchema).max(20).optional(),
   extensionBadges: z.array(ActionExtensionBadgeSchema).max(20).optional(),
   stagedStateEvents: z.array(DomainEventSchema).max(MAX_USER_STATE_EVENTS).optional(),
+  pluginStateOps: z.array(ActionPluginStateOpSchema).max(20).optional(),
 });
 
 /**
@@ -206,6 +220,9 @@ function truncateExtensionContexts(
       extensionId: extId,
       ...(raw.title && raw.title.trim() ? { title: raw.title.trim().slice(0, 80) } : {}),
       content: clean,
+      ...(raw.source === 'application_plugin' || raw.source === 'worldpack_widget'
+        ? { source: raw.source }
+        : {}),
     });
   }
   return out.length > 0 ? out : undefined;
@@ -226,9 +243,165 @@ function truncateExtensionBadges(
       text,
       ...(raw.tone ? { tone: raw.tone } : {}),
       ...(raw.spoiler ? { spoiler: true } : {}),
+      ...(raw.source === 'application_plugin' || raw.source === 'worldpack_widget'
+        ? { source: raw.source }
+        : {}),
     });
   }
   return out.length > 0 ? out : undefined;
+}
+
+/** 校验并规范化插件状态操作列表（≤20 条；校验 promptText 长度与 remove 到期语义）。 */
+export function normalizePluginStateOps(
+  rawOps: unknown,
+  options?: { enabledPluginIds?: Set<string> },
+): { ok: true; ops: ActionPluginStateOp[] } | { ok: false; error: string } {
+  if (rawOps === undefined || rawOps === null) return { ok: true, ops: [] };
+  if (!Array.isArray(rawOps)) return { ok: false, error: 'pluginStateOps 必须为数组' };
+  if (rawOps.length > 20) return { ok: false, error: 'pluginStateOps 最多允许 20 条' };
+  const out: ActionPluginStateOp[] = [];
+  for (let i = 0; i < rawOps.length; i += 1) {
+    const parsed = ActionPluginStateOpSchema.safeParse(rawOps[i]);
+    if (!parsed.success) {
+      return { ok: false, error: `pluginStateOps[${i}] 格式非法：${parsed.error.issues[0]?.message || '无效'}` };
+    }
+    const core = ActionPluginStateOpCoreSchema.safeParse({
+      stateKey: parsed.data.stateKey,
+      op: parsed.data.op,
+      value: parsed.data.value,
+      promptText: parsed.data.promptText,
+      expiresAfterTurnIndex: parsed.data.expiresAfterTurnIndex,
+    });
+    if (!core.success) {
+      return { ok: false, error: `pluginStateOps[${i}] 校验失败：${core.error.issues[0]?.message || '无效'}` };
+    }
+    if (!PLUGIN_ID_RE.test(parsed.data.pluginId)) {
+      return { ok: false, error: `pluginStateOps[${i}].pluginId 非法` };
+    }
+    if (options?.enabledPluginIds && !options.enabledPluginIds.has(parsed.data.pluginId)) {
+      continue;
+    }
+    const op: ActionPluginStateOp = {
+      pluginId: parsed.data.pluginId,
+      stateKey: parsed.data.stateKey.trim(),
+      op: parsed.data.op,
+      ...(parsed.data.op === 'set' && parsed.data.value !== undefined
+        ? { value: parsed.data.value }
+        : {}),
+      ...(parsed.data.op === 'set' &&
+      typeof parsed.data.promptText === 'string' &&
+      parsed.data.promptText.trim()
+        ? { promptText: parsed.data.promptText.trim().slice(0, 2000) }
+        : {}),
+      expiresAfterTurnIndex:
+        parsed.data.op === 'set' &&
+        typeof parsed.data.expiresAfterTurnIndex === 'number' &&
+        Number.isInteger(parsed.data.expiresAfterTurnIndex)
+          ? parsed.data.expiresAfterTurnIndex
+          : null,
+    };
+    out.push(op);
+  }
+  return { ok: true, ops: out };
+}
+
+/**
+ * 将本回冻结提交的 pluginStateOps 叠加到父血统投影结果之上（新回合 Pass 0 与覆盖重续第 N 回共用）：
+ * - 与 SQL 重放语义一致：按操作顺序 set 覆盖同名状态、remove 删除；
+ * - 全部叠加完毕后统一按 evalTurnIndex 筛除过期项（expiresAfterTurnIndex < evalTurnIndex），过期不复活旧值；
+ * - 仅保留 enabledPluginIds 允许的插件状态。
+ */
+export function applyPluginStateOpsToProjection(
+  projected: ProjectedPluginState[],
+  ops: ActionPluginStateOp[] | undefined,
+  evalTurnIndex: number,
+  options?: { enabledPluginIds?: Set<string> | null },
+): ProjectedPluginState[] {
+  const enabled = options?.enabledPluginIds ?? null;
+  const map = new Map<string, ProjectedPluginState>();
+  for (const state of projected) {
+    if (enabled && !enabled.has(state.pluginId)) continue;
+    map.set(`${state.pluginId}\u0000${state.stateKey}`, state);
+  }
+  if (ops && ops.length > 0) {
+    let seq = 0;
+    for (const raw of ops) {
+      const pluginId = String(raw.pluginId || '').trim();
+      const stateKey = String(raw.stateKey || '').trim();
+      if (!PLUGIN_ID_RE.test(pluginId) || !stateKey) continue;
+      if (enabled && !enabled.has(pluginId)) continue;
+      const key = `${pluginId}\u0000${stateKey}`;
+      if (raw.op === 'remove') {
+        map.delete(key);
+        continue;
+      }
+      seq += 1;
+      const promptText =
+        typeof raw.promptText === 'string' && raw.promptText.trim()
+          ? raw.promptText.trim().slice(0, MAX_EXTENSION_CONTEXT_ITEM_CHARS)
+          : undefined;
+      const expiresAfterTurnIndex =
+        typeof raw.expiresAfterTurnIndex === 'number' && Number.isInteger(raw.expiresAfterTurnIndex)
+          ? raw.expiresAfterTurnIndex
+          : null;
+      map.set(key, {
+        pluginId,
+        stateKey,
+        ...(raw.value !== undefined ? { value: raw.value } : {}),
+        ...(promptText !== undefined ? { promptText } : {}),
+        expiresAfterTurnIndex,
+        sourceTurnId: 'pending',
+        seq,
+      });
+    }
+  }
+  const out: ProjectedPluginState[] = [];
+  for (const state of map.values()) {
+    if (state.expiresAfterTurnIndex !== null && state.expiresAfterTurnIndex < evalTurnIndex) {
+      continue;
+    }
+    out.push(state);
+  }
+  out.sort((a, b) => {
+    if (a.pluginId !== b.pluginId) return a.pluginId < b.pluginId ? -1 : 1;
+    if (a.stateKey !== b.stateKey) return a.stateKey < b.stateKey ? -1 : 1;
+    return a.seq - b.seq;
+  });
+  return out;
+}
+
+/**
+ * 插件状态进入 L2 <world_extension_context> 前的统一预算裁剪：
+ * - 与 extensionContexts 共享 MAX_EXTENSION_CONTEXT_TOTAL_CHARS 总预算（扩展上下文优先占用）；
+ * - 单条 promptText ≤ MAX_EXTENSION_CONTEXT_ITEM_CHARS，最多注入 MAX_PLUGIN_STATE_INJECTION_ITEMS 条；
+ * - 按投影结果的确定性顺序截断，保证多入口（Pass 1/Pass 2 与 TurnInspectSnapshot）内容一致。
+ */
+export function budgetPluginStatesForInjection(
+  states: ProjectedPluginState[] | undefined,
+  extensionContexts?: ActionExtensionContextItem[],
+): ProjectedPluginState[] {
+  if (!states || states.length === 0) return [];
+  let used = 0;
+  for (const item of extensionContexts || []) {
+    const content = typeof item.content === 'string' ? item.content.trim() : '';
+    if (content) used += content.length;
+  }
+  let remaining = Math.max(0, MAX_EXTENSION_CONTEXT_TOTAL_CHARS - used);
+  const out: ProjectedPluginState[] = [];
+  for (const state of states) {
+    if (out.length >= MAX_PLUGIN_STATE_INJECTION_ITEMS) break;
+    if (remaining <= 0) break;
+    const prompt = state.promptText?.trim();
+    if (!prompt) continue;
+    const header = `【插件状态·${state.pluginId}·${state.stateKey}】\n`;
+    const budget = remaining - header.length;
+    if (budget <= 0) break;
+    const sliced = prompt.slice(0, Math.min(MAX_EXTENSION_CONTEXT_ITEM_CHARS, budget));
+    if (!sliced) continue;
+    remaining -= header.length + sliced.length;
+    out.push({ ...state, promptText: sliced });
+  }
+  return out;
 }
 
 /**
@@ -259,6 +432,12 @@ export function validateAndNormalizeActionIntent(
   const extensionBadges = truncateExtensionBadges(data.extensionBadges);
   const stagedStateEvents =
     data.stagedStateEvents && data.stagedStateEvents.length > 0 ? data.stagedStateEvents : undefined;
+  let pluginStateOps: ActionPluginStateOp[] | undefined;
+  if (data.pluginStateOps !== undefined) {
+    const normalized = normalizePluginStateOps(data.pluginStateOps);
+    if (!normalized.ok) return { ok: false, error: normalized.error };
+    pluginStateOps = normalized.ops.length > 0 ? normalized.ops : undefined;
+  }
 
   const intent: ActionIntent = {
     text: data.text.trim().slice(0, 4000),
@@ -284,6 +463,7 @@ export function validateAndNormalizeActionIntent(
     ...(extensionContexts ? { extensionContexts } : {}),
     ...(extensionBadges ? { extensionBadges } : {}),
     ...(stagedStateEvents ? { stagedStateEvents } : {}),
+    ...(pluginStateOps ? { pluginStateOps } : {}),
   };
 
   return { ok: true, intent };
@@ -298,8 +478,10 @@ export function sanitizeInheritedActionIntent(params: {
   wpMeta: WorldPackMeta;
   charCanonicalizer: EntityCanonicalizer;
   weCanonicalizer: WorldEntityCanonicalizer;
+  /** 当前启用插件集合：过滤禁用/已删插件的 application_plugin 上下文（保留已发生判定记录与徽章） */
+  enabledPluginIds?: Set<string>;
 }): ActionIntent {
-  const { intent, wpMeta, charCanonicalizer, weCanonicalizer } = params;
+  const { intent, wpMeta, charCanonicalizer, weCanonicalizer, enabledPluginIds } = params;
   const extensionContexts = truncateExtensionContexts(
     Array.isArray(intent.extensionContexts)
       ? intent.extensionContexts.filter(
@@ -308,7 +490,12 @@ export function sanitizeInheritedActionIntent(params: {
             typeof x.extensionId === 'string' &&
             x.extensionId.trim() &&
             typeof x.content === 'string' &&
-            x.content.trim(),
+            x.content.trim() &&
+            !(
+              enabledPluginIds &&
+              x.source === 'application_plugin' &&
+              !enabledPluginIds.has(x.extensionId)
+            ),
         )
       : undefined,
   );
@@ -324,6 +511,7 @@ export function sanitizeInheritedActionIntent(params: {
         )
       : undefined,
   );
+  const normalizedOps = normalizePluginStateOps(intent.pluginStateOps, { enabledPluginIds });
 
   const cleanedStaged: DomainEventPayload[] = [];
   if (Array.isArray(intent.stagedStateEvents)) {
@@ -353,6 +541,7 @@ export function sanitizeInheritedActionIntent(params: {
     ...(extensionContexts ? { extensionContexts } : {}),
     ...(extensionBadges ? { extensionBadges } : {}),
     ...(cleanedStaged.length > 0 ? { stagedStateEvents: cleanedStaged } : {}),
+    ...(normalizedOps.ok && normalizedOps.ops.length > 0 ? { pluginStateOps: normalizedOps.ops } : {}),
   };
 }
 
@@ -651,7 +840,7 @@ export function summarizeStagedStateEventsDiff(params: {
 }
 
 /**
- * 组装 <world_extension_context> 文本（展示严格分流：仅含微件 extensionContexts 与第 ④ 段 stagedStateEvents 有效变动摘要；无内容时严格 0 字节）。
+ * 组装 <world_extension_context> 文本（展示严格分流：仅含微件 extensionContexts、插件投影状态与第 ④ 段 stagedStateEvents 有效变动摘要；无内容时严格 0 字节）。
  */
 export function buildWorldExtensionContextText(params: {
   actionIntent: ActionIntent;
@@ -661,16 +850,33 @@ export function buildWorldExtensionContextText(params: {
   allEntities: WorldPackEntity[];
   charCanonicalizer: EntityCanonicalizer;
   weCanonicalizer: WorldEntityCanonicalizer;
+  /** 应用插件经确定性投影后的状态文本块（仅 promptText 非空项进入 L2 热区） */
+  pluginStates?: ProjectedPluginState[];
 }): string {
-  const { actionIntent, stateBeforeStage4, stagedEvents, wpMeta, allEntities, charCanonicalizer, weCanonicalizer } =
-    params;
+  const {
+    actionIntent,
+    stateBeforeStage4,
+    stagedEvents,
+    wpMeta,
+    allEntities,
+    charCanonicalizer,
+    weCanonicalizer,
+    pluginStates,
+  } = params;
   const parts: string[] = [];
 
   for (const item of actionIntent.extensionContexts || []) {
     const content = item.content.trim();
     if (!content) continue;
     const heading = item.title?.trim() || item.extensionId;
-    parts.push(`【扩展面板·${heading}】\n${content}`);
+    const prefix = item.source === 'application_plugin' ? '插件上下文' : '扩展面板';
+    parts.push(`【${prefix}·${heading}】\n${content}`);
+  }
+
+  for (const state of budgetPluginStatesForInjection(pluginStates, actionIntent.extensionContexts)) {
+    const prompt = state.promptText?.trim();
+    if (!prompt) continue;
+    parts.push(`【插件状态·${state.pluginId}·${state.stateKey}】\n${prompt}`);
   }
 
   const diffLines = summarizeStagedStateEventsDiff({

@@ -36,9 +36,15 @@ import { resolveStickyCurrentRegion } from './context/entity-gate.js';
 import { reconcileDeepDirectorCast } from './context/entity-renderer.js';
 import { computeSaveLiveDiagnostics } from './context/live-diagnostics.js';
 import {
+  applyPluginStateOpsToProjection,
+  budgetPluginStatesForInjection,
   buildWorldExtensionContextText,
+  normalizePluginStateOps,
   sanitizeInheritedActionIntent,
 } from './context/user-state-validation.js';
+import type { ProjectedPluginState } from '../../shared/plugin-types.js';
+import type { EngineEventBus } from '../plugins/event-bus.js';
+import type { PluginTaskEpochManager } from '../plugins/task-epoch.js';
 import { stepDirectorOnTurn } from './context/story-director.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import { projectSaveStateWithIdentity } from './opening-state.js';
@@ -88,6 +94,7 @@ export function buildTurnInspectSnapshot(params: {
   promptSegments: TurnInspectPromptSegment[];
   trace: TurnTrace;
   injectedMemories?: InjectedRecallMemory[];
+  pluginContexts?: TurnInspectSnapshot['pluginContexts'];
 }): TurnInspectSnapshot {
   const { compiled } = params;
   const injectedByTurn = new Map((params.injectedMemories || []).map((item) => [item.turnId, item]));
@@ -172,6 +179,9 @@ export function buildTurnInspectSnapshot(params: {
     relationsCount: compiled.activeRelations.length,
     directiveEvaluations: compiled.directiveEvaluations,
     promptSegments: params.promptSegments,
+    ...(params.pluginContexts && params.pluginContexts.length > 0
+      ? { pluginContexts: params.pluginContexts }
+      : {}),
     trace: params.trace.list(),
     notices: params.trace.getNotices(),
   };
@@ -343,6 +353,13 @@ export interface TurnPipelineParams {
   /** 可选注入互斥协调器与后台场记队列（供隔离测试使用） */
   coordinator?: SaveMutationCoordinator;
   aftermathQueue?: AftermathQueueManager;
+  /** 当前启用的应用插件集合（undefined=不过滤，仅兼容直接调用编排器的旧测试；HTTP 路径始终传入） */
+  enabledPluginIds?: Set<string>;
+  /** 可选生命周期事件总线与插件任务纪元管理器（由 SaveLifecycleService 注入） */
+  eventBus?: EngineEventBus;
+  taskEpoch?: PluginTaskEpochManager;
+  /** 覆盖重续提交后清理被级联删除的媒体文件回调 */
+  onRemovedMediaFiles?: (files: string[]) => void;
 }
 
 export interface RegeneratePipelineParams {
@@ -359,6 +376,10 @@ export interface RegeneratePipelineParams {
   signal?: AbortSignal;
   coordinator?: SaveMutationCoordinator;
   aftermathQueue?: AftermathQueueManager;
+  enabledPluginIds?: Set<string>;
+  eventBus?: EngineEventBus;
+  taskEpoch?: PluginTaskEpochManager;
+  onRemovedMediaFiles?: (files: string[]) => void;
 }
 
 export class SaveBusyError extends Error {
@@ -510,6 +531,32 @@ function wrapManagedSignal(
   };
 }
 
+function publishPipelineFailure(
+  eventBus: EngineEventBus | undefined,
+  saveStore: SaveStore,
+  operation: 'append' | 'replace',
+  err: unknown,
+): void {
+  if (!eventBus) return;
+  const errName =
+    typeof err === 'object' && err !== null ? (err as { name?: string }).name : undefined;
+  const aborted = err instanceof TurnAbortedError || errName === 'AbortError';
+  let saveId: string | undefined;
+  try {
+    saveId = saveStore.getMeta().id;
+  } catch {
+    saveId = undefined;
+  }
+  eventBus.publish({
+    type: aborted ? 'turn.aborted' : 'turn.failed',
+    ...(saveId ? { saveId } : {}),
+    payload: {
+      operation,
+      ...(aborted ? {} : { error: err instanceof Error ? err.message : String(err) }),
+    },
+  });
+}
+
 export async function executeTurnPipeline(params: TurnPipelineParams): Promise<void> {
   const saveId = params.saveStore.getMeta().id;
   const coordinator = params.coordinator ?? saveMutationCoordinator;
@@ -520,6 +567,7 @@ export async function executeTurnPipeline(params: TurnPipelineParams): Promise<v
       await runAppendTurnPipeline({ ...params, signal }, trace);
     } catch (err) {
       trace.failRunning(err);
+      publishPipelineFailure(params.eventBus, params.saveStore, 'append', err);
       throw err;
     } finally {
       cleanup();
@@ -537,6 +585,7 @@ export async function executeRegeneratePipeline(params: RegeneratePipelineParams
       await runRegenerateTurnPipeline({ ...params, signal }, trace);
     } catch (err) {
       trace.failRunning(err);
+      publishPipelineFailure(params.eventBus, params.saveStore, 'replace', err);
       throw err;
     } finally {
       cleanup();
@@ -555,6 +604,7 @@ async function generateTurnFromParent(
     routerProviderOverride?: RouterProviderKind;
     signal?: AbortSignal;
     pipelineStartedAt: number;
+    enabledPluginIds?: Set<string>;
   },
   trace: TurnTrace,
 ) {
@@ -563,16 +613,35 @@ async function generateTurnFromParent(
     saveStore,
     presetEngine,
     parentTurnId,
-    actionIntent,
+    actionIntent: rawActionIntent,
     emit,
     routerProviderOverride,
     signal,
     pipelineStartedAt,
+    enabledPluginIds,
   } = params;
   const throwIfAborted = (): void => {
     if (signal?.aborted) throw new TurnAbortedError();
   };
   throwIfAborted();
+
+  // 按 enabledPluginIds 过滤禁用/删除插件的上下文贡献与状态操作（P9）；
+  // 徽章与已发生判定记录保留，仅阻断新的自动上下文注入与状态写入。
+  const actionIntent: ActionIntent = { ...rawActionIntent };
+  if (enabledPluginIds) {
+    if (rawActionIntent.extensionContexts) {
+      const filteredContexts = rawActionIntent.extensionContexts.filter(
+        (x) => !(x.source === 'application_plugin' && !enabledPluginIds.has(x.extensionId)),
+      );
+      if (filteredContexts.length > 0) actionIntent.extensionContexts = filteredContexts;
+      else delete actionIntent.extensionContexts;
+    }
+    if (rawActionIntent.pluginStateOps) {
+      const opsRes = normalizePluginStateOps(rawActionIntent.pluginStateOps, { enabledPluginIds });
+      if (opsRes.ok && opsRes.ops.length > 0) actionIntent.pluginStateOps = opsRes.ops;
+      else delete actionIntent.pluginStateOps;
+    }
+  }
 
   const saveMeta = saveStore.getMeta();
   const wpDefaultPresetId = worldPack.getMeta().defaultPresetId;
@@ -674,7 +743,51 @@ async function generateTurnFromParent(
     protagonistName: stateBefore.protagonist.name.trim() || wpMeta.protagonistName,
   });
   let worldExtensionContextText = '';
-  if ((actionIntent.extensionContexts?.length ?? 0) > 0 || birthSegmented.stage4Events.length > 0) {
+  const nextTurnIndex = (lineageTurns[lineageTurns.length - 1]?.turnIndex ?? 0) + 1;
+  // 应用插件状态确定性投影（严格按 turn_index 线性血统重放 + 覆盖 + 统一到期筛除），
+  // 并叠加本回冻结提交的 pluginStateOps（新回合与覆盖重续第 N 回均先投影父血统再叠加本回操作）
+  const parentProjectedPluginStates: ProjectedPluginState[] = saveStore.projectPluginStatesAt(
+    parentTurnId,
+    nextTurnIndex,
+    { enabledPluginIds: enabledPluginIds ?? null },
+  );
+  const projectedPluginStates: ProjectedPluginState[] = budgetPluginStatesForInjection(
+    applyPluginStateOpsToProjection(
+      parentProjectedPluginStates,
+      actionIntent.pluginStateOps,
+      nextTurnIndex,
+      { enabledPluginIds: enabledPluginIds ?? null },
+    ),
+    actionIntent.extensionContexts,
+  );
+  const pluginInspectContexts: NonNullable<TurnInspectSnapshot['pluginContexts']> = [];
+  for (const state of projectedPluginStates) {
+    const content = state.promptText?.trim();
+    if (!content) continue;
+    pluginInspectContexts.push({
+      pluginId: state.pluginId,
+      title: `${state.pluginId}:${state.stateKey}`,
+      content,
+      source: 'state',
+    });
+  }
+  for (const item of actionIntent.extensionContexts || []) {
+    if (item.source !== 'application_plugin') continue;
+    const content = item.content.trim();
+    if (!content) continue;
+    pluginInspectContexts.push({
+      pluginId: item.extensionId,
+      title: item.title?.trim() || item.extensionId,
+      content,
+      source: 'staged',
+    });
+  }
+  const hasPluginStatePrompt = projectedPluginStates.some((s) => Boolean(s.promptText?.trim()));
+  if (
+    (actionIntent.extensionContexts?.length ?? 0) > 0 ||
+    birthSegmented.stage4Events.length > 0 ||
+    hasPluginStatePrompt
+  ) {
     const stateBeforeStage4 =
       birthSegmented.stage123Events.length > 0
         ? projectWorldState(
@@ -706,6 +819,7 @@ async function generateTurnFromParent(
       allEntities: allWpEntities,
       charCanonicalizer: runtimeCanonicalizer,
       weCanonicalizer: worldEntityCanonicalizer,
+      pluginStates: projectedPluginStates,
     });
   }
 
@@ -816,6 +930,7 @@ async function generateTurnFromParent(
         promptSegments,
         trace,
         injectedMemories,
+        pluginContexts: pluginInspectContexts,
       });
       emit({
         event: 'context_ready',
@@ -920,6 +1035,7 @@ async function generateTurnFromParent(
     promptSegments: writerRes.promptDiagnostics.promptSegments,
     trace,
     injectedMemories: writerRes.promptDiagnostics.injectedMemories,
+    pluginContexts: pluginInspectContexts,
   });
 
   return {
@@ -931,6 +1047,7 @@ async function generateTurnFromParent(
     directorMode,
     directorSheet,
     effectiveCompiled,
+    actionIntent,
     initialSystemEvents: [...birthSegmented.allEvents, { source: 'system_rule' as const, payload: birthPacingEvent }],
     writerRes,
     metrics,
@@ -957,6 +1074,7 @@ async function dispatchPass3Aftermath(params: {
   backgroundAftermath: boolean;
   emit: (ev: TurnSSEEvent) => void;
   queue?: AftermathQueueManager;
+  eventBus?: EngineEventBus;
 }): Promise<void> {
   const queue = params.queue ?? aftermathQueue;
   const packet = params.directorSheet.directorPacket;
@@ -973,28 +1091,57 @@ async function dispatchPass3Aftermath(params: {
     proseVersion: params.newTurn.proseVersion,
     operation: 'initial',
     task: async (signal) => {
-      aftermathResult = await runPass3Aftermath({
-        meta: params.wpMeta,
-        worldPackEntities: params.allWpEntities,
-        preset: params.preset,
-        presetEngine: params.presetEngine,
-        saveStore: params.saveStore,
-        stateBeforeTurn: params.stateBefore,
-        compiled: params.effectiveCompiled,
-        turn: params.newTurn,
-        actionIntent: params.actionIntent,
-        directorSheet: params.directorSheet,
-        expectedProseVersion: params.newTurn.proseVersion,
-        signal,
-        directorCueContext,
-        sourceTurnId: params.newTurn.id,
-        onStage: (stage) => queue.setStage(params.saveMetaId, params.newTurn.id, stage),
-        onNotice: (notice) => queue.addNotice(params.saveMetaId, params.newTurn.id, notice),
-      });
+      try {
+        aftermathResult = await runPass3Aftermath({
+          meta: params.wpMeta,
+          worldPackEntities: params.allWpEntities,
+          preset: params.preset,
+          presetEngine: params.presetEngine,
+          saveStore: params.saveStore,
+          stateBeforeTurn: params.stateBefore,
+          compiled: params.effectiveCompiled,
+          turn: params.newTurn,
+          actionIntent: params.actionIntent,
+          directorSheet: params.directorSheet,
+          expectedProseVersion: params.newTurn.proseVersion,
+          signal,
+          directorCueContext,
+          sourceTurnId: params.newTurn.id,
+          onStage: (stage) => queue.setStage(params.saveMetaId, params.newTurn.id, stage),
+          onNotice: (notice) => queue.addNotice(params.saveMetaId, params.newTurn.id, notice),
+          eventBus: params.eventBus,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const aborted =
+          signal.aborted ||
+          (err instanceof Error && err.name === 'AbortError') ||
+          message.includes('L2_TURN_DELETED') ||
+          message.includes('FOREIGN KEY constraint failed');
+        if (!aborted) {
+          params.eventBus?.publish({
+            type: 'aftermath.failed',
+            saveId: params.saveMetaId,
+            turnId: params.newTurn.id,
+            turnIndex: params.newTurn.turnIndex,
+            payload: { operation: 'initial', error: message },
+          });
+        }
+        throw err;
+      }
       return {
         aborted: aftermathResult.aborted,
         degraded: aftermathResult.degraded,
       };
+    },
+    onAborted: (reason) => {
+      params.eventBus?.publish({
+        type: 'aftermath.aborted',
+        saveId: params.saveMetaId,
+        turnId: params.newTurn.id,
+        turnIndex: params.newTurn.turnIndex,
+        payload: { operation: 'initial', reason },
+      });
     },
     onTurnFailed: (turnId) => {
       params.saveStore.markTurnAftermathFailed(turnId);
@@ -1078,6 +1225,7 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
       routerProviderOverride,
       signal,
       pipelineStartedAt,
+      enabledPluginIds: params.enabledPluginIds,
     },
     trace,
   );
@@ -1086,10 +1234,11 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
   if (signal?.aborted) throw new TurnAbortedError();
 
   const initialSystemEvents = gen.initialSystemEvents;
+  const effectiveIntent = gen.actionIntent;
   const newTurn = saveStore.appendTurn({
     parentId: metaBefore.headTurnId,
-    userInput: actionIntent.text,
-    actionIntent: { ...actionIntent, directorMode: gen.directorMode },
+    userInput: effectiveIntent.text,
+    actionIntent: { ...effectiveIntent, directorMode: gen.directorMode },
     proseText: gen.writerRes.proseText,
     thinkingText: gen.writerRes.thinkingText || undefined,
     thinkingMs: gen.writerRes.thinkingMs || undefined,
@@ -1103,6 +1252,18 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
     clearDraft: clearDraft !== false,
   });
   const latestMeta = saveStore.getMeta();
+  params.eventBus?.publish({
+    type: 'turn.committed',
+    saveId: latestMeta.id,
+    turnId: newTurn.id,
+    turnIndex: newTurn.turnIndex,
+    payload: {
+      operation: 'append',
+      timelineRevision: latestMeta.timelineRevision,
+      contentRevision: latestMeta.contentRevision,
+      attachmentRevision: latestMeta.attachmentRevision,
+    },
+  });
   const stateAfterBirth = saveStore.projectStateAt(newTurn.id, {
     meta: gen.wpMeta,
     allEntities: gen.allWpEntities,
@@ -1139,11 +1300,12 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
     stateBefore: gen.stateBefore,
     effectiveCompiled: gen.effectiveCompiled,
     newTurn,
-    actionIntent: { ...actionIntent, directorMode: gen.directorMode },
+    actionIntent: { ...effectiveIntent, directorMode: gen.directorMode },
     directorSheet: gen.directorSheet,
     backgroundAftermath,
     emit,
     queue,
+    eventBus: params.eventBus,
   });
 }
 
@@ -1205,6 +1367,9 @@ async function runRegenerateTurnPipeline(
     ...(targetTurn.actionIntent?.stagedStateEvents
       ? { stagedStateEvents: targetTurn.actionIntent.stagedStateEvents }
       : {}),
+    ...(targetTurn.actionIntent?.pluginStateOps
+      ? { pluginStateOps: targetTurn.actionIntent.pluginStateOps }
+      : {}),
   };
 
   emit({
@@ -1247,6 +1412,7 @@ async function runRegenerateTurnPipeline(
     wpMeta: regenWpMeta,
     charCanonicalizer: new EntityCanonicalizer({ entities: regenAllEntities, state: regenParentState }),
     weCanonicalizer: new WorldEntityCanonicalizer({ entities: regenAllEntities, state: regenParentState }),
+    enabledPluginIds: params.enabledPluginIds,
   });
 
   const gen = await generateTurnFromParent(
@@ -1260,6 +1426,7 @@ async function runRegenerateTurnPipeline(
       routerProviderOverride,
       signal,
       pipelineStartedAt,
+      enabledPluginIds: params.enabledPluginIds,
     },
     trace,
   );
@@ -1272,12 +1439,13 @@ async function runRegenerateTurnPipeline(
   if (signal?.aborted) throw new TurnAbortedError();
 
   const initialSystemEvents = gen.initialSystemEvents;
+  const effectiveIntent = gen.actionIntent;
   const replaced = saveStore.replaceTurnSuffixAtomic({
     targetTurnId: targetTurn.id,
     expectedParentId: targetTurn.parentId,
     expectedRevision: baselineRevision,
-    userInput: effectiveActionIntent.text,
-    actionIntent: { ...effectiveActionIntent, directorMode: gen.directorMode },
+    userInput: effectiveIntent.text,
+    actionIntent: { ...effectiveIntent, directorMode: gen.directorMode },
     proseText: gen.writerRes.proseText,
     thinkingText: gen.writerRes.thinkingText || undefined,
     thinkingMs: gen.writerRes.thinkingMs || undefined,
@@ -1287,6 +1455,22 @@ async function runRegenerateTurnPipeline(
     routingScores: gen.effectiveCompiled.routingScores,
     inspectSnapshot: gen.inspectSnapshot,
     initialSystemEvents,
+  });
+  params.taskEpoch?.invalidateTurnRange(replaced.meta.id, targetTurn.turnIndex, 'turn_replaced');
+  params.onRemovedMediaFiles?.(replaced.removedMediaFiles);
+  params.eventBus?.publish({
+    type: 'turn.replaced',
+    saveId: replaced.meta.id,
+    turnId: replaced.newTurn.id,
+    turnIndex: replaced.newTurn.turnIndex,
+    payload: {
+      operation: 'replace',
+      replacedTurnId: targetTurn.id,
+      removedTurnIds: replaced.removedTurnIds,
+      timelineRevision: replaced.meta.timelineRevision,
+      contentRevision: replaced.meta.contentRevision,
+      attachmentRevision: replaced.meta.attachmentRevision,
+    },
   });
   const stateAfterBirth = saveStore.projectStateAt(replaced.newTurn.id, {
     meta: gen.wpMeta,
@@ -1326,10 +1510,11 @@ async function runRegenerateTurnPipeline(
     stateBefore: gen.stateBefore,
     effectiveCompiled: gen.effectiveCompiled,
     newTurn: replaced.newTurn,
-    actionIntent: { ...effectiveActionIntent, directorMode: gen.directorMode },
+    actionIntent: { ...effectiveIntent, directorMode: gen.directorMode },
     directorSheet: gen.directorSheet,
     backgroundAftermath,
     emit,
     queue,
+    eventBus: params.eventBus,
   });
 }

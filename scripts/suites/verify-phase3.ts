@@ -149,18 +149,37 @@ const EXPECTED_API_ROUTES = [
   ['POST', '/api/saves/:id/turns/stream'],
   ['POST', '/api/saves/:id/regenerate/stream'],
   ['POST', '/api/saves/:id/turns/:turnId/repair'],
+  // v0.16 应用插件系统（+18，总 142）
+  ['GET', '/api/events/stream'],
+  ['GET', '/api/plugins'],
+  ['POST', '/api/plugins/rescan'],
+  ['POST', '/api/plugins/host/restart'],
+  ['POST', '/api/plugins/:pluginId/enable'],
+  ['POST', '/api/plugins/:pluginId/disable'],
+  ['POST', '/api/plugins/:pluginId/reload'],
+  ['PUT', '/api/plugins/:pluginId/settings'],
+  ['POST', '/api/plugins/:pluginId/actions/:actionName'],
+  ['GET', '/api/plugins/:pluginId/client'],
+  ['GET', '/api/plugins/:pluginId/client-asset'],
+  ['GET', '/api/saves/:id/attachments'],
+  ['DELETE', '/api/saves/:id/attachments/:attachmentId'],
+  ['GET', '/api/saves/:id/media/:file'],
+  ['GET', '/api/saves/:id/plugin-states'],
+  ['POST', '/api/saves/:id/plugins/:pluginId/state-ops'],
+  ['GET', '/api/saves/:id/plugins/:pluginId/kv'],
+  ['PUT', '/api/saves/:id/plugins/:pluginId/kv/:key'],
 ] as const satisfies ReadonlyArray<readonly [string, string]>;
 
 function assertRouteInventory(app: Hono): void {
-  assert.equal(EXPECTED_API_ROUTES.length, 124, '静态预期表必须固定为 124 条');
+  assert.equal(EXPECTED_API_ROUTES.length, 142, '静态预期表必须固定为 142 条');
   const expectedKeys = EXPECTED_API_ROUTES.map(([method, routePath]) => `${method} ${routePath}`);
   assert.equal(new Set(expectedKeys).size, expectedKeys.length, '静态预期表自身不得重复');
   const businessRoutes = app.routes.filter(
     (route) => route.method !== 'ALL' && route.path.startsWith('/api/') && !route.path.includes('*'),
   );
-  assert.equal(businessRoutes.length, 124, 'Hono 业务路由总数必须严格等于 124');
+  assert.equal(businessRoutes.length, 142, 'Hono 业务路由总数必须严格等于 142');
   const actualKeys = businessRoutes.map((route) => `${route.method} ${route.path}`);
-  assert.equal(new Set(actualKeys).size, 124, 'Hono 业务路由不得重复');
+  assert.equal(new Set(actualKeys).size, 142, 'Hono 业务路由不得重复');
   const expectedCounts = new Map<string, number>();
   const actualCounts = new Map<string, number>();
   for (const key of expectedKeys) expectedCounts.set(key, (expectedCounts.get(key) || 0) + 1);
@@ -178,6 +197,14 @@ function assertRouteInventory(app: Hono): void {
   assert.ok(
     routeIndex('PUT', '/api/worldpacks/:id/openings/reorder') < routeIndex('PUT', '/api/worldpacks/:id/openings/:openingId'),
     '开场 reorder 必须注册在单条开场编辑之前',
+  );
+  assert.ok(
+    routeIndex('POST', '/api/plugins/rescan') < routeIndex('POST', '/api/plugins/:pluginId/enable'),
+    'v0.16: /api/plugins/rescan 必须注册在 /:pluginId/* 之前',
+  );
+  assert.ok(
+    routeIndex('POST', '/api/plugins/host/restart') < routeIndex('POST', '/api/plugins/:pluginId/enable'),
+    'v0.16: /api/plugins/host/restart 必须注册在 /:pluginId/* 之前',
   );
   const staticFallbacks = app.routes.filter(
     (route) => route.method === 'ALL' && !route.path.startsWith('/api/') && route.path.includes('*'),
@@ -589,7 +616,7 @@ async function verifyM1RouteBaseline(): Promise<void> {
     await pendingTask;
     pendingTask = undefined;
     await fixtureA.aftermathQueue.waitForSaveIdle(saveId);
-    console.log('✅ M1-0a/b：124 条独立静态路由基线、高风险真实命中与同进程双实例隔离全部通过！\n');
+    console.log('✅ M1-0a/b：142 条独立静态路由基线、高风险真实命中与同进程双实例隔离全部通过！\n');
   } finally {
     releaseTask?.();
     if (pendingTask) await pendingTask;

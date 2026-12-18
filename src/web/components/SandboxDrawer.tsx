@@ -57,6 +57,7 @@ import { ConfirmDialog } from './DialogModal.js';
 import { PromoteEntityModal, type PromoteEntityTarget } from './PromoteEntityModal.js';
 import { SandboxAdaptivePanels } from './SandboxAdaptivePanels.js';
 import { SandboxWidgetFrame, type WidgetHostActions } from './SandboxWidgetFrame.js';
+import { PluginMountSlot, useOptionalPluginRuntime } from '../plugins/plugin-runtime.js';
 
 interface Props {
   worldPackMeta: WorldPackMeta;
@@ -94,7 +95,8 @@ interface Props {
 }
 
 export type BuiltinTabKey = 'overview' | 'characters' | 'memory' | 'canon';
-export type TabKey = BuiltinTabKey | `ext:${string}`;
+export type PluginTabKey = `plugin:${string}`;
+export type TabKey = BuiltinTabKey | `ext:${string}` | PluginTabKey;
 
 export function resolveVisibleSandboxTabs(
   builtinTabs: readonly BuiltinTabKey[],
@@ -217,11 +219,43 @@ export const SandboxDrawer: React.FC<Props> = ({
     [hasReferenceCanon, sidebarExtensions, hiddenSet],
   );
 
+  const pluginRuntimeCtx = useOptionalPluginRuntime();
+  const pluginRuntime = pluginRuntimeCtx?.runtime ?? null;
+  const pluginRuntimeVersion = pluginRuntimeCtx?.version ?? 0;
+  const pluginSidebarTabs = useMemo(() => {
+    if (!pluginRuntime) return [];
+    const list: Array<{
+      key: PluginTabKey;
+      pluginId: string;
+      tabId: string;
+      title: string;
+      pluginName: string;
+    }> = [];
+    for (const plugin of pluginRuntime.getPlugins()) {
+      if (!plugin.enabled || !plugin.valid || plugin.circuitBroken) continue;
+      for (const tab of plugin.ui?.sidebarTabs || []) {
+        if (!pluginRuntime.hasSlotRenderer(plugin.id, 'sidebar_tab', tab.id)) continue;
+        list.push({
+          key: `plugin:${plugin.id}:${tab.id}`,
+          pluginId: plugin.id,
+          tabId: tab.id,
+          title: tab.title,
+          pluginName: plugin.name,
+        });
+      }
+    }
+    return list;
+  }, [pluginRuntime, pluginRuntimeVersion]);
+  const pluginTabKeys = useMemo(
+    () => pluginSidebarTabs.map((item) => item.key as TabKey),
+    [pluginSidebarTabs],
+  );
+
   useEffect(() => {
-    if (!visibleTabs.includes(tab)) {
+    if (!visibleTabs.includes(tab) && !pluginTabKeys.includes(tab)) {
       setTab(visibleTabs[0] || 'overview');
     }
-  }, [tab, visibleTabs]);
+  }, [tab, visibleTabs, pluginTabKeys]);
 
   const chars = Object.entries(state.characters);
   const coreChars = chars.filter(([, c]) => c.tier === 'core');
@@ -398,11 +432,15 @@ export const SandboxDrawer: React.FC<Props> = ({
             ['memory', terminology.memoryTab || UI_DOMAIN_TERMS.memory, BookmarkCheck, false],
     ...(hasReferenceCanon ? ([['canon', terminology.canonTab, Search, false]] as const) : []),
     ...sidebarExtensions.map((ext) => [`ext:${ext.id}` as TabKey, ext.title, Puzzle, true] as const),
+    ...pluginSidebarTabs.map((item) => [item.key, item.title, Puzzle, true] as const),
   ];
-  const tabs = allTabs.filter(([key]) => visibleTabs.includes(key));
+  const tabs = allTabs.filter(([key]) => visibleTabs.includes(key) || pluginTabKeys.includes(key));
 
   const activeSidebarExt = visibleTabs.includes(tab) && tab.startsWith('ext:')
     ? sidebarExtensions.find((e) => e.id === tab.slice(4)) || null
+    : null;
+  const activePluginTab = tab.startsWith('plugin:')
+    ? pluginSidebarTabs.find((item) => item.key === tab) || null
     : null;
 
   const canonReqSeqRef = useRef(0);
@@ -701,7 +739,13 @@ export const SandboxDrawer: React.FC<Props> = ({
                 borderBottom: active ? '2px solid var(--accent-primary)' : '2px solid transparent',
                 fontWeight: active ? 600 : 400,
               }}
-              title={isExt ? `作品专属沙盒微件：${label}` : label}
+              title={
+                String(k).startsWith('plugin:')
+                  ? `应用插件面板：${label}`
+                  : isExt
+                    ? `作品专属沙盒微件：${label}`
+                    : label
+              }
             >
               <Icon className="h-3 w-3 shrink-0" />
               <span className="leading-none">{label}</span>
@@ -712,7 +756,7 @@ export const SandboxDrawer: React.FC<Props> = ({
 
       {/* 内容滚动区 */}
       <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs leading-relaxed">
-        {visibleTabs.length === 0 && (
+        {visibleTabs.length === 0 && pluginSidebarTabs.length === 0 && (
           <div className="df-surface space-y-2 p-4 text-center text-[11.5px]" role="status">
             <div className="font-medium" style={{ color: 'var(--text-main)' }}>侧边沙盘的内建页签已全部隐藏</div>
             <div style={{ color: 'var(--text-muted)' }}>可在「玩法与规则 → 进阶扩展 → 自定义界面微件」重新勾选需要显示的页签或区块。</div>
@@ -728,6 +772,33 @@ export const SandboxDrawer: React.FC<Props> = ({
             onSubmitAction={widgetHostActions?.onSubmitAction}
             onTriggerSkill={widgetHostActions?.onTriggerSkill}
           />
+        )}
+
+        {activePluginTab && pluginRuntime && (
+          <div
+            data-plugin-sidebar-tab={`${activePluginTab.pluginId}:${activePluginTab.tabId}`}
+            data-plugin-id={activePluginTab.pluginId}
+            className="min-w-0"
+          >
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+              <Puzzle className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
+              <span>{activePluginTab.title}</span>
+              <span className="font-normal opacity-75">· {activePluginTab.pluginName}</span>
+            </div>
+            <PluginMountSlot
+              pluginId={activePluginTab.pluginId}
+              slotType="sidebar_tab"
+              slotId={activePluginTab.tabId}
+              context={{
+                saveId: pluginRuntime.getSnapshot().saveId,
+                headTurnId: pluginRuntime.getSnapshot().headTurnId,
+                headTurnIndex: pluginRuntime.getSnapshot().headTurnIndex,
+                tabId: activePluginTab.tabId,
+              }}
+              contextKey={`${pluginRuntime.getSnapshot().saveId ?? ''}:${activePluginTab.pluginId}:${activePluginTab.tabId}:${pluginRuntime.getSnapshot().headTurnId ?? ''}:${pluginRuntime.getSnapshot().headTurnIndex ?? ''}`}
+              className="min-w-0"
+            />
+          </div>
         )}
 
         {visibleTabs.includes('overview') && tab === 'overview' && (

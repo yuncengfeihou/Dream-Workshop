@@ -36,6 +36,8 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
     buildSaveDetailResponse,
     appendAutoResolvedDirectivesAfterUserEdit,
     safeWorldPackKey,
+    eventBus,
+    taskEpoch,
   } = deps;
 
   app.get('/api/saves/:id/inspect/list', (c) => {
@@ -136,9 +138,25 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
         }
         return cleaned;
       },
-      run: (store, _meta, cleaned) => {
+      run: (store, meta, cleaned) => {
         const updated = store.updateTurnProse(turnId, cleaned);
         if (!updated) return c.json({ error: 'Turn not found' }, 404);
+        // 原地编辑正文：作废 prose_bound 在途 taskToken 并广播 turn.edited（turn_bound 保持有效）
+        taskEpoch.invalidateTurn(meta.id, turnId, {
+          proseBoundOnly: true,
+          reason: 'turn_prose_edited',
+        });
+        eventBus.publish({
+          type: 'turn.edited',
+          saveId: meta.id,
+          turnId,
+          turnIndex: updated.turnIndex,
+          payload: {
+            source: 'patch_turn',
+            proseVersion: updated.proseVersion,
+            contentRevision: store.getMeta().contentRevision,
+          },
+        });
         return c.json({ turn: updated });
       },
     });
@@ -216,9 +234,19 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
                 forceOverwriteUserMemory: parsedBody.data.forceOverwriteUserMemory === true,
                 onNotice: (n) => lifecycle.addNoticeForTurn(saveId, turnId, n),
                 signal,
+                eventBus,
               });
               const resynced = resyncHolder.resynced;
               return { aborted: resynced.aborted, degraded: resynced.degraded || resynced.notApplied };
+            },
+            onAborted: (reason) => {
+              eventBus?.publish({
+                type: 'aftermath.aborted',
+                saveId,
+                turnId,
+                turnIndex: turn.turnIndex,
+                payload: { operation: 'resync', reason },
+              });
             },
           });
 

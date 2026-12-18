@@ -567,6 +567,42 @@ export const TurnInspectContent: React.FC<Props> = ({
           </div>
         )}
 
+        {tab === 'prompt' && snapshot.pluginContexts && snapshot.pluginContexts.length > 0 && (
+          <div className="mb-3 space-y-2" data-inspect-plugin-contexts="true">
+            <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              本回注入的应用插件上下文（L2 · 来源：{snapshot.pluginContexts.length} 项）
+            </div>
+            {snapshot.pluginContexts.map((ctx, index) => (
+              <div
+                key={`${ctx.pluginId}:${ctx.title}:${index}`}
+                className="df-surface px-3.5 py-2.5 text-[11px]"
+                data-inspect-plugin-context={ctx.pluginId}
+                data-inspect-plugin-context-source={ctx.source}
+              >
+                <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium">{ctx.title || ctx.pluginId}</span>
+                  <span
+                    className="df-badge h-5 px-1.5 text-[10px]"
+                    style={{
+                      background: ctx.source === 'staged' ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+                      color: ctx.source === 'staged' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {ctx.source === 'staged' ? '本回冻结暂存' : '历史投影状态'}
+                  </span>
+                  <code className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{ctx.pluginId}</code>
+                </div>
+                <pre
+                  className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10.5px] leading-relaxed"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {ctx.content}
+                </pre>
+              </div>
+            ))}
+          </div>
+        )}
+
         {tab === 'prompt' && (
           <div className="space-y-2.5">
             {snapshot.promptSegments.length === 0 ? (
