@@ -879,6 +879,16 @@ export class PluginManager {
       if (!this.registry.hasPlugin(id)) this.circuitBroken.delete(id);
     }
     await this.ensureSynced();
+    if (scan.addedIds.length > 0 || scan.removedIds.length > 0) {
+      this.eventBus.publish({
+        type: 'plugin.status_changed',
+        payload: {
+          rescanned: true,
+          addedIds: scan.addedIds,
+          removedIds: scan.removedIds,
+        },
+      });
+    }
     return {
       plugins: this.listSummaries(),
       addedIds: scan.addedIds,
@@ -1281,8 +1291,22 @@ export class PluginManager {
         return this.rpcSavesGetMeta(params);
       case 'saves.getTurns':
         return this.rpcSavesGetTurns(params);
+      case 'saves.getTurn':
+        return this.rpcSavesGetTurn(params);
       case 'saves.getState':
         return this.rpcSavesGetState(params);
+      case 'saves.getPluginStates':
+        return this.rpcSavesGetPluginStates(pluginId, params);
+      case 'saves.getAttachments':
+        return this.rpcSavesGetAttachments(pluginId, params);
+      case 'saves.kvGet':
+        return this.rpcSavesKvGet(pluginId, params);
+      case 'saves.kvGetAll':
+        return this.rpcSavesKvGetAll(pluginId, params);
+      case 'saves.kvSet':
+        return this.rpcSavesKvSet(pluginId, params);
+      case 'saves.kvDelete':
+        return this.rpcSavesKvDelete(pluginId, params);
       case 'worldpacks.list':
         return this.rpcWorldPacksList();
       case 'worldpacks.getMeta':
@@ -1303,6 +1327,8 @@ export class PluginManager {
         return this.rpcIsTaskTokenValid(pluginId, params);
       case 'turn.attach':
         return this.rpcTurnAttach(pluginId, params);
+      case 'turn.deleteAttachment':
+        return this.rpcTurnDeleteAttachment(pluginId, params);
       case 'turn.applyHeadStateOps':
         return this.rpcApplyHeadStateOps(pluginId, params);
       case 'pushToClient':
@@ -1359,6 +1385,126 @@ export class PluginManager {
     const meta = store.getMeta();
     const turns = store.getLineageTurns(meta.headTurnId, limit);
     return { meta, turns };
+  }
+
+  private rpcSavesGetTurn(params: Record<string, unknown>): unknown {
+    const saveId = typeof params.saveId === 'string' ? params.saveId.trim() : '';
+    const turnId = typeof params.turnId === 'string' ? params.turnId.trim() : '';
+    if (!saveId || !turnId) {
+      throw Object.assign(new Error('saveId 与 turnId 不能为空'), { code: 'BAD_REQUEST', status: 400 });
+    }
+    return this.openSave(saveId).getTurn(turnId) ?? null;
+  }
+
+  private rpcSavesGetPluginStates(pluginId: string, params: Record<string, unknown>): unknown {
+    const saveId = typeof params.saveId === 'string' ? params.saveId.trim() : '';
+    if (!saveId) throw Object.assign(new Error('saveId 不能为空'), { code: 'BAD_REQUEST', status: 400 });
+    const store = this.openSave(saveId);
+    const meta = store.getMeta();
+    const targetTurnId =
+      typeof params.turnId === 'string' && params.turnId.trim() ? params.turnId.trim() : meta.headTurnId;
+    const turn = store.getTurn(targetTurnId);
+    if (!turn) return [];
+    const states = store.projectPluginStatesAt(turn.id, turn.turnIndex, {
+      enabledPluginIds: this.getEnabledPluginIds(),
+    });
+    return params.allPlugins === true ? states : states.filter((s) => s.pluginId === pluginId);
+  }
+
+  private rpcSavesGetAttachments(pluginId: string, params: Record<string, unknown>): unknown {
+    const saveId = typeof params.saveId === 'string' ? params.saveId.trim() : '';
+    if (!saveId) throw Object.assign(new Error('saveId 不能为空'), { code: 'BAD_REQUEST', status: 400 });
+    const turnId =
+      typeof params.turnId === 'string' && params.turnId.trim() ? params.turnId.trim() : undefined;
+    return this.openSave(saveId).listTurnAttachments({
+      ...(turnId ? { turnId } : {}),
+      ...(params.allPlugins === true ? {} : { pluginId }),
+    });
+  }
+
+  private validatePluginKvKey(rawKey: unknown): string {
+    const key = typeof rawKey === 'string' ? rawKey : '';
+    if (key.length < 1 || key.length > 80 || /[\u0000-\u001f]/.test(key)) {
+      throw Object.assign(new Error('key 长度必须在 1–80 之间且不含控制字符'), {
+        code: 'BAD_REQUEST',
+        status: 400,
+      });
+    }
+    return key;
+  }
+
+  private rpcSavesKvGet(pluginId: string, params: Record<string, unknown>): unknown {
+    const saveId = typeof params.saveId === 'string' ? params.saveId.trim() : '';
+    if (!saveId) throw Object.assign(new Error('saveId 不能为空'), { code: 'BAD_REQUEST', status: 400 });
+    const key = this.validatePluginKvKey(params.key);
+    const kv = this.openSave(saveId).getPluginKv(pluginId);
+    return Object.prototype.hasOwnProperty.call(kv, key) ? kv[key] : null;
+  }
+
+  private rpcSavesKvGetAll(pluginId: string, params: Record<string, unknown>): unknown {
+    const saveId = typeof params.saveId === 'string' ? params.saveId.trim() : '';
+    if (!saveId) throw Object.assign(new Error('saveId 不能为空'), { code: 'BAD_REQUEST', status: 400 });
+    return this.openSave(saveId).getPluginKv(pluginId);
+  }
+
+  private async rpcSavesKvSet(pluginId: string, params: Record<string, unknown>): Promise<unknown> {
+    const saveId = typeof params.saveId === 'string' ? params.saveId.trim() : '';
+    if (!saveId) throw Object.assign(new Error('saveId 不能为空'), { code: 'BAD_REQUEST', status: 400 });
+    const key = this.validatePluginKvKey(params.key);
+    if (!Object.prototype.hasOwnProperty.call(params, 'value')) {
+      throw Object.assign(new Error('saves.kv.set 必须包含 value 字段'), {
+        code: 'BAD_REQUEST',
+        status: 400,
+      });
+    }
+    const value = params.value;
+    if (value !== null) {
+      try {
+        const serialized = JSON.stringify(value);
+        if (serialized === undefined || serialized.length > 1024 * 1024) {
+          throw Object.assign(new Error('value 必须可序列化且不超过 1MB'), {
+            code: 'BAD_REQUEST',
+            status: 400,
+          });
+        }
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'BAD_REQUEST') throw err;
+        throw Object.assign(new Error('value 必须可 JSON 序列化'), {
+          code: 'BAD_REQUEST',
+          status: 400,
+        });
+      }
+    }
+    return this.lifecycle.mutateContentInPlace({
+      rawSaveId: saveId,
+      label: '插件服务端存档配置写入',
+      drain: { kind: 'none' },
+      abortCopilot: false,
+      run: (st) => {
+        if (value === null) {
+          const deleted = st.deletePluginKv(pluginId, key);
+          return { ok: true as const, deleted };
+        }
+        st.setPluginKv(pluginId, key, value);
+        return { ok: true as const };
+      },
+    });
+  }
+
+  private async rpcSavesKvDelete(pluginId: string, params: Record<string, unknown>): Promise<unknown> {
+    const saveId = typeof params.saveId === 'string' ? params.saveId.trim() : '';
+    if (!saveId) throw Object.assign(new Error('saveId 不能为空'), { code: 'BAD_REQUEST', status: 400 });
+    const key = this.validatePluginKvKey(params.key);
+    return this.lifecycle.mutateContentInPlace({
+      rawSaveId: saveId,
+      label: '插件服务端存档配置删除',
+      drain: { kind: 'none' },
+      abortCopilot: false,
+      run: (st) => {
+        const deleted = st.deletePluginKv(pluginId, key);
+        return { ok: true as const, deleted };
+      },
+    });
   }
 
   private rpcSavesGetState(params: Record<string, unknown>): unknown {
@@ -1815,6 +1961,84 @@ export class PluginManager {
     }
   }
 
+  private async rpcTurnDeleteAttachment(pluginId: string, params: Record<string, unknown>): Promise<unknown> {
+    const fail = (code: string, error: string): { ok: false; code: string; error: string } => ({
+      ok: false,
+      code,
+      error,
+    });
+    const saveId = typeof params.saveId === 'string' ? params.saveId.trim() : '';
+    const attachmentId = typeof params.attachmentId === 'string' ? params.attachmentId.trim() : '';
+    if (!saveId || !attachmentId) {
+      return fail('BAD_REQUEST', 'saveId 与 attachmentId 必填');
+    }
+    try {
+      this.openSave(saveId);
+    } catch {
+      return fail('NOT_FOUND', `存档不存在：${saveId}`);
+    }
+    let outcome:
+      | { ok: false; code: string; error: string }
+      | {
+          ok: true;
+          mediaDir: string;
+          mediaFile: string | null;
+          saveId: string;
+          turnId: string;
+          attachmentRevision: number;
+        };
+    try {
+      outcome = await this.lifecycle.mutateContentInPlace({
+        rawSaveId: saveId,
+        label: '插件删除附件',
+        drain: { kind: 'none' },
+        abortCopilot: false,
+        run: (st, meta) => {
+          const existing = st.getTurnAttachment(attachmentId);
+          if (!existing) {
+            return { ok: false as const, code: 'NOT_FOUND', error: `附件不存在：${attachmentId}` };
+          }
+          if (existing.pluginId !== pluginId) {
+            return { ok: false as const, code: 'FORBIDDEN', error: '只能删除本插件创建的附件' };
+          }
+          const res = st.deleteTurnAttachment(attachmentId);
+          if (!res.deleted) {
+            return { ok: false as const, code: 'NOT_FOUND', error: `附件不存在：${attachmentId}` };
+          }
+          return {
+            ok: true as const,
+            mediaDir: getSaveMediaDir(path.dirname(st.filePath), meta.id),
+            mediaFile: res.mediaFile,
+            saveId: meta.id,
+            turnId: existing.turnId,
+            attachmentRevision: res.attachmentRevision,
+          };
+        },
+      });
+    } catch (err) {
+      return fail(
+        (err as { code?: string })?.code || 'DELETE_FAILED',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+    if (!outcome.ok) return outcome;
+    if (outcome.mediaFile) {
+      unlinkMediaFilesQuietly(outcome.mediaDir, [outcome.mediaFile]);
+    }
+    this.eventBus.publish({
+      type: 'attachment.updated',
+      saveId: outcome.saveId,
+      turnId: outcome.turnId,
+      pluginId,
+      attachmentId,
+      payload: {
+        operation: 'delete',
+        attachmentRevision: outcome.attachmentRevision,
+      },
+    });
+    return { ok: true, attachmentRevision: outcome.attachmentRevision };
+  }
+
   private async rpcApplyHeadStateOps(pluginId: string, params: Record<string, unknown>): Promise<unknown> {
     const saveId = typeof params.saveId === 'string' ? params.saveId.trim() : '';
     const expectedHeadTurnId =
@@ -1866,7 +2090,7 @@ export class PluginManager {
     expectedContentRevision: number;
     ops: ActionPluginStateOpCore[];
   }): Promise<{ states: ProjectedPluginState[]; contentRevision: number }> {
-    return this.lifecycle.mutateContentInPlace({
+    const res = await this.lifecycle.mutateContentInPlace({
       rawSaveId: params.rawSaveId,
       label: '插件状态写入',
       drain: { kind: 'save_idle' },
@@ -1897,20 +2121,40 @@ export class PluginManager {
         }
         return turn;
       },
-      run: (store, _meta, turn) => {
+      run: (store, meta, turn) => {
         store.appendPluginStateOpsAtTurn({
           turnId: turn.id,
           pluginId: params.pluginId,
           ops: params.ops,
           bumpContentRevision: true,
         });
-        const states = store.projectPluginStatesAt(turn.id, turn.turnIndex);
+        const states = store.projectPluginStatesAt(turn.id, turn.turnIndex, {
+          enabledPluginIds: this.getEnabledPluginIds(),
+        });
         return {
           states,
           contentRevision: store.getMeta().contentRevision,
+          saveId: meta.id,
+          turnId: turn.id,
+          turnIndex: turn.turnIndex,
         };
       },
     });
+    this.eventBus.publish({
+      type: 'plugin.state_updated',
+      saveId: res.saveId,
+      turnId: res.turnId,
+      turnIndex: res.turnIndex,
+      pluginId: params.pluginId,
+      payload: {
+        contentRevision: res.contentRevision,
+        stateCount: res.states.length,
+      },
+    });
+    return {
+      states: res.states,
+      contentRevision: res.contentRevision,
+    };
   }
 
   private rpcPushToClient(pluginId: string, payload: unknown): unknown {

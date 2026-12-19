@@ -885,6 +885,69 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     updateStagedPayloads((prev) => filterEnabledPluginStagedPayloads(prev, enabled));
   }, [pluginRuntime, enabledPluginIdsKey, updateStagedPayloads]);
 
+  // 同步应用插件暂存胶囊状态到 PluginClientRuntime（取消胶囊/切档后插件立即可感知）
+  useEffect(() => {
+    if (!pluginRuntime || !active) return;
+    const pluginStagedMap: Record<
+      string,
+      {
+        extensionContext?: { title?: string; content: string };
+        extensionBadge?: {
+          text: string;
+          tone?: 'neutral' | 'success' | 'warn' | 'danger';
+          spoiler?: boolean;
+        };
+        pluginStateOps?: Array<{
+          stateKey: string;
+          op: 'set' | 'remove';
+          value?: unknown;
+          promptText?: string;
+          expiresAfterTurnIndex?: number | null;
+        }>;
+      }
+    > = {};
+    for (const slot of Object.values(stagedPayloads)) {
+      if (slot.source !== 'application_plugin') continue;
+      pluginStagedMap[slot.extensionId] = {
+        ...(slot.extensionContext
+          ? {
+              extensionContext: {
+                ...(slot.extensionContext.title ? { title: slot.extensionContext.title } : {}),
+                content: slot.extensionContext.content,
+              },
+            }
+          : {}),
+        ...(slot.extensionBadge
+          ? {
+              extensionBadge: {
+                text: slot.extensionBadge.text,
+                ...(slot.extensionBadge.tone ? { tone: slot.extensionBadge.tone } : {}),
+                ...(slot.extensionBadge.spoiler ? { spoiler: true } : {}),
+              },
+            }
+          : {}),
+        ...(slot.pluginStateOps?.length
+          ? {
+              pluginStateOps: slot.pluginStateOps.map((op) => ({
+                stateKey: op.stateKey,
+                op: op.op,
+                ...(op.op === 'set' && op.value !== undefined ? { value: op.value } : {}),
+                ...(op.op === 'set' && op.promptText !== undefined ? { promptText: op.promptText } : {}),
+                ...(op.op === 'set' ? { expiresAfterTurnIndex: op.expiresAfterTurnIndex ?? null } : {}),
+              })),
+            }
+          : {}),
+      };
+    }
+    pluginRuntime.setStagedPayloads(pluginStagedMap);
+  }, [pluginRuntime, active, stagedPayloads]);
+  useEffect(() => {
+    if (!pluginRuntime || !active) return;
+    return () => {
+      pluginRuntime.setStagedPayloads({});
+    };
+  }, [pluginRuntime, active]);
+
   // P4.1 / v0.8 构建标准化只读微件快照
   const widgetSnapshot = useMemo(
     () =>

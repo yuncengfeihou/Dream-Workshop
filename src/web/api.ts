@@ -1386,8 +1386,19 @@ export const api = {
     ),
   mediaUrl: (saveId: string, file: string) =>
     `/api/saves/${encodeURIComponent(saveId)}/media/${encodeURIComponent(file)}`,
-  listPluginStates: (saveId: string, turnId?: string) => {
-    const qs = turnId ? `?turnId=${encodeURIComponent(turnId)}` : '';
+  listPluginStates: (
+    saveId: string,
+    options?: string | { turnId?: string; pluginId?: string; includeDisabled?: boolean },
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof options === 'string') {
+      if (options.trim()) params.set('turnId', options.trim());
+    } else if (options) {
+      if (options.turnId?.trim()) params.set('turnId', options.turnId.trim());
+      if (options.pluginId?.trim()) params.set('pluginId', options.pluginId.trim());
+      if (options.includeDisabled) params.set('includeDisabled', '1');
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
     return req<{ states: ProjectedPluginState[] }>(
       `/api/saves/${encodeURIComponent(saveId)}/plugin-states${qs}`,
     );

@@ -104,7 +104,22 @@ export interface DreamForgeServerSdkLike {
     list: () => Promise<unknown>;
     getMeta: (saveId: string) => Promise<unknown>;
     getTurns: (saveId: string, options?: { limit?: number }) => Promise<unknown>;
+    getTurn: (saveId: string, turnId: string) => Promise<unknown>;
     getState: (saveId: string, turnId?: string) => Promise<unknown>;
+    getPluginStates: (
+      saveId: string,
+      options?: { turnId?: string; allPlugins?: boolean },
+    ) => Promise<unknown>;
+    getAttachments: (
+      saveId: string,
+      options?: { turnId?: string; allPlugins?: boolean },
+    ) => Promise<unknown>;
+    kv: {
+      get: (saveId: string, key: string) => Promise<unknown>;
+      getAll: (saveId: string) => Promise<unknown>;
+      set: (saveId: string, key: string, value: unknown) => Promise<unknown>;
+      delete: (saveId: string, key: string) => Promise<unknown>;
+    };
   };
   worldpacks: {
     list: () => Promise<unknown>;
@@ -129,6 +144,7 @@ export interface DreamForgeServerSdkLike {
   };
   turn: {
     attach: (params: Record<string, unknown>) => Promise<unknown>;
+    deleteAttachment: (params: Record<string, unknown>) => Promise<unknown>;
     applyHeadStateOps: (params: Record<string, unknown>) => Promise<unknown>;
   };
   pushToClient: (payload: unknown) => Promise<unknown>;
@@ -236,8 +252,21 @@ export class PluginHostCore {
         getMeta: (saveId) => this.callParent('saves.getMeta', pluginId, { saveId }),
         getTurns: (saveId, options) =>
           this.callParent('saves.getTurns', pluginId, { saveId, ...(options || {}) }),
+        getTurn: (saveId, turnId) =>
+          this.callParent('saves.getTurn', pluginId, { saveId, turnId }),
         getState: (saveId, turnId) =>
           this.callParent('saves.getState', pluginId, { saveId, ...(turnId ? { turnId } : {}) }),
+        getPluginStates: (saveId, options) =>
+          this.callParent('saves.getPluginStates', pluginId, { saveId, ...(options || {}) }),
+        getAttachments: (saveId, options) =>
+          this.callParent('saves.getAttachments', pluginId, { saveId, ...(options || {}) }),
+        kv: {
+          get: (saveId, key) => this.callParent('saves.kvGet', pluginId, { saveId, key }),
+          getAll: (saveId) => this.callParent('saves.kvGetAll', pluginId, { saveId }),
+          set: (saveId, key, value) =>
+            this.callParent('saves.kvSet', pluginId, { saveId, key, value }),
+          delete: (saveId, key) => this.callParent('saves.kvDelete', pluginId, { saveId, key }),
+        },
       },
       worldpacks: {
         list: () => this.callParent('worldpacks.list', pluginId, {}),
@@ -300,6 +329,12 @@ export class PluginHostCore {
           this.callParent('turn.attach', pluginId, params).catch((err) => ({
             ok: false,
             code: (err as { code?: string })?.code || 'ATTACH_FAILED',
+            error: err instanceof Error ? err.message : String(err),
+          })),
+        deleteAttachment: (params) =>
+          this.callParent('turn.deleteAttachment', pluginId, params).catch((err) => ({
+            ok: false,
+            code: (err as { code?: string })?.code || 'DELETE_FAILED',
             error: err instanceof Error ? err.message : String(err),
           })),
         applyHeadStateOps: (params) =>

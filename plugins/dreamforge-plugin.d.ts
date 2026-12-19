@@ -124,6 +124,7 @@ export type BuiltinEngineEventType =
   | 'attachment.updated'
   | 'plugin.status_changed'
   | 'plugin.settings_changed'
+  | 'plugin.state_updated'
   | 'plugin.action'
   | 'plugin.push'
   | 'plugin.safe_stopped'
@@ -152,6 +153,16 @@ export interface PluginStateOp {
   promptText?: string;
   /** 仅对 set 有效；等于此回合索引时仍有效，超过后失效（过期不复活旧值）。 */
   expiresAfterTurnIndex?: number | null;
+}
+
+export interface ProjectedPluginState {
+  pluginId: PluginId;
+  stateKey: string;
+  value?: unknown;
+  promptText?: string;
+  expiresAfterTurnIndex: number | null;
+  sourceTurnId: string;
+  seq: number;
 }
 
 export interface PluginStateOpWithPlugin extends PluginStateOp {
@@ -288,7 +299,25 @@ export interface DreamForgeServerSdk {
     list: () => Promise<unknown>;
     getMeta: (saveId: string) => Promise<unknown>;
     getTurns: (saveId: string, options?: { limit?: number }) => Promise<unknown>;
+    getTurn: (saveId: string, turnId: string) => Promise<unknown>;
     getState: (saveId: string, turnId?: string) => Promise<unknown>;
+    /** 默认仅返回本插件在目标回合的启用态投影；allPlugins=true 时返回全部启用插件状态。 */
+    getPluginStates: (
+      saveId: string,
+      options?: { turnId?: string; allPlugins?: boolean },
+    ) => Promise<ProjectedPluginState[]>;
+    /** 默认仅返回本插件附件；allPlugins=true 时返回全部附件。 */
+    getAttachments: (
+      saveId: string,
+      options?: { turnId?: string; allPlugins?: boolean },
+    ) => Promise<TurnAttachmentRecord[]>;
+    /** 存档级非剧情配置 KV（与前端 df.kv 同源；严禁存放随时间线演进的剧情状态）。 */
+    kv: {
+      get: (saveId: string, key: string) => Promise<unknown>;
+      getAll: (saveId: string) => Promise<Record<string, unknown>>;
+      set: (saveId: string, key: string, value: unknown) => Promise<{ ok: true; deleted?: boolean }>;
+      delete: (saveId: string, key: string) => Promise<{ ok: true; deleted: boolean }>;
+    };
   };
   readonly worldpacks: {
     list: () => Promise<unknown>;
@@ -325,6 +354,14 @@ export interface DreamForgeServerSdk {
   readonly turn: {
     /** 强制 taskToken 四重校验，仅接受已登记在档的回合。 */
     attach: (params: TurnAttachParams) => Promise<TurnAttachResult>;
+    /** 仅允许删除本插件创建的附件；事务提交后自动清理对应媒体文件并广播 attachment.updated。 */
+    deleteAttachment: (params: {
+      saveId: string;
+      attachmentId: string;
+    }) => Promise<
+      | { ok: true; attachmentRevision: number }
+      | { ok: false; code: 'NOT_FOUND' | 'FORBIDDEN' | 'BAD_REQUEST' | string; error: string }
+    >;
     /** 回合间操作：强制快照参数，遇回滚/重续返回 REVISION_CONFLICT，Pass 3 忙碌返回 AFTERMATH_BUSY。 */
     applyHeadStateOps: (params: ApplyHeadStateOpsParams) => Promise<ApplyHeadStateOpsResult>;
   };
@@ -345,7 +382,21 @@ export interface PluginRuntimeSnapshot {
   aftermathPending: boolean;
   state?: unknown;
   worldPackMetaId?: string | null;
+  worldPackTitle?: string;
   totalTurns?: number;
+  pluginStates: ProjectedPluginState[];
+  attachments: TurnAttachmentRecord[];
+}
+
+export interface PluginStagedPayloadSnapshot {
+  extensionContext?: { title?: string; content: string };
+  extensionBadge?: { text: string; tone?: 'neutral' | 'success' | 'warn' | 'danger'; spoiler?: boolean };
+  pluginStateOps?: PluginStateOp[];
+}
+
+export interface PluginSlotMountHandle {
+  update?: (nextCtx: unknown) => void;
+  unmount?: () => void;
 }
 
 export interface PluginStageTurnPayloadPatch {
@@ -374,14 +425,46 @@ export interface PluginDirectIntentInput {
   pluginStateOps?: PluginStateOp[];
 }
 
-/** Shadow DOM 槽位渲染器：返回可选清理函数。 */
-export type PluginSlotRenderer = (container: ShadowRoot, ctx: unknown) => void | (() => void);
+/** Shadow DOM 槽位渲染器：可返回清理函数，或返回支持原地刷新的 { update, unmount } 句柄。 */
+export type PluginSlotRenderer = (
+  container: ShadowRoot,
+  ctx: unknown,
+) => void | (() => void) | PluginSlotMountHandle;
 
 export interface DreamForgeClientSdk {
   readonly pluginId: PluginId;
   /** 调用同插件 server.mjs 注册的 action。 */
   invoke: (actionName: string, args?: unknown) => Promise<unknown>;
   getSnapshot: () => PluginRuntimeSnapshot;
+  /** 响应式订阅存档快照与暂存胶囊变更（在 React effect 阶段异步触发）。 */
+  subscribeSnapshot: (listener: (snapshot: PluginRuntimeSnapshot) => void) => () => void;
+  /** 本插件状态便捷读写通道（自动隔离 pluginId 与乐观锁刷新）。 */
+  readonly state: {
+    getAll: () => ProjectedPluginState[];
+    get: (stateKey: string) => ProjectedPluginState | null;
+    fetch: (turnId?: string) => Promise<ProjectedPluginState[]>;
+    applyHeadOps: (ops: PluginStateOp[]) => Promise<{
+      ok: true;
+      states: ProjectedPluginState[];
+      contentRevision: number;
+    }>;
+  };
+  /** 本插件设置读写通道（password 字段仅返回掩码与 hasSecret）。 */
+  readonly settings: {
+    get: () => { settings: Record<string, unknown>; hasSecret: Record<string, boolean> };
+    update: (
+      patch: Record<string, unknown>,
+    ) => Promise<{ settings: Record<string, unknown>; hasSecret: Record<string, boolean> }>;
+  };
+  /** 本插件附件便捷管理通道。 */
+  readonly attachments: {
+    list: (turnId?: string) => TurnAttachmentRecord[];
+    delete: (attachmentId: string) => Promise<{ ok: true; attachmentRevision: number }>;
+  };
+  getStagedPayload: () => PluginStagedPayloadSnapshot | null;
+  clearStagedPayload: () => Promise<{ ok: boolean; error?: string }>;
+  assetUrl: (relPath: string) => string;
+  mediaUrl: (mediaFile: string) => string;
   readonly events: {
     /** 订阅全局 SSE 生命周期事件（内部断开自动指数退避重连）。 */
     on: (
@@ -397,6 +480,9 @@ export interface DreamForgeClientSdk {
   readonly ui: {
     registerTurnFooterRenderer: (id: string, renderer: PluginSlotRenderer) => () => void;
     mountFloatingPanel: (panelId: string, renderer: PluginSlotRenderer) => () => void;
+    openFloatingPanel: (panelId: string) => boolean;
+    closeFloatingPanel: (panelId: string) => boolean;
+    toggleFloatingPanel: (panelId: string) => boolean;
     mountSidebarTab: (tabId: string, renderer: PluginSlotRenderer) => () => void;
     mountActionPopover: (popoverId: string, renderer: PluginSlotRenderer) => () => void;
     /**

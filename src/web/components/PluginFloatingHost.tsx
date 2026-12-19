@@ -132,6 +132,27 @@ export const PluginFloatingHost: React.FC = () => {
     [],
   );
 
+  // 注册悬浮窗程序化开关控制器（插件仅可操作自身 panelId）
+  useEffect(() => {
+    return runtime.registerFloatingPanelController({
+      open: (key) => {
+        if (!entryKeySet.has(key)) return false;
+        setOpenOrder((prev) => (prev.includes(key) && prev[prev.length - 1] === key ? prev : [...prev.filter((k) => k !== key), key]));
+        return true;
+      },
+      close: (key) => {
+        if (!entryKeySet.has(key)) return false;
+        setOpenOrder((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : prev));
+        return true;
+      },
+      toggle: (key) => {
+        if (!entryKeySet.has(key)) return false;
+        setOpenOrder((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+        return true;
+      },
+    });
+  }, [runtime, entryKeySet]);
+
   const clampPosition = useCallback((key: string, x: number, y: number): { x: number; y: number } => {
     const el = panelRefs.current.get(key);
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -207,13 +228,16 @@ export const PluginFloatingHost: React.FC = () => {
       pluginId={entry.plugin.id}
       slotType="floating_panel"
       slotId={entry.panel.id}
+      mountKey={`${snapshot.saveId ?? ''}:${entry.key}`}
       context={{
         saveId: snapshot.saveId,
         headTurnId: snapshot.headTurnId,
         headTurnIndex: snapshot.headTurnIndex,
+        contentRevision: snapshot.contentRevision,
+        attachmentRevision: snapshot.attachmentRevision,
         panelId: entry.panel.id,
       }}
-      contextKey={`${snapshot.saveId ?? ''}:${entry.key}:${snapshot.headTurnId ?? ''}:${snapshot.headTurnIndex ?? ''}`}
+      contextKey={`${snapshot.saveId ?? ''}:${entry.key}:${snapshot.headTurnId ?? ''}:${snapshot.headTurnIndex ?? ''}:${snapshot.contentRevision ?? ''}:${snapshot.attachmentRevision ?? ''}`}
       className="min-h-0 flex-1 overflow-auto"
     />
   );

@@ -235,13 +235,25 @@ export function registerSavePluginRoutes(deps: SavePluginRouteDeps): void {
   });
 
   app.get('/api/saves/:id/plugin-states', (c) => {
+    const pluginId = c.req.query('pluginId')?.trim() || undefined;
+    if (pluginId && !PLUGIN_ID_RE.test(pluginId)) {
+      return jsonError(c, 400, '插件 id 格式非法');
+    }
     const store = openSaveOrNull(openSave, c.req.param('id'));
     if (!store) return jsonError(c, 404, 'Save not found');
     const meta = store.getMeta();
     const turnId = c.req.query('turnId')?.trim() || meta.headTurnId;
     const turn = store.getTurn(turnId);
     if (!turn) return jsonError(c, 404, 'Turn not found');
-    return c.json({ states: store.projectPluginStatesAt(turn.id, turn.turnIndex) });
+    const includeDisabledRaw = c.req.query('includeDisabled')?.trim() || '';
+    const includeDisabled = includeDisabledRaw === '1' || includeDisabledRaw === 'true';
+    const allStates = store.projectPluginStatesAt(
+      turn.id,
+      turn.turnIndex,
+      includeDisabled ? undefined : { enabledPluginIds: pluginManager.getEnabledPluginIds() },
+    );
+    const states = pluginId ? allStates.filter((s) => s.pluginId === pluginId) : allStates;
+    return c.json({ states });
   });
 
   app.post('/api/saves/:id/plugins/:pluginId/state-ops', async (c) => {

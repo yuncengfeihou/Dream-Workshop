@@ -207,21 +207,22 @@ export function checkPluginDir(pluginDir: string): PluginCheckResult {
     errors.push('serverEntry 与 clientEntry 不得指向同一文件（前后端物理分离）');
   }
 
-  // node --check 语法校验入口文件
-  for (const entry of entryFiles) {
-    if (!/\.(mjs|cjs|js)$/i.test(entry.abs)) continue;
-    const res = spawnSync(process.execPath, ['--check', entry.abs], {
+  // node --check 语法校验（入口 + 目录内全部 js/mjs/cjs 子模块）
+  const filesToScan = new Set<string>([...entryFiles.map((e) => e.abs), ...collectJsEntries(dir)]);
+  for (const file of filesToScan) {
+    if (!/\.(mjs|cjs|js)$/i.test(file)) continue;
+    const rel = normalizeSlashes(path.relative(dir, file));
+    const res = spawnSync(process.execPath, ['--check', file], {
       encoding: 'utf8',
       timeout: 15_000,
     });
     if (res.status !== 0) {
       const detail = (res.stderr || res.stdout || '').trim().split('\n').slice(0, 4).join(' | ');
-      errors.push(`${entry.field} 语法检查失败（node --check）：${detail || `exit ${res.status}`}`);
+      errors.push(`语法检查失败（node --check）${rel}：${detail || `exit ${res.status}`}`);
     }
   }
 
   // 禁区扫描（入口 + 目录内全部 js/mjs/cjs 文件）
-  const filesToScan = new Set<string>([...entryFiles.map((e) => e.abs), ...collectJsEntries(dir)]);
   for (const file of filesToScan) {
     let source: string;
     try {

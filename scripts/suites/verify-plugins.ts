@@ -59,6 +59,8 @@ import {
   filterEnabledPluginStagedPayloads,
   stagedPayloadSlotKey,
 } from '../../src/web/draft-submit.js';
+import { PluginClientRuntime } from '../../src/web/plugins/plugin-runtime.js';
+import { checkPluginDir } from './check-plugin.js';
 
 const SUITE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(SUITE_DIR, '..', '..');
@@ -3380,7 +3382,515 @@ async function main(): Promise<void> {
       console.log('✅ PL-23 磁盘设置零污染 + 前置校验 + 附件单调性 + 扫描与宿主边界 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.16 应用插件系统对抗测试（PL-01 ~ PL-23）全部通过！');
+    // ==================== PL-24 ====================
+    // 服务端 SDK 完备闭环 + plugin.state_updated + prose_done.pluginStates + GET plugin-states 启用过滤 + rescan 事件
+    {
+      const PLUGIN_A = 'sdk-loop-a';
+      const PLUGIN_B = 'sdk-loop-b';
+      const env = await createEnv({ pluginIds: [], runtimeMode: 'in_process' });
+      const capturedEvents: EngineLifecycleEvent[] = [];
+      const unsub = env.ctx.eventBus.subscribe((ev) => capturedEvents.push(ev));
+      try {
+        // 动态写入两个纯测试插件（检验 rescan 广播 + 跨插件隔离）
+        const writeSdkPlugin = (id: string) => {
+          const dir = path.join(env.pluginsDir, id);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(
+            path.join(dir, 'manifest.json'),
+            JSON.stringify({
+              id,
+              name: id,
+              version: '1.0.0',
+              serverEntry: 'server.mjs',
+            }),
+            'utf8',
+          );
+          fs.writeFileSync(
+            path.join(dir, 'server.mjs'),
+            `export async function activate(df) {
+              df.actions.register('getTurn', async ({ saveId, turnId }) => df.saves.getTurn(saveId, turnId));
+              df.actions.register('getPluginStates', async ({ saveId, turnId, allPlugins }) =>
+                df.saves.getPluginStates(saveId, { ...(turnId ? { turnId } : {}), ...(allPlugins ? { allPlugins: true } : {}) })
+              );
+              df.actions.register('getAttachments', async ({ saveId, turnId, allPlugins }) =>
+                df.saves.getAttachments(saveId, { ...(turnId ? { turnId } : {}), ...(allPlugins ? { allPlugins: true } : {}) })
+              );
+              df.actions.register('attachMedia', async ({ saveId, turnId, slotKey }) => {
+                const issued = await df.tasks.createToken({ saveId, turnId, slotKey, invalidationPolicy: 'turn_bound' });
+                const token = typeof issued === 'string' ? issued : issued.token;
+                return df.turn.attach({
+                  saveId,
+                  turnId,
+                  taskToken: token,
+                  slotKey,
+                  kind: 'markdown',
+                  invalidationPolicy: 'turn_bound',
+                  title: slotKey,
+                  textContent: 'hello',
+                  mediaBase64: Buffer.from('MEDIA_DATA_' + df.pluginId).toString('base64'),
+                  mediaExt: '.txt',
+                });
+              });
+              df.actions.register('deleteAttachment', async ({ saveId, attachmentId }) =>
+                df.turn.deleteAttachment({ saveId, attachmentId })
+              );
+              df.actions.register('kvSet', async ({ saveId, key, value }) => df.saves.kv.set(saveId, key, value));
+              df.actions.register('kvGet', async ({ saveId, key }) => df.saves.kv.get(saveId, key));
+              df.actions.register('kvGetAll', async ({ saveId }) => df.saves.kv.getAll(saveId));
+              df.actions.register('kvDelete', async ({ saveId, key }) => df.saves.kv.delete(saveId, key));
+              df.actions.register('applyOps', async (args) => df.turn.applyHeadStateOps(args));
+            }\n`,
+            'utf8',
+          );
+        };
+        writeSdkPlugin(PLUGIN_A);
+        writeSdkPlugin(PLUGIN_B);
+
+        const rescan1 = await env.ctx.pluginManager.rescanPlugins();
+        assert.deepEqual(rescan1.addedIds.sort(), [PLUGIN_A, PLUGIN_B]);
+        assert.ok(
+          capturedEvents.some(
+            (ev) =>
+              ev.type === 'plugin.status_changed' &&
+              (ev.payload as { rescanned?: boolean; addedIds?: string[] } | undefined)?.rescanned === true &&
+              (ev.payload as { addedIds?: string[] } | undefined)?.addedIds?.includes(PLUGIN_A),
+          ),
+          'PL-24: rescan 新增插件必须发布 plugin.status_changed 事件',
+        );
+
+        const saveId = 'sv_pl24';
+        const { storePath, turns } = seedSaveTurns(env, saveId, 3);
+        const earlyTurn = turns[0];
+        const headTurn = turns[turns.length - 1];
+
+        // 1) df.saves.getTurn（读取早回合 & 缺失返回 null）
+        const gotEarly = (await callAction(env, PLUGIN_A, 'getTurn', { saveId, turnId: earlyTurn.id })) as TurnRecord | null;
+        assert.equal(gotEarly?.id, earlyTurn.id, 'PL-24: df.saves.getTurn 必须能读取任意早回合');
+        const gotMissing = await callAction(env, PLUGIN_A, 'getTurn', { saveId, turnId: 'turn_not_exists' });
+        assert.equal(gotMissing, null, 'PL-24: df.saves.getTurn 缺失回合必须返回 null');
+
+        // 2) applyHeadStateOps 连续提交 + plugin.state_updated 广播
+        const store0 = new SaveStore(storePath);
+        const meta0 = store0.getMeta();
+        store0.close();
+        const opA1 = (await callAction(env, PLUGIN_A, 'applyOps', {
+          saveId,
+          expectedHeadTurnId: meta0.headTurnId,
+          expectedTimelineRevision: meta0.timelineRevision,
+          expectedContentRevision: meta0.contentRevision,
+          ops: [{ stateKey: 's1', op: 'set', value: { v: 1 }, promptText: 'A状态一' }],
+        })) as { ok: true; contentRevision: number; states: Array<{ pluginId: string; stateKey: string }> };
+        assert.equal(opA1.ok, true);
+        assert.ok(
+          capturedEvents.some(
+            (ev) =>
+              ev.type === 'plugin.state_updated' &&
+              ev.saveId === saveId &&
+              ev.turnId === meta0.headTurnId &&
+              ev.pluginId === PLUGIN_A &&
+              (ev.payload as { contentRevision?: number } | undefined)?.contentRevision === opA1.contentRevision,
+          ),
+          'PL-24: applyHeadStateOps 必须发布 plugin.state_updated 全局事件',
+        );
+        const opB1 = (await callAction(env, PLUGIN_B, 'applyOps', {
+          saveId,
+          expectedHeadTurnId: meta0.headTurnId,
+          expectedTimelineRevision: meta0.timelineRevision,
+          expectedContentRevision: opA1.contentRevision,
+          ops: [{ stateKey: 'b1', op: 'set', value: { v: 2 }, promptText: 'B状态一' }],
+        })) as { ok: true; contentRevision: number };
+        assert.equal(opB1.contentRevision, opA1.contentRevision + 1, 'PL-24: 连续 applyHeadStateOps 必须单调递增 contentRevision');
+
+        // 3) df.saves.getPluginStates 隔离与 allPlugins
+        const ownStates = (await callAction(env, PLUGIN_A, 'getPluginStates', { saveId })) as Array<{ pluginId: string }>;
+        assert.equal(ownStates.length, 1);
+        assert.equal(ownStates[0].pluginId, PLUGIN_A, 'PL-24: getPluginStates 默认只返回本插件状态');
+        const allStates = (await callAction(env, PLUGIN_A, 'getPluginStates', { saveId, allPlugins: true })) as Array<{ pluginId: string }>;
+        assert.equal(allStates.length, 2, 'PL-24: allPlugins=true 必须返回全部启用插件状态');
+
+        // 4) 附件读取 + 跨插件禁止删除 + 删除本插件附件并清理媒体
+        const attResA = (await callAction(env, PLUGIN_A, 'attachMedia', {
+          saveId,
+          turnId: headTurn.id,
+          slotKey: 'slot-a',
+        })) as { ok: true; attachment: TurnAttachmentRecord };
+        assert.equal(attResA.ok, true);
+        const mediaFileA = attResA.attachment.mediaFile!;
+        const mediaDir = getSaveMediaDir(env.savesDir, saveId);
+        assert.equal(fs.existsSync(path.join(mediaDir, mediaFileA)), true, 'PL-24: 附件媒体必须落盘');
+        const attListB = (await callAction(env, PLUGIN_B, 'getAttachments', { saveId })) as TurnAttachmentRecord[];
+        assert.equal(attListB.length, 0, 'PL-24: getAttachments 默认只返回本插件附件');
+        const attListBAll = (await callAction(env, PLUGIN_B, 'getAttachments', { saveId, allPlugins: true })) as TurnAttachmentRecord[];
+        assert.equal(attListBAll.length, 1, 'PL-24: getAttachments allPlugins=true 应返回全部附件');
+        const forbidDel = (await callAction(env, PLUGIN_B, 'deleteAttachment', {
+          saveId,
+          attachmentId: attResA.attachment.id,
+        })) as { ok: false; code: string };
+        assert.equal(forbidDel.ok, false);
+        assert.equal(forbidDel.code, 'FORBIDDEN', 'PL-24: 跨插件删除附件必须返回 FORBIDDEN');
+        assert.equal(fs.existsSync(path.join(mediaDir, mediaFileA)), true, 'PL-24: 拒绝跨插件删除不得删盘');
+        const delOk = (await callAction(env, PLUGIN_A, 'deleteAttachment', {
+          saveId,
+          attachmentId: attResA.attachment.id,
+        })) as { ok: true; attachmentRevision: number };
+        assert.equal(delOk.ok, true);
+        assert.equal(fs.existsSync(path.join(mediaDir, mediaFileA)), false, 'PL-24: 删除本插件附件必须清理媒体文件');
+        assert.ok(
+          capturedEvents.some(
+            (ev) =>
+              ev.type === 'attachment.updated' &&
+              ev.attachmentId === attResA.attachment.id &&
+              (ev.payload as { operation?: string } | undefined)?.operation === 'delete',
+          ),
+          'PL-24: deleteAttachment 成功必须广播 attachment.updated(delete)',
+        );
+
+        // 5) df.saves.kv 与 REST /kv 同源互通且按插件隔离
+        await callAction(env, PLUGIN_A, 'kvSet', { saveId, key: 'theme', value: { dark: true } });
+        assert.deepEqual(await callAction(env, PLUGIN_A, 'kvGet', { saveId, key: 'theme' }), { dark: true });
+        assert.equal(await callAction(env, PLUGIN_B, 'kvGet', { saveId, key: 'theme' }), null, 'PL-24: saves.kv 必须按插件隔离');
+        const restKv = await env.ctx.app.request(`/api/saves/${saveId}/plugins/${PLUGIN_A}/kv`);
+        assert.equal(restKv.status, 200);
+        const restKvJson = (await restKv.json()) as { kv: Record<string, unknown> };
+        assert.deepEqual(restKvJson.kv.theme, { dark: true }, 'PL-24: saves.kv 必须与前端 REST /kv 同源');
+        assert.deepEqual(await callAction(env, PLUGIN_A, 'kvGetAll', { saveId }), { theme: { dark: true } });
+        const delKvRes = (await callAction(env, PLUGIN_A, 'kvDelete', { saveId, key: 'theme' })) as { ok: true; deleted: boolean };
+        assert.equal(delKvRes.deleted, true);
+        assert.equal(await callAction(env, PLUGIN_A, 'kvGet', { saveId, key: 'theme' }), null);
+
+        // 6) prose_done 随事件携带权威 pluginStates（新回合 & 覆盖重续）
+        const parseLocalSse = (raw: string): Array<{ event: string; data: string }> => {
+          const out: Array<{ event: string; data: string }> = [];
+          for (const block of raw.split(/\r?\n\r?\n/)) {
+            let event = 'message';
+            const dataLines: string[] = [];
+            for (const line of block.split(/\r?\n/)) {
+              if (line.startsWith('event:')) event = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+            }
+            if (dataLines.length > 0) out.push({ event, data: dataLines.join('\n') });
+          }
+          return out;
+        };
+
+        const turnStream = await streamTurn(env, saveId, {
+          text: '继续探索',
+          pluginStateOps: [
+            { pluginId: PLUGIN_A, stateKey: 'turn_flag', op: 'set', value: { active: true }, promptText: '本回新状态' },
+          ],
+        });
+        assert.equal(turnStream.status, 200);
+        const appendDone = parseLocalSse(turnStream.text).find((ev) => ev.event === 'prose_done');
+        assert.ok(appendDone, 'PL-24: streamTurn 必须推送 prose_done');
+        const appendData = JSON.parse(appendDone!.data) as {
+          turn: TurnRecord;
+          pluginStates?: Array<{ pluginId: string; stateKey: string }>;
+        };
+        assert.ok(
+          Array.isArray(appendData.pluginStates) &&
+            appendData.pluginStates.some((s) => s.pluginId === PLUGIN_A && s.stateKey === 'turn_flag'),
+          'PL-24: 新回合 prose_done 必须携带含本回新状态的 pluginStates',
+        );
+        await env.queue.waitForSaveIdle(saveId);
+
+        const regenStream = await regenerateTurn(env, saveId, { targetTurnId: appendData.turn.id });
+        assert.equal(regenStream.status, 200);
+        const regenDone = parseLocalSse(regenStream.text).find((ev) => ev.event === 'prose_done');
+        assert.ok(regenDone, 'PL-24: regenerateTurn 必须推送 prose_done');
+        const regenData = JSON.parse(regenDone!.data) as {
+          pluginStates?: Array<{ pluginId: string; stateKey: string }>;
+        };
+        assert.ok(
+          Array.isArray(regenData.pluginStates) &&
+            regenData.pluginStates.some((s) => s.pluginId === PLUGIN_A && s.stateKey === 'turn_flag'),
+          'PL-24: 覆盖重续 prose_done 必须携带权威 pluginStates',
+        );
+        await env.queue.waitForSaveIdle(saveId);
+
+        // 7) 禁用插件后 GET /api/saves/:id 与 GET plugin-states 默认过滤，?includeDisabled=1 可审计
+        await env.ctx.pluginManager.disablePlugin(PLUGIN_B);
+        const saveDetail = await (await env.ctx.app.request(`/api/saves/${saveId}`)).json() as SaveDetailPayload;
+        assert.equal(
+          (saveDetail.pluginStates || []).some((s) => s.pluginId === PLUGIN_B),
+          false,
+          'PL-24: GET /api/saves/:id 默认不得返回已禁用插件状态',
+        );
+        const statesDefault = await (await env.ctx.app.request(`/api/saves/${saveId}/plugin-states`)).json() as {
+          states: Array<{ pluginId: string }>;
+        };
+        assert.equal(statesDefault.states.some((s) => s.pluginId === PLUGIN_B), false);
+        const statesFiltered = await (
+          await env.ctx.app.request(`/api/saves/${saveId}/plugin-states?pluginId=${PLUGIN_A}`)
+        ).json() as { states: Array<{ pluginId: string }> };
+        assert.ok(statesFiltered.states.length > 0 && statesFiltered.states.every((s) => s.pluginId === PLUGIN_A));
+        const statesAll = await (
+          await env.ctx.app.request(`/api/saves/${saveId}/plugin-states?includeDisabled=1`)
+        ).json() as { states: Array<{ pluginId: string }> };
+        assert.equal(
+          statesAll.states.some((s) => s.pluginId === PLUGIN_B),
+          true,
+          'PL-24: ?includeDisabled=1 必须允许审计历史禁用插件状态',
+        );
+        const badPluginQuery = await env.ctx.app.request(`/api/saves/${saveId}/plugin-states?pluginId=BAD!`);
+        assert.equal(badPluginQuery.status, 400, 'PL-24: 非法 pluginId 查询参数必须返回 400');
+        const disabledStates = (await callAction(env, PLUGIN_A, 'getPluginStates', { saveId, allPlugins: true })) as Array<{ pluginId: string }>;
+        assert.equal(disabledStates.some((s) => s.pluginId === PLUGIN_B), false, 'PL-24: SDK getPluginStates 不得返回禁用插件状态');
+
+        // 8) 删除插件目录后 rescan 发布 removedIds 事件
+        fs.rmSync(path.join(env.pluginsDir, PLUGIN_B), { recursive: true, force: true });
+        const rescan2 = await env.ctx.pluginManager.rescanPlugins();
+        assert.deepEqual(rescan2.removedIds, [PLUGIN_B]);
+        assert.ok(
+          capturedEvents.some(
+            (ev) =>
+              ev.type === 'plugin.status_changed' &&
+              (ev.payload as { removedIds?: string[] } | undefined)?.removedIds?.includes(PLUGIN_B),
+          ),
+          'PL-24: rescan 移除插件必须发布 plugin.status_changed 事件',
+        );
+        console.log('✅ PL-24 服务端 SDK 闭环 + plugin.state_updated + prose_done.pluginStates + 启用集过滤 PASSED');
+      } finally {
+        unsub();
+        await env.cleanup();
+      }
+    }
+
+    // ==================== PL-25 ====================
+    // 前端 Runtime SDK + 持久化槽位句柄 + saveStateReducer + check-plugin 子模块语法检查
+    {
+      // 1) PluginClientRuntime 响应式订阅 / state / settings 掩码 / attachments / stagedPayload / assetUrl / floatingController
+      const rt = new PluginClientRuntime({ safeMode: true });
+      const snap0 = {
+        saveId: 'sv_rt',
+        saveTitle: '测试档',
+        headTurnId: 't_1',
+        headTurnIndex: 1,
+        timelineRevision: 2,
+        contentRevision: 3,
+        attachmentRevision: 4,
+        streaming: false,
+        aftermathPending: false,
+        worldPackMetaId: 'wp_rt',
+        worldPackTitle: '测试作品',
+        pluginStates: [
+          { pluginId: 'p_alpha', stateKey: 'mode', value: { on: true }, promptText: 'A', expiresAfterTurnIndex: null, sourceTurnId: 't_1', seq: 1 },
+          { pluginId: 'p_beta', stateKey: 'mode', value: { on: false }, promptText: 'B', expiresAfterTurnIndex: null, sourceTurnId: 't_1', seq: 1 },
+        ],
+        attachments: [
+          { id: 'att_a', turnId: 't_1', turnProseVersion: 1, pluginId: 'p_alpha', slotKey: 's', kind: 'markdown' as const, invalidationPolicy: 'turn_bound' as const, title: 'A', mimeType: null, textContent: 'hi', jsonData: null, mediaFile: null, mediaBytes: null, meta: null, createdAt: 1, stale: false },
+          { id: 'att_b', turnId: 't_1', turnProseVersion: 1, pluginId: 'p_beta', slotKey: 's', kind: 'markdown' as const, invalidationPolicy: 'turn_bound' as const, title: 'B', mimeType: null, textContent: 'hi', jsonData: null, mediaFile: null, mediaBytes: null, meta: null, createdAt: 1, stale: false },
+        ],
+      };
+      (rt as unknown as { plugins: unknown[] }).plugins = [
+        {
+          id: 'p_alpha',
+          name: 'Alpha',
+          version: '1.0.0',
+          enabled: true,
+          valid: true,
+          hasServerEntry: true,
+          hasClientEntry: true,
+          reloadNonce: 7,
+          loaded: true,
+          circuitBroken: false,
+          settingsMasked: { apiKey: '********', label: 'ok' },
+          hasSecret: { apiKey: true },
+        },
+      ];
+      rt.setHooks({ snapshot: snap0 });
+      const sdkAlpha = rt.createClientSdk('p_alpha', 'Alpha') as {
+        subscribeSnapshot: (cb: (s: typeof snap0) => void) => () => void;
+        state: {
+          getAll: () => Array<{ pluginId: string; stateKey: string }>;
+          get: (k: string) => { stateKey: string } | null;
+        };
+        settings: { get: () => { settings: Record<string, unknown>; hasSecret: Record<string, boolean> } };
+        attachments: { list: () => Array<{ id: string }> };
+        getStagedPayload: () => unknown;
+        clearStagedPayload: () => Promise<{ ok: boolean }>;
+        assetUrl: (rel: string) => string;
+        mediaUrl: (file: string) => string;
+        ui: {
+          mountFloatingPanel: (id: string, r: unknown) => () => void;
+          openFloatingPanel: (id: string) => boolean;
+          closeFloatingPanel: (id: string) => boolean;
+          toggleFloatingPanel: (id: string) => boolean;
+        };
+      };
+      let snapCalls = 0;
+      const offSnap = sdkAlpha.subscribeSnapshot(() => {
+        snapCalls += 1;
+      });
+      assert.equal(sdkAlpha.state.getAll().length, 1);
+      assert.equal(sdkAlpha.state.get('mode')?.stateKey, 'mode');
+      assert.equal(sdkAlpha.settings.get().settings.apiKey, '********', 'PL-25: settings.get 不得暴露明文密钥');
+      assert.equal(sdkAlpha.settings.get().hasSecret.apiKey, true);
+      assert.deepEqual(sdkAlpha.attachments.list().map((a) => a.id), ['att_a']);
+      assert.equal(sdkAlpha.assetUrl('assets/skin.json'), '/api/plugins/p_alpha/client-asset?path=assets%2Fskin.json&v=7');
+      assert.equal(sdkAlpha.mediaUrl('f.png'), '/api/saves/sv_rt/media/f.png');
+
+      rt.setStagedPayloads({ p_alpha: { extensionBadge: { text: '已挂起' } } });
+      assert.equal(snapCalls, 1, 'PL-25: setStagedPayloads 变更必须通知 subscribeSnapshot');
+      assert.deepEqual(sdkAlpha.getStagedPayload(), { extensionBadge: { text: '已挂起' } });
+      rt.setStagedPayloads({ p_alpha: { extensionBadge: { text: '已挂起' } } });
+      assert.equal(snapCalls, 1, 'PL-25: 相同暂存内容不得重复通知');
+      let clearedPatch: unknown = null;
+      rt.registerHostBridge({
+        stageTurnPayload: async (_pid, _t, patch) => {
+          clearedPatch = patch;
+          return { ok: true };
+        },
+        submitAction: async () => ({ ok: true }),
+        fillInput: () => ({ ok: true }),
+      });
+      await sdkAlpha.clearStagedPayload();
+      assert.deepEqual(clearedPatch, { extensionContext: null, extensionBadge: null, pluginStateOps: null });
+      offSnap();
+
+      const opLog: string[] = [];
+      rt.registerFloatingPanelController({
+        open: (key) => {
+          if (key !== 'p_alpha:main') return false;
+          opLog.push(`open:${key}`);
+          return true;
+        },
+        close: (key) => {
+          if (key !== 'p_alpha:main') return false;
+          opLog.push(`close:${key}`);
+          return true;
+        },
+        toggle: (key) => {
+          if (key !== 'p_alpha:main') return false;
+          opLog.push(`toggle:${key}`);
+          return true;
+        },
+      });
+      assert.equal(sdkAlpha.ui.openFloatingPanel('main'), true);
+      assert.equal(sdkAlpha.ui.closeFloatingPanel('main'), true);
+      assert.equal(sdkAlpha.ui.toggleFloatingPanel('main'), true);
+      assert.equal(sdkAlpha.ui.openFloatingPanel('other'), false, 'PL-25: 禁止打开未注册/跨插件面板');
+      assert.deepEqual(opLog, ['open:p_alpha:main', 'close:p_alpha:main', 'toggle:p_alpha:main']);
+
+      // 2) mountSlotInto 同时兼容 { update, unmount } 句柄与旧式 () => void
+      const handleObj = { update: () => undefined, unmount: () => undefined };
+      sdkAlpha.ui.mountFloatingPanel('h_obj', () => handleObj);
+      const gotHandle = rt.mountSlotInto('p_alpha', 'floating_panel', 'h_obj', {} as ShadowRoot, {});
+      assert.equal(gotHandle, handleObj, 'PL-25: mountSlotInto 必须原样返回 PluginSlotMountHandle');
+      const legacyCleanup = () => undefined;
+      sdkAlpha.ui.mountFloatingPanel('h_fn', () => legacyCleanup);
+      const gotFn = rt.mountSlotInto('p_alpha', 'floating_panel', 'h_fn', {} as ShadowRoot, {});
+      assert.equal(gotFn, legacyCleanup, 'PL-25: mountSlotInto 必须兼容旧式清理函数');
+
+      // 3) reduceActiveSave APPLY_PROSE_DONE 写入权威 pluginStates（新增与重续）
+      const baseDetail: SaveDetailPayload = {
+        meta: {
+          id: 'sv_red',
+          title: 'R',
+          worldPackId: 'wp_r',
+          presetId: 'pre_r',
+          openingId: 'op_r',
+          headTurnId: 't_1',
+          timelineRevision: 1,
+          contentRevision: 1,
+          attachmentRevision: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          persona: { source: 'worldpack_default', name: '沈砚', profile: '' },
+        },
+        worldPackMeta: makeMeta(),
+        worldPackOpenings: [OPENING],
+        hasReferenceCanon: false,
+        turns: [],
+        eventsByTurn: {},
+        totalTurns: 1,
+        hasMoreBefore: false,
+        hasMoreAfter: false,
+        oldestLoadedTurnIndex: 0,
+        newestLoadedTurnIndex: 1,
+        currentRegion: '王都',
+        state: makeInitialState(),
+        uiState: {
+          readingTurnId: 't_1',
+          readingOffset: 0,
+          readingAtBottom: true,
+          draftText: '',
+          draftDirectorNote: '',
+          timelineRevision: 1,
+          updatedAt: 1,
+        },
+        l2Volumes: [],
+        recentFloorMemories: [],
+        aftermathStatus: { busy: false, pendingTurnIds: [], latest: null },
+        attachments: [],
+        pluginStates: [
+          { pluginId: 'p_alpha', stateKey: 'old', value: 1, expiresAfterTurnIndex: null, sourceTurnId: 't_1', seq: 1 },
+        ],
+      };
+      const newTurnRec: TurnRecord = {
+        id: 't_2',
+        parentId: 't_1',
+        turnIndex: 2,
+        userInput: 'x',
+        actionIntent: null,
+        proseText: 'y',
+        proseVersion: 1,
+        directorSheet: null,
+        activatedLoreIds: [],
+        metrics: {},
+        options: [],
+        guardrailAlerts: [],
+        aftermathStatus: 'complete',
+        createdAt: 2,
+      };
+      const nextStates = [
+        { pluginId: 'p_alpha', stateKey: 'new_k', value: 2, expiresAfterTurnIndex: null, sourceTurnId: 't_2', seq: 1 },
+      ];
+      const mergedAppend = reduceActiveSave(baseDetail, {
+        type: 'APPLY_PROSE_DONE',
+        saveId: 'sv_red',
+        turn: newTurnRec,
+        timelineRevision: 2,
+        contentRevision: 2,
+        pluginStates: nextStates,
+      });
+      assert.deepEqual(mergedAppend?.pluginStates, nextStates, 'PL-25: APPLY_PROSE_DONE 必须写入权威 pluginStates');
+      const mergedReplace = reduceActiveSave(baseDetail, {
+        type: 'APPLY_PROSE_DONE',
+        saveId: 'sv_red',
+        turn: { ...newTurnRec, id: 't_1_new', turnIndex: 1 },
+        isReplace: true,
+        removedTurnIds: ['t_1'],
+        timelineRevision: 3,
+        contentRevision: 3,
+        pluginStates: nextStates,
+      });
+      assert.deepEqual(mergedReplace?.pluginStates, nextStates, 'PL-25: 覆盖重续 APPLY_PROSE_DONE 必须写入权威 pluginStates');
+
+      // 4) check-plugin 检查目录内全部 js/mjs/cjs 子模块语法错误
+      const checkRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'df-pl25-check-'));
+      try {
+        const pDir = path.join(checkRoot, 'multi-mod-plugin');
+        fs.mkdirSync(path.join(pDir, 'shared'), { recursive: true });
+        fs.writeFileSync(
+          path.join(pDir, 'manifest.json'),
+          JSON.stringify({ id: 'multi-mod-plugin', name: '多模块测试', version: '1.0.0', serverEntry: 'server.mjs' }),
+          'utf8',
+        );
+        fs.writeFileSync(path.join(pDir, 'server.mjs'), 'export function activate() {}\n', 'utf8');
+        fs.writeFileSync(path.join(pDir, 'shared', 'broken.mjs'), 'export const bad = (\n', 'utf8');
+        const checkRes = checkPluginDir(pDir);
+        assert.equal(checkRes.ok, false, 'PL-25: checkPluginDir 必须拦截子模块语法错误');
+        assert.ok(
+          checkRes.errors.some((e) => e.includes('shared/broken.mjs') && e.includes('语法检查失败')),
+          `PL-25: 错误信息必须指出子模块路径，实际=${JSON.stringify(checkRes.errors)}`,
+        );
+      } finally {
+        fs.rmSync(checkRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 });
+      }
+      console.log('✅ PL-25 前端 Runtime SDK + 原地句柄 + APPLY_PROSE_DONE + check-plugin 子模块校验 PASSED');
+    }
+
+    console.log('\n🎉 DreamForge v0.16 应用插件系统对抗测试（PL-01 ~ PL-25）全部通过！');
   } finally {
     for (const cleanup of activeEnvCleanups) {
       try {

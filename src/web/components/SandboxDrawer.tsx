@@ -789,13 +789,16 @@ export const SandboxDrawer: React.FC<Props> = ({
               pluginId={activePluginTab.pluginId}
               slotType="sidebar_tab"
               slotId={activePluginTab.tabId}
+              mountKey={`${pluginRuntime.getSnapshot().saveId ?? ''}:${activePluginTab.pluginId}:${activePluginTab.tabId}`}
               context={{
                 saveId: pluginRuntime.getSnapshot().saveId,
                 headTurnId: pluginRuntime.getSnapshot().headTurnId,
                 headTurnIndex: pluginRuntime.getSnapshot().headTurnIndex,
+                contentRevision: pluginRuntime.getSnapshot().contentRevision,
+                attachmentRevision: pluginRuntime.getSnapshot().attachmentRevision,
                 tabId: activePluginTab.tabId,
               }}
-              contextKey={`${pluginRuntime.getSnapshot().saveId ?? ''}:${activePluginTab.pluginId}:${activePluginTab.tabId}:${pluginRuntime.getSnapshot().headTurnId ?? ''}:${pluginRuntime.getSnapshot().headTurnIndex ?? ''}`}
+              contextKey={`${pluginRuntime.getSnapshot().saveId ?? ''}:${activePluginTab.pluginId}:${activePluginTab.tabId}:${pluginRuntime.getSnapshot().headTurnId ?? ''}:${pluginRuntime.getSnapshot().headTurnIndex ?? ''}:${pluginRuntime.getSnapshot().contentRevision ?? ''}:${pluginRuntime.getSnapshot().attachmentRevision ?? ''}`}
               className="min-w-0"
             />
           </div>

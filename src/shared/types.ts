@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ActionPluginStateOp, ExtensionSource } from './plugin-types.js';
+import type { ActionPluginStateOp, ExtensionSource, ProjectedPluginState } from './plugin-types.js';
 
 // ==================== Life Status & Entities ====================
 
@@ -1935,6 +1935,7 @@ export type TurnSSEEvent =
         removedTurnIds?: string[];
         timelineRevision?: number;
         contentRevision?: number;
+        pluginStates?: ProjectedPluginState[];
       };
     }
   | {

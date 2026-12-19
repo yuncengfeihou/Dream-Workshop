@@ -33,6 +33,7 @@ export type ActiveSaveMergeAction =
       timelineRevision?: number;
       contentRevision?: number;
       attachmentRevision?: number;
+      pluginStates?: ProjectedPluginState[];
     }
   | {
       type: 'APPLY_TURN_UPDATE';
@@ -306,9 +307,12 @@ export function reduceActiveSave(
         attachments: action.isReplace && current.attachments
           ? current.attachments.filter((att) => !removedSet.has(att.turnId))
           : current.attachments,
-        pluginStates: action.isReplace && current.pluginStates
-          ? current.pluginStates.filter((state) => !removedSet.has(state.sourceTurnId))
-          : current.pluginStates,
+        pluginStates:
+          action.pluginStates !== undefined
+            ? action.pluginStates
+            : action.isReplace && current.pluginStates
+              ? current.pluginStates.filter((state) => !removedSet.has(state.sourceTurnId))
+              : current.pluginStates,
         ...(action.isReplace && current.tree
           ? {
               tree: current.tree.filter(

@@ -67,7 +67,8 @@ plugins/
 
 ## 关键约束
 
-- **状态只走引擎事务**：回合内通过 `df.stageTurnPayload({ pluginStateOps })` 或 `df.submitAction({ pluginStateOps })` 参与本回事务 A；回合间通过 `df.turn.applyHeadStateOps` 并传完整快照参数。
+- **状态只走引擎事务**：回合内通过 `df.stageTurnPayload({ pluginStateOps })` 或 `df.submitAction({ pluginStateOps })` 参与本回事务 A；回合间通过 `df.turn.applyHeadStateOps`（服务端）或 `df.state.applyHeadOps`（前端）提交，成功后广播 `plugin.state_updated` 并自动刷新快照；`prose_done` 同步推送权威 `pluginStates`。
+- **前后端对称读写**：服务端提供 `df.saves.{getTurn, getPluginStates, getAttachments, kv}` 与 `df.turn.deleteAttachment`；前端提供 `df.subscribeSnapshot`、`df.state.*`、`df.settings.*`、`df.attachments.*`、`df.getStagedPayload` / `df.clearStagedPayload`、`df.assetUrl` / `df.mediaUrl`、`df.ui.{open,close,toggle}FloatingPanel`，持久化槽位支持 `{ update(ctx), unmount() }` 原地更新句柄。
 - **附件写入强制 `taskToken`**：`df.tasks.createToken({ saveId, turnId, slotKey, invalidationPolicy })` 后传给 `df.turn.attach`；同 `slotKey` 新令牌会使旧令牌失效（慢任务被 `STALE_TASK_TOKEN` 拒绝）。
 - **前端沙盒 HTML 严格只读**：`df.ui.renderSandboxedHtml` 只允许 `allow-scripts`，不含 `allow-same-origin`，不挂载写入桥。
 - **安全模式**：浏览器访问 `/?safeMode=1` 会跳过全部应用插件前端脚本加载，便于前往设置页禁用故障插件。

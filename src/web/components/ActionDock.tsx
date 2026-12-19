@@ -2138,13 +2138,16 @@ export const ActionDock: React.FC<Props> = ({
                         pluginId={entry.pluginId}
                         slotType="action_popover"
                         slotId={entry.popoverId}
+                        mountKey={`${snap.saveId ?? ''}:${entry.key}`}
                         context={{
                           saveId: snap.saveId,
                           headTurnId: snap.headTurnId,
                           headTurnIndex: snap.headTurnIndex,
+                          contentRevision: snap.contentRevision,
+                          attachmentRevision: snap.attachmentRevision,
                           popoverId: entry.popoverId,
                         }}
-                        contextKey={`${snap.saveId ?? ''}:${entry.key}:${snap.headTurnId ?? ''}:${snap.headTurnIndex ?? ''}`}
+                        contextKey={`${snap.saveId ?? ''}:${entry.key}:${snap.headTurnId ?? ''}:${snap.headTurnIndex ?? ''}:${snap.contentRevision ?? ''}:${snap.attachmentRevision ?? ''}`}
                         className="min-w-0"
                       />
                     </div>

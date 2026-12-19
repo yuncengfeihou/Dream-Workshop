@@ -641,7 +641,9 @@ function buildSaveDetailResponse(
     pluginStates: (() => {
       const headTurn = store.getTurn(meta.headTurnId);
       return headTurn
-        ? store.projectPluginStatesAt(headTurn.id, headTurn.turnIndex)
+        ? store.projectPluginStatesAt(headTurn.id, headTurn.turnIndex, {
+            enabledPluginIds: pluginManager.getEnabledPluginIds(),
+          })
         : [];
     })(),
   };

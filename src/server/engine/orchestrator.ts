@@ -1276,6 +1276,10 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
     allWpEntities: gen.allWpEntities,
   });
 
+  const pluginStatesAfterBirth = saveStore.projectPluginStatesAt(newTurn.id, newTurn.turnIndex, {
+    enabledPluginIds: params.enabledPluginIds ?? null,
+  });
+
   emit({
     event: 'prose_done',
     data: {
@@ -1287,6 +1291,7 @@ async function runAppendTurnPipeline(params: TurnPipelineParams, trace: TurnTrac
       operation: 'append',
       timelineRevision: latestMeta.timelineRevision,
       contentRevision: latestMeta.contentRevision,
+      pluginStates: pluginStatesAfterBirth,
     },
   });
 
@@ -1484,6 +1489,12 @@ async function runRegenerateTurnPipeline(
     allWpEntities: gen.allWpEntities,
   });
 
+  const pluginStatesAfterBirth = saveStore.projectPluginStatesAt(
+    replaced.newTurn.id,
+    replaced.newTurn.turnIndex,
+    { enabledPluginIds: params.enabledPluginIds ?? null },
+  );
+
   emit({
     event: 'prose_done',
     data: {
@@ -1497,6 +1508,7 @@ async function runRegenerateTurnPipeline(
       removedTurnIds: replaced.removedTurnIds,
       timelineRevision: replaced.meta.timelineRevision,
       contentRevision: replaced.meta.contentRevision,
+      pluginStates: pluginStatesAfterBirth,
     },
   });
 

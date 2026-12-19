@@ -309,6 +309,7 @@ export const ENGINE_EVENT_TYPES = [
   'attachment.updated',
   'plugin.status_changed',
   'plugin.settings_changed',
+  'plugin.state_updated',
   'plugin.action',
   'plugin.push',
   'plugin.safe_stopped',
@@ -345,6 +346,17 @@ export interface PluginStageTurnPayloadPatch {
   pluginStateOps?: Array<ActionPluginStateOpCore> | null;
   text?: string;
   overwriteText?: boolean;
+}
+
+export interface PluginSlotMountHandle {
+  update?: (nextCtx: unknown) => void;
+  unmount?: () => void;
+}
+
+export interface PluginStagedPayloadSnapshot {
+  extensionContext?: { title?: string; content: string };
+  extensionBadge?: { text: string; tone?: 'neutral' | 'success' | 'warn' | 'danger'; spoiler?: boolean };
+  pluginStateOps?: ActionPluginStateOpCore[];
 }
 
 export type PluginSettingValue = string | number | boolean | null | undefined;

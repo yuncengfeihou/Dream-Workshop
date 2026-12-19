@@ -16,16 +16,24 @@ import {
   type PluginDirectIntentInput,
 } from '../draft-submit.js';
 import type {
+  ActionPluginStateOpCore,
   EngineLifecycleEvent,
   PluginHostStatus,
+  PluginSlotMountHandle,
+  PluginStagedPayloadSnapshot,
   PluginStageTurnPayloadPatch,
   PluginSummary,
+  ProjectedPluginState,
+  TurnAttachmentRecord,
 } from '../../shared/plugin-types.js';
 import type { LiveWorldState } from '../../shared/types.js';
 
 export type PluginSlotType = 'turn_footer' | 'floating_panel' | 'sidebar_tab' | 'action_popover';
 
-export type PluginSlotRenderer = (container: ShadowRoot, ctx: unknown) => void | (() => void);
+export type PluginSlotRenderer = (
+  container: ShadowRoot,
+  ctx: unknown,
+) => void | (() => void) | PluginSlotMountHandle;
 
 export interface PluginRuntimeSnapshot {
   saveId: string | null;
@@ -39,7 +47,16 @@ export interface PluginRuntimeSnapshot {
   aftermathPending: boolean;
   state?: LiveWorldState | null;
   worldPackMetaId?: string | null;
+  worldPackTitle?: string;
   totalTurns?: number;
+  pluginStates: ProjectedPluginState[];
+  attachments: TurnAttachmentRecord[];
+}
+
+export interface PluginFloatingPanelController {
+  open: (key: string) => boolean;
+  close: (key: string) => boolean;
+  toggle: (key: string) => boolean;
 }
 
 export interface PluginRuntimeHostBridge {
@@ -81,6 +98,9 @@ const EMPTY_SNAPSHOT: PluginRuntimeSnapshot = {
   attachmentRevision: null,
   streaming: false,
   aftermathPending: false,
+  worldPackTitle: '',
+  pluginStates: [],
+  attachments: [],
 };
 
 export function isSafeModeEnabled(search?: string): boolean {
@@ -119,6 +139,10 @@ export class PluginClientRuntime {
   private loaded = new Map<string, LoadedClientEntry>();
   private slots = new Map<string, Map<PluginSlotType, Map<string, PluginSlotRenderer>>>();
   private listeners = new Map<string, Map<string, PluginClientListener[]>>();
+  private snapshotListeners = new Map<string, Set<(snapshot: PluginRuntimeSnapshot) => void>>();
+  private stagedPayloads: Record<string, PluginStagedPayloadSnapshot> = {};
+  private lastStagedSerialized = '{}';
+  private floatingController: PluginFloatingPanelController | null = null;
   private listenerSeq = 0;
   private hooks: ExternalHooks = { snapshot: EMPTY_SNAPSHOT };
   private hostBridge: PluginRuntimeHostBridge | null = null;
@@ -157,7 +181,45 @@ export class PluginClientRuntime {
   }
 
   public getSnapshot(): PluginRuntimeSnapshot {
-    return this.hooks.snapshot;
+    return { ...this.hooks.snapshot };
+  }
+
+  public notifySnapshotChanged(): void {
+    const snap = this.getSnapshot();
+    for (const [pluginId, set] of [...this.snapshotListeners.entries()]) {
+      for (const listener of [...set]) {
+        try {
+          listener(snap);
+        } catch (err) {
+          console.warn(`[plugin-runtime] ${pluginId} 快照订阅异常：${String(err)}`);
+        }
+      }
+    }
+  }
+
+  public setStagedPayloads(map: Record<string, PluginStagedPayloadSnapshot>): void {
+    const next = map && typeof map === 'object' ? map : {};
+    let serialized = '{}';
+    try {
+      serialized = JSON.stringify(next);
+    } catch {
+      serialized = '{}';
+    }
+    if (serialized === this.lastStagedSerialized) return;
+    this.lastStagedSerialized = serialized;
+    this.stagedPayloads = { ...next };
+    this.notifySnapshotChanged();
+  }
+
+  public getStagedPayloadForPlugin(pluginId: string): PluginStagedPayloadSnapshot | null {
+    return this.stagedPayloads[pluginId] ?? null;
+  }
+
+  public registerFloatingPanelController(ctrl: PluginFloatingPanelController): () => void {
+    this.floatingController = ctrl;
+    return () => {
+      if (this.floatingController === ctrl) this.floatingController = null;
+    };
   }
 
   public getPlugins(): PluginSummary[] {
@@ -202,6 +264,10 @@ export class PluginClientRuntime {
     this.loadingClients.clear();
     this.stopSse();
     for (const id of [...this.loaded.keys()]) this.disposeLoaded(id);
+    this.snapshotListeners.clear();
+    this.stagedPayloads = {};
+    this.lastStagedSerialized = '{}';
+    this.floatingController = null;
     this.hostBridge = null;
   }
 
@@ -344,6 +410,7 @@ export class PluginClientRuntime {
         if (!this.loaded.has(plugin.id)) {
           this.slots.delete(plugin.id);
           this.listeners.delete(plugin.id);
+          this.snapshotListeners.delete(plugin.id);
         }
         return;
       }
@@ -354,6 +421,7 @@ export class PluginClientRuntime {
       if (!this.loaded.has(plugin.id)) {
         this.slots.delete(plugin.id);
         this.listeners.delete(plugin.id);
+        this.snapshotListeners.delete(plugin.id);
       }
       const message = err instanceof Error ? err.message : String(err);
       this.loadErrors.set(plugin.id, message);
@@ -374,6 +442,7 @@ export class PluginClientRuntime {
     }
     this.slots.delete(pluginId);
     this.listeners.delete(pluginId);
+    this.snapshotListeners.delete(pluginId);
   }
 
   // ==================== 全局 SSE 与事件 ====================
@@ -409,6 +478,7 @@ export class PluginClientRuntime {
     }
     if (
       event === 'attachment.updated' ||
+      event === 'plugin.state_updated' ||
       event === 'turn.edited' ||
       event === 'turn.replaced' ||
       event === 'timeline.truncated'
@@ -486,6 +556,107 @@ export class PluginClientRuntime {
         return res.result;
       },
       getSnapshot: () => ({ ...this.hooks.snapshot }),
+      subscribeSnapshot: (listener: (snapshot: PluginRuntimeSnapshot) => void) => {
+        if (typeof listener !== 'function') {
+          throw new Error('subscribeSnapshot listener 必须为函数');
+        }
+        let set = this.snapshotListeners.get(pluginId);
+        if (!set) {
+          set = new Set();
+          this.snapshotListeners.set(pluginId, set);
+        }
+        set.add(listener);
+        return () => {
+          const cur = this.snapshotListeners.get(pluginId);
+          if (!cur) return;
+          cur.delete(listener);
+          if (cur.size === 0) this.snapshotListeners.delete(pluginId);
+        };
+      },
+      state: {
+        getAll: () =>
+          (this.hooks.snapshot.pluginStates || []).filter((s) => s.pluginId === pluginId),
+        get: (stateKey: string) =>
+          (this.hooks.snapshot.pluginStates || []).find(
+            (s) => s.pluginId === pluginId && s.stateKey === stateKey,
+          ) ?? null,
+        fetch: async (turnId?: string) => {
+          const saveId = requireSaveId();
+          const res = await api.listPluginStates(saveId, { turnId, pluginId });
+          return res.states;
+        },
+        applyHeadOps: async (ops: ActionPluginStateOpCore[]) => {
+          const snap = this.hooks.snapshot;
+          if (
+            !snap.saveId ||
+            !snap.headTurnId ||
+            typeof snap.timelineRevision !== 'number' ||
+            typeof snap.contentRevision !== 'number'
+          ) {
+            throw new Error('当前存档快照不完整，无法提交回合间状态操作');
+          }
+          const res = await api.applyPluginStateOps(snap.saveId, pluginId, {
+            expectedHeadTurnId: snap.headTurnId,
+            expectedTimelineRevision: snap.timelineRevision,
+            expectedContentRevision: snap.contentRevision,
+            ops,
+          });
+          this.scheduleRefreshActiveSave();
+          return {
+            ok: true as const,
+            states: res.states,
+            contentRevision: res.contentRevision,
+          };
+        },
+      },
+      settings: {
+        get: () => {
+          const p = this.plugins.find((item) => item.id === pluginId);
+          return {
+            settings: { ...(p?.settingsMasked || {}) },
+            hasSecret: { ...(p?.hasSecret || {}) },
+          };
+        },
+        update: async (patch: Record<string, unknown>) => {
+          const res = await this.updatePluginSettings(pluginId, patch);
+          return {
+            settings: res.settings,
+            hasSecret: res.hasSecret,
+          };
+        },
+      },
+      attachments: {
+        list: (turnId?: string) =>
+          (this.hooks.snapshot.attachments || []).filter(
+            (a) => a.pluginId === pluginId && (!turnId || a.turnId === turnId),
+          ),
+        delete: async (attachmentId: string) => {
+          const saveId = requireSaveId();
+          const target = (this.hooks.snapshot.attachments || []).find(
+            (a) => a.id === attachmentId,
+          );
+          if (target && target.pluginId !== pluginId) {
+            throw new Error('只能删除本插件创建的附件');
+          }
+          const res = await api.deleteAttachment(saveId, attachmentId);
+          this.scheduleRefreshActiveSave();
+          return res;
+        },
+      },
+      getStagedPayload: () => this.getStagedPayloadForPlugin(pluginId),
+      clearStagedPayload: async () => {
+        if (!this.hostBridge) return { ok: false, error: '当前不在游玩工作台' };
+        return this.hostBridge.stageTurnPayload(pluginId, pluginTitle, {
+          extensionContext: null,
+          extensionBadge: null,
+          pluginStateOps: null,
+        });
+      },
+      assetUrl: (relPath: string) => {
+        const nonce = this.plugins.find((item) => item.id === pluginId)?.reloadNonce ?? 0;
+        return `${api.pluginClientAssetUrl(pluginId, relPath)}&v=${nonce}`;
+      },
+      mediaUrl: (mediaFile: string) => api.mediaUrl(requireSaveId(), mediaFile),
       events: {
         on: (type: string, handler: (event: EngineLifecycleEvent) => unknown) => {
           if (typeof type !== 'string' || !type.trim()) throw new Error('events.on type 不能为空');
@@ -528,6 +699,12 @@ export class PluginClientRuntime {
           registerSlot('turn_footer', id, renderer),
         mountFloatingPanel: (panelId: string, renderer: PluginSlotRenderer) =>
           registerSlot('floating_panel', panelId, renderer),
+        openFloatingPanel: (panelId: string) =>
+          this.floatingController ? this.floatingController.open(`${pluginId}:${panelId}`) : false,
+        closeFloatingPanel: (panelId: string) =>
+          this.floatingController ? this.floatingController.close(`${pluginId}:${panelId}`) : false,
+        toggleFloatingPanel: (panelId: string) =>
+          this.floatingController ? this.floatingController.toggle(`${pluginId}:${panelId}`) : false,
         mountSidebarTab: (tabId: string, renderer: PluginSlotRenderer) =>
           registerSlot('sidebar_tab', tabId, renderer),
         mountActionPopover: (popoverId: string, renderer: PluginSlotRenderer) =>
@@ -606,12 +783,21 @@ export class PluginClientRuntime {
     slotId: string,
     container: ShadowRoot,
     ctx: unknown,
-  ): (() => void) | void {
+  ): (() => void) | PluginSlotMountHandle | void {
     const renderer = this.slots.get(pluginId)?.get(slotType)?.get(slotId);
     if (!renderer) return;
     try {
       const cleanup = renderer(container, ctx);
-      return typeof cleanup === 'function' ? cleanup : undefined;
+      if (typeof cleanup === 'function') return cleanup;
+      if (
+        cleanup &&
+        typeof cleanup === 'object' &&
+        (typeof (cleanup as PluginSlotMountHandle).update === 'function' ||
+          typeof (cleanup as PluginSlotMountHandle).unmount === 'function')
+      ) {
+        return cleanup as PluginSlotMountHandle;
+      }
+      return undefined;
     } catch (err) {
       console.warn(`[plugin-runtime] 槽位 ${pluginId}:${slotType}:${slotId} 渲染失败：${String(err)}`);
       const div = document.createElement('div');
@@ -690,6 +876,10 @@ export const PluginRuntimeProvider: React.FC<PluginRuntimeProviderProps> = ({
   const runtime = runtimeRef.current;
   runtime.setHooks({ snapshot, onNotify, onRefreshActiveSave });
   const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    runtime.notifySnapshotChanged();
+  }, [runtime, snapshot]);
 
   useEffect(() => {
     const off = runtime.onChange(() => setVersion((v) => v + 1));
@@ -771,6 +961,8 @@ export interface PluginMountSlotProps {
   slotId: string;
   context: unknown;
   contextKey?: string;
+  /** 指定 mountKey 时，仅 mountKey 变化才销毁重挂载；contextKey 变化优先调用句柄 update(ctx) 原地刷新 */
+  mountKey?: string;
   className?: string;
   style?: React.CSSProperties;
 }
@@ -781,6 +973,7 @@ export const PluginMountSlot: React.FC<PluginMountSlotProps> = ({
   slotId,
   context,
   contextKey = '',
+  mountKey,
   className,
   style,
 }) => {
@@ -788,6 +981,13 @@ export const PluginMountSlot: React.FC<PluginMountSlotProps> = ({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const contextRef = useRef(context);
   contextRef.current = context;
+  const effectiveMountKey = mountKey ?? contextKey;
+  const supportsInPlace = mountKey !== undefined;
+  const mountedRef = useRef<{
+    handle?: (() => void) | PluginSlotMountHandle;
+    shadow?: ShadowRoot;
+    mountedContextKey: string;
+  } | null>(null);
   // 仅跟踪本槽位渲染器引用：其它插件注册/刷新导致 onChange 时不重挂载，避免丢失 Shadow DOM 内状态
   const [renderer, setRenderer] = useState<PluginSlotRenderer | undefined>(() =>
     runtime.getSlotRenderer(pluginId, slotType, slotId),
@@ -798,6 +998,24 @@ export const PluginMountSlot: React.FC<PluginMountSlotProps> = ({
       setRenderer(runtime.getSlotRenderer(pluginId, slotType, slotId));
     });
   }, [runtime, pluginId, slotType, slotId]);
+
+  const disposeMounted = (entry: { handle?: (() => void) | PluginSlotMountHandle; shadow?: ShadowRoot }) => {
+    try {
+      if (typeof entry.handle === 'function') {
+        entry.handle();
+      } else if (entry.handle && typeof entry.handle.unmount === 'function') {
+        entry.handle.unmount();
+      }
+    } catch {
+      // ignore cleanup error
+    }
+    try {
+      entry.shadow?.replaceChildren();
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host || !renderer) return;
@@ -807,22 +1025,37 @@ export const PluginMountSlot: React.FC<PluginMountSlotProps> = ({
     const shadow = host.shadowRoot;
     if (!shadow) return;
     shadow.replaceChildren();
-    const cleanup = runtime.mountSlotInto(pluginId, slotType, slotId, shadow, contextRef.current);
+    const handle = runtime.mountSlotInto(pluginId, slotType, slotId, shadow, contextRef.current) || undefined;
+    mountedRef.current = { handle, shadow, mountedContextKey: contextKey };
     return () => {
-      try {
-        if (cleanup) cleanup();
-      } catch {
-        // ignore cleanup error
-      }
-      try {
-        shadow.replaceChildren();
-      } catch {
-        // ignore
-      }
+      const cur = mountedRef.current;
+      mountedRef.current = null;
+      disposeMounted(cur || { handle, shadow });
     };
-    // contextKey 变化时按最新上下文重挂载；renderer 变化时重新挂载新渲染器
+    // effectiveMountKey 变化时才重建 Shadow DOM；contextKey 变化走下方原地 update Effect
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtime, renderer, pluginId, slotType, slotId, contextKey]);
+  }, [runtime, renderer, pluginId, slotType, slotId, effectiveMountKey]);
+
+  useEffect(() => {
+    const cur = mountedRef.current;
+    if (!cur || !cur.shadow) return;
+    if (cur.mountedContextKey === contextKey) return;
+    cur.mountedContextKey = contextKey;
+    if (supportsInPlace && cur.handle && typeof cur.handle === 'object' && typeof cur.handle.update === 'function') {
+      try {
+        cur.handle.update(contextRef.current);
+      } catch (err) {
+        console.warn(`[plugin-runtime] 槽位 ${pluginId}:${slotType}:${slotId} 原地更新失败：${String(err)}`);
+      }
+      return;
+    }
+    if (supportsInPlace) {
+      disposeMounted(cur);
+      const nextHandle = runtime.mountSlotInto(pluginId, slotType, slotId, cur.shadow, contextRef.current) || undefined;
+      cur.handle = nextHandle;
+    }
+  }, [runtime, renderer, pluginId, slotType, slotId, contextKey, supportsInPlace]);
+
   return <div ref={hostRef} className={className} style={style} data-plugin-mount={`${pluginId}:${slotType}:${slotId}`} />;
 };
 

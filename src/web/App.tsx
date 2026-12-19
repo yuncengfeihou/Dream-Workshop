@@ -107,6 +107,10 @@ import {
   PluginRuntimeProvider,
   type PluginRuntimeSnapshot,
 } from './plugins/plugin-runtime.js';
+import type {
+  ProjectedPluginState,
+  TurnAttachmentRecord,
+} from '../shared/plugin-types.js';
 import {
   applyUiThemeToDocument,
   resolveUiTheme,
@@ -128,6 +132,8 @@ import {
 } from './uiState.js';
 
 const EMPTY_TRACE_STEPS: TurnTraceStep[] = [];
+const EMPTY_PLUGIN_STATES: ProjectedPluginState[] = [];
+const EMPTY_ATTACHMENTS: TurnAttachmentRecord[] = [];
 
 interface NewSavePersonaDraftState {
   mode: SavePersonaSource;
@@ -1371,6 +1377,7 @@ export const App: React.FC = () => {
                     uiState: nextUiState,
                     timelineRevision: ev.data.timelineRevision,
                     contentRevision: ev.data.contentRevision,
+                    pluginStates: ev.data.pluginStates,
                   });
                 }
                 if (isReplace) {
@@ -2709,7 +2716,10 @@ export const App: React.FC = () => {
       aftermathPending: aftermathPhase !== 'idle',
       state: activeSave?.state ?? null,
       worldPackMetaId: activeSave?.worldPackMeta.id ?? null,
+      worldPackTitle: activeSave?.worldPackMeta.title ?? '',
       totalTurns: activeSave?.totalTurns,
+      pluginStates: activeSave?.pluginStates ?? EMPTY_PLUGIN_STATES,
+      attachments: activeSave?.attachments ?? EMPTY_ATTACHMENTS,
     }),
     [activeSave, streaming, aftermathPhase],
   );
