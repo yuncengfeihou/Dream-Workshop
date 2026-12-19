@@ -494,17 +494,19 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
     }
   };
 
-  const handleClear = async (olderThanDays?: number) => {
-    const confirmed = await confirm({
-      title: olderThanDays === undefined ? '清空全部运行日志？' : '清理历史日志？',
-      description:
-        olderThanDays === undefined
-          ? '此操作不可恢复，确认清空全部运行日志？'
-          : `确认清理 ${olderThanDays} 天前的日志文件？`,
-      confirmText: '确认清理',
-      tone: 'danger',
-    });
-    if (!confirmed) return;
+  const handleClear = async (olderThanDays?: number, skipConfirm = false) => {
+    if (!skipConfirm) {
+      const confirmed = await confirm({
+        title: olderThanDays === undefined ? '清空全部运行日志？' : '清理历史日志？',
+        description:
+          olderThanDays === undefined
+            ? '此操作不可恢复，确认清空全部运行日志？'
+            : `确认清理 ${olderThanDays} 天前的日志文件？`,
+        confirmText: '确认清理',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
     try {
       const qs = olderThanDays !== undefined ? `?olderThanDays=${olderThanDays}` : '';
       const res = await fetch(`/api/logs${qs}`, { method: 'DELETE' });
@@ -655,6 +657,16 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
             <button type="button" onClick={() => void load()} className="df-btn h-8 px-2.5 text-xs" title="立即刷新">
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">刷新</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleClear(undefined, true)}
+              className="df-btn-ghost h-8 w-8 shrink-0 p-0"
+              title="清空全部日志"
+              aria-label="清空全部日志"
+              style={{ color: 'var(--accent-danger)' }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
             <div className="df-segmented text-[11px]" title="日志行的显示详细度">
               {DETAIL_MODES.map((m) => (

@@ -946,13 +946,13 @@ export const TextRulesWorkspace: React.FC<Props> = ({
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 sm:flex-1 sm:justify-start">
           {headerLeading}
           <div className="flex items-center gap-1.5 sm:hidden">
-            {headerTrailing}
             <span
               className="df-pill h-7 whitespace-nowrap px-2 text-[11px] font-medium"
               style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
             >
               生效 {effectiveScopeEnabledCount}
             </span>
+            {headerTrailing}
           </div>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-2">

@@ -1841,6 +1841,129 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
       contextOverviewSource14.includes("worldTab: 'config', configExpand: 'writing'"),
     'v0.14: ContextOverviewWorkspace 不得残留旧规则分组名且主笔/导演约定必须跳转 configExpand: writing',
   );
+  const inspectorSourceUi18 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/InspectorSettingsWorkspace.tsx'),
+    'utf8',
+  );
+  const logsSourceUi18 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/LogsPanel.tsx'),
+    'utf8',
+  );
+  const appearanceSourceUi18 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/AppearancePanel.tsx'),
+    'utf8',
+  );
+  const librarySourceUi18 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/LibraryWorkspace.tsx'),
+    'utf8',
+  );
+  const uiStateSourceUi18 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/shared/ui-state.ts'),
+    'utf8',
+  );
+  const stylesSourceUi18 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/styles.css'),
+    'utf8',
+  );
+  const dfSelectSourceUi19 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/DfSelect.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    dfSelectSourceUi19.includes('onOpenChangeRef.current?.(open)') &&
+      !dfSelectSourceUi19.includes('[open, onOpenChange]'),
+    'UI-19: DfSelect onOpenChange effect must not re-run when an inline callback identity changes',
+  );
+  assert.ok(
+    inspectorSourceUi18.includes('模型配置') &&
+      !inspectorSourceUi18.includes('模型接口配置与连通体检') &&
+      !inspectorSourceUi18.includes('flex flex-wrap gap-2 pt-0.5'),
+    'UI-18: 模型配置标题与最近正文保留轮数下拉必须完成改造',
+  );
+  assert.ok(
+    logsSourceUi18.includes('title="清空全部日志"') &&
+      logsSourceUi18.includes('onClick={() => void handleClear(undefined, true)}'),
+    'UI-18: 运行日志工具栏必须提供立即清空全部日志图标',
+  );
+  assert.ok(
+    !contextOverviewSource14.includes('line-clamp-2 text-[11.5px] leading-relaxed') &&
+      !contextOverviewSource14.includes('<span>前往源头编辑</span>') &&
+      contextOverviewSource14.includes('aria-label="前往源头编辑"') &&
+      !contextOverviewSource14.includes('当前主角档案（<protagonist_persona>）') &&
+      !contextOverviewSource14.includes('options 槽 → <options_guidance>') &&
+      !contextOverviewSource14.includes('1.5 层管线组装预览与来源追溯') &&
+      !contextOverviewSource14.includes('<Layers className="hidden h-4 w-4 shrink-0 sm:inline-block"'),
+    'UI-18: 上下文总览必须移除折叠摘要、XML 标题后缀与冗余顶栏',
+  );
+  const mobileStudioHeaderStart = wpStudioSource13.indexOf('{/* 行 1：统一工坊页头');
+  const mobileStudioHeaderEnd = wpStudioSource13.indexOf('{/* 行 2', mobileStudioHeaderStart);
+  const mobileStudioHeaderSource = wpStudioSource13.slice(mobileStudioHeaderStart, mobileStudioHeaderEnd);
+  assert.ok(
+    mobileStudioHeaderSource.indexOf('{headerLeading}') >= 0 &&
+      mobileStudioHeaderSource.indexOf('{headerLeading}') < mobileStudioHeaderSource.indexOf('{wpMoreMenuNode}') &&
+      mobileStudioHeaderSource.indexOf('{wpMoreMenuNode}') < mobileStudioHeaderSource.indexOf('{headerTrailing}'),
+    'UI-18: 移动端创作工坊搜索必须位于更多菜单右侧并固定最右',
+  );
+  const presetsMobileHeaderStart = presetsSource13.indexOf('{/* 行 1：统一工坊页头 */}');
+  const presetsMobileHeaderEnd = presetsSource13.indexOf('{currentPreset && (', presetsMobileHeaderStart);
+  const presetsMobileHeaderSource = presetsSource13.slice(presetsMobileHeaderStart, presetsMobileHeaderEnd);
+  assert.ok(
+    presetsMobileHeaderSource.indexOf('{presetMoreMenuNode}') >= 0 &&
+      presetsMobileHeaderSource.indexOf('{presetMoreMenuNode}') < presetsMobileHeaderSource.indexOf('{headerTrailing}'),
+    'UI-18: 移动端预设页搜索必须位于更多菜单右侧并固定最右',
+  );
+  const rulesMobileHeaderStart = rulesSource.indexOf('{/* 工坊顶栏 */}');
+  const rulesMobileHeaderEnd = rulesSource.indexOf('{/* 移动端编辑顶栏 */}', rulesMobileHeaderStart);
+  const rulesMobileHeaderSource = rulesSource.slice(rulesMobileHeaderStart, rulesMobileHeaderEnd);
+  assert.ok(
+    rulesMobileHeaderSource.indexOf('生效 {effectiveScopeEnabledCount}') >= 0 &&
+      rulesMobileHeaderSource.indexOf('生效 {effectiveScopeEnabledCount}') < rulesMobileHeaderSource.indexOf('{headerTrailing}'),
+    'UI-18: 移动端正则页搜索必须位于生效数量右侧并固定最右',
+  );
+  assert.ok(
+    appearanceSourceUi18.includes('透明气泡框') &&
+      appearanceSourceUi18.includes('transparentBubble') &&
+      uiStateSourceUi18.includes('transparentBubble: boolean') &&
+      stylesSourceUi18.includes('.df-transparent-bubble'),
+    'UI-18: 透明气泡框必须具备偏好、开关与透明样式完整链路',
+  );
+  assert.ok(
+    !presetsSource13.includes('>汉字</span>') &&
+      presetsSource13.includes('max-w-full') &&
+      presetsSource13.includes('承接User输入'),
+    'UI-18: 正文主笔必须删除汉字后缀、映射新组名并保持标题单行',
+  );
+  assert.ok(
+    !librarySourceUi18.includes('mt-0.5 line-clamp-1 text-[10.5px]') &&
+      !librarySourceUi18.includes('className="truncate text-[11px]"'),
+    'UI-18: 作品书架必须删除网格简介与列表主角进度行',
+  );
+  const saveManagerSourceUi18 = librarySourceUi18.slice(
+    librarySourceUi18.indexOf('{/* 作品存档管理面板 */}'),
+    librarySourceUi18.indexOf('<PromptDialog'),
+  );
+  const appearanceModalSourceUi18 = librarySourceUi18.slice(
+    librarySourceUi18.indexOf('{/* 作品封面弹窗 */}'),
+    librarySourceUi18.indexOf('<PersonaManagerModal'),
+  );
+  const assignGroupModalSourceUi18 = librarySourceUi18.slice(
+    librarySourceUi18.indexOf('{/* 作品移入/调整分组弹窗 */}'),
+    librarySourceUi18.indexOf('{/* 编辑标签弹窗 */}'),
+  );
+  assert.ok(
+    saveManagerSourceUi18.includes('className="flex flex-wrap items-center gap-1"') &&
+      !saveManagerSourceUi18.includes('description="切换续玩'),
+    'UI-18: 存档管理四个次要按钮必须收紧且说明必须移除',
+  );
+  assert.ok(
+    !appearanceModalSourceUi18.includes('description="上传作品封面') &&
+      !appearanceModalSourceUi18.includes('footer={<button'),
+    'UI-18: 封面弹窗必须移除说明与底部操作栏',
+  );
+  assert.ok(
+    !assignGroupModalSourceUi18.includes('footer={<button'),
+    'UI-18: 移入分组弹窗必须移除底部操作栏',
+  );
 
   // R3（v0.11）：开局预览继承/覆盖纯函数 + 三层文本规则去重合并统计
   const regionMeta: WorldPackMeta = {

@@ -88,6 +88,8 @@ export const DfSelect: React.FC<DfSelectProps> = ({
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
 
   useEscapeKey(() => {
     setOpen(false);
@@ -95,8 +97,8 @@ export const DfSelect: React.FC<DfSelectProps> = ({
   }, open);
 
   useEffect(() => {
-    onOpenChange?.(open);
-  }, [open, onOpenChange]);
+    onOpenChangeRef.current?.(open);
+  }, [open]);
 
   const selectedOption = useMemo(
     () => options.find((opt) => opt.value === value) || null,

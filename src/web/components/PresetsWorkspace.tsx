@@ -307,7 +307,7 @@ function makeModuleDraft(m: PresetModule): ModuleEditDraft {
     name: m.name,
     group: m.group || '自定义模块',
     kind: m.kind,
-    radioGroup: m.radioGroup || '',
+    radioGroup: formatRadioGroupLabel(m.radioGroup || ''),
     slot: m.slot,
     syncToDirector: m.syncToDirector === true,
     content: m.content,
@@ -318,10 +318,13 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function formatRadioGroupLabel(raw: string): string {
+  return raw === '如何承接你的输入' ? '承接User输入' : raw;
+}
+
 function formatRadioOptionLabel(rawName: string, radioGroup: string): { primary: string; note?: string } {
   let cleaned = rawName.trim();
-  const groupTrim = radioGroup.trim();
-  if (groupTrim) {
+  for (const groupTrim of [radioGroup.trim(), formatRadioGroupLabel(radioGroup).trim()].filter(Boolean)) {
     const prefixRe = new RegExp(`^${escapeRegExp(groupTrim)}\\s*(?:[（(]单选[）)])?\\s*[：:]\\s*`);
     const stripped = cleaned.replace(prefixRe, '').trim();
     if (stripped) cleaned = stripped;
@@ -663,7 +666,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     if (!currentPreset) return [];
     const set = new Set<string>();
     for (const m of currentPreset.modules) {
-      if (m.kind === 'radio' && m.radioGroup?.trim()) set.add(m.radioGroup.trim());
+      if (m.kind === 'radio' && m.radioGroup?.trim()) set.add(formatRadioGroupLabel(m.radioGroup.trim()));
     }
     return Array.from(set);
   }, [currentPreset]);
@@ -1856,7 +1859,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                         <div key={`rg_${entry.group}`} className="border-t first:border-t-0" style={{ borderColor: 'var(--border-subtle)' }}>
                           <div className="df-preset-radio-row" data-radio-group={entry.group}>
                             <span className="w-[84px] shrink-0 text-xs font-medium sm:w-[92px]" style={{ color: 'var(--text-secondary)' }}>
-                              {entry.group}
+                              {formatRadioGroupLabel(entry.group)}
                             </span>
                             <DfSelect
                               value={activeRadio?.id || ''}
@@ -1883,8 +1886,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
                                 onClick={() => openModuleEditor(defaultEditTarget)}
                                 className="df-btn-ghost h-7 w-7 shrink-0 p-0"
                                 style={{ color: 'var(--text-muted)' }}
-                                title={`编辑「${entry.group}」文案`}
-                                aria-label={`编辑「${entry.group}」文案`}
+                                title={`编辑「${formatRadioGroupLabel(entry.group)}」文案`}
+                                aria-label={`编辑「${formatRadioGroupLabel(entry.group)}」文案`}
                               >
                                 <Pencil className="h-3 w-3" />
                               </button>
@@ -1937,10 +1940,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => openModuleEditor(m)}
-                            className="flex min-w-0 items-center gap-2 text-left"
+                            className="flex min-w-0 max-w-full flex-1 items-center gap-2 text-left"
                             style={{ opacity: draftEnabled || isEditingThis ? 1 : 0.56 }}
                           >
-                            <span className="truncate text-[12.5px] font-medium" style={{ color: 'var(--text-main)' }}>
+                            <span className="block max-w-full truncate whitespace-nowrap text-[12.5px] font-medium" style={{ color: 'var(--text-main)' }} title={m.name}>
                               {m.name}
                             </span>
                           </button>
@@ -2330,8 +2333,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0 flex-1 overflow-x-auto">{headerLeading}</div>
             <div className="flex shrink-0 items-center gap-1">
-              {headerTrailing}
               {presetMoreMenuNode}
+              {headerTrailing}
             </div>
           </div>
           {currentPreset && (
@@ -2478,7 +2481,6 @@ export const PresetsWorkspace: React.FC<Props> = ({
                         placeholder="不封顶"
                         className="df-input df-tabular h-8 w-[92px] px-2 text-center font-mono text-xs"
                       />
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>汉字</span>
                     </div>
                   </div>
 
@@ -3248,7 +3250,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                           <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                             {modDraft.group || '自定义模块'} ·{' '}
                             {modDraft.kind === 'radio' && modDraft.radioGroup
-                              ? `单选组：${modDraft.radioGroup}`
+                              ? `单选组：${formatRadioGroupLabel(modDraft.radioGroup)}`
                               : SLOT_LABELS[modDraft.slot]}
                           </div>
                         </div>
@@ -3823,7 +3825,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                                   <span className="truncate font-medium">{m.name}</span>
                                   {m.kind === 'radio' && m.radioGroup && (
                                     <span className="shrink-0 rounded px-1.5 py-0.5 text-[11px]" style={{ background: 'var(--bg-page)', color: 'var(--text-muted)' }}>
-                                      单选·{m.radioGroup}
+                                      单选·{formatRadioGroupLabel(m.radioGroup)}
                                     </span>
                                   )}
                                 </span>

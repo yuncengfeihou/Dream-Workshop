@@ -493,6 +493,13 @@ export const AppearancePanel: React.FC<Props> = ({
           label="全屏沉浸毛玻璃"
           description="聊天页侧栏、顶栏与输入区通透显示"
         />
+        <div className="h-px w-full" style={{ background: 'var(--border-subtle)' }} />
+        <DfSwitch
+          checked={ambience.transparentBubble}
+          onChange={(checked) => onAmbienceChange({ transparentBubble: checked })}
+          label="透明气泡框"
+          description="AI 回复与开场白不显示气泡背景、边框和阴影"
+        />
       </div>
     </div>
   );

@@ -1,39 +1,34 @@
 # HANDOFF（造梦工坊 · 当前会话交接面板）
 
-> **更新时间**　2026-12-18 ｜ **当前版本**　`DreamForge v0.16.0`（SAVE 10 / WORLDPACK 6 / CANON 1 / PRESET 5 / 142 路由）｜ **放行状态**　**v0.16 应用插件系统已完成两轮独立复核查漏补缺（R-01 ~ R-38）、PL-01 ~ PL-23 回归与 V1/V3 验收，方案已正式落盘归档**
-> **当前主线**　v0.16.0 已封板；主审核代理按 `docs/design/archive/[已完成]造梦工坊v0.16应用插件系统架构与施工方案.md` 复核第三方施工成果并完成查漏补缺与验收收口，无活跃施工方案。
-> **工作区**　v0.16.0 主体已提交（`8ac1e3a`），本次同步修订全仓契约/工程规范/指南/索引与 `.gitignore`（补入 `data/personas.json`）并将 v0.10–v0.12 验收报告迁入 `docs/reports/archive/`；`data/`、`.env`、`logs/`、`data/plugins/` 与临时隔离文件均被 `.gitignore` 忽略；提交前核验严禁暂存 `data/`、`.env`、日志、本地截图、`dist/` 或 `plugins/` 下的运行期数据。
-> **上次服务核验**　2026-12-18，`pnpm run server:restart` 已重启最新构建，`GET http://127.0.0.1:3789/api/health` 返回 HTTP 200、`ok: true`、`engine: "造梦工坊 DreamForge v0.16.0"`；日志位于 `logs/server-console*.log`。
-> **契约与方案同步**　[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)（头部基线 + §4.12 + 转换矩阵 + 五问门禁 + 演进指针）、[AGENTS.md](./AGENTS.md)、[README.md](./README.md)、[ARCHITECTURE.md](./ARCHITECTURE.md)、[docs/README.md](./docs/README.md)、三大开发/迁移指南、工作区 `.agents/skills/` 与 `.env.example` 均已全量对齐 `v0.16.0`；`docs/design/` 一级目录仅保留常驻核心契约，`docs/reports/` 一级目录仅保留 `造梦工坊v0.16.0独立复核与验收报告.md`。
+> **更新时间**　2026-12-19 ｜ **当前版本**　`DreamForge v0.16.0`（SAVE 10 / WORLDPACK 6 / CANON 1 / PRESET 5 / 142 路由）｜ **放行状态**　**v0.16 应用插件系统已封板；应用界面与阅读体验调整已完成并归档**
+> **当前主线**　v0.16.0 保持为引擎基线；2026-12-19 完成用户确认的 7 项界面与阅读体验调整并归档，随后修复「阅读与行为」切换主题/字体时的 React 嵌套更新崩溃，当前无活跃施工方案。
+> **工作区**　本轮修改 16 个源码/回归文件及文档索引、交接与本方案；仍位于 `main`，**未创建分支、未执行 git mv**，随当前 Git 提交交付。`data/` 为既有未跟踪运行数据，严禁暂存；`.env`、日志、截图、`dist/` 与插件运行期数据继续排除。
+> **上次服务核验**　2026-12-19，`pnpm run server:restart` 已停止旧进程并拉起最新构建（PID 24108）；`GET http://127.0.0.1:3789/api/health` 返回 HTTP 200、`ok: true`、`engine: "造梦工坊 DreamForge v0.16.0"`；日志位于 `logs/server-console*.log`。
+> **契约与方案同步**　[CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 已复核五问，本轮无需更新；[docs/README.md](./docs/README.md) 已同步归档入口与验收摘要；`docs/design/` 一级目录仅保留常驻核心契约，方案状态前缀与内部 `[√]` 已同步完成。
 
 ---
 
-## 1. v0.16 交付清单（Batch 1–6 + 主审核复核）
+## 1. 本轮交付清单：应用界面与阅读体验调整
 
-- [√] **Batch 1｜共享类型、Save Schema v10、方案 B 媒体与 SaveLifecycle 原子底座**：`src/shared/plugin-types.ts`；`SAVE_SCHEMA_VERSION: 9 → 10` 新增 `save_meta.attachment_revision`、`plugin_turn_states`、`turn_attachments`（`uq_turn_attachments_slot` 部分唯一）与 `plugin_save_kv`；`src/server/db/save-media.ts`；全生命周期接入插件状态、附件、媒体与令牌清理/继承。
-- [√] **Batch 2｜插件注册表、事件总线、Task Epoch 与共享 Plugin Host 子进程**：`src/server/plugins/{event-bus,task-epoch,plugin-registry,plugin-host-worker,plugin-manager}.ts`；幂等扫描与 `data/plugins/<id>/{settings.json}`/`_registry.json` 原子写盘、password 掩码；白名单子进程 env；0 启用服务端插件不启动子进程；心跳 5s×3 超时重启、`SIGTERM→2s→SIGKILL`、30s 内二次异常归因熔断或 `hostSafeStopped`；支持 `DF_PLUGIN_RUNTIME_MODE=in_process | host_process`。
-- [√] **Batch 3｜引擎上下文投影、状态操作校验与 Pass 3 守卫**：`projectPluginStatesAt` 按 `turns.turn_index ASC, plugin_id ASC, seq ASC` 重放；仅渲染 L2 热区 `<world_extension_context>` 并写入 `TurnInspectSnapshot.pluginContexts`；`ActionIntent.pluginStateOps` 校验与继承清洗；`plugin_save_kv` 与回合间 `state-ops`（409 `REVISION_CONFLICT` / `AFTERMATH_BUSY`）；附件四重校验与 `attachment_revision` 解耦。
-- [√] **Batch 4｜18 条 API 路由与工程隔离**：`GET /api/events/stream`、插件管理 10 条、存档插件/附件/媒体 7 条；静态业务路由 `124 → 142`；`CreateAppOptions` 注入隔离路径；媒体支持 `200` / `Range 206` / `416` / `404 MEDIA_MISSING`。
-- [√] **Batch 5｜前端运行时、管理面与 UI 接入**：`src/web/plugins/plugin-runtime.tsx`（`?safeMode=1`、SSE、Shadow DOM 槽位、只读沙盒 iframe）；`PluginManagerPanel`、`PluginFloatingHost`、`TurnPluginFooter`、`ActionDock` / `PlayWorkspace` / `TurnInspectContent` / `TurnCard` / `App.tsx` 接入。
-- [√] **Batch 6｜开发者工具包、压测夹具与回归套件**：`plugins/dreamforge-plugin.d.ts`、`plugins/README.md`、`docs/guides/应用插件开发指南.md`；`pnpm run plugin:check`；`scripts/fixtures/stress-test-plugin/`；`verify-plugins.ts`（PL-01 ~ PL-23）；`test:invariants` 扩展 T84–T87；`verify:all` 并入 `test:plugins`。
-- [√] **主审核独立复核 R-01 ~ R-15**：详见验收报告第二节，核心修复包括：
-  - Pass 0 叠加本回冻结 `pluginStateOps`（`applyPluginStateOpsToProjection`）并对插件状态注入实施 6000 字共享预算（`budgetPluginStatesForInjection`）；
-  - 宿主 RPC 两模式统一激活/停用守卫、`in_process` 停机死锁修复、并发启动合并与超时清理、`reload` 熔断/安全停机一致性、激活超时取消幽灵插件、重启 RPC 代次隔离；
-  - `rpcTurnAttach` 强制 `slotKey` 与令牌认领一致、`invalidationPolicy` 以令牌签发为准；客户端资源/入口 realpath 隔离与 `serverEntry` 防读取；扫描瞬时错误不清空注册表；
-  - 前端全局 SSE 无条件订阅（纯服务端插件可用）、槽位挂载稳定性与上下文 `contextKey`、并发加载去重；
-  - 场记全部中止路径统一发布 `aftermath.aborted`（含队列预取消/运行中中止）。
-- [√] **复核后顺手加固 R-16 ~ R-27**：`turn.aborted` 与 `turn.failed` 语义区分；宿主停止/禁用即时拒绝在途动作与 `enablePlugin` 启动失败回滚；worker `activate()` 清理函数执行与通道断开抛错；客户端 `activate` 抛错清理孤儿槽位/监听；媒体 `COPYFILE_EXCL` 独占创建与 `.tmp_` 清理正则；KV `__proto__` 安全与真实 `deleted`；SSE 中止清理；暂存载荷对象校验与 `expiresAfterTurnIndex` 规范化；Windows `manifest.json` 精确大小写；压测夹具 `ctx` 扁平字段；`preservedUserMemory` 真实上报。
-- [√] **回归补测**：PL-02b（当回注入 + 过期失效 + 注入预算）、PL-07 补跨槽/策略降级断言、PL-22（激活/停用 RPC、静态资源隔离、扫描守卫、场记早期中止事件）、PL-23（磁盘配置零污染、`rpcTurnAttach` 前置校验与 `null` 数值解析、`reduceActiveSave` 单调性与即时 `stale`、同文件入口拦截、宿主边界）。
-- [√] **第二轮复核查漏补缺 R-28 ~ R-38**：`verify-plugins.ts` 仅内存 mock 模型配置（零写盘）；`PlayWorkspace.tsx` `stagedPayloadsRef` 修复 React 19 `stageTurnPayload` 返回值失真；`plugin-manager.ts` 重排 `rpcTurnAttach` 前置校验并修复 `Number(null)===0`、定时器清理、熔断重置计数、失败 reload 停空闲宿主、`hostSafeStopped` 返回 409；`saveStateReducer.ts` 补齐 `attachmentRevision` 单调守卫与 `prose_bound` 即时标旧；`plugin-runtime.tsx` 补齐加载取消清理、`deactivate` 拒绝吞错、`settings_changed` 与安全遍历；`save-lifecycle.ts` 收紧 `forkSave` 媒体克隆窗口；`plugin-registry.ts` 扫描期拦截同文件入口；`.d.ts` 移除无效 `'jev'`；`PluginFloatingHost` 生效 `defaultOpen` 与 `App.tsx` 流式后补刷；恢复归档方案消除死链。
+- [√] **模型与记忆**：标题改「模型配置」；最近正文保留轮数改下拉；移动端隐藏两处说明，模型操作组右对齐，记忆预设标签与标题同行靠右。
+- [√] **运行日志**：刷新旁新增清除图标，点击立即清空全部日志并刷新，不弹二次确认；原设置抽屉入口保留确认逻辑。
+- [√] **上下文总览**：移除折叠摘要预览、标题 XML 后缀与顶部 Layers/标题/副标题；移动端源头编辑仅保留图标。
+- [√] **创作工坊**：作品、预设、正则、总览移动端顶栏统一，搜索固定最右且不换行。
+- [√] **阅读与行为**：新增 `transparentBubble` 偏好，经 `/api/ui-state` 持久化；开启后普通/流式 AI 正文卡去除背景、边框、阴影与毛玻璃，用户气泡不变。
+- [√] **正文主笔**：删除「汉字」后缀；「如何承接你的输入」统一显示为「承接User输入」并兼容旧预设；模块标题单行省略。
+- [√] **作品书架**：网格删简介、列表删主角/进度行；存档管理四个次要按钮收紧并删说明；封面与移分组弹窗删说明和底部栏。
+- [√] **通用下拉崩溃修复**：`DfSelect` 的 `onOpenChange` 改用 ref 保存最新回调，effect 仅依赖 `open`，避免内联回调反复触发顶栏状态重置造成 React #185；新增 UI-19 回归契约。
+- [√] **文档归档**：方案全部 `[√]`，已迁入 [应用界面与阅读体验调整施工方案.md](./docs/design/archive/[已完成]应用界面与阅读体验调整施工方案.md)。
 
 ## 2. 验证证据
 
-- **V1 离线全量门禁**　第二轮修复后跑绿 `pnpm run plugin:check scripts/fixtures/stress-test-plugin`（退出码 `0`）、`pnpm run test:plugins`（PL-01 ~ PL-23 全通过，退出码 `0`）与 `pnpm run verify:all`（退出码 `0`，涵盖 `tsc --noEmit`、`lint:worldpack`、`test:text-llm`、`test:invariants` T1–T87、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:plugins`、`test:phase3` 142 路由 / 4/4、`test:phase4` 5/5、`vite build`）。
-- **V2 双端页面**　沿用第三方施工阶段隔离副本与临时端口 3799 的桌面 `1440×900` / 移动 `390×844` / `?safeMode=1` 实测结果（临时副本已清理）；本轮前端改动经 `tsc`、`vite build`、PL-21/PL-22 断言与源码核验把关，未重新执行浏览器实测。
-- **V3 服务与文档核验**　`pnpm run server:restart` 已重启最新构建；`GET http://127.0.0.1:3789/api/health` 返回 HTTP `200`、`engine: "造梦工坊 DreamForge v0.16.0"`。
+- **V1 全量门禁**　`pnpm run verify:all` 退出码 `0`：`tsc --noEmit`、`lint:worldpack`、`test:text-llm`、`test:invariants` T1–T87、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:plugins` PL-01–PL-23、`test:phase3` 4/4、`test:phase4` 5/5、`vite build` 全部通过。
+- **V2 双端目检**　Playwright 覆盖桌面 `1440×900` 与移动 `390×844`：设置、日志、上下文总览、创作工坊四子页、阅读外观、书架与三类弹窗；透明气泡计算样式核验为背景透明、边框透明、`box-shadow: none`、`backdrop-filter: none`。崩溃修复后在开发模式与正式生产包分别复验主题、字体及顶栏存档下拉，0 渲染崩溃，测试后偏好已恢复为 `modern_neutral / auto`。
+- **V3 服务核验**　最终构建后已执行 `pnpm run server:restart`；`/api/health` 实测 HTTP 200，版本为 `DreamForge v0.16.0`。
 
 ## 3. 交接备忘与已知边界
 
-- **透明未覆盖项**　本轮未消耗真实收费 LLM API 执行在线端到端流式生成（PL-01 ~ PL-23 使用本地 Mock LLM 与隔离临时目录）；V2 页面实测沿用施工阶段隔离副本结果。
-- **本地旧数据注意**　`SAVE_SCHEMA_VERSION = 10` 零向后兼容：旧 v9 存档不匹配时由 `PRAGMA user_version` 报错拒绝加载，需按仓库规则重建/离线处理；本次未改动真实 `data/saves/`。
-- **后续建议**　可在下一次提交前按 `git status` 复核并提交 v0.16 全量改动（注意排除 `data/`、`.env`、`logs/`、`dist/`、`plugins/` 运行期数据）；若后续引入 v0.17 方案，按三态前缀在 `docs/design/` 新建并同步契约与索引。
+- **Git 状态**：本轮未改分支；提交状态以 Git 历史为准，并逐项排除 `data/`、`.env`、日志、截图、`dist/` 与插件运行期数据。
+- **Schema 与上下文**：`SAVE=10 / WORLDPACK=6 / CANON=1 / PRESET=5` 均未变；未修改 Pass 0–3、上下文编排、状态投影或真实存档。
+- **真模型边界**：本轮为 UI 与偏好改造，未消耗真实收费 LLM；流式透明样式通过现有流式卡与浏览器计算样式核验。
+- **后续建议**：若继续做 v0.17，先在 `docs/design/` 新建带三态前缀的方案，并按契约五问决定是否更新核心契约；提交前重新检查 `git status` 与 `git diff --check`。

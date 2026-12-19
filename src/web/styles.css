@@ -565,6 +565,14 @@ textarea {
   -webkit-backdrop-filter: blur(8px);
 }
 
+.df-transparent-bubble .df-play-main .df-chapter-card {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 /* 独立用户消息气泡（与 AI 章节卡及背景明确区分） */
 .df-user-bubble {
   --df-user-bubble-solid: color-mix(in srgb, var(--accent-primary) 24%, var(--bg-elevated));

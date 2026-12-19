@@ -2034,6 +2034,19 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.equal('quoteHighlight' in uiDefault.ambience, false, 'B7: 旧 quoteHighlight 字段必须被丢弃');
     assert.equal(uiDefault.input.scrollMode, 'lock_turn_start', 'B7: 默认滚动模式必须为 lock_turn_start');
     assert.equal(uiDefault.activeSaveId, null, 'B7: 未选择过存档时 activeSaveId 必须为空');
+    assert.equal(uiDefault.ambience.transparentBubble, false, 'B7: 透明气泡框默认必须关闭');
+    const uiTransparentBubble = mergeUiStatePatch(uiDefault, { ambience: { transparentBubble: true } });
+    assert.equal(uiTransparentBubble.ambience.transparentBubble, true, 'B7: 透明气泡框偏好必须可持久化');
+    assert.equal(
+      sanitizeUiState({ ambience: { transparentBubble: true } }).ambience.transparentBubble,
+      true,
+      'B7: 服务端读取 ui-state 时必须恢复透明气泡框偏好',
+    );
+    assert.equal(
+      sanitizeUiState({ ambience: { transparentBubble: 'yes' } }).ambience.transparentBubble,
+      false,
+      'B7: 非法透明气泡框值必须回退为关闭',
+    );
     const uiLegacyPatch = mergeUiStatePatch(uiDefault, {
       features: { search: false },
       ambience: { quoteHighlight: false },

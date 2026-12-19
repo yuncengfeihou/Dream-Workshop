@@ -766,11 +766,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
         >
           {wp.title}
         </button>
-        {wp.description && (
-          <div className="mt-0.5 line-clamp-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }} title={wp.description}>
-            {wp.description}
-          </div>
-        )}
         <div className="mt-0.5 truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }} title={`最近游玩：${lastActiveText}`}>
           {saveCount} 个存档 · {lastActiveText}
         </div>
@@ -937,9 +932,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
               ))}
             </div>
           )}
-          <div className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            {[wp.protagonistName, progressText].filter(Boolean).join(' · ')}
-          </div>
           <div className="truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
             {stats?.saveCount ?? 0} 个存档 · {lastActiveText}
           </div>
@@ -1592,7 +1584,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
           open
           onClose={() => setSaveManagerWp(null)}
           title={`${saveManagerWp.title} · 存档管理`}
-          description="切换续玩、新建、重命名、导出正文、备份或删除存档。"
           size="lg"
           footer={
             <>
@@ -1625,7 +1616,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                       {save.turnCount} 回 · {save.eraDate} · {save.location} · 更新于 {new Date(save.updatedAt).toLocaleString('zh-CN')}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={streaming || active}
@@ -1636,10 +1627,12 @@ export const LibraryWorkspace: React.FC<Props> = ({
                       <BookOpen className="h-3.5 w-3.5" />
                       {active ? '正在游玩' : '切换续玩'}
                     </button>
-                    <button type="button" onClick={() => { setRenameSaveTarget(save); setRenameSaveDraft(save.title); }} className="df-btn h-8 px-2.5 text-[11px]"><Pencil className="h-3.5 w-3.5" />重命名</button>
-                    <a href={api.exportSaveUrl(save.id)} download className="df-btn h-8 px-2.5 text-[11px]" title="导出正文 Markdown"><FileText className="h-3.5 w-3.5" />正文</a>
-                    <a href={api.backupSaveUrl(save.id)} download className="df-btn h-8 px-2.5 text-[11px]" title="备份完整 SQLite 存档"><Archive className="h-3.5 w-3.5" />备份</a>
-                    <button type="button" disabled={streaming} onClick={() => setDeleteSaveTarget(save)} className="df-btn h-8 px-2.5 text-[11px]" style={{ color: 'var(--accent-danger)' }}><Trash2 className="h-3.5 w-3.5" />删除</button>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button type="button" onClick={() => { setRenameSaveTarget(save); setRenameSaveDraft(save.title); }} className="df-btn h-8 px-2.5 text-[11px]"><Pencil className="h-3.5 w-3.5" />重命名</button>
+                      <a href={api.exportSaveUrl(save.id)} download className="df-btn h-8 px-2.5 text-[11px]" title="导出正文 Markdown"><FileText className="h-3.5 w-3.5" />正文</a>
+                      <a href={api.backupSaveUrl(save.id)} download className="df-btn h-8 px-2.5 text-[11px]" title="备份完整 SQLite 存档"><Archive className="h-3.5 w-3.5" />备份</a>
+                      <button type="button" disabled={streaming} onClick={() => setDeleteSaveTarget(save)} className="df-btn h-8 px-2.5 text-[11px]" style={{ color: 'var(--accent-danger)' }}><Trash2 className="h-3.5 w-3.5" />删除</button>
+                    </div>
                   </div>
                 </div>
               );
@@ -1855,7 +1848,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
         onClose={() => setAssignGroupWp(null)}
         title={assignGroupWp ? '调整分组 · ' + assignGroupWp.title : '调整分组'}
         size="sm"
-        footer={<button type="button" onClick={() => setAssignGroupWp(null)} className="df-btn h-8 px-3 text-xs">关闭</button>}
       >
         {assignGroupWp && (
           <div className="space-y-3">
@@ -2108,9 +2100,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
         open={Boolean(appearanceFor)}
         onClose={() => setAppearanceFor(null)}
         title={appearanceFor ? appearanceFor.title + ' · 作品封面' : '作品封面'}
-        description="上传作品封面（3:4 竖版）；分大区场景背景已迁至「玩法与规则 → 时间、阶段与大区」统一维护。"
         size="lg"
-        footer={<button type="button" onClick={() => setAppearanceFor(null)} className="df-btn h-8 px-3 text-xs">关闭</button>}
       >
         {!appearanceFor || loadingAppearance || !appearanceDetail ? (
           <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}><RefreshCw className="h-3.5 w-3.5 animate-spin" /><span>正在读取作品配置…</span></div>

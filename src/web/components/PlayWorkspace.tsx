@@ -1418,7 +1418,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     <div
       className={`relative flex min-h-0 flex-1 overflow-hidden ${
         ambientUrl && !immersiveChrome ? 'df-play-ambience-active' : ''
-      }`}
+      } ${ambience.transparentBubble ? 'df-transparent-bubble' : ''}`}
       style={
         ambientUrl && !immersiveChrome
           ? ({ '--ambience-card-opacity': `${ambience.cardOpacity}%` } as React.CSSProperties)

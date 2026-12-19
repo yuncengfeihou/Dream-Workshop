@@ -11,7 +11,6 @@ import {
   FileCode2,
   FlaskConical,
   Info,
-  Layers,
   RefreshCw,
   Sliders,
   Sparkles,
@@ -495,7 +494,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: 'copilot-l0-protagonist-persona',
         layer: 'L0_cold',
-        title: '当前主角档案（<protagonist_persona>）',
+        title: '当前主角档案',
         sourceLabel: '作品默认主角档案（静态预览）',
         status: worldCtx?.protagonistPersonaText ? 'configured' : 'runtime',
         estTokens: worldCtx?.protagonistPersonaEstTokens || 0,
@@ -597,7 +596,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: 'chronicler-l0-options-preset',
         layer: 'L0_cold',
-        title: '行动选项生成风格（options 槽 → <options_guidance>）',
+        title: '行动选项生成风格',
         sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
         status: optionsText ? 'configured' : 'runtime',
         estTokens: optionsPreview.beforeHistoryEstTokens,
@@ -738,11 +737,11 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       });
     }
 
-    // 2.5 L0_cold: 当前主角档案（<protagonist_persona>）
+    // 2.5 L0_cold: 当前主角档案
     blocks.push({
       id: `${perspective}-l0-protagonist-persona`,
       layer: 'L0_cold',
-      title: '当前主角档案（<protagonist_persona>）',
+      title: '当前主角档案',
       sourceLabel: '作品默认主角档案（静态预览）',
       status: worldCtx?.protagonistPersonaText ? 'configured' : 'runtime',
       estTokens: worldCtx?.protagonistPersonaEstTokens || 0,
@@ -949,15 +948,6 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {headerLeading}
-          <Layers className="hidden h-4 w-4 shrink-0 sm:inline-block" style={{ color: 'var(--accent-primary)' }} />
-          <span className="hidden truncate text-sm font-bold sm:inline" style={{ color: 'var(--text-main)' }}>
-            上下文总览
-          </span>
-          {!isMobile && (
-            <span className="hidden truncate text-[11px] md:inline" style={{ color: 'var(--text-muted)' }}>
-              1.5 层管线组装预览与来源追溯
-            </span>
-          )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {mode !== 'turn' && (
@@ -1465,11 +1455,6 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                               {block.estTokens > 0 ? `~${block.estTokens} tok` : '动态计量'}
                             </span>
                           </div>
-                          {!expanded && (
-                            <p className="line-clamp-2 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                              {block.summary}
-                            </p>
-                          )}
                           {block.reason && (
                             <p className="text-[11px]" style={{ color: 'var(--accent-danger)' }}>
                               {block.reason}
@@ -1483,8 +1468,10 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                           type="button"
                           onClick={() => onStudioJump(block.jump!)}
                           className="df-btn h-7 shrink-0 px-2.5 text-[11px]"
+                          title="前往源头编辑"
+                          aria-label="前往源头编辑"
                         >
-                          <span>前往源头编辑</span>
+                          <span className="hidden sm:inline">前往源头编辑</span>
                           <ArrowUpRight className="h-3 w-3" />
                         </button>
                       )}

@@ -22,6 +22,8 @@ export interface UiAmbienceSettings {
   useCoverAsBackdrop: boolean;
   /** 聊天会话页全屏沉浸背景与毛玻璃外框 */
   immersiveChrome: boolean;
+  /** AI 正文卡完全透明，去除气泡背景、边框、阴影与毛玻璃 */
+  transparentBubble: boolean;
 }
 
 export interface SaveUiStateRecord {
@@ -182,6 +184,7 @@ export const DEFAULT_UI_AMBIENCE: UiAmbienceSettings = {
   globalBackground: null,
   useCoverAsBackdrop: false,
   immersiveChrome: true,
+  transparentBubble: false,
 };
 
 export const DEFAULT_UI_INPUT: UiInputSettings = {
@@ -290,6 +293,7 @@ function sanitizeAmbience(raw: unknown): UiAmbienceSettings {
     globalBackground: sanitizeAssetId(src.globalBackground),
     useCoverAsBackdrop: src.useCoverAsBackdrop === true,
     immersiveChrome: src.immersiveChrome !== false,
+    transparentBubble: src.transparentBubble === true,
   };
 }
 
@@ -536,6 +540,9 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
     }
     if (a.immersiveChrome !== undefined) {
       next.ambience.immersiveChrome = a.immersiveChrome !== false;
+    }
+    if (a.transparentBubble !== undefined) {
+      next.ambience.transparentBubble = a.transparentBubble === true;
     }
   }
 

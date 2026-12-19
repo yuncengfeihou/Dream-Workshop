@@ -1,8 +1,8 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
 > **引擎版本**：`DreamForge v0.16.0`（`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，静态业务路由 `142` 条，服务端口 `127.0.0.1:3789`）
-> **当前状态**　v0.16.0 应用插件系统已完成 Batch 1–6 施工、PL-01 ~ PL-23 回归、V1–V3 验证与两轮独立复核查漏补缺（R-01 ~ R-38），方案已转 `[已完成]` 并归档；当前无活跃施工方案。
-> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
+> **当前状态**　v0.16.0 应用插件系统已完成 Batch 1–6 施工、PL-01 ~ PL-23 回归、V1–V3 验证与两轮独立复核查漏补缺（R-01 ~ R-38）；2026-12-19 应用界面与阅读体验调整已完成并归档；当前无活跃施工方案。
+> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[已完成]应用界面与阅读体验调整施工方案](./design/archive/%5B已完成%5D应用界面与阅读体验调整施工方案.md)（已归档） ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -21,8 +21,9 @@
     │   └── 应用插件开发指南.md                     # v0.16 应用插件开发指南：manifest、Server/Client SDK、生命周期与安全模式
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
-    │   └── archive/                           # 【已完成方案历史归档（22 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │   └── archive/                           # 【已完成方案历史归档（23 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
     │       ├── [已完成]造梦工坊v0.16应用插件系统架构与施工方案.md # 【v0.16.0 已验收归档】全栈应用插件体系：共享宿主子进程、方案B硬链接降级、18条路由、Termux跨平台与P1–P10铁律（SAVE=10 / 142路由）
+    │       ├── [已完成]应用界面与阅读体验调整施工方案.md # 【2026-12-19 已验收归档】模型/日志/上下文总览/创作工坊/透明气泡/正文主笔/书架 UI 调整（零 Schema 变更）
     │       ├── [已完成]造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md # 【v0.15.0 已验收归档】全局面具库、主角档案解耦、L0 面具注入与 {{user}} 全链路贯通（WP=6 / SAVE=9 / 124 路由）
     │       ├── [已完成]造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md # 【v0.14.0 已验收归档】作品档案瘦身、外观合入、玩法开关合卡、开场白稀疏覆盖、叙事模式透明化（WP=5）
     │       ├── [已完成]造梦工坊v0.13全站交互打磨、灵感提示词升维与预设工坊重构施工方案.md # 【v0.13 已验收归档】目录三合一、灵感助手三人格、行动选项5风格、透视镜重构、术语统一与预设/开场白手动保存
@@ -365,3 +366,12 @@
   - 二轮查漏补缺（R-28 ~ R-38）与补测 `PL-23`：`verify-plugins.ts` 仅内存 mock 模型配置（零写盘）；`PlayWorkspace.tsx` 新增 `stagedPayloadsRef` 修复 React 19 `stageTurnPayload` 返回值失真；`plugin-manager.ts` 重排 `rpcTurnAttach` 前置内存校验并修复 `parseFiniteNumber`、`Number(null)===0`、定时器清理、熔断重置计数、失败 reload 停空闲宿主、`hostSafeStopped` 返回 409；`saveStateReducer.ts` 补齐 `attachmentRevision` 单调守卫与 `prose_bound` 即时标旧；`plugin-runtime.tsx` 补齐加载取消清理、`deactivate` 拒绝吞错、`plugin.settings_changed` 与安全遍历；`save-lifecycle.ts` 收紧 `forkSave` 媒体克隆窗口；`plugin-registry.ts` 扫描期拦截同文件入口；`.d.ts` 移除无效 `'jev'`；`PluginFloatingHost` 生效 `defaultOpen` 与 `App.tsx` 流式后补刷；恢复归档方案消除死链。
 - **验证状态**：第二轮修复后重跑 `pnpm run plugin:check scripts/fixtures/stress-test-plugin`、`pnpm run test:plugins`（PL-01 ~ PL-23）与 `pnpm run verify:all`（含 T1–T87、142 路由、`vite build`）均退出码 `0`；V3 已执行 `pnpm run server:restart` 并核验 `/api/health` 返回 `DreamForge v0.16.0` HTTP 200。V2 双端页面实测沿用第三方施工阶段隔离副本结果（1440×900 / 390×844）。
 - **透明未覆盖边界**：本轮未消耗真实收费 LLM API 执行在线端到端流式生成（PL 测试使用本地 Mock LLM/隔离临时目录）；V2 页面实测在隔离副本与临时端口执行，不触碰真实存档。
+
+---
+
+## 二十五、应用界面与阅读体验调整（2026-12-19 · 已完成归档）
+
+- **方案**：[[已完成]应用界面与阅读体验调整施工方案.md](./design/archive/[已完成]应用界面与阅读体验调整施工方案.md)（全部子项 `[√]`，已封板归档）。
+- **核心交付**：模型配置标题与最近正文下拉、移动端说明/操作组/记忆标签重排；运行日志工具栏立即清空；上下文总览去摘要预览/XML 标题后缀/冗余顶栏；创作工坊移动端搜索固定最右；新增持久化「透明气泡框」并覆盖普通与流式 AI 正文卡；正文主笔去「汉字」、承接输入组名统一与模块标题单行省略；书架网格/列表瘦身、存档按钮收紧与弹窗去说明/底部栏。
+- **验证证据**：`pnpm run verify:all` 退出码 `0`（`tsc --noEmit`、`lint:worldpack`、`test:text-llm`、`test:invariants` T1–T87、`test:batch-d`、`test:lifecycle`、`test:rollback`、`test:v2`、`test:plugins` PL-01–PL-23、`test:phase3` 4/4、`test:phase4` 5/5、`vite build`）；Playwright 桌面 `1440×900` 与移动 `390×844` 目检通过，透明气泡计算样式为背景透明、边框透明、无阴影、无毛玻璃；`pnpm run server:restart` 后 `/api/health` 返回 HTTP 200、`engine: "造梦工坊 DreamForge v0.16.0"`。
+- **契约同步**：已复核五问，本轮仅 UI 与 UI 偏好，不涉及 Pass 0–3、状态投影、WorldPack/Preset/Save Schema 或数据库版本，`CONTEXT_AND_WORLDPACK_CONTRACT.md` 无需更新；未改分支、未触碰真实存档，提交状态以 Git 历史为准。

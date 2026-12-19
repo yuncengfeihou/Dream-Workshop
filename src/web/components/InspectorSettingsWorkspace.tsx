@@ -1107,19 +1107,19 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex-1 overflow-y-auto p-3 sm:p-6">
             <div className="mx-auto max-w-5xl space-y-5 text-xs sm:space-y-6">
-              {/* 1. 模型接口配置与连通体检（6 路统一默认折叠，支持先测草稿后保存） */}
+              {/* 1. 模型配置（6 路统一默认折叠，支持先测草稿后保存） */}
               <section className="df-card space-y-4 p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
                       <Cpu className="h-4 w-4" />
-                      <span>模型接口配置与连通体检</span>
+                      <span>模型配置</span>
                     </div>
-                    <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    <p className="mt-0.5 hidden text-[11px] sm:block" style={{ color: 'var(--text-muted)' }}>
                       6 路模型卡片统一默认折叠；支持卡片内直选三协议、复用槽位并直接探测未保存草稿（测通后再点底部保存）
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2 sm:ml-auto">
                     <button
                       type="button"
                       onClick={() => {
@@ -1725,24 +1725,24 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
 
               {/* 2. 记忆检索、滑窗与上下文策略 */}
               <section className="df-card space-y-4 p-4 sm:p-5">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     <div className="text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
                       记忆检索与上下文策略
                     </div>
-                    <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      默认保持高信噪比黄金区间，修改并通过底部保存条确认后下一回合立即生效
-                    </p>
+                    <span
+                      className="df-pill h-5 px-2 text-[10.5px] font-medium ml-auto shrink-0"
+                      style={{
+                        background: matchedRetrievalPreset ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+                        color: matchedRetrievalPreset ? 'var(--accent-primary)' : 'var(--text-muted)',
+                      }}
+                    >
+                      {matchedRetrievalPreset?.label ?? '自定义'}
+                    </span>
                   </div>
-                  <span
-                    className="df-pill h-5 px-2 text-[10.5px] font-medium"
-                    style={{
-                      background: matchedRetrievalPreset ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
-                      color: matchedRetrievalPreset ? 'var(--accent-primary)' : 'var(--text-muted)',
-                    }}
-                  >
-                    {matchedRetrievalPreset?.label ?? '自定义'}
-                  </span>
+                  <p className="mt-0.5 hidden w-full text-[11px] sm:block" style={{ color: 'var(--text-muted)' }}>
+                    默认保持高信噪比黄金区间，修改并通过底部保存条确认后下一回合立即生效
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -1867,40 +1867,27 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                     <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
                       最近正文保留轮数
                     </span>
-                    <div className="flex flex-wrap gap-2 pt-0.5">
-                      {(
-                        [
-                          [4, 4, '4→8 轻快省流'],
-                          [6, 6, '6→12 黄金默认'],
-                          [8, 8, '8→16 超长连戏'],
-                          [12, 12, '12→24 长窗稳缓存'],
-                        ] as const
-                      ).map(([minT, batchT, lbl]) => {
-                        const active =
-                          retrievalDraft.windowMinTurns === minT && retrievalDraft.windowBatchSize === batchT;
-                        return (
-                          <button
-                            key={lbl}
-                            type="button"
-                            onClick={() =>
-                              setRetrievalDraft({ ...retrievalDraft, windowMinTurns: minT, windowBatchSize: batchT })
-                            }
-                            className="df-btn h-8 px-3 text-[11px]"
-                            style={
-                              active
-                                ? {
-                                    background: 'var(--accent-primary-soft)',
-                                    color: 'var(--accent-primary)',
-                                    borderColor: 'var(--border-strong)',
-                                  }
-                                : undefined
-                            }
-                          >
-                            {lbl}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <DfSelect
+                      value={`${retrievalDraft.windowMinTurns}:${retrievalDraft.windowBatchSize}`}
+                      onChange={(value) => {
+                        const [minTurns, batchSize] = value.split(':').map(Number);
+                        if (!Number.isFinite(minTurns) || !Number.isFinite(batchSize)) return;
+                        setRetrievalDraft({
+                          ...retrievalDraft,
+                          windowMinTurns: minTurns,
+                          windowBatchSize: batchSize,
+                        });
+                      }}
+                      size="md"
+                      className="w-full"
+                      title="最近正文保留轮数"
+                      options={[
+                        { value: '4:4', label: '4→8 轻快省流' },
+                        { value: '6:6', label: '6→12 黄金默认' },
+                        { value: '8:8', label: '8→16 超长连戏' },
+                        { value: '12:12', label: '12→24 长窗稳缓存' },
+                      ]}
+                    />
                     <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                       切换保留窗口后，过渡期尚未入卷的回合会自动通过摘要无缝衔接上下文，待下一批归档完成自动并入卷宗（不会丢失历史）。
                     </p>

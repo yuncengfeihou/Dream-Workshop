@@ -11511,6 +11511,17 @@ async function runTests() {
         ['native_options_balanced'],
         'T71: 默认仅均衡正剧流 enabled=true',
       );
+      const intakeModules71 = preset71.modules.filter((m) => m.id.startsWith('native_intake_'));
+      assert.equal(intakeModules71.length, 2, 'T71: 必须保留两个承接 User 输入单选模块');
+      assert.ok(
+        intakeModules71.every((m) => m.kind === 'radio' && m.radioGroup === '承接User输入'),
+        'T71: 承接 User 输入单选组必须显示为新名称',
+      );
+      assert.equal(
+        preset71.modules.some((m) => m.radioGroup === '如何承接你的输入'),
+        false,
+        'T71: 内置预设不得残留旧承接输入组名',
+      );
 
       const pe71 = new PresetEngine(path.join(tmpDir, 't71_presets'));
       const legacy71 = structuredClone(preset71);
