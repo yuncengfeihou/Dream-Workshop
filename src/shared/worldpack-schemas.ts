@@ -111,58 +111,11 @@ export const TextTransformRuleSchema = z.object({
   source: z.enum(['global', 'preset', 'worldpack']).optional(),
 });
 
-export const UiTerminologySchema = z.object({
-  appName: z.string().optional(),
-  turnUnit: z.string().optional(),
-  prologueLabel: z.string().optional(),
-  submitAction: z.string().optional(),
-  saveUnit: z.string().optional(),
-  newSaveAction: z.string().optional(),
-  exportAction: z.string().optional(),
-  playLabel: z.string().optional(),
-  libraryLabel: z.string().optional(),
-  worldLabel: z.string().optional(),
-  presetLabel: z.string().optional(),
-  memoryLabel: z.string().optional(),
-  inspectorLabel: z.string().optional(),
-  actionPromptPrefix: z.string().optional(),
-  streamingLabel: z.string().optional(),
-  sandboxTitle: z.string().optional(),
-  overviewTab: z.string().optional(),
-  charactersTab: z.string().optional(),
-  memoryTab: z.string().optional(),
-  canonTab: z.string().optional(),
-});
-
-export const UiTerminologyPatchSchema = z.object({
-  appName: z.string().nullable().optional(),
-  turnUnit: z.string().nullable().optional(),
-  prologueLabel: z.string().nullable().optional(),
-  submitAction: z.string().nullable().optional(),
-  saveUnit: z.string().nullable().optional(),
-  newSaveAction: z.string().nullable().optional(),
-  exportAction: z.string().nullable().optional(),
-  playLabel: z.string().nullable().optional(),
-  libraryLabel: z.string().nullable().optional(),
-  worldLabel: z.string().nullable().optional(),
-  presetLabel: z.string().nullable().optional(),
-  memoryLabel: z.string().nullable().optional(),
-  inspectorLabel: z.string().nullable().optional(),
-  actionPromptPrefix: z.string().nullable().optional(),
-  streamingLabel: z.string().nullable().optional(),
-  sandboxTitle: z.string().nullable().optional(),
-  overviewTab: z.string().nullable().optional(),
-  charactersTab: z.string().nullable().optional(),
-  memoryTab: z.string().nullable().optional(),
-  canonTab: z.string().nullable().optional(),
-});
-
 export const WorldPackUiConfigSchema = z.object({
   themePreset: z.enum(['modern_neutral', 'classic_ink', 'cyber_terminal']).optional(),
   defaultColorMode: z.enum(['dark', 'light']).optional(),
   fontPreset: z.enum(['editorial_sans', 'classic_serif', 'mono_terminal']).optional(),
   paletteOverrides: z.record(z.string(), z.string()).optional(),
-  terminology: UiTerminologySchema.optional(),
   sidebarLayout: z.object({
     hiddenSections: z.array(z.enum(['overview', 'characters', 'memory', 'canon'])).optional(),
   }).strict().optional(),
@@ -710,9 +663,7 @@ export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
     manualInstructionPlaceholder: z.string().nullable().optional(),
     systemNoteLabel: z.string().nullable().optional(),
   }).optional(),
-  uiConfig: WorldPackUiConfigSchema.partial().extend({
-    terminology: UiTerminologyPatchSchema.nullable().optional(),
-  }).nullable().optional(),
+  uiConfig: WorldPackUiConfigSchema.partial().nullable().optional(),
 });
 
 export const WorldPackEntityInputSchema = WorldPackEntitySchema.omit({ id: true }).partial().extend({

@@ -993,9 +993,9 @@ export const PluginMountSlot: React.FC<PluginMountSlotProps> = ({
     runtime.getSlotRenderer(pluginId, slotType, slotId),
   );
   useEffect(() => {
-    setRenderer(runtime.getSlotRenderer(pluginId, slotType, slotId));
+    setRenderer(() => runtime.getSlotRenderer(pluginId, slotType, slotId));
     return runtime.onChange(() => {
-      setRenderer(runtime.getSlotRenderer(pluginId, slotType, slotId));
+      setRenderer(() => runtime.getSlotRenderer(pluginId, slotType, slotId));
     });
   }, [runtime, pluginId, slotType, slotId]);
 

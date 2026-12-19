@@ -7327,14 +7327,12 @@ async function runTests() {
         body: JSON.stringify({
           narrativeGuidance: { oocPlaceholder: '独立意志测试' },
           calendarConfig: { protagonistAppearance: { minAge: 18, note: '外观定格十八岁' } },
-          uiConfig: { terminology: { turnUnit: '章', submitAction: '落笔' } },
         }),
       });
       assert.equal(patchRestoredRes.status, 200);
       const patched45 = (await patchRestoredRes.json()) as { meta: WorldPackMeta };
       assert.equal(patched45.meta.narrativeGuidance.oocPlaceholder, '独立意志测试');
       assert.deepEqual(patched45.meta.calendarConfig.protagonistAppearance, { minAge: 18, note: '外观定格十八岁' });
-      assert.equal(patched45.meta.uiConfig?.terminology?.turnUnit, '章');
 
       const clearRestoredMetaRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/meta`, {
         method: 'PUT',
@@ -7342,14 +7340,12 @@ async function runTests() {
         body: JSON.stringify({
           narrativeGuidance: { oocPlaceholder: null },
           calendarConfig: { protagonistAppearance: null },
-          uiConfig: { terminology: { turnUnit: null, submitAction: null } },
         }),
       });
       assert.equal(clearRestoredMetaRes.status, 200);
       const cleared45 = (await clearRestoredMetaRes.json()) as { meta: WorldPackMeta };
       assert.equal(cleared45.meta.narrativeGuidance.oocPlaceholder, undefined);
       assert.equal(cleared45.meta.calendarConfig.protagonistAppearance, undefined);
-      assert.equal(cleared45.meta.uiConfig?.terminology, undefined);
 
       const entPhysRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/entities`, {
         method: 'POST',

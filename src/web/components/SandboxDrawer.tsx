@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { ResolvedTerminology } from '../../shared/themes.js';
 import {
   ArrowUpRight,
   BookMarked,
@@ -81,7 +80,6 @@ interface Props {
     summaryText: string;
   }>;
   recentFloorMemories: FloorMemoryRecord[];
-  terminology: ResolvedTerminology;
   widgetSnapshot?: DreamForgeWidgetSnapshot;
   widgetHostActions?: WidgetHostActions;
   onToggleEvent: (eventId: string, enabled: boolean) => void;
@@ -135,7 +133,6 @@ export const SandboxDrawer: React.FC<Props> = ({
   latestEvents,
   l2Volumes,
   recentFloorMemories,
-  terminology,
   widgetSnapshot,
   widgetHostActions,
   onToggleEvent,
@@ -427,10 +424,10 @@ export const SandboxDrawer: React.FC<Props> = ({
   };
 
   const allTabs: Array<readonly [TabKey, string, React.ComponentType<{ className?: string }>, boolean]> = [
-            ['overview', terminology.overviewTab || UI_DOMAIN_TERMS.overview, ScrollText, false],
-            ['characters', terminology.charactersTab || UI_DOMAIN_TERMS.characters, Users, false],
-            ['memory', terminology.memoryTab || UI_DOMAIN_TERMS.memory, BookmarkCheck, false],
-    ...(hasReferenceCanon ? ([['canon', terminology.canonTab, Search, false]] as const) : []),
+            ['overview', UI_DOMAIN_TERMS.overview, ScrollText, false],
+            ['characters', UI_DOMAIN_TERMS.characters, Users, false],
+            ['memory', UI_DOMAIN_TERMS.memory, BookmarkCheck, false],
+    ...(hasReferenceCanon ? ([['canon', UI_DOMAIN_TERMS.canon, Search, false]] as const) : []),
     ...sidebarExtensions.map((ext) => [`ext:${ext.id}` as TabKey, ext.title, Puzzle, true] as const),
     ...pluginSidebarTabs.map((item) => [item.key, item.title, Puzzle, true] as const),
   ];
@@ -524,7 +521,7 @@ export const SandboxDrawer: React.FC<Props> = ({
       <div className="px-4 pb-3.5 pt-4">
         <div className="mb-1.5 flex items-center justify-between gap-2">
           <span className="truncate text-[11.5px] font-semibold tracking-wide" style={{ color: 'var(--accent-primary)' }}>
-            {caps.storyPhases && state.world.phaseName ? state.world.phaseName : terminology.sandboxTitle}
+            {caps.storyPhases && state.world.phaseName ? state.world.phaseName : '实时沙盘'}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
             {caps.regions && effectiveRegion && (
@@ -1106,7 +1103,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                     {l2Volumes.slice(-3).map((v) => (
                       <div key={v.id} className="df-surface p-3">
                         <div className="font-medium" style={{ color: 'var(--accent-primary)' }}>
-                          第{v.volumeIndex}卷 · {v.title}（{v.fromTurnIndex}–{v.toTurnIndex}{terminology.turnUnit}）
+                          第{v.volumeIndex}卷 · {v.title}（{v.fromTurnIndex}–{v.toTurnIndex}章）
                         </div>
                         <div className="mt-1 line-clamp-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           {v.summaryText}
@@ -1554,7 +1551,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                     <div key={fm.id} className="df-surface p-3 text-[11px]">
                       <div className="flex flex-wrap items-center justify-between gap-1">
                         <span className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                          第 {fm.turnIndex} {terminology.turnUnit} · {fm.eraDate}
+                          第 {fm.turnIndex} 章 · {fm.eraDate}
                         </span>
                         {fm.arcTag && (
                           <span

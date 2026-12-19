@@ -717,7 +717,6 @@ export function buildWorldPackBundleFromTemplate(params: {
     meta.uiConfig = {
       themePreset: 'classic_ink',
       defaultColorMode: 'dark',
-      terminology: { turnUnit: '幕', submitAction: '掷行', saveUnit: '冒险志', sandboxTitle: '冒险面板' },
     };
 
     const initialState = baseState(protagonistName);
@@ -929,7 +928,6 @@ export function buildWorldPackBundleFromTemplate(params: {
   meta.uiConfig = {
     themePreset: 'cyber_terminal',
     defaultColorMode: 'dark',
-    terminology: { turnUnit: '节', submitAction: '执行', saveUnit: '档案', sandboxTitle: '异常监测' },
   };
 
   const initialState = baseState(protagonistName);

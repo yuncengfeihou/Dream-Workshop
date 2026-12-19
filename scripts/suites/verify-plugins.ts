@@ -3439,6 +3439,16 @@ async function main(): Promise<void> {
               df.actions.register('kvGetAll', async ({ saveId }) => df.saves.kv.getAll(saveId));
               df.actions.register('kvDelete', async ({ saveId, key }) => df.saves.kv.delete(saveId, key));
               df.actions.register('applyOps', async (args) => df.turn.applyHeadStateOps(args));
+              df.actions.register('throwNotFound', async () => {
+                throw Object.assign(new Error('目标不存在'), { status: 404, code: 'NOT_FOUND' });
+              });
+              df.actions.register('llmModelNotFound', async () =>
+                df.llm.generate({
+                  endpoint: 'fastRewrite',
+                  messages: [{ role: 'user', content: 'ping' }],
+                  maxTokens: 16,
+                }),
+              );
             }\n`,
             'utf8',
           );
@@ -3463,11 +3473,52 @@ async function main(): Promise<void> {
         const earlyTurn = turns[0];
         const headTurn = turns[turns.length - 1];
 
-        // 1) df.saves.getTurn（读取早回合 & 缺失返回 null）
+        // 1) df.saves.getTurn（读取早回合 & 缺失返回 null）+ HTTP 404/NOT_FOUND 透传
         const gotEarly = (await callAction(env, PLUGIN_A, 'getTurn', { saveId, turnId: earlyTurn.id })) as TurnRecord | null;
         assert.equal(gotEarly?.id, earlyTurn.id, 'PL-24: df.saves.getTurn 必须能读取任意早回合');
         const gotMissing = await callAction(env, PLUGIN_A, 'getTurn', { saveId, turnId: 'turn_not_exists' });
         assert.equal(gotMissing, null, 'PL-24: df.saves.getTurn 缺失回合必须返回 null');
+        const httpNotFoundRes = await jsonRequest(
+          env,
+          'POST',
+          `/api/plugins/${PLUGIN_A}/actions/throwNotFound`,
+          {},
+        );
+        assert.equal(httpNotFoundRes.status, 404, 'PL-24: 插件抛出 status:404 必须透传为 HTTP 404');
+        const httpNotFoundJson = (await httpNotFoundRes.json()) as { code?: string };
+        assert.equal(httpNotFoundJson.code, 'NOT_FOUND', 'PL-24: 插件抛出 code:NOT_FOUND 必须透传');
+        const httpMissingSaveRes = await jsonRequest(
+          env,
+          'POST',
+          `/api/plugins/${PLUGIN_A}/actions/getTurn`,
+          { saveId: 'sv_missing_pl24', turnId: earlyTurn.id },
+        );
+        assert.equal(httpMissingSaveRes.status, 404, 'PL-24: openSave 报 not found 必须映射为 HTTP 404');
+        const httpMissingSaveJson = (await httpMissingSaveRes.json()) as { code?: string };
+        assert.equal(httpMissingSaveJson.code, 'NOT_FOUND', 'PL-24: openSave 报 not found 必须映射为 code:NOT_FOUND');
+        // 非 saves./worldpacks. RPC 的 "Model not found" 不得被误降级为 404
+        const prevFetch = globalThis.fetch;
+        globalThis.fetch = (async () =>
+          new Response(JSON.stringify({ error: { message: 'Model test-x not found' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })) as typeof fetch;
+        let httpLlmNotFoundRes: Response;
+        try {
+          httpLlmNotFoundRes = await jsonRequest(
+            env,
+            'POST',
+            `/api/plugins/${PLUGIN_A}/actions/llmModelNotFound`,
+            {},
+          );
+        } finally {
+          globalThis.fetch = prevFetch;
+        }
+        assert.equal(
+          httpLlmNotFoundRes.status,
+          502,
+          'PL-24: 非 saves./worldpacks. RPC 报 Model not found 必须保持 HTTP 502，不得误降级为 404',
+        );
 
         // 2) applyHeadStateOps 连续提交 + plugin.state_updated 广播
         const store0 = new SaveStore(storePath);
@@ -3887,6 +3938,21 @@ async function main(): Promise<void> {
       } finally {
         fs.rmSync(checkRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 });
       }
+      // 5) PluginMountSlot 函数型状态防回退断言（必须用函数式 updater 包装 renderer）
+      const runtimeSrc = fs.readFileSync(
+        path.join(PROJECT_ROOT, 'src', 'web', 'plugins', 'plugin-runtime.tsx'),
+        'utf8',
+      );
+      const wrappedCount = (
+        runtimeSrc.match(/setRenderer\(\(\)\s*=>\s*runtime\.getSlotRenderer\(/g) || []
+      ).length;
+      const rawCount = (
+        runtimeSrc.match(/setRenderer\(runtime\.getSlotRenderer\(/g) || []
+      ).length;
+      assert.ok(
+        wrappedCount >= 2 && rawCount === 0,
+        `PL-25: PluginMountSlot 必须用 setRenderer(() => runtime.getSlotRenderer(...)) 包装函数型渲染器（wrapped=${wrappedCount}, raw=${rawCount}）`,
+      );
       console.log('✅ PL-25 前端 Runtime SDK + 原地句柄 + APPLY_PROSE_DONE + check-plugin 子模块校验 PASSED');
     }
 

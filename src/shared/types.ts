@@ -561,7 +561,7 @@ export interface NarrativeGuidanceConfig {
   systemNoteLabel?: string;
 }
 
-// ==================== Declarative UI Theme & Terminology (P3.3) ====================
+// ==================== Declarative UI Theme (P3.3) ====================
 
 export type ThemePresetId =
   | 'modern_neutral'
@@ -570,29 +570,6 @@ export type ThemePresetId =
 
 export type UiColorMode = 'dark' | 'light';
 export type UiFontPreset = 'editorial_sans' | 'classic_serif' | 'mono_terminal';
-
-export interface UiTerminology {
-  appName?: string;
-  turnUnit?: string;
-  prologueLabel?: string;
-  submitAction?: string;
-  saveUnit?: string;
-  newSaveAction?: string;
-  exportAction?: string;
-  playLabel?: string;
-  libraryLabel?: string;
-  worldLabel?: string;
-  presetLabel?: string;
-  memoryLabel?: string;
-  inspectorLabel?: string;
-  actionPromptPrefix?: string;
-  streamingLabel?: string;
-  sandboxTitle?: string;
-  overviewTab?: string;
-  charactersTab?: string;
-  memoryTab?: string;
-  canonTab?: string;
-}
 
 export interface UiPaletteOverrides {
   bgApp?: string;
@@ -613,7 +590,6 @@ export interface WorldPackUiConfig {
   defaultColorMode?: UiColorMode;
   fontPreset?: UiFontPreset;
   paletteOverrides?: UiPaletteOverrides;
-  terminology?: UiTerminology;
   sidebarLayout?: {
     hiddenSections?: SidebarHiddenSection[];
   };

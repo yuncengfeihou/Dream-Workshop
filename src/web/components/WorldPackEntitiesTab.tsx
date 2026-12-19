@@ -107,7 +107,7 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-wrap gap-1 text-[11px]">
+        <div className="grid grid-cols-4 gap-1 text-[11px]">
           {[
             { value: 'all', label: '全部', count: entities.length, color: 'var(--text-secondary)', bg: 'var(--bg-elevated)' },
             { value: 'always', count: policyCounts.always, ...POLICY_LABELS.always },
@@ -120,7 +120,7 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
                 key={item.value}
                 type="button"
                 onClick={() => onPolicyChange(item.value)}
-                className="flex h-7 items-center gap-1.5 rounded-full border px-2.5 font-medium transition-colors"
+                className="flex h-7 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-1 font-medium transition-colors"
                 style={{
                   background: active ? item.bg : 'transparent',
                   borderColor: active ? item.color : 'var(--border-subtle)',
@@ -129,12 +129,12 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
                 title={item.value === 'all' ? '显示全部触发方式' : POLICY_LABELS[item.value as ActivationPolicy].description}
               >
                 {item.value === 'auto' ? (
-                  <Zap className="h-3 w-3" style={{ color: item.color }} />
+                  <Zap className="h-2.5 w-2.5 shrink-0" style={{ color: item.color }} />
                 ) : item.value !== 'all' ? (
-                  <span className="h-2 w-2 rounded-full" style={{ background: item.color }} />
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: item.color }} />
                 ) : null}
                 <span>{item.label}</span>
-                <span className="font-mono text-[10px] opacity-80">{item.count}</span>
+                <span className="font-mono text-[10px] tabular-nums opacity-80">{item.count}</span>
               </button>
             );
           })}

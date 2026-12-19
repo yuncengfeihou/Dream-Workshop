@@ -1,0 +1,238 @@
+{
+  "id": "hypno-link",
+  "name": "HYPNO·LINK",
+  "version": "1.0.0",
+  "description": "通用催眠主题交互应用插件：术式判定、状态槽位、L2 预算裁剪与异步潜意识心声附件。",
+  "author": "DreamForge Plugins",
+  "serverEntry": "server.mjs",
+  "clientEntry": "client.mjs",
+  "settingsSchema": [
+    {
+      "key": "defaultSuccessRate",
+      "label": "基准成功率",
+      "type": "number",
+      "defaultValue": 75,
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "description": "施术判定的默认基准成功率（0–100）。"
+    },
+    {
+      "key": "defaultFailMode",
+      "label": "默认失败分支",
+      "type": "select",
+      "defaultValue": "auto",
+      "options": [
+        {
+          "label": "自动分级",
+          "value": "auto"
+        },
+        {
+          "label": "诡异偏转",
+          "value": "weird"
+        },
+        {
+          "label": "原因不明",
+          "value": "unknown"
+        },
+        {
+          "label": "被察觉",
+          "value": "caught"
+        },
+        {
+          "label": "反噬",
+          "value": "backfire"
+        }
+      ]
+    },
+    {
+      "key": "wakeSure",
+      "label": "唤醒/解除时停必成",
+      "type": "boolean",
+      "defaultValue": true
+    },
+    {
+      "key": "postRule",
+      "label": "醒后记忆残留规则",
+      "type": "select",
+      "defaultValue": "latent",
+      "options": [
+        {
+          "label": "无残留",
+          "value": "none"
+        },
+        {
+          "label": "记忆模糊",
+          "value": "blur"
+        },
+        {
+          "label": "完全遗忘",
+          "value": "amnesia"
+        },
+        {
+          "label": "潜意识残留",
+          "value": "latent"
+        }
+      ]
+    },
+    {
+      "key": "worldId",
+      "label": "世界观与催眠介质",
+      "type": "select",
+      "defaultValue": "modern",
+      "options": [
+        {
+          "label": "现代",
+          "value": "modern"
+        },
+        {
+          "label": "古代",
+          "value": "ancient"
+        },
+        {
+          "label": "奇幻",
+          "value": "fantasy"
+        },
+        {
+          "label": "赛博",
+          "value": "cyber"
+        },
+        {
+          "label": "自定义",
+          "value": "custom"
+        }
+      ]
+    },
+    {
+      "key": "skin",
+      "label": "默认视觉皮肤",
+      "type": "select",
+      "defaultValue": "modern",
+      "options": [
+        {
+          "label": "现代霓虹",
+          "value": "modern"
+        },
+        {
+          "label": "古典鎏金",
+          "value": "ancient"
+        },
+        {
+          "label": "奇幻星辉",
+          "value": "fantasy"
+        },
+        {
+          "label": "赛博矩阵",
+          "value": "cyber"
+        }
+      ]
+    },
+    {
+      "key": "skinFollowWorld",
+      "label": "随世界观自动换肤",
+      "type": "boolean",
+      "defaultValue": true
+    },
+    {
+      "key": "body",
+      "label": "生理描写适配",
+      "type": "select",
+      "defaultValue": "any",
+      "options": [
+        {
+          "label": "通用",
+          "value": "any"
+        },
+        {
+          "label": "女性",
+          "value": "female"
+        },
+        {
+          "label": "男性",
+          "value": "male"
+        },
+        {
+          "label": "双性",
+          "value": "futa"
+        }
+      ]
+    },
+    {
+      "key": "antiOocGuard",
+      "label": "防出戏角色底色守则",
+      "type": "boolean",
+      "defaultValue": false
+    },
+    {
+      "key": "extractHeart",
+      "label": "异步生成潜意识心声",
+      "type": "boolean",
+      "defaultValue": true
+    },
+    {
+      "key": "heartEndpoint",
+      "label": "心声生成模型通道",
+      "type": "select",
+      "defaultValue": "fastRewrite",
+      "options": [
+        {
+          "label": "轻量改写 fastRewrite",
+          "value": "fastRewrite"
+        },
+        {
+          "label": "逻辑模型 logic",
+          "value": "logic"
+        }
+      ]
+    },
+    {
+      "key": "chatBanner",
+      "label": "回合尾显示状态战报条",
+      "type": "boolean",
+      "defaultValue": true
+    },
+    {
+      "key": "audioEnabled",
+      "label": "启用合成提示音",
+      "type": "boolean",
+      "defaultValue": true
+    },
+    {
+      "key": "audioVolume",
+      "label": "提示音音量",
+      "type": "number",
+      "defaultValue": 45,
+      "min": 5,
+      "max": 100,
+      "step": 1
+    },
+    {
+      "key": "hapticEnabled",
+      "label": "启用移动震动反馈",
+      "type": "boolean",
+      "defaultValue": true
+    }
+  ],
+  "ui": {
+    "floatingPanels": [
+      {
+        "id": "console",
+        "title": "HYPNO·LINK 控制台",
+        "icon": "🌀",
+        "description": "术式施放、暗示规则、实况与设置四页签控制台",
+        "defaultOpen": false,
+        "width": 420,
+        "height": 640
+      }
+    ],
+    "actionPopovers": [
+      {
+        "id": "quick",
+        "title": "HYPNO·LINK 快捷面板",
+        "label": "催眠",
+        "icon": "🌀",
+        "description": "当前状态摘要、常用术式快选与快捷挂起"
+      }
+    ]
+  }
+}

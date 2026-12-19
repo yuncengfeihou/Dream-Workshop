@@ -2985,6 +2985,8 @@ export const WorldPackStudio: React.FC<Props> = ({
           onError={pushError}
           activePanel={mechanicsActivePanel}
           focusNonce={mechanicsFocusNonce}
+          isMobile={isMobile}
+          onSelectPanel={setMechanicsActivePanel}
           onOpenSimulator={() => setSimulatorOpen(true)}
           onOpenWidgetEditor={async (extension) => {
             if (await openWidgetEditor(extension)) {

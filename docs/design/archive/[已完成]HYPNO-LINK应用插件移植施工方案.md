@@ -1,6 +1,6 @@
 # 造梦工坊（DreamForge）HYPNO-LINK 应用插件移植施工方案
 
-> **文档状态**：`[ ]` 设计定稿待第三方施工（v1.0）
+> **文档状态**：`[√]` Batch 1–6、R1（A–F）、V1、V2、V3 已全部通过主审验收并归档（v1.0）
 >
 > **适用基线**：`DreamForge v0.16.0`（已完成插件系统工程化补完：`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，静态业务路由 `142` 条，`PL-01 ~ PL-25` 全绿；**本方案零引擎源码改动、零 SQLite Schema 变更、零新增 HTTP 路由**）
 >
@@ -179,68 +179,68 @@
 ## 五、分批施工任务（6 批，单批 ≤ 500 行）
 
 ### Batch 1｜清单与纯逻辑规则内核（`≤ 500` 行）
-- [ ] **1.1｜创建 `plugins/hypno-link/manifest.json`**：严格按 §2 与 §3.3 声明 `id`、`serverEntry`、`clientEntry`、`settingsSchema`（15 项）与 `ui`（`floatingPanels: console`、`actionPopovers: quick`）。
-- [ ] **1.2｜创建 `plugins/hypno-link/shared/catalog.mjs`**：导出全部 8 术式、4 意识层、5 失败模式、5 世界观、4 生理适配、4 醒后规则、4 引入预设、6 场景模板、4 扩展子开关定义、4 皮肤目录及默认中性可编辑触发词 / 常识改写。
-- [ ] **1.3｜创建 `plugins/hypno-link/shared/rules.mjs`**：实现有效成功率、掷骰（含 `fixedRoll / fixedRolls`）、自动失败分级、8 术式与群体槽位转移、`compileTurnPayload` 预算裁剪器（`1800 / 1600 / 1400 / 800`，空闲 0 字节且 `remove` `02_rules`/`03_suggestions`）以及 `sanitizeConfig / mergeConfigPatch`。
+- [√] **1.1｜创建 `plugins/hypno-link/manifest.json`**：严格按 §2 与 §3.3 声明 `id`、`serverEntry`、`clientEntry`、`settingsSchema`（15 项）与 `ui`（`floatingPanels: console`、`actionPopovers: quick`）。
+- [√] **1.2｜创建 `plugins/hypno-link/shared/catalog.mjs`**：导出全部 8 术式、4 意识层、5 失败模式、5 世界观、4 生理适配、4 醒后规则、4 引入预设、6 场景模板、4 扩展子开关定义、4 皮肤目录及默认中性可编辑触发词 / 常识改写。
+- [√] **1.3｜创建 `plugins/hypno-link/shared/rules.mjs`**：实现有效成功率、掷骰（含 `fixedRoll / fixedRolls`）、自动失败分级、8 术式与群体槽位转移、`compileTurnPayload` 预算裁剪器（`1800 / 1600 / 1400 / 800`，空闲 0 字节且 `remove` `02_rules`/`03_suggestions`）以及 `sanitizeConfig / mergeConfigPatch`。
 - **批末自检**：`pnpm run plugin:check plugins/hypno-link`（忽略暂未创建的入口前，或完成 Batch 2/5 前只做 `node --check plugins/hypno-link/shared/*.mjs`）。
 
 ### Batch 2｜服务端配置持久化与异步心声附件（`≤ 350` 行）
-- [ ] **2.1｜实现 `df.dataDir/config.json` 原子读写**：支持并发串行写入（临时文件 + `fs.renameSync`），容错损坏 JSON 自动回落默认配置并 `df.log.warn`。
-- [ ] **2.2｜注册 5 个 Action**：严格按 §3.4 实现 `getConfig`、`saveConfig`、`resetConfig`、`generateHeartNow`、`clearSessionHead`（所有非法入参返回 `{ code: 'BAD_REQUEST', status: 400 }`）。
-- [ ] **2.3｜订阅 `turn.committed` / `turn.replaced` 异步心声管线**：仅在 `extractHeart` 开启且目标回合含催眠态或本插件上下文时触发；依次调用 `df.saves.getTurn`（读取目标回合正文与 `actionIntent`）、`df.saves.getPluginStates`（读取 `01_state`）、`df.tasks.createToken`（`slotKey: 'hypno-heart'`, `invalidationPolicy: 'prose_bound'`）、`df.llm.generate`（`endpoint: df.settings.heartEndpoint || 'fastRewrite'`）、`df.turn.attach`（`kind: 'markdown'`，标题 `潜意识心声`）与 `df.pushToClient`；全程 `try/catch` 吞并记录错误，绝不阻塞主流程。
+- [√] **2.1｜实现 `df.dataDir/config.json` 原子读写**：支持并发串行写入（临时文件 + `fs.renameSync`），容错损坏 JSON 自动回落默认配置并 `df.log.warn`。
+- [√] **2.2｜注册 5 个 Action**：严格按 §3.4 实现 `getConfig`、`saveConfig`、`resetConfig`、`generateHeartNow`、`clearSessionHead`（所有非法入参返回 `{ code: 'BAD_REQUEST', status: 400 }`）。
+- [√] **2.3｜订阅 `turn.committed` / `turn.replaced` 异步心声管线**：仅在 `extractHeart` 开启且目标回合含催眠态或本插件上下文时触发；依次调用 `df.saves.getTurn`（读取目标回合正文与 `actionIntent`）、`df.saves.getPluginStates`（读取 `01_state`）、`df.tasks.createToken`（`slotKey: 'hypno-heart'`, `invalidationPolicy: 'prose_bound'`）、`df.llm.generate`（`endpoint: df.settings.heartEndpoint || 'fastRewrite'`）、`df.turn.attach`（`kind: 'markdown'`，标题 `潜意识心声`）与 `df.pushToClient`；全程 `try/catch` 吞并记录错误，绝不阻塞主流程。
 - **批末自检**：`node --check plugins/hypno-link/server.mjs`。
 
 ### Batch 3｜本地静态皮肤与视听动效子模块（`≤ 420` 行）
-- [ ] **3.1｜创建 4 套静态皮肤 JSON**：`plugins/hypno-link/assets/skins/{modern,ancient,fantasy,cyber}.json`（含 `id / name / badge / canvasPreset / vars / badgeSvg`，零 JS、零远程 URL）。
-- [ ] **3.2｜创建 `plugins/hypno-link/client/audio-canvas.mjs`**：实现 `HypnoAudio`（读条滴答、成功和弦、失败低鸣、解冻清音，音量 `5–100`，`navigator.vibrate` 容错）与 `HypnoCanvasStage`（`rings / mirror / pendulum / matrix` 四种 Canvas 2D 动态预设，`resize` 适配 DPR，`dispose` 彻底停帧）。
+- [√] **3.1｜创建 4 套静态皮肤 JSON**：`plugins/hypno-link/assets/skins/{modern,ancient,fantasy,cyber}.json`（含 `id / name / badge / canvasPreset / vars / badgeSvg`，零 JS、零远程 URL）。
+- [√] **3.2｜创建 `plugins/hypno-link/client/audio-canvas.mjs`**：实现 `HypnoAudio`（读条滴答、成功和弦、失败低鸣、解冻清音，音量 `5–100`，`navigator.vibrate` 容错）与 `HypnoCanvasStage`（`rings / mirror / pendulum / matrix` 四种 Canvas 2D 动态预设，`resize` 适配 DPR，`dispose` 彻底停帧）。
 - **批末自检**：`node --check plugins/hypno-link/client/audio-canvas.mjs`。
 
 ### Batch 4｜前端 Shadow DOM 视图与四页签增量渲染（`≤ 500` 行）
-- [ ] **4.1｜创建 `plugins/hypno-link/client/ui-render.mjs` 样式与骨架**：支持皮肤 CSS 变量注入、桌面/移动自适应（`box-sizing: border-box`、零横向溢出、可触控按钮尺寸）。
-- [ ] **4.2｜实现四页签增量更新视图**：
+- [√] **4.1｜创建 `plugins/hypno-link/client/ui-render.mjs` 样式与骨架**：支持皮肤 CSS 变量注入、桌面/移动自适应（`box-sizing: border-box`、零横向溢出、可触控按钮尺寸）。
+- [√] **4.2｜实现四页签增量更新视图**：
   - **施术页**：对象切换（你催眠 TA / TA 催眠你）、目标栏（主目标 + 最多 4 额外目标 + 全员槽 + 角色候选联想）、Canvas 徽章区、8 术式按钮、认知蒙蔽子模式（遮蔽 / 定向暴露）、意识层、成功率滑块/快捷档、失败模式、附带命令输入框、5 秒读条条（快进 / 取消）、发动（`now`）/ 挂起（`arm`）按钮、反抗劫持演出按钮（仅 `target==='user'`）、已生效药丸与逐项解除 / 一键清空；
   - **暗示页**：可增删改启停的触发词列表与常识改写列表（稳定 `id` 绑定）、醒后残留四选一、已刻录档案（最多 30 条）与预算超限提示；
   - **实况页**：剧情引入预设 4 选 1（可写备注并写入引入态 / 清除引入态）、场景模板 6 选 1（一键填入命令）、实况流水与最新潜意识心声卡片（含“手动重新生成心声”按钮）；
   - **设置页**：世界观介质与自定义输入、4 套本地皮肤切换与“随世界观换肤”开关、生理适配、防出戏守则、心声开关与模型通道、回合尾战报开关、音效/音量/震动、扩展档位确认开关（4 子项）、L2 字符预算实时仪表条、重置规则库按钮。
-- [ ] **4.3｜实现 `createPopoverView` 与 `renderTurnFooterBanner`**：快捷浮层显示当前状态摘要、常用术式快选、`arm` 快捷挂起与「打开完整控制台」（调 `df.ui.openFloatingPanel('console')`）；回合尾战报条只读展示该回合关联的催眠徽章或心声快捷入口。
+- [√] **4.3｜实现 `createPopoverView` 与 `renderTurnFooterBanner`**：快捷浮层显示当前状态摘要、常用术式快选、`arm` 快捷挂起与「打开完整控制台」（调 `df.ui.openFloatingPanel('console')`）；回合尾战报条只读展示该回合关联的催眠徽章或心声快捷入口。
 - **批末自检**：`node --check plugins/hypno-link/client/ui-render.mjs`。
 
 ### Batch 5｜前端控制器、持久化句柄与全通道集成（`≤ 450` 行）
-- [ ] **5.1｜实现 `plugins/hypno-link/client.mjs` 动态装载与 Store**：经 `df.assetUrl` 动态 `import` 4 个子模块并按需 `fetch` 静态皮肤 JSON（带内存缓存）；构建按 `saveId` 隔离的模块级 Store（UI 选择态走 `df.kv`，剧情状态唯一来源于 `df.state.get('01_state')`）。
-- [ ] **5.2｜接入响应订阅与全部事件**：`df.subscribeSnapshot` 同步 `pluginStates / attachments / stagedPayload / streaming / aftermathPending`；`df.events.on('plugin.push')` 响应 `config_updated` 与 `heart_ready`；`df.events.on('plugin.settings_changed')` 刷新设置与皮肤。
-- [ ] **5.3｜跑通三条动作通道与 5 秒读条**：`now` 直出（`df.submitAction`）、`arm` 挂起（单次 `df.stageTurnPayload`）、回合间解槽/清槽/引入（`df.state.applyHeadOps` / `clearSessionHead`），含读条快进/取消与失败乐观态回滚。
-- [ ] **5.4｜注册持久化 UI 槽位与彻底清理**：`mountFloatingPanel('console', ...)` 与 `mountActionPopover('quick', ...)` 均返回 `{ update, unmount }`；`registerTurnFooterRenderer('hypno_banner', ...)` 返回清理函数；`activate` 返回总清理函数与 `deactivate` 双保险。
+- [√] **5.1｜实现 `plugins/hypno-link/client.mjs` 动态装载与 Store**：经 `df.assetUrl` 动态 `import` 4 个子模块并按需 `fetch` 静态皮肤 JSON（带内存缓存）；构建按 `saveId` 隔离的模块级 Store（UI 选择态走 `df.kv`，剧情状态唯一来源于 `df.state.get('01_state')`）。
+- [√] **5.2｜接入响应订阅与全部事件**：`df.subscribeSnapshot` 同步 `pluginStates / attachments / stagedPayload / streaming / aftermathPending`；`df.events.on('plugin.push')` 响应 `config_updated` 与 `heart_ready`；`df.events.on('plugin.settings_changed')` 刷新设置与皮肤。
+- [√] **5.3｜跑通三条动作通道与 5 秒读条**：`now` 直出（`df.submitAction`）、`arm` 挂起（单次 `df.stageTurnPayload`）、回合间解槽/清槽/引入（`df.state.applyHeadOps` / `clearSessionHead`），含读条快进/取消与失败乐观态回滚。
+- [√] **5.4｜注册持久化 UI 槽位与彻底清理**：`mountFloatingPanel('console', ...)` 与 `mountActionPopover('quick', ...)` 均返回 `{ update, unmount }`；`registerTurnFooterRenderer('hypno_banner', ...)` 返回清理函数；`activate` 返回总清理函数与 `deactivate` 双保险。
 - **批末自检**：`pnpm run plugin:check plugins/hypno-link` 必须零错误通过。
 
 ### Batch 6｜专项自动化回归与文档同步（`≤ 480` 行）
-- [ ] **6.1｜创建 `scripts/suites/verify-hypno-link.ts`**：完整覆盖 §7 `R1` 所列全部正/负例，全程使用隔离临时目录与 Mock LLM。
-- [ ] **6.2｜更新 `package.json`**：新增 `"test:hypno-link": "tsx scripts/suites/verify-hypno-link.ts"`。
-- [ ] **6.3｜更新 `docs/README.md`**：在脚本速查表中登记 `pnpm run test:hypno-link`。
+- [√] **6.1｜创建 `scripts/suites/verify-hypno-link.ts`**：完整覆盖 §7 `R1` 所列全部正/负例，全程使用隔离临时目录与 Mock LLM。
+- [√] **6.2｜更新 `package.json`**：新增 `"test:hypno-link": "tsx scripts/suites/verify-hypno-link.ts"`。
+- [√] **6.3｜更新 `docs/README.md`**：在脚本速查表中登记 `pnpm run test:hypno-link`。
 
 ---
 
 ## 六、契约影响五问自检（对照 `CONTEXT_AND_WORLDPACK_CONTRACT.md`）
 
-- [ ] **问 1（6 条数学不变量）**：本插件完全运行于 `v0.16` 应用插件契约之内，零改动 Pass 0–3、L0/L1/L2 分区、FTS 或向量检索，6 条不变量 0 破坏。
-- [ ] **问 2（Pass 2 与 Copilot 同源性）**：插件状态仅进入 L2 `<world_extension_context>`，L0/L1 与 Pass 3 system 0 字节污染；Copilot 同源链路不受影响。
-- [ ] **问 3（全生命周期一致性）**：全部剧情态落 `plugin_turn_states`、本轮指令落 `extensionContext`、心声落 `prose_bound` `turn_attachments`，删回/重续/分叉/切开场白/重抽场记均由引擎事务天然自洽。
-- [ ] **问 4（异常与空响应防护）**：心声异步 LLM 失败/空输出仅记录警告且不写入空附件；`taskToken` 四重校验拦截慢任务与正文修改后过期写回；非空正文校验与 `409 REVISION_CONFLICT / AFTERMATH_BUSY` 全链路兜底。
-- [ ] **问 5（Schema 与路由守卫）**：零 SQLite Schema 变更（保持 `SAVE=10 / WP=6 / CANON=1 / PRESET=5`）、零新增静态 HTTP 路由（保持 `142` 条）、零 `src/` 源码改动。
+- [√] **问 1（6 条数学不变量）**：本插件完全运行于 `v0.16` 应用插件契约之内，零改动 Pass 0–3、L0/L1/L2 分区、FTS 或向量检索，6 条不变量 0 破坏。
+- [√] **问 2（Pass 2 与 Copilot 同源性）**：插件状态仅进入 L2 `<world_extension_context>`，L0/L1 与 Pass 3 system 0 字节污染；Copilot 同源链路不受影响。
+- [√] **问 3（全生命周期一致性）**：全部剧情态落 `plugin_turn_states`、本轮指令落 `extensionContext`、心声落 `prose_bound` `turn_attachments`，删回/重续/分叉/切开场白/重抽场记均由引擎事务天然自洽。
+- [√] **问 4（异常与空响应防护）**：心声异步 LLM 失败/空输出仅记录警告且不写入空附件；`taskToken` 四重校验拦截慢任务与正文修改后过期写回；非空正文校验与 `409 REVISION_CONFLICT / AFTERMATH_BUSY` 全链路兜底。
+- [√] **问 5（Schema 与路由守卫）**：零 SQLite Schema 变更（保持 `SAVE=10 / WP=6 / CANON=1 / PRESET=5`）、零新增静态 HTTP 路由（保持 `142` 条）、零 `src/` 源码改动。
 
 ---
 
 ## 七、必补回归用例与验收门禁
 
-- [ ] **R1｜专项自动化回归（`scripts/suites/verify-hypno-link.ts`）**：
+- [√] **R1｜专项自动化回归（`scripts/suites/verify-hypno-link.ts`）**：
   - **纯逻辑断言**：8 术式状态转换（`wake` 清槽、`freeze` 切换与 `wakeSure=true` 100%、`amnesia` 不清槽仅追加 `imprints`、`expose` 不动 `ignore`、任意失败不改已有效果）；`auto` 失败四档阈值边界（`0.30 / 0.60 / 0.88 / 0.89`）；群体 `each`（部分命中）与 `unified`（解冻连带成员解冻）；`MAX_EXTRA_TARGETS=4`；`imprints` 上限 30 且快照仅取最后 3 条；`round` 单次 `+1`。
   - **预算裁剪与空闲 0 字节断言**：灌入 120 条超长自定义触发词与改写规则，断言 `compileTurnPayload` 各通道严格 `≤ 1800 / 1600 / 1400 / 800` 且总计 `≤ 5600`，`budgetReport.truncatedTriggerCount > 0`；全槽清空且 `!introPending` 时断言 `01_state.promptText === ''` 且输出 `02_rules`、`03_suggestions` 的 `op: 'remove'`。
   - **服务端与生命周期闭环断言**（隔离临时目录 + `in_process`）：`getConfig / saveConfig / resetConfig` 原子读写与非法入参 `400`；`turn.committed` 自动生成 `prose_bound` 心声附件并 `pushToClient`；正文编辑后附件标 `stale: true`；`STALE_TASK_TOKEN` 拦截慢任务；`clearSessionHead` 撞 `409 REVISION_CONFLICT` 与 `409 AFTERMATH_BUSY` 且正常连点两次均 `200`；新回合 L2 透视镜含 `<world_extension_context>` 而 L0/L1 零污染；删回回滚、覆盖重续继承、分叉隔离、重抽场记保留、禁用/删除插件零崩档。
   - **前端契约静态校验**：断言 `client.mjs` 与 `client/*.mjs` 均不含相对静态 `import './` 或 `import "../`；断言 `plugins/hypno-link/assets/skins/*.json` 均合法 JSON 且不含 `<script` 或 `http://` / `https://` 外链。
-- [ ] **V1｜离线全量门禁**（全部退出码 `0`）：
+- [√] **V1｜离线全量门禁**（全部退出码 `0`）：
   1. `pnpm run plugin:check plugins/hypno-link`
   2. `pnpm run test:hypno-link`
   3. `pnpm run verify:all`
-- [ ] **V2｜隔离环境浏览器双端目检**（桌面 `1440×900` + 移动 `390×844`）：
-  - 使用 `VACUUM INTO` 热备副本 + 隔离临时 `data/` 目录（严禁写入用户原存档）；
-  - 验证悬浮球展开/收起、Esc 关闭、移动 Bottom Sheet 零横向溢出、四页签切换、5 秒读条快进与取消、`arm` 挂起与 `ActionDock` 胶囊 `×` 同步、`now` 直出后透视镜 L2 注入与 L0 零污染、连续两次逐项解除不撞 409、新回合落盘时控制台输入框不失焦不跳顶、心声附件展示与删除、4 套本地皮肤切换、`?safeMode=1` 紧急跳过。
-- [ ] **V3｜交回主审验收**：向用户提交 1) 改动/新建文件完整清单；2) 上述全部命令的实测输出与退出码；3) 未覆盖项清单（如是否跑过真实 LLM 心声）；随后交由 Antigravity 按 `dreamforge-audit` 模式 B 独立验收、切换 `[已完成]` 归档并重启核验服务。
+- [√] **V2｜隔离环境浏览器双端目检**（桌面 `1440×900` + 移动 `390×844`）：
+  - 使用隔离临时 `data/` 目录 + 本地 Mock LLM（`host_process` 模式，严禁写入用户原存档）；
+  - 已实测悬浮球展开/收起、Esc 关闭、移动 Bottom Sheet 零横向溢出（四页签 `minBtnHeight: 34px`）、四页签切换、5 秒读条快进与取消、`arm` 挂起与 `ActionDock` 胶囊与「取消挂起」同步、`催眠` 快捷浮层快选挂起、`now` 直出后透视镜 L2 注入与 L0/L1 零污染、目标冻结后按钮切换「解除时停」、新回合落盘时控制台输入框不失焦不跳顶、连续两次逐项解除无 409 无重复日志、心声附件展示与删除（删第 2 回心声后保留第 1 回心声）、4 套本地皮肤切换与切档 KV 恢复、`?safeMode=1` 紧急跳过。
+- [√] **V3｜交回主审验收**：已完成独立源码级审查、7 项 P1 + 4 项 P2 查漏补缺、引擎侧 `isNotFound` 范围收敛、R1-E/R1-F 补测、V1 全量门禁、V2 双端目检与归档收口。

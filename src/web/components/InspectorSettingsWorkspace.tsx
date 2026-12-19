@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ResolvedTerminology } from '../../shared/themes.js';
 import {
   Activity,
   AlertTriangle,
@@ -67,7 +66,6 @@ interface Props {
   onOpenNoticeHistory?: () => void;
   jumpRequest: SettingsJumpRequest | null;
   settings: EngineSettingsPayload | null;
-  terminology: ResolvedTerminology;
   onSettingsUpdated: (next: EngineSettingsPayload) => void;
   onNotice?: (notice: PipelineNotice) => void;
   onToast?: (msg: string) => void;
@@ -345,7 +343,6 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   onOpenNoticeHistory,
   jumpRequest,
   settings,
-  terminology,
   onSettingsUpdated,
   onNotice,
   onToast,
@@ -759,11 +756,11 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
       return {
         value: s.id,
         label: s.title,
-        badge: `${s.turnCount}${terminology.turnUnit}`,
+        badge: `${s.turnCount}章`,
         description: `${workPrefix}${s.eraDate} · ${s.location}`,
       };
     });
-  }, [saves, worldpacks, terminology.turnUnit]);
+  }, [saves, worldpacks]);
 
   return (
     <main className="df-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -895,8 +892,8 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                   disabled={streaming}
                   onChange={(val) => handleDiagnosticSaveChange(val)}
                   options={diagSaveOptions}
-                  placeholder={`选择诊断${terminology.saveUnit}`}
-                  title={`切换透视的${terminology.saveUnit}`}
+                  placeholder="选择诊断存档"
+                  title="切换透视的存档"
                   variant="subtle"
                   size="sm"
                   className="w-full font-medium"
@@ -942,8 +939,8 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                     disabled={streaming}
                     onChange={(val) => handleDiagnosticSaveChange(val)}
                     options={diagSaveOptions}
-                    placeholder={`选择诊断${terminology.saveUnit}`}
-                    title={`切换透视的${terminology.saveUnit}`}
+                    placeholder="选择诊断存档"
+                    title="切换透视的存档"
                     variant="subtle"
                     size="sm"
                     className="w-56 font-medium"
@@ -1021,7 +1018,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                           >
                             <div className="flex items-center justify-between">
                               <span className="font-bold" style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}>
-                                第 {t.turnIndex} {terminology.turnUnit}
+                                第 {t.turnIndex} 章
                               </span>
                               <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                                 {t.proseChars}字
@@ -1065,7 +1062,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       </button>
                       {snapshot && (
                         <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                          第 {snapshot.turnIndex} {terminology.turnUnit}
+                          第 {snapshot.turnIndex} 章
                         </span>
                       )}
                     </div>
@@ -1083,7 +1080,6 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                     <TurnInspectContent
                       snapshot={snapshot}
                       initialTab="prompt"
-                      turnUnit={terminology.turnUnit}
                       cacheDiff={cacheDiff}
                       writerContextWindowTokens={writerContextWindowTokens}
                     />

@@ -40,6 +40,7 @@ interface Props {
   ) => Promise<void> | void;
   onError?: (stage: string, title: string, err: unknown) => void;
   onToast?: (message: string) => void;
+  onlyCard?: 'metrics' | 'time_world' | 'world_entities';
 }
 
 const WORLD_ENTITY_KIND_OPTIONS: Array<{ kind: WorldEntityKind; label: string; hint: string }> = [
@@ -327,6 +328,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
   onVisualAssetsSaved,
   onError,
   onToast,
+  onlyCard,
 }) => {
   const [regionBusyKey, setRegionBusyKey] = useState<string | null>(null);
   const [regionNameDrafts, setRegionNameDrafts] = useState<Record<string, string>>({});
@@ -578,8 +580,9 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
   );
 
   return (
-    <div className="space-y-3">
+    <div className={onlyCard ? '' : 'space-y-3'}>
       {/* ==================== 卡 1：数值与属性 ==================== */}
+      {(!onlyCard || onlyCard === 'metrics') && (
       <CapabilityCard
         cardKey="metrics"
         icon={Gauge}
@@ -677,8 +680,10 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
           })}
         </div>
       </CapabilityCard>
+      )}
 
       {/* ==================== 卡 2：时间、阶段与大区 ==================== */}
+      {(!onlyCard || onlyCard === 'time_world') && (
       <CapabilityCard
         cardKey="time_world"
         icon={Hourglass}
@@ -969,8 +974,10 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
           </div>
         </div>
       </CapabilityCard>
+      )}
 
       {/* ==================== 卡 3：动态世界追踪 ==================== */}
+      {(!onlyCard || onlyCard === 'world_entities') && (
       <CapabilityCard
         cardKey="world_entities"
         icon={Layers}
@@ -1065,6 +1072,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
           ) : null
         )}
       </CapabilityCard>
+      )}
     </div>
   );
 };

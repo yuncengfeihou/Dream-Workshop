@@ -144,8 +144,7 @@ input[type="radio"]:focus-visible,
 .df-btn-ghost:focus-visible,
 .df-btn-primary:focus-visible,
 .df-segmented-item:focus-visible,
-.df-preset-choice-chip:focus-visible,
-.df-rule-row:focus-visible {
+.df-preset-choice-chip:focus-visible {
   outline: 2px solid var(--border-strong);
   outline-offset: 2px;
 }
@@ -1676,38 +1675,6 @@ body {
 .df-preset-toggle-row:hover .df-preset-row-reorder,
 .df-preset-toggle-row:focus-within .df-preset-row-reorder {
   opacity: 1;
-}
-
-/* Tab 2 minimalist borderless rule rows */
-.df-rule-row {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.52rem 0.7rem;
-  border-radius: 8px;
-  background: transparent;
-  cursor: pointer;
-  transition: background-color 130ms ease;
-}
-
-.df-rule-row:hover {
-  background: color-mix(in srgb, var(--bg-elevated) 72%, transparent);
-}
-
-.df-rule-row[data-selected="true"] {
-  background: var(--accent-primary-soft);
-}
-
-.df-rule-row[data-selected="true"]::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0.42rem;
-  bottom: 0.42rem;
-  width: 2.5px;
-  border-radius: 0 2px 2px 0;
-  background: var(--accent-primary);
 }
 
 @media (hover: none) and (pointer: coarse) {

@@ -42,40 +42,9 @@ export function normalizeCalendarConfigSlice(meta: WorldPackMeta) {
   };
 }
 
-export function normalizeTerminologySlice(term?: Record<string, string | undefined>) {
-  const keys = [
-    'turnUnit',
-    'submitAction',
-    'saveUnit',
-    'newSaveAction',
-    'exportAction',
-    'sandboxTitle',
-    'appName',
-    'prologueLabel',
-    'playLabel',
-    'libraryLabel',
-    'worldLabel',
-    'presetLabel',
-    'memoryLabel',
-    'inspectorLabel',
-    'actionPromptPrefix',
-    'streamingLabel',
-    'overviewTab',
-    'charactersTab',
-    'memoryTab',
-    'canonTab',
-  ] as const;
-  const out: Record<string, string | null> = {};
-  for (const k of keys) {
-    const val = term?.[k]?.trim();
-    out[k] = val ? val : null;
-  }
-  return out;
-}
-
 /**
  * 切片 1：Tab 1「作品档案」专属切片
- * 基本信息 + 默认预设 + 正文写作约定 + 作品外观（主题/明暗/字体/术语）
+ * 基本信息 + 默认预设 + 每回开头定场格式 + 作品外观（主题/明暗/字体）
  * 绝不触碰 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets / paletteOverrides。
  */
 export function extractConfigMetaSlice(meta: WorldPackMeta) {
@@ -90,9 +59,6 @@ export function extractConfigMetaSlice(meta: WorldPackMeta) {
       themePreset: meta.uiConfig?.themePreset,
       defaultColorMode: meta.uiConfig?.defaultColorMode,
       fontPreset: meta.uiConfig?.fontPreset,
-      terminology: normalizeTerminologySlice(
-        meta.uiConfig?.terminology as Record<string, string | undefined> | undefined,
-      ),
     },
   };
 }
@@ -118,9 +84,6 @@ export function replaceConfigMetaSlice(meta: WorldPackMeta, savedMeta: WorldPack
   } else delete uiConfig.defaultColorMode;
   if (savedMeta.uiConfig?.fontPreset !== undefined) uiConfig.fontPreset = savedMeta.uiConfig.fontPreset;
   else delete uiConfig.fontPreset;
-  if (savedMeta.uiConfig?.terminology && Object.keys(savedMeta.uiConfig.terminology).length > 0) {
-    uiConfig.terminology = structuredClone(savedMeta.uiConfig.terminology);
-  } else delete uiConfig.terminology;
   next.uiConfig = uiConfig;
   return next;
 }

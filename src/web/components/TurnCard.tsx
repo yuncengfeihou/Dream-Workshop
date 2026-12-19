@@ -1,5 +1,4 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import type { ResolvedTerminology } from '../../shared/themes.js';
 import { interpolateProtagonistPlaceholders } from '../../shared/protagonist-placeholders.js';
 import { createPortal } from 'react-dom';
 import {
@@ -158,7 +157,6 @@ export interface TurnCardProps {
   turn: TurnRecord;
   events: StoredDomainEvent[];
   isDegradedMemory: boolean;
-  terminology: ResolvedTerminology;
   worldPackMeta: WorldPackMeta;
   mergedDisplayRules: TextTransformRule[];
   widgetSnapshot: DreamForgeWidgetSnapshot;
@@ -204,7 +202,6 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   turn,
   events,
   isDegradedMemory,
-  terminology,
   worldPackMeta,
   mergedDisplayRules,
   widgetSnapshot,
@@ -372,8 +369,8 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
             style={{ color: 'var(--accent-primary)', fontFamily: 'var(--font-serif)' }}
           >
             {turn.turnIndex === 0
-              ? terminology.prologueLabel
-              : `第 ${turn.turnIndex} ${terminology.turnUnit}`}
+              ? '序幕'
+              : `第 ${turn.turnIndex} 章`}
           </span>
 
           {canSwitchOpening && worldPackOpenings && currentOpening && (

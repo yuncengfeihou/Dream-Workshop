@@ -1,8 +1,8 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
 > **引擎版本**：`DreamForge v0.16.0`（`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，静态业务路由 `142` 条，服务端口 `127.0.0.1:3789`）
-> **当前状态**　v0.16.0 应用插件系统已完成 Batch 1–6 施工、两轮独立复核（R-01 ~ R-38）以及插件系统工程化补完（`PL-01 ~ PL-25` 全绿：服务端/前端对称 SDK、`plugin.state_updated` 广播、`prose_done.pluginStates`、`{ update, unmount }` 原地句柄与子模块语法检查）；当前活跃待施工方案为 `[未开工]HYPNO-LINK应用插件移植施工方案.md`。
-> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[未开工]HYPNO-LINK 应用插件移植施工方案](./design/%5B未开工%5DHYPNO-LINK应用插件移植施工方案.md)（待第三方施工） ｜ [[已完成]应用界面与阅读体验调整施工方案](./design/archive/%5B已完成%5D应用界面与阅读体验调整施工方案.md)（已归档） ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
+> **当前状态**　v0.16.0 应用插件系统已完成 Batch 1–6 施工、两轮独立复核（R-01 ~ R-38）、插件系统工程化补完（`PL-01 ~ PL-25` 全绿）以及首个全栈应用插件 `plugins/hypno-link/` 主审验收归档（`test:hypno-link` R1-A~R1-F 与 V2 双端实机目检通过）；`docs/design/` 一级目录当前仅保留常驻核心契约。
+> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[已完成]HYPNO-LINK 应用插件移植施工方案](./design/archive/%5B已完成%5DHYPNO-LINK应用插件移植施工方案.md)（已归档） ｜ [[已完成]应用界面与阅读体验调整施工方案](./design/archive/%5B已完成%5D应用界面与阅读体验调整施工方案.md)（已归档） ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -21,8 +21,8 @@
     │   └── 应用插件开发指南.md                     # v0.16 应用插件开发指南：manifest、Server/Client SDK、生命周期与安全模式
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
-    │   ├── [未开工]HYPNO-LINK应用插件移植施工方案.md # 【待第三方施工】独立插件 plugins/hypno-link/（零引擎改动 / 零 Schema 变更 / 三层存储 / 异步心声附件 / 6 批）
-    │   └── archive/                           # 【已完成方案历史归档（23 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │   └── archive/                           # 【已完成方案历史归档（24 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
+    │       ├── [已完成]HYPNO-LINK应用插件移植施工方案.md # 【2026-12-19 已验收归档】独立全栈应用插件 plugins/hypno-link/（零 Schema 变更 / 三层存储 / 异步心声附件 / R1-A~F & V2 双端实机通过）
     │       ├── [已完成]造梦工坊v0.16应用插件系统架构与施工方案.md # 【v0.16.0 已验收归档】全栈应用插件体系：共享宿主子进程、方案B硬链接降级、18条路由、Termux跨平台与P1–P10铁律（SAVE=10 / 142路由）
     │       ├── [已完成]应用界面与阅读体验调整施工方案.md # 【2026-12-19 已验收归档】模型/日志/上下文总览/创作工坊/透明气泡/正文主笔/书架 UI 调整（零 Schema 变更）
     │       ├── [已完成]造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md # 【v0.15.0 已验收归档】全局面具库、主角档案解耦、L0 面具注入与 {{user}} 全链路贯通（WP=6 / SAVE=9 / 124 路由）
@@ -71,6 +71,7 @@
 | `pnpm run verify:all` | `package.json` | 耗时随环境变化，含 Jev 探测 | **全量回归**　`tsc --noEmit` + `lint:worldpack` + `test:text-llm` + `invariants` + `batch-d` + `lifecycle` + `rollback` + `v2` + `test:plugins` + `phase3` + `phase4` + `vite build`。套件使用隔离目录与端口串行运行 |
 | `pnpm run plugin:check` | [check-plugin.ts](../scripts/suites/check-plugin.ts) | ~1s / 无 API | **应用插件静态检查**：目录与 `manifest.id` 大小写全等、Manifest Schema、入口存在性与安全相对路径、`node --check` 语法检查、禁区模式扫描（子进程/SQLite/浏览器存储/eval/allow-same-origin/宿主密钥）；可传 `plugins/<id>` 或 `plugins` 目录 |
 | `pnpm run test:plugins` | [verify-plugins.ts](../scripts/suites/verify-plugins.ts) | ~20s / 无真实模型费 | **v0.16 应用插件系统回归 PL-01 ~ PL-25**：事务 A 原子落盘、重放与到期、删回/重续/分叉/重抽场记/切开场白、媒体 Range 与孤儿清理、插件禁用/删除、心跳超时熔断、Copilot 并行附件、隔离与安全模式、两轮主审核补测（PL-23），以及工程化补完回归（PL-24 服务端 SDK 闭环/`plugin.state_updated`/`prose_done.pluginStates`/启用集过滤 与 PL-25 前端 Runtime SDK/`{ update, unmount }` 原地句柄/子模块语法检查）；全程隔离临时目录与本地 Mock LLM |
+| `pnpm run test:hypno-link` | [verify-hypno-link.ts](../scripts/suites/verify-hypno-link.ts) | ~15s / 无真实模型费 | **HYPNO·LINK 应用插件专项回归（R1-A ~ R1-F）**：8 术式状态转换、预算裁剪与空闲 0 字节、隔离服务端配置/清空/心声附件/STALE_TASK_TOKEN/删回/重续/分叉/删除插件、前端视图与控制器运行时回归、`host_process` 子进程冒烟与前端静态契约；全程隔离临时目录与本地 Mock LLM |
 | `pnpm run server:restart` | [restart-server.ts](../scripts/suites/restart-server.ts) | ~2s / 无 API | **统一服务重启与健康核验**：停止当前监听端口旧进程、后台启动新版 `src/server/index.ts`（控制台日志统一写 `logs/server-console*.log`）并轮询 `/api/health` HTTP 200 |
 | `pnpm run typecheck` | — | ~2s / 无 API | 全量 TS 类型检查（覆盖 `src/` 与 `scripts/`） |
 | `pnpm run build` | — | ~4s / 无 API | Vite 前端打包 + TS 校验 |

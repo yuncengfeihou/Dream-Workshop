@@ -10,7 +10,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import type { ResolvedTerminology, ResolvedUiTheme } from '../../shared/themes.js';
+import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type { AftermathWatchPhase } from '../aftermath-watcher.js';
 import type {
   ActionExtensionBadge,
@@ -124,7 +124,6 @@ interface Props {
   onSwitchOpening: (openingId: string) => Promise<void>;
   onOpenNewSave: (worldPackId?: string) => void;
   mergedDisplayRules: TextTransformRule[];
-  terminology: ResolvedTerminology;
   colorMode: UiColorMode;
   onSubmitTurn: (
     intent: ActionIntent,
@@ -235,7 +234,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   onSwitchOpening,
   onOpenNewSave,
   mergedDisplayRules,
-  terminology,
   colorMode,
   onSubmitTurn,
   onAbortTurn,
@@ -1563,7 +1561,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                       className="df-btn h-8 gap-1 px-2.5 text-[11px]"
                     >
                       <Download className="h-3 w-3" />
-                      <span>{terminology.exportAction}</span>
+                      <span>导出正文</span>
                     </a>
                   </div>
                   <button
@@ -1610,7 +1608,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 >
                   <span>
                     当前窗口：第 {activeSave.oldestLoadedTurnIndex} – {activeSave.newestLoadedTurnIndex}{' '}
-                    {terminology.turnUnit}（共 {activeSave.totalTurns} {terminology.turnUnit}）
+                    章（共 {activeSave.totalTurns} 章）
                   </span>
                   <div className="flex items-center gap-2">
                     {!headTurn && (
@@ -1667,7 +1665,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   turn={turn}
                   events={activeSave.eventsByTurn[turn.id] || EMPTY_EVENTS}
                   isDegradedMemory={degradedTurnIdSet.has(turn.id)}
-                  terminology={terminology}
                   worldPackMeta={activeSave.worldPackMeta}
                   mergedDisplayRules={mergedDisplayRules}
                   widgetSnapshot={widgetSnapshot}
@@ -1730,7 +1727,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                         className="inline-block h-2 w-2 animate-ping rounded-full"
                         style={{ background: 'var(--accent-primary)' }}
                       />
-                      <span>{terminology.streamingLabel}</span>
+                      <span>推演生成中…</span>
                     </div>
 
                     <TurnTracePanel
@@ -1794,7 +1791,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                     color: 'var(--accent-primary-contrast)',
                   }}
                 >
-                  <span>第 {newTurnReadyHint.turnIndex} {terminology.turnUnit}已就绪 · 跳至开头</span>
+                  <span>第 {newTurnReadyHint.turnIndex} 章已就绪 · 跳至开头</span>
                 </button>
               )}
 
@@ -1848,7 +1845,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           onRecheckAftermath={onRecheckAftermath}
           stageMessage={stageMessage}
           directorMode={directorMode}
-          terminology={terminology}
           externalDraft={externalDraft}
           draftSeed={draftSeed}
           onDraftChange={(patch) => onDraftChange(activeSave.meta.id, patch)}
@@ -1901,7 +1897,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
               latestEvents={latestEvents}
               l2Volumes={activeSave.l2Volumes}
               recentFloorMemories={activeSave.recentFloorMemories}
-              terminology={terminology}
               widgetSnapshot={widgetSnapshot}
               widgetHostActions={widgetHostActions}
               onToggleEvent={(id, en) => void onToggleEvent(id, en)}
@@ -1933,7 +1928,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           latestEvents={latestEvents}
           l2Volumes={activeSave.l2Volumes}
           recentFloorMemories={activeSave.recentFloorMemories}
-          terminology={terminology}
           widgetSnapshot={widgetSnapshot}
           widgetHostActions={widgetHostActions}
           onToggleEvent={(id, en) => void onToggleEvent(id, en)}
@@ -1989,7 +1983,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       {deleteTarget && (
         <ConfirmDialog
           open
-          title={`回退第 ${deleteTarget.turnIndex} ${terminology.turnUnit}`}
+          title={`回退第 ${deleteTarget.turnIndex} 章`}
           description={`将移除第 ${deleteTarget.turnIndex} 回及之后全部回合、事件、记忆、卷宗、书签与关联研讨记录，时间线退回至第 ${Math.max(0, deleteTarget.turnIndex - 1)} 回，并恢复该回原输入与导演纸条。${hasUnsentDraft ? '当前未发送草稿将被覆盖。' : ''}`}
           confirmText={deletingTurn ? '回退中…' : '确认回退'}
           tone="danger"

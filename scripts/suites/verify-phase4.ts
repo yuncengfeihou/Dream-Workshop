@@ -65,7 +65,6 @@ import * as worldPackStudioModule from '../../src/web/components/WorldPackStudio
 import {
   buildInitialStatePatchPayload,
   normalizeCalendarConfigSlice,
-  normalizeTerminologySlice,
   resolveVerifiedWorldPackId,
   syncInitialStateProtagonist,
 } from '../../src/web/components/worldpack-studio-slices.js';
@@ -187,7 +186,6 @@ function verifyM20PureSliceBaseline(
     regions: [],
     uiConfig: {
       ...boundary.uiConfig,
-      terminology: { turnUnit: '', appName: '   ' },
       sidebarLayout: { hiddenSections: [] },
     },
   });
@@ -201,7 +199,7 @@ function verifyM20PureSliceBaseline(
   assertM20Keys(config, [
     'title', 'author', 'description', 'tags', 'defaultPresetId', 'headerFormatHint', 'uiConfig',
   ], '档案切片');
-  assertM20Keys(config.uiConfig, ['themePreset', 'defaultColorMode', 'fontPreset', 'terminology'], '档案切片 uiConfig');
+  assertM20Keys(config.uiConfig, ['themePreset', 'defaultColorMode', 'fontPreset'], '档案切片 uiConfig');
   assertM20Keys(opening, ['protagonistName', 'protagonistMode', 'defaultProtagonistProfile'], '主角与开局切片');
   assertM20Keys(mechanics, [
     'capabilities', 'calendarConfig', 'meters', 'characterMetrics', 'factionMetrics', 'buckets',
@@ -218,10 +216,6 @@ function verifyM20PureSliceBaseline(
   assert.equal(config.defaultPresetId, null, 'M2-0: 空默认预设必须归一为 null');
   assert.equal(config.headerFormatHint, '〔测·地〕', 'M2-0: 定场格式必须 trim');
   assert.deepEqual(config.tags, []);
-  for (const key of Object.keys(config.uiConfig.terminology)) {
-    assert.ok(Object.hasOwn(config.uiConfig.terminology, key));
-    assert.equal(config.uiConfig.terminology[key], null, `M2-0: 空白术语 ${key} 必须归一为 null`);
-  }
   assert.equal(Object.hasOwn(config.uiConfig, 'sidebarLayout'), false, 'M2-0: 档案切片不得触碰 sidebarLayout');
   assert.equal(Object.hasOwn(config.uiConfig, 'coverAsset'), false);
   assert.equal(Object.hasOwn(config.uiConfig, 'ambientAsset'), false);
@@ -412,21 +406,6 @@ function verifyM21DirectSliceBaseline(
     protagonistAppearance: { minAge: 0, note: '外貌描述' },
   }, 'M2-1: 历法默认标签、年龄夹取与文本语义必须稳定');
   assert.deepEqual(calendarMeta, populatedCalendarSnapshot, 'M2-1: 历法归一化不得修改填充输入');
-
-  const terminologyKeys = [
-    'turnUnit', 'submitAction', 'saveUnit', 'newSaveAction', 'exportAction', 'sandboxTitle', 'appName',
-    'prologueLabel', 'playLabel', 'libraryLabel', 'worldLabel', 'presetLabel', 'memoryLabel', 'inspectorLabel',
-    'actionPromptPrefix', 'streamingLabel', 'overviewTab', 'charactersTab', 'memoryTab', 'canonTab',
-  ] as const;
-  const emptyTerminology = Object.fromEntries(terminologyKeys.map((key) => [key, null]));
-  assert.deepEqual(normalizeTerminologySlice(), emptyTerminology, 'M2-1: 缺失术语必须保留全部显式 null 键');
-  const terminologyInput = { turnUnit: ' 章 ', appName: '   ', futureTerm: '未知' };
-  const terminologySnapshot = structuredClone(terminologyInput);
-  assert.deepEqual(normalizeTerminologySlice(terminologyInput), {
-    ...emptyTerminology,
-    turnUnit: '章',
-  }, 'M2-1: 术语必须去空白、丢弃未知键并保留 null 语义');
-  assert.deepEqual(terminologyInput, terminologySnapshot, 'M2-1: 术语归一化不得修改原对象');
 
   const sidebarMeta = structuredClone(baseline);
   const sidebarSaved = mergeWorldPackMetaPatch(sidebarMeta, {
@@ -727,7 +706,6 @@ async function verifyM20ApiBaseline(
     themePreset: 'classic_ink',
     defaultColorMode: 'light',
     fontPreset: 'classic_serif',
-    terminology: { turnUnit: '章', submitAction: '落笔' },
   };
   assert.notDeepEqual(extractConfigMetaSlice(configDraft), extractConfigMetaSlice(persisted));
   assert.deepEqual(extractMechanicsMetaSlice(configDraft), extractMechanicsMetaSlice(persisted), 'M2-0: 档案修改不得污染机制切片');
@@ -749,7 +727,6 @@ async function verifyM20ApiBaseline(
   assert.equal(persisted.uiConfig?.themePreset, 'classic_ink');
   assert.equal(persisted.uiConfig?.defaultColorMode, 'light');
   assert.equal(persisted.uiConfig?.fontPreset, 'classic_serif');
-  assert.equal(persisted.uiConfig?.terminology?.turnUnit, '章');
   assert.deepEqual(configSaved.meta, persisted);
   assertM20PreservedMeta(persisted, baseline);
 
@@ -773,12 +750,13 @@ async function verifyM20ApiBaseline(
   const oldRemovedFieldsRes = await ctx.app.request(metaRoute, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ subtitle: '旧副标题', genre: '旧题材' }),
+    body: JSON.stringify({ subtitle: '旧副标题', genre: '旧题材', uiConfig: { terminology: { turnUnit: '章' } } }),
   });
   assert.equal(oldRemovedFieldsRes.status, 200);
   persisted = (await readDetail()).meta;
   assert.equal(Object.hasOwn(persisted, 'subtitle'), false, 'M2-0: 已删字段 subtitle 不得复活');
   assert.equal(Object.hasOwn(persisted, 'genre'), false, 'M2-0: 已删字段 genre 不得复活');
+  assert.equal(Object.hasOwn(persisted.uiConfig || {}, 'terminology'), false, 'M2-0: 已删字段 uiConfig.terminology 不得复活');
 
   // (2) sidebarLayout 仅允许 hiddenSections 四白名单枚举且严格拒绝已删旧键
   const invalidSidebarPoses: Array<{ label: string; body: unknown }> = [
@@ -876,7 +854,6 @@ async function verifyM20ApiBaseline(
     meters: [],
     uiConfig: {
       ...boundary.uiConfig,
-      terminology: { turnUnit: '   ', appName: '' },
       sidebarLayout: { hiddenSections: [] },
     },
   });
@@ -903,7 +880,6 @@ async function verifyM20ApiBaseline(
   assert.equal(Object.hasOwn(persisted.calendarConfig, 'fallbackRuleText'), false);
   assert.equal(Object.hasOwn(persisted.calendarConfig, 'childTracker'), false);
   assert.equal(Object.hasOwn(persisted.calendarConfig, 'protagonistAppearance'), false);
-  assert.equal(Object.hasOwn(persisted.uiConfig || {}, 'terminology'), false);
   assertM20PreservedMeta(persisted, baseline);
 
   const initialStateResult = await m20Request<{ initialState: LiveWorldState; meta: WorldPackMeta }>(
@@ -1303,7 +1279,6 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     ...dummyMeta,
     uiConfig: {
       themePreset: 'cyber_terminal',
-      terminology: { turnUnit: '章', overviewTab: '总览' },
       coverAsset: 'asset:cover',
       ambientAsset: 'asset:ambient',
       regionAssets: { core: 'asset:region' },
@@ -1389,7 +1364,6 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   assert.equal(UI_DOMAIN_TERMS.entity, '设定词条');
   assert.equal(UI_DOMAIN_TERMS.chronicler, '场记');
   assert.ok(UI_TECHNICAL_TERM_LABELS.L0_cold.includes('极冷固定上下文'));
-  assert.equal(extractConfigMetaSlice(r4Base).uiConfig.terminology.turnUnit, '章', 'R4: 作者自定义术语必须保留');
   const ledgerEvent = {
     id: 'ev_r4', turnId: 'turn_r4', seq: 1, enabled: true, source: 'system_rule' as const, createdAt: 1,
     payload: { type: 'METER_CHANGED' as const, meterKey: 'credits', delta: -10, reason: '测试' },
@@ -1704,9 +1678,12 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   assert.ok(
     wpConfigSource13.includes('作品基本信息') &&
       wpConfigSource13.includes('作品外观（可选）') &&
-      wpConfigSource13.includes('正文写作约定（可选）') &&
+      wpConfigSource13.includes('每回开头定场格式（可选）') &&
+      !wpConfigSource13.includes('正文写作约定（可选）') &&
+      !wpConfigSource13.includes('界面术语覆盖') &&
+      !wpConfigSource13.includes('TERMINOLOGY_FIELDS') &&
       !wpConfigSource13.includes('叙事形态偏置'),
-    'v0.14: 作品档案页签必须收纳基本信息/外观折叠/正文写作约定折叠',
+    'v0.14+: 作品档案页签必须收纳基本信息/外观折叠/单行定场格式，且不含已移除的术语覆盖与独立写作约定折叠盒',
   );
   assert.ok(
     !wpOpeningPanelSource13.includes('保存排序') &&
@@ -1739,10 +1716,12 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     'utf8',
   );
   assert.ok(
-    mechanicsPanelSource14.includes('time_world') &&
+    mechanicsPanelSource14.includes('mechanics-sidebar-nav') &&
+      mechanicsPanelSource14.includes('mechanics-mobile-selector') &&
+      mechanicsPanelSource14.includes('onlyCard') &&
+      mechanicsPanelSource14.includes('time_world') &&
       mechanicsPanelSource14.includes('world_entities') &&
       mechanicsPanelSource14.includes('directives') &&
-      mechanicsPanelSource14.includes('mechanics-advanced-toggle') &&
       mechanicsPanelSource14.includes('规则试演台') &&
       mechanicsPanelSource14.includes('后台场记状态结算补充规则') &&
       mechanicsPanelSource14.includes('隐藏默认沙盘页签') &&
@@ -1752,7 +1731,7 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
       !capabilitiesPanelSource14.includes('showAgeClock') &&
       !capabilitiesPanelSource14.includes('showMetersInHeader') &&
       !capabilitiesPanelSource14.includes('setMechanicsActivePanel(\'caps\')'),
-    'v0.14: 玩法与规则必须实现开关合卡、进阶折叠、大区失焦改名与孤儿背景清理，且无旧 caps 入口',
+    'v0.14+: 玩法与规则必须实现桌面侧栏导航、移动端折叠选择器、单模块聚焦、大区失焦改名与孤儿背景清理，且无旧 caps 入口',
   );
   const openingDrawerSource14 = fs.readFileSync(
     path.join(PROJECT_ROOT, 'src/web/components/WorldPackOpeningDrawer.tsx'),

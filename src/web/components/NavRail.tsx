@@ -90,7 +90,7 @@ export const NavRail: React.FC<Props> = ({
 }) => {
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const { terminology, colorMode } = theme;
+  const { colorMode } = theme;
 
   const navItems: Array<{
     id: WorkspaceId;
@@ -232,7 +232,7 @@ export const NavRail: React.FC<Props> = ({
           type="button"
           onClick={() => onSelectWorkspace('play')}
           className="flex min-w-0 items-center gap-2.5 text-left transition-opacity hover:opacity-90"
-          title={terminology.appName}
+          title="造梦工坊"
         >
           <span
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
@@ -248,7 +248,7 @@ export const NavRail: React.FC<Props> = ({
               className="truncate text-[14px] font-semibold tracking-wide"
               style={{ color: 'var(--text-main)' }}
             >
-              {terminology.appName}
+              造梦工坊
             </span>
           )}
         </button>

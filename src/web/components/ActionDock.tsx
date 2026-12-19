@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ResolvedTerminology } from '../../shared/themes.js';
 import {
   AlertTriangle,
   Activity,
@@ -108,7 +107,6 @@ interface Props {
   onRecheckAftermath?: () => void;
   stageMessage: string;
   directorMode: DirectorMode;
-  terminology: ResolvedTerminology;
   externalDraft?: ExternalActionDraft | null;
   draftSeed?: { saveId: string; revision?: number; text: string; directorNote: string } | null;
   onDraftChange?: (patch: { text: string; directorNote: string }) => void;
@@ -177,7 +175,6 @@ export const ActionDock: React.FC<Props> = ({
   onRecheckAftermath,
   stageMessage,
   directorMode,
-  terminology,
   externalDraft,
   draftSeed,
   onDraftChange,
@@ -818,7 +815,7 @@ export const ActionDock: React.FC<Props> = ({
                 style={{ background: 'var(--accent-primary)' }}
               />
               <span className="truncate font-medium leading-none">
-                {stageMessage || terminology.streamingLabel}
+                {stageMessage || '推演生成中…'}
               </span>
               <span className="df-tabular shrink-0 font-mono text-[10.5px] opacity-80">
                 {formatTelemetryMs(elapsedMs)}
@@ -1936,13 +1933,13 @@ export const ActionDock: React.FC<Props> = ({
                 type="button"
                 onClick={() => handleSend()}
                 disabled={streaming || resyncing || aftermathPending || !text.trim()}
-                aria-label={aftermathUncertain ? '暂时无法确认后台进度，请重新检查' : aftermathPending ? '上一轮场记结算中，完成后自动解锁发送' : terminology.submitAction}
+                aria-label={aftermathUncertain ? '暂时无法确认后台进度，请重新检查' : aftermathPending ? '上一轮场记结算中，完成后自动解锁发送' : '发送'}
                 title={
                   aftermathUncertain
                     ? '暂时无法确认进度 · 重新检查'
                     : aftermathPending
                     ? `上一轮场记结算中（${aftermathStage || '整理状态与记忆'}），完成后自动解锁发送`
-                    : `${terminology.submitAction}（${enterToSend ? 'Enter' : 'Ctrl/Cmd+Enter'}）`
+                    : `发送（${enterToSend ? 'Enter' : 'Ctrl/Cmd+Enter'}）`
                 }
                 data-aftermath-locked={aftermathPending ? 'true' : undefined}
                 className="df-btn-primary df-send-btn shrink-0"

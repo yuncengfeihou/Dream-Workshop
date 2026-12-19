@@ -97,17 +97,7 @@ function sanitizeMeta(raw: JsonRecord): WorldPackMeta {
   }
   if (meta.uiConfig) {
     const ui = meta.uiConfig as JsonRecord;
-    const rawTerm = ui.terminology as JsonRecord | null | undefined;
-    if (rawTerm && typeof rawTerm === 'object') {
-      const cleanedTerm: Record<string, string> = {};
-      for (const [k, v] of Object.entries(rawTerm)) {
-        if (typeof v === 'string' && v.trim()) cleanedTerm[k] = v.trim();
-      }
-      if (Object.keys(cleanedTerm).length > 0) ui.terminology = cleanedTerm;
-      else delete ui.terminology;
-    } else if (rawTerm === null) {
-      delete ui.terminology;
-    }
+    delete ui.terminology;
   }
   meta.schemaVersion = WORLDPACK_SCHEMA_VERSION;
   return meta;

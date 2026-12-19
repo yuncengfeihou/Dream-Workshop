@@ -102,7 +102,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
   onError,
   onToast,
 }) => {
-  const { terminology } = theme;
   const [busy, setBusy] = useState<string | null>(null);
   const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState(false);
   const [personaManagerOpen, setPersonaManagerOpen] = useState(false);
@@ -681,7 +680,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
     const grp = opts?.showGroupBadge ? groupByWpId.get(wp.id) : undefined;
     const saveCount = stats?.saveCount ?? 0;
     const progressText =
-      stats && stats.latestTurnCount !== null ? `${stats.latestTurnCount}${terminology.turnUnit}` : '新';
+      stats && stats.latestTurnCount !== null ? `${stats.latestTurnCount}章` : '新';
     const lastActiveText = stats?.lastActiveAt ? new Date(stats.lastActiveAt).toLocaleDateString('zh-CN') : '尚未游玩';
 
     return (
@@ -876,7 +875,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
     const grp = showGroupBadge ? groupByWpId.get(wp.id) : undefined;
     const progressText =
       stats && stats.latestTurnCount !== null
-        ? `第 ${stats.latestTurnCount} ${terminology.turnUnit}`
+        ? `第 ${stats.latestTurnCount} 章`
         : '尚未开篇';
     const lastActiveText = stats?.lastActiveAt ? new Date(stats.lastActiveAt).toLocaleDateString('zh-CN') : '尚未游玩';
 

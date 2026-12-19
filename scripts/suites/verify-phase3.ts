@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Hono } from 'hono';
-import { DEFAULT_TERMINOLOGY, resolveUiTheme, THEME_PRESETS } from '../../src/shared/themes.js';
+import { resolveUiTheme, THEME_PRESETS } from '../../src/shared/themes.js';
 import { buildWorldPackBundleFromTemplate } from '../../src/shared/worldpack-templates.js';
 import type {
   LiveWorldState,
@@ -701,36 +701,26 @@ async function main() {
   assert.equal(violations.length, 0, `发现作品硬编码：\n${violations.join('\n')}`);
   console.log(`✅ [1/4] 扫描 ${allSrcFiles.length} 个前后端源码文件：0 处作品硬编码！\n`);
 
-  // ==================== 2. P3.3 声明式题材皮肤与术语词典验证 ====================
-  console.log('--- [2/4] 验证 P3.3 通用中性默认 UI 与声明式题材皮肤/术语切换 ---');
+  // ==================== 2. P3.3 声明式题材皮肤验证 ====================
+  console.log('--- [2/4] 验证 P3.3 通用中性默认 UI 与声明式题材皮肤切换 ---');
   assert.equal(Object.keys(THEME_PRESETS).length, 3, '应内置 3 套核心主题预设');
 
-  // 2a. 无 uiConfig 的现代/原创卡 → 默认 modern_neutral + 中性术语
+  // 2a. 无 uiConfig 的现代/原创卡 → 默认 modern_neutral
   const neutralTheme = resolveUiTheme(undefined);
   assert.equal(neutralTheme.presetId, 'modern_neutral');
-  assert.equal(neutralTheme.terminology.turnUnit, DEFAULT_TERMINOLOGY.turnUnit);
-  assert.equal(neutralTheme.terminology.submitAction, '发送');
-  assert.equal(neutralTheme.terminology.saveUnit, '存档');
 
-  // 2b. 作品切换配色皮肤，并按需合并可选 terminology 称谓覆写
+  // 2b. 作品切换配色皮肤
   const jdWp = new WorldPackStore(path.join(WORLDPACKS_DIR, 'jiang_daren.worldpack.sqlite'));
   const jdMeta = jdWp.getMeta();
   jdWp.close();
   const jdTheme = resolveUiTheme(jdMeta.uiConfig);
   assert.equal(jdTheme.presetId, 'classic_ink', '《姜大人》应自动加载 classic_ink 皮肤');
-  assert.equal(jdTheme.terminology.turnUnit, jdMeta.uiConfig?.terminology?.turnUnit?.trim() || DEFAULT_TERMINOLOGY.turnUnit);
-  assert.equal(jdTheme.terminology.submitAction, jdMeta.uiConfig?.terminology?.submitAction?.trim() || DEFAULT_TERMINOLOGY.submitAction);
-  assert.equal(jdTheme.terminology.saveUnit, jdMeta.uiConfig?.terminology?.saveUnit?.trim() || DEFAULT_TERMINOLOGY.saveUnit);
 
-  // 2c. 赛博测试卡（含部分自定义术语覆写）+ 用户手动覆写测试
+  // 2c. 赛博测试卡 + 用户手动覆写测试
   const cyberTheme = resolveUiTheme({
     themePreset: 'cyber_terminal',
-    terminology: { turnUnit: '周期' },
   });
   assert.equal(cyberTheme.presetId, 'cyber_terminal');
-  assert.equal(cyberTheme.terminology.turnUnit, '周期');
-  assert.equal(cyberTheme.terminology.submitAction, DEFAULT_TERMINOLOGY.submitAction);
-  assert.equal(cyberTheme.terminology.saveUnit, DEFAULT_TERMINOLOGY.saveUnit);
 
   const userForcedTheme = resolveUiTheme(jdMeta.uiConfig, {
     themePreset: 'modern_neutral',
@@ -738,7 +728,7 @@ async function main() {
   });
   assert.equal(userForcedTheme.presetId, 'modern_neutral');
   assert.equal(userForcedTheme.colorMode, 'light');
-  console.log('✅ [2/4] 3 套主题预设 + 中性默认术语 + 《姜大人》自动换肤 + 赛博/覆写全部通过！\n');
+  console.log('✅ [2/4] 3 套主题预设 + 《姜大人》自动换肤 + 赛博/覆写全部通过！\n');
 
   // ==================== 3. 启动临时测试服务端，端到端压测全部 P3.1 CRUD API ====================
   console.log('--- [3/4] 启动独立测试端口验证全部 P3.1 后端全透视与资产 CRUD API ---');

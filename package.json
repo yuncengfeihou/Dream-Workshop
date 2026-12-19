@@ -15,6 +15,7 @@
     "test:lifecycle": "tsx scripts/suites/verify-lifecycle-hardening.ts",
     "test:v2": "tsx scripts/suites/verify-memory-v2.ts",
     "test:plugins": "tsx scripts/suites/verify-plugins.ts",
+    "test:hypno-link": "tsx scripts/suites/verify-hypno-link.ts",
     "plugin:check": "tsx scripts/suites/check-plugin.ts",
     "test:rollback": "tsx scripts/suites/verify-timeline-rollback.ts",
     "test:lifecycle-live": "tsx scripts/suites/verify-live-context-lifecycle.ts",

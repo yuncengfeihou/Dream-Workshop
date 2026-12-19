@@ -1154,16 +1154,22 @@ export class PluginManager {
         if (message.ok) {
           pending.resolve(message.result);
         } else {
-          const status =
-            message.errorCode === 'ACTION_NOT_FOUND'
+          const status: 400 | 404 | 409 | 502 | 504 =
+            message.errorCode === 'ACTION_NOT_FOUND' || message.errorStatus === 404
               ? 404
               : message.errorStatus === 409
                 ? 409
                 : message.errorStatus === 400
                   ? 400
-                  : 502;
+                  : message.errorStatus === 504
+                    ? 504
+                    : 502;
           pending.reject(
-            new PluginManagerError(message.error || '插件动作执行失败', status as 400 | 404 | 409 | 502, message.errorCode || 'ACTION_FAILED'),
+            new PluginManagerError(
+              message.error || '插件动作执行失败',
+              status,
+              message.errorCode || 'ACTION_FAILED',
+            ),
           );
         }
         return;
@@ -1228,6 +1234,10 @@ export class PluginManager {
       this.sendRpcResult(requestId, true, result, undefined, undefined, undefined, generation);
     } catch (err) {
       const e = err as Error & { code?: string; status?: number };
+      const isNotFound =
+        (method.startsWith('saves.') || method.startsWith('worldpacks.')) &&
+        err instanceof Error &&
+        /^(?:Save|WorldPack)\s+not found/i.test(err.message);
       const status =
         typeof e?.status === 'number'
           ? e.status
@@ -1235,13 +1245,15 @@ export class PluginManager {
             ? 409
             : e instanceof SaveLifecycleHttpError
               ? e.status
-              : 502;
+              : isNotFound
+                ? 404
+                : 502;
       this.sendRpcResult(
         requestId,
         false,
         undefined,
         err instanceof Error ? err.message : String(err),
-        e?.code || 'RPC_FAILED',
+        e?.code || (isNotFound ? 'NOT_FOUND' : 'RPC_FAILED'),
         status,
         generation,
       );

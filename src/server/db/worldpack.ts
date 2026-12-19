@@ -144,12 +144,6 @@ export function mergeWorldPackMetaPatch(
       ...(cur.uiConfig || {}),
       ...patch.uiConfig,
     };
-    const nextTerm = cleanNullableRecord(
-      cur.uiConfig?.terminology as Record<string, unknown> | undefined,
-      patch.uiConfig.terminology as Record<string, unknown> | undefined,
-    );
-    if (nextTerm) mergedUi.terminology = nextTerm;
-    else delete mergedUi.terminology;
 
     const nextPalette = cleanNullableRecord(
       cur.uiConfig?.paletteOverrides as Record<string, unknown> | undefined,

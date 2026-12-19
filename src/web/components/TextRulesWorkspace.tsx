@@ -836,8 +836,11 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     return (
       <div
         key={`${tier}::${r.id}`}
-        className="df-rule-row"
         data-selected={selected ? 'true' : 'false'}
+        className="w-full cursor-pointer rounded-xl p-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]"
+        style={{
+          background: selected ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+        }}
         onClick={async () => {
           if (isBuiltin) {
             if (ruleDirty) {
@@ -874,7 +877,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
       >
         <div className="flex items-center justify-between gap-2">
           <span
-            className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-[12.5px] font-medium"
+            className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs font-semibold"
             style={{
               color: 'var(--text-main)',
               opacity: status === 'active' || selected ? 1 : 0.56,
@@ -885,7 +888,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
             {isBuiltin && <Lock className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-secondary)' }} />}
             <span className="truncate">{r.name}</span>
           </span>
-          {!isBuiltin && (
+          {!isBuiltin ? (
             <div className="shrink-0">
               <DfSwitch
                 checked={r.enabled}
@@ -904,13 +907,23 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                 }}
               />
             </div>
+          ) : (
+            <span
+              className="df-badge h-4.5 shrink-0 px-1.5 text-[10px] font-medium"
+              style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
+            >
+              只读
+            </span>
           )}
         </div>
 
-        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]" style={{ color: 'var(--text-muted)' }}>
           <span
             className="rounded px-1.5 py-0.5 font-medium"
-            style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+            style={{
+              background: selected ? 'var(--bg-panel)' : 'var(--bg-app)',
+              color: 'var(--text-secondary)',
+            }}
           >
             {TIER_LABELS[tier]}
           </span>
@@ -927,11 +940,21 @@ export const TextRulesWorkspace: React.FC<Props> = ({
             </span>
           )}
           {status === 'disabled' && (
-            <span className="rounded px-1.5 py-0.5" style={{ background: 'var(--bg-elevated)' }}>
+            <span className="rounded px-1.5 py-0.5" style={{ background: 'var(--bg-panel)' }}>
               已停用
             </span>
           )}
         </div>
+
+        {r.pattern && (
+          <div
+            className="mt-1 truncate font-mono text-[10.5px] opacity-80"
+            style={{ color: 'var(--text-secondary)' }}
+            title={r.pattern}
+          >
+            {r.pattern}
+          </div>
+        )}
       </div>
     );
   };
@@ -1228,7 +1251,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2 text-xs">
+          <div className="flex-1 space-y-1.5 overflow-y-auto p-2 text-xs">
             {(filterTier === 'worldpack' || filterTier === 'all') && loadingWp && (
               <div className="py-4 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 正在读取作品正则…
@@ -1274,7 +1297,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                       )}
                     </button>
                     {builtinGroupExpanded && (
-                      <div className="mt-1 space-y-0.5">
+                      <div className="mt-1.5 space-y-1.5">
                         {visibleBuiltinEntries.map(renderRuleEntry)}
                       </div>
                     )}

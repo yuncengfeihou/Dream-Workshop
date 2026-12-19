@@ -188,7 +188,7 @@ export const TurnInspectContent: React.FC<Props> = ({
   traceSteps,
   isLive = false,
   initialTab = 'entities',
-  turnUnit = '回',
+  turnUnit = '章',
   className = '',
   cacheDiff = null,
   writerContextWindowTokens = null,

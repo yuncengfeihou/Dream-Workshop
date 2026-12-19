@@ -2,7 +2,6 @@ import type {
   ThemePresetId,
   UiColorMode,
   UiFontPreset,
-  UiTerminology,
   WorldPackUiConfig,
 } from './types.js';
 
@@ -51,31 +50,6 @@ export interface ThemePresetDefinition {
   dark: ThemePalette;
   light: ThemePalette;
 }
-
-export const DEFAULT_TERMINOLOGY = {
-  appName: '造梦工坊',
-  turnUnit: '章',
-  prologueLabel: '序幕',
-  submitAction: '发送',
-  saveUnit: '存档',
-  newSaveAction: '新建存档',
-  exportAction: '导出正文',
-  playLabel: '游玩台',
-  libraryLabel: '作品书架',
-  worldLabel: '世界百科',
-  presetLabel: '预设与规则',
-  memoryLabel: '记忆与分支',
-  inspectorLabel: '透视与设置',
-  actionPromptPrefix: '行动',
-  streamingLabel: '推演生成中…',
-  sandboxTitle: '实时沙盘',
-  overviewTab: '局势',
-  charactersTab: '角色',
-  memoryTab: '记忆',
-  canonTab: '典籍',
-} as const;
-
-export type ResolvedTerminology = Required<UiTerminology>;
 
 const CLEAN_UI_SANS =
   '"Inter", "Noto Sans SC", "Source Han Sans CN", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif';
@@ -366,7 +340,6 @@ export interface ResolvedUiTheme {
   preset: ThemePresetDefinition;
   palette: ThemePalette;
   fonts: (typeof FONT_PRESET_STACKS)[UiFontPreset];
-  terminology: ResolvedTerminology;
 }
 
 export function resolveUiTheme(
@@ -425,16 +398,6 @@ export function resolveUiTheme(
     proseLineHeight: userOverride?.proseScale ? scaleMeta.lineHeight : baseFonts.proseLineHeight,
   };
 
-  const terminology: ResolvedTerminology = { ...DEFAULT_TERMINOLOGY };
-  if (uiConfig?.terminology) {
-    for (const key of Object.keys(DEFAULT_TERMINOLOGY) as Array<keyof ResolvedTerminology>) {
-      const val = uiConfig.terminology[key];
-      if (typeof val === 'string' && val.trim()) {
-        terminology[key] = val.trim();
-      }
-    }
-  }
-
   return {
     presetId,
     colorMode,
@@ -444,7 +407,6 @@ export function resolveUiTheme(
     preset,
     palette,
     fonts,
-    terminology,
   };
 }
 

@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ResolvedTerminology } from '../../shared/themes.js';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -66,7 +65,6 @@ interface Props {
   onSwitchSave?: (saveId: string) => void;
   onJumpToPlay?: () => void;
   onJumpToTurnInPlay?: (turnIndex: number) => void;
-  terminology: ResolvedTerminology;
   resyncingTurnId?: string | null;
   onSaveMutated: () => Promise<void>;
   onResyncTurn?: (
@@ -113,7 +111,6 @@ export const MemoryDagWorkspace: React.FC<Props> = ({
   onSwitchSave,
   onJumpToPlay,
   onJumpToTurnInPlay,
-  terminology,
   resyncingTurnId,
   onSaveMutated,
   onResyncTurn,
@@ -369,11 +366,11 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
       if (mode === 'suppress') {
         showToast(
           archivedVol
-            ? `已抹除第 ${fm.turnIndex} ${terminology.turnUnit}记忆（如需同步移除第 ${archivedVol.volumeIndex} 卷描述，请点击「重新总结」）`
-            : `已永久隐藏第 ${fm.turnIndex} ${terminology.turnUnit}记忆`,
+            ? `已抹除第 ${fm.turnIndex} 章记忆（如需同步移除第 ${archivedVol.volumeIndex} 卷描述，请点击「重新总结」）`
+            : `已永久隐藏第 ${fm.turnIndex} 章记忆`,
         );
       } else {
-        showToast(`已清除第 ${fm.turnIndex} ${terminology.turnUnit}记忆，可前往该回合点击「重抽场记」重新提取`);
+        showToast(`已清除第 ${fm.turnIndex} 章记忆，可前往该回合点击「重抽场记」重新提取`);
       }
     } catch (err) {
       pushError('记忆删除', '删除记忆卡失败', err);
@@ -551,11 +548,11 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
         return {
           value: s.id,
           label: s.title,
-          badge: `${s.turnCount}${terminology.turnUnit}`,
+          badge: `${s.turnCount}章`,
           description: `${workPrefix}${s.eraDate} · ${s.location}`,
         };
       }),
-    [saves, worldpacks.length, workTitleById, terminology.turnUnit],
+    [saves, worldpacks.length, workTitleById],
   );
 
   const handleExportVolumes = () => {
@@ -617,8 +614,8 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
               disabled={streaming}
               onChange={(val) => val && val !== activeSave.meta.id && onSwitchSave(val)}
               options={archiveSaveOptions}
-              placeholder={`切换${terminology.saveUnit}`}
-              title={`切换查阅的${terminology.saveUnit}`}
+              placeholder="切换存档"
+              title="切换查阅的存档"
               variant="subtle"
               size="sm"
               className="min-w-0 flex-1 font-medium sm:w-64 sm:flex-none"
@@ -775,7 +772,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
 
             {memories.length === 0 ? (
               <div className="df-card flex flex-col items-center gap-3 py-12 text-center" style={{ color: 'var(--text-muted)' }}>
-                <div>暂无匹配的剧情记忆（推进至少 1 {terminology.turnUnit}后自动生成）。</div>
+                <div>暂无匹配的剧情记忆（推进至少 1 章后自动生成）。</div>
                 {onJumpToPlay && !memQuery.trim() && !memArcTag && (
                   <button
                     type="button"
@@ -801,7 +798,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                         <div className="space-y-3">
                           <div className="flex items-center justify-between">
                             <span className="font-bold" style={{ color: 'var(--accent-primary)' }}>
-                              纠错编辑 · 第 {fm.turnIndex} {terminology.turnUnit}记忆
+                              纠错编辑 · 第 {fm.turnIndex} 章记忆
                             </span>
                             <div className="flex gap-2">
                               <button onClick={() => setEditingMem(null)} className="df-btn px-3 py-1">
@@ -872,7 +869,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-bold" style={{ color: 'var(--accent-primary)' }}>
-                                第 {fm.turnIndex} {terminology.turnUnit}
+                                第 {fm.turnIndex} 章
                               </span>
                               <span style={{ color: 'var(--text-muted)' }}>
                                 {fm.eraDate}
@@ -1775,7 +1772,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
 
             {activeSave.l2Volumes.length === 0 ? (
               <div className="df-card py-14 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                当前尚无已归档的阶段卷宗（推进超过 8 {terminology.turnUnit}后将自动归纳早期章节生成卷宗）。
+                当前尚无已归档的阶段卷宗（推进超过 8 章后将自动归纳早期章节生成卷宗）。
               </div>
             ) : (
               activeSave.l2Volumes.map((v) => (
@@ -1799,7 +1796,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                         className="rounded-full px-2.5 py-0.5 font-mono text-[11px]"
                         style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
                       >
-                        第 {v.fromTurnIndex} – {v.toTurnIndex} {terminology.turnUnit}
+                        第 {v.fromTurnIndex} – {v.toTurnIndex} 章
                       </span>
                       <button
                         type="button"
@@ -1936,8 +1933,8 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-bold" style={{ color: 'var(--accent-primary)' }}>
                                   {node.turnIndex === 0
-                                    ? terminology.prologueLabel
-                                    : `第 ${node.turnIndex} ${terminology.turnUnit}`}
+                                    ? '序幕'
+                                    : `第 ${node.turnIndex} 章`}
                                 </span>
                                 {node.aftermathStatus === 'failed' && (
                                   <span
@@ -2038,7 +2035,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-mono font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                                第{turnIndex}{terminology.turnUnit}
+                                第{turnIndex}章
                               </span>
                               <span
                                 className="rounded px-1.5 py-0.5 text-[10px]"

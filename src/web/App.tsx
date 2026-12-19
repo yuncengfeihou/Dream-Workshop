@@ -491,7 +491,7 @@ export const App: React.FC = () => {
 
   useLayoutEffect(() => {
     applyUiThemeToDocument(resolvedTheme);
-    document.title = `${resolvedTheme.terminology.appName}${
+    document.title = `造梦工坊${
       activeSave ? ` · ${activeSave.worldPackMeta.title}` : ''
     }`;
   }, [resolvedTheme, activeSave?.worldPackMeta.title]);
@@ -2496,7 +2496,6 @@ export const App: React.FC = () => {
   const isStreamingCurrentSave = streaming && streamingSaveId === activeSave?.meta.id;
   const activeOpenLoopsCount =
     activeSave?.state.openLoops.filter((l) => l.status === 'open' || l.status === 'progressed').length ?? 0;
-  const { terminology } = resolvedTheme;
 
   const handleSelectWorkspace = useCallback(
     async (ws: WorkspaceId) => {
@@ -2659,12 +2658,12 @@ export const App: React.FC = () => {
           value: s.id,
           label: s.title,
           badge: s.forkedFromTitle
-            ? `平行线 · ${s.turnCount}${terminology.turnUnit}`
-            : `${s.turnCount}${terminology.turnUnit}`,
+            ? `平行线 · ${s.turnCount}章`
+            : `${s.turnCount}章`,
           description: `${forkOrigin}${s.eraDate} · ${s.location}`,
         };
       }),
-    [visibleHeaderSaves, terminology.turnUnit],
+    [visibleHeaderSaves],
   );
 
   const allWorkMenuOptions = useMemo(() => {
@@ -2687,14 +2686,14 @@ export const App: React.FC = () => {
           out.push({
             value: `save:${save.id}`,
             label: save.title,
-            badge: `${save.turnCount}${terminology.turnUnit}`,
+            badge: `${save.turnCount}章`,
             description: `${save.eraDate} · ${save.location}`,
           });
         }
       }
     }
     return out;
-  }, [sortedAllWorkEntries, expandedWorkIds, terminology.turnUnit]);
+  }, [sortedAllWorkEntries, expandedWorkIds]);
 
   const saveSelectOptions = useMemo(
     () => (effectiveSaveMenuScope === 'all' ? allWorkMenuOptions : currentScopeSaveOptions),
@@ -2860,7 +2859,7 @@ export const App: React.FC = () => {
                   <div className="absolute inset-0 overflow-hidden rounded-[inherit]">
                     <img
                       src={activeCoverUrl}
-                      alt={activeSave?.worldPackMeta.title || terminology.appName}
+                      alt={activeSave?.worldPackMeta.title || '造梦工坊'}
                       className="h-full w-full object-cover"
                       onError={() => setCoverImgError(true)}
                     />
@@ -2906,8 +2905,8 @@ export const App: React.FC = () => {
               }}
               options={saveSelectOptions}
               selectedLabel={activeSave?.meta.title || ''}
-              placeholder={`选择${terminology.saveUnit}`}
-              title={`切换${terminology.saveUnit}`}
+              placeholder="选择存档"
+              title="切换存档"
               emptyText="暂无聊天会话"
               variant="subtle"
               size="sm"
@@ -3094,8 +3093,7 @@ export const App: React.FC = () => {
                             color: 'var(--text-muted)',
                           }}
                         >
-                          {save.turnCount}
-                          {terminology.turnUnit}
+                          {save.turnCount}章
                         </span>
                         {selected && (
                           <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
@@ -3263,7 +3261,7 @@ export const App: React.FC = () => {
                     <span className="truncate">
                       {activeSave
                         ? `${activeSave.worldPackMeta.title.split(/[（(]/)[0].trim()} · 新开会话`
-                        : terminology.newSaveAction}
+                        : '新建存档'}
                     </span>
                   </button>
                   <button
@@ -3615,7 +3613,6 @@ export const App: React.FC = () => {
             onSwitchOpening={handleSwitchOpening}
             onOpenNewSave={openNewSaveModal}
             mergedDisplayRules={mergedDisplayRules}
-            terminology={terminology}
             colorMode={resolvedTheme.colorMode}
             onSubmitTurn={handleSubmitTurnAction}
             onAbortTurn={handleAbortTurn}
@@ -3676,7 +3673,7 @@ export const App: React.FC = () => {
               <Sparkles className="h-6 w-6" />
             </div>
             <div>
-              <h2 className="text-base font-semibold">欢迎来到{terminology.appName}</h2>
+              <h2 className="text-base font-semibold">欢迎来到造梦工坊</h2>
               <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
                 选择一个原生作品与开场白，开启你的交互式长篇叙事旅程
               </p>
@@ -3687,7 +3684,7 @@ export const App: React.FC = () => {
               className="df-btn-primary h-9 px-5 text-xs"
             >
               <Plus className="h-4 w-4" />
-              <span>{terminology.newSaveAction}</span>
+              <span>新建存档</span>
             </button>
           </div>
         )}
@@ -3779,7 +3776,6 @@ export const App: React.FC = () => {
               setWorkspace('play');
               void handleJumpToTurn(turnIndex);
             }}
-            terminology={terminology}
             resyncingTurnId={resyncingTurnId}
             aftermathLocked={aftermathLocked}
             onSaveMutated={() => refreshActiveSave(activeSave.meta.id, { onlyIfCurrent: true })}
@@ -3807,7 +3803,7 @@ export const App: React.FC = () => {
             >
               <Brain className="h-5 w-5" />
             </div>
-            <div className="text-sm font-semibold">暂无已加载的{terminology.saveUnit}</div>
+            <div className="text-sm font-semibold">暂无已加载的存档</div>
             <p className="max-w-xs text-xs" style={{ color: 'var(--text-muted)' }}>
               返回聊天会话选择或新建一条会话后，即可在此查阅剧情记忆、伏笔、角色变化与时间线。
             </p>
@@ -3826,7 +3822,7 @@ export const App: React.FC = () => {
                 className="df-btn-primary h-8 px-3.5 text-xs"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>{terminology.newSaveAction}</span>
+                <span>新建存档</span>
               </button>
             </div>
           </div>
@@ -3845,7 +3841,6 @@ export const App: React.FC = () => {
             onOpenNoticeHistory={() => setNoticeModalOpen(true)}
             jumpRequest={settingsJump}
             settings={settings}
-            terminology={terminology}
             onSettingsUpdated={(next) => {
               setSettings(next);
               setGlobalTextRules(next.globalTextRules);
@@ -3954,7 +3949,7 @@ export const App: React.FC = () => {
             >
               <div>
                 <h2 className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                  {terminology.newSaveAction} · 选择作品与开场白
+                  新建存档 · 选择作品与开场白
                 </h2>
                 <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   同一作品可开启多条独立存档；进入序幕后仍支持原地切换开场白
