@@ -49,6 +49,7 @@ interface Props {
   isMobile?: boolean;
   worldpacks: WorldPackListItem[];
   presets: PresetDocument[];
+  defaultGeneralPresetId?: string | null;
   saves: SaveListItem[];
   preferredWorldPackId?: string;
   preferredPresetId?: string;
@@ -155,12 +156,17 @@ function resolveScopedPresetId(
   wpId: string,
   presets: PresetDocument[],
   preferred?: string,
-  defaultWpPresetId?: string,
+  defaultGeneralPresetId?: string | null,
 ): string {
-  const allowed = presets.filter((p) => !p.ownerWorldPackId || p.ownerWorldPackId === wpId);
+  const exclusive = presets.find((p) => p.ownerWorldPackId === wpId);
+  const general = presets.filter((p) => !p.ownerWorldPackId);
+  const allowed = exclusive ? [exclusive, ...general] : general;
   if (preferred && allowed.some((p) => p.id === preferred)) return preferred;
-  if (defaultWpPresetId && allowed.some((p) => p.id === defaultWpPresetId)) return defaultWpPresetId;
-  return allowed.find((p) => !p.ownerWorldPackId)?.id || allowed[0]?.id || presets[0]?.id || '';
+  if (exclusive) return exclusive.id;
+  if (defaultGeneralPresetId && general.some((p) => p.id === defaultGeneralPresetId)) {
+    return defaultGeneralPresetId;
+  }
+  return general[0]?.id || allowed[0]?.id || presets[0]?.id || '';
 }
 
 export const ContextOverviewWorkspace: React.FC<Props> = ({
@@ -169,6 +175,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
   isMobile = false,
   worldpacks,
   presets,
+  defaultGeneralPresetId = null,
   saves,
   preferredWorldPackId,
   preferredPresetId,
@@ -187,7 +194,6 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     activeWorldPackId ||
     worldpacks[0]?.id ||
     '';
-  const initialWp = worldpacks.find((w) => w.id === initialWpId);
   const [selectedWpId, setSelectedWpId] = useState<string>(initialWpId);
   const [selectedPresetId, setSelectedPresetId] = useState<string>(() =>
     resolveScopedPresetId(
@@ -196,7 +202,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       (jumpIntent && jumpIntent.nonce > 0 ? jumpIntent.presetId : undefined) ||
         preferredPresetId ||
         activePresetId,
-      initialWp?.defaultPresetId,
+      defaultGeneralPresetId,
     ),
   );
   const [perspective, setPerspective] = useState<ContextPerspective>('writer');
@@ -235,12 +241,11 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     if (nextWp) {
       setSelectedWpId(nextWp);
       onSelectedWorldPackChange?.(nextWp);
-      const wpItem = worldpacks.find((w) => w.id === nextWp);
       const nextPreset = resolveScopedPresetId(
         nextWp,
         presets,
         jumpIntent?.presetId || preferredPresetId,
-        wpItem?.defaultPresetId,
+        defaultGeneralPresetId,
       );
       setSelectedPresetId(nextPreset);
       if (nextPreset) onSelectedPresetChange?.(nextPreset);
@@ -267,8 +272,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
   const handleSelectWorldPack = (nextWpId: string) => {
     setSelectedWpId(nextWpId);
     onSelectedWorldPackChange?.(nextWpId);
-    const wpItem = worldpacks.find((w) => w.id === nextWpId);
-    const nextPresetId = resolveScopedPresetId(nextWpId, presets, undefined, wpItem?.defaultPresetId);
+    const nextPresetId = resolveScopedPresetId(nextWpId, presets, undefined, defaultGeneralPresetId);
     setSelectedPresetId(nextPresetId);
     if (nextPresetId) onSelectedPresetChange?.(nextPresetId);
     setShowAllTurnSaves(false);
@@ -283,19 +287,19 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     onSelectedPresetChange?.(nextPresetId);
   };
 
-  const scopedPresets = useMemo(
-    () => presets.filter((p) => !p.ownerWorldPackId || p.ownerWorldPackId === selectedWpId),
-    [presets, selectedWpId],
-  );
+  const scopedPresets = useMemo(() => {
+    const exclusive = presets.filter((p) => p.ownerWorldPackId && p.ownerWorldPackId === selectedWpId);
+    const general = presets.filter((p) => !p.ownerWorldPackId);
+    return [...exclusive, ...general];
+  }, [presets, selectedWpId]);
 
   useEffect(() => {
     if (!selectedWpId) return;
     if (selectedPresetId && scopedPresets.some((p) => p.id === selectedPresetId)) return;
-    const wpItem = worldpacks.find((w) => w.id === selectedWpId);
-    const nextPresetId = resolveScopedPresetId(selectedWpId, presets, undefined, wpItem?.defaultPresetId);
+    const nextPresetId = resolveScopedPresetId(selectedWpId, presets, undefined, defaultGeneralPresetId);
     setSelectedPresetId(nextPresetId);
     if (nextPresetId) onSelectedPresetChange?.(nextPresetId);
-  }, [presets, scopedPresets, selectedPresetId, selectedWpId, worldpacks, onSelectedPresetChange]);
+  }, [presets, scopedPresets, selectedPresetId, selectedWpId, defaultGeneralPresetId, onSelectedPresetChange]);
 
   const currentPreset = useMemo(
     () => presets.find((p) => p.id === selectedPresetId) || null,
@@ -568,7 +572,6 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     if (perspective === 'chronicler') {
       const bg = worldCtx?.backgroundRules;
       const effectiveDims = ['积极破局', '情感互动', '暗中探查', '借势应对', '稳健蓄力'];
-      const headerLine = bg?.headerFormatHint ? `【场景状态栏格式约束】\n${bg.headerFormatHint}` : '';
       const chroniclerRuleLine = bg?.chroniclerExtraRules
         ? `【场记补充抽取规则】\n${bg.chroniclerExtraRules}`
         : '（未配置额外抽取规则，按引擎内置规范抽取记忆与事件）';
@@ -576,7 +579,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         ? `【正文事后质检护栏】${bg.guardrailEnabled ? `已开启（${bg.guardrailRulesCount} 条自定义规则）` : '已关闭'}`
         : '';
       const dimsLine = `【行动选项维度（nextOptions · 引擎默认）】\n${effectiveDims.join(' / ')}`;
-      const bgText = [dimsLine, chroniclerRuleLine, headerLine, guardrailLine].filter(Boolean).join('\n\n');
+      const bgText = [dimsLine, chroniclerRuleLine, guardrailLine].filter(Boolean).join('\n\n');
 
       blocks.push({
         id: 'chronicler-l0-background-rules',
@@ -707,33 +710,33 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       },
     });
 
-    // 2. L0_cold: 作品规则 / 导演后台约束
+    // 2. L0_cold: 引擎内置写作规范
     if (perspective === 'writer') {
       blocks.push({
         id: 'writer-l0-world-rules',
         layer: 'L0_cold',
-        title: '作品每回开头定场格式',
-        sourceLabel: '作品档案 · 每回开头定场格式',
-        status: worldCtx?.writerRulesText.trim() ? 'configured' : 'runtime',
+        title: '引擎正文纯净写作规则（<writer_rules>）',
+        sourceLabel: '引擎内置基线（状态栏与排版格式请在预设或常驻词条中定义）',
+        status: 'configured',
         estTokens: worldCtx?.writerRulesEstTokens || 0,
         summary: summarizeLines(worldCtx?.writerRulesText || ''),
-        fullText: worldCtx?.writerRulesText || '（当前作品未配置额外正文定场格式约定）',
-        jump: { section: 'world', worldPackId: meta.id, worldTab: 'config', configExpand: 'writing' },
+        fullText: worldCtx?.writerRulesText || '（由引擎内置输出纯净正文边界规范）',
+        jump: { section: 'presets', presetId: selectedPresetId },
       });
     } else {
       const text = worldCtx?.writerRulesText?.trim()
-        ? `【导演/主笔写作规则与定场约定】\n${worldCtx.writerRulesText.trim()}`
+        ? `【导演/主笔写作规范】\n${worldCtx.writerRulesText.trim()}`
         : '';
       blocks.push({
         id: 'director-l0-background-rules',
         layer: 'L0_cold',
-        title: '导演专属规则与常驻设定红线',
-        sourceLabel: '作品常驻词条 <constant_lore> + 每回开头定场格式',
+        title: '导演常驻设定红线与写作规范',
+        sourceLabel: '引擎内置基线 + 作品常驻词条 <constant_lore>',
         status: text ? 'configured' : 'runtime',
         estTokens: estimateCharsTokens(text),
         summary: summarizeLines(text),
         fullText: text || '（世界公理、角色底线与防机械顺从默认指令统一以常驻词条 <constant_lore> 为准）',
-        jump: { section: 'world', worldPackId: meta.id, worldTab: 'config', configExpand: 'writing' },
+        jump: { section: 'world', worldPackId: meta.id, worldTab: 'entities' },
       });
     }
 
@@ -983,13 +986,13 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                 options={worldpacks.map((w) => ({
                   value: w.id,
                   label: w.title,
-                  description: w.defaultPresetId ? '已绑定默认预设' : undefined,
+                  description: w.exclusivePresetId ? '已设专属预设' : '使用默认通用预设',
                 }))}
               />
             </label>
             <label className="flex min-w-0 flex-col gap-1">
               <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                配套预设（共享 + 本作专属）
+                配套预设（本作专属 + 通用）
               </span>
               <DfSelect
                 value={selectedPresetId}
@@ -998,7 +1001,12 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                 className="w-full"
                 options={scopedPresets.map((p) => ({
                   value: p.id,
-                  label: p.ownerWorldPackId ? `${p.name}（作品专属）` : p.name,
+                  label: p.name,
+                  badge: p.ownerWorldPackId
+                    ? '专属'
+                    : p.id === defaultGeneralPresetId
+                      ? '默认'
+                      : '通用',
                 }))}
               />
             </label>

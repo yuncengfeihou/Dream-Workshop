@@ -48,7 +48,6 @@ function makeMeta(): WorldPackMeta {
     author: 'Tester',
     workKind: 'original',
     protagonistName: '沈砚',
-    headerFormatHint: '〔日期 · 地点 · 天气〕',
     calendarConfig: {
       daysPerYear: 365,
       benchmarks: [{ name: '陆青', baseAge: 24 }],

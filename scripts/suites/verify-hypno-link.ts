@@ -294,7 +294,7 @@ function staticContractTests(): void {
 function makeMeta(): WorldPackMeta {
   return {
     schemaVersion: 6, protagonistMode: 'customizable', id: 'wp_hypno_suite', title: 'HYPNO 回归通用世界', description: '通用现代题材',
-    author: 'HypnoTester', workKind: 'original', protagonistName: '沈砚', headerFormatHint: '〔日期 · 地点 · 天气〕',
+    author: 'HypnoTester', workKind: 'original', protagonistName: '沈砚',
     calendarConfig: { daysPerYear: 365, benchmarks: [{ name: '陆青', baseAge: 24 }], generationMilestones: [] },
     meters: [{ key: 'points', label: '积分', min: 0, max: 100, allowChroniclerDecrease: false }],
     buckets: [{ key: 'plot', label: '线索账本', isPlotLedger: true }],

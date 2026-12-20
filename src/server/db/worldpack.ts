@@ -252,13 +252,6 @@ export function mergeWorldPackMetaPatch(
       ? ''
       : String(descriptionRaw).trim().slice(0, 2000);
 
-  let nextDefaultPresetId = cur.defaultPresetId;
-  if ('defaultPresetId' in patch) {
-    const rawId = (patch as { defaultPresetId?: string | null }).defaultPresetId;
-    const cleanId = typeof rawId === 'string' ? rawId.trim() : '';
-    nextDefaultPresetId = cleanId || undefined;
-  }
-
   const nextProtagonistMode =
     patch.protagonistMode === 'fixed' || patch.protagonistMode === 'customizable'
       ? patch.protagonistMode
@@ -272,7 +265,6 @@ export function mergeWorldPackMetaPatch(
     tags: sanitizedTags,
     schemaVersion: Math.max(WORLDPACK_SCHEMA_VERSION, cur.schemaVersion || WORLDPACK_SCHEMA_VERSION),
     protagonistMode: nextProtagonistMode,
-    ...(nextDefaultPresetId ? { defaultPresetId: nextDefaultPresetId } : {}),
     capabilities:
       patch.capabilities !== undefined
         ? {
@@ -309,9 +301,6 @@ export function mergeWorldPackMetaPatch(
         ? normalizeMeterTurnLimits(patch.factionMetrics)
         : cur.factionMetrics,
   };
-  if (!nextDefaultPresetId) {
-    delete merged.defaultPresetId;
-  }
   if ('description' in patch) {
     if (cleanedDescription) merged.description = cleanedDescription;
     else delete merged.description;
@@ -323,13 +312,11 @@ export function mergeWorldPackMetaPatch(
     if (cleanProfile) merged.defaultProtagonistProfile = cleanProfile;
     else delete merged.defaultProtagonistProfile;
   }
-  if ('headerFormatHint' in patch) {
-    const rawHint = (patch as { headerFormatHint?: unknown }).headerFormatHint;
-    merged.headerFormatHint = typeof rawHint === 'string' ? rawHint.trim() : '';
-  }
   const legacyCarrier = merged as unknown as Record<string, unknown>;
   delete legacyCarrier.subtitle;
   delete legacyCarrier.genre;
+  delete legacyCarrier.headerFormatHint;
+  delete legacyCarrier.defaultPresetId;
 
   if (patch.regions !== undefined && merged.uiConfig?.regionAssets) {
     const allowedRegionNames = new Set(

@@ -80,6 +80,7 @@ const EXPECTED_API_ROUTES = [
   ['DELETE', '/api/worldpacks/:id/openings/:openingId'],
   ['POST', '/api/worldpacks/:id/simulate'],
   ['GET', '/api/presets'],
+  ['PUT', '/api/presets/:id/default'],
   ['POST', '/api/presets'],
   ['POST', '/api/presets/import'],
   ['GET', '/api/presets/:id'],
@@ -171,15 +172,15 @@ const EXPECTED_API_ROUTES = [
 ] as const satisfies ReadonlyArray<readonly [string, string]>;
 
 function assertRouteInventory(app: Hono): void {
-  assert.equal(EXPECTED_API_ROUTES.length, 142, '静态预期表必须固定为 142 条');
+  assert.equal(EXPECTED_API_ROUTES.length, 143, '静态预期表必须固定为 143 条');
   const expectedKeys = EXPECTED_API_ROUTES.map(([method, routePath]) => `${method} ${routePath}`);
   assert.equal(new Set(expectedKeys).size, expectedKeys.length, '静态预期表自身不得重复');
   const businessRoutes = app.routes.filter(
     (route) => route.method !== 'ALL' && route.path.startsWith('/api/') && !route.path.includes('*'),
   );
-  assert.equal(businessRoutes.length, 142, 'Hono 业务路由总数必须严格等于 142');
+  assert.equal(businessRoutes.length, 143, 'Hono 业务路由总数必须严格等于 143');
   const actualKeys = businessRoutes.map((route) => `${route.method} ${route.path}`);
-  assert.equal(new Set(actualKeys).size, 142, 'Hono 业务路由不得重复');
+  assert.equal(new Set(actualKeys).size, 143, 'Hono 业务路由不得重复');
   const expectedCounts = new Map<string, number>();
   const actualCounts = new Map<string, number>();
   for (const key of expectedKeys) expectedCounts.set(key, (expectedCounts.get(key) || 0) + 1);
@@ -754,7 +755,6 @@ async function main() {
     author: 'Phase3 Suite',
     workKind: 'original',
     protagonistName: '林栖',
-    headerFormatHint: '〔2099-11-04 · 地点 · 天气〕',
     calendarConfig: { daysPerYear: 365, benchmarks: [{ name: 'K-09', baseAge: 24 }], generationMilestones: [] },
     capabilities: {
       storyPhases: true,
@@ -1234,7 +1234,6 @@ async function main() {
       {
         method: 'PATCH',
         body: JSON.stringify({
-          defaultPresetId: DEFAULT_NATIVE_PRESET_ID,
           calendarConfig: {
             fallbackRuleText: '测试',
             childTracker: { characterName: '零号', label: '幼体' },
@@ -1242,7 +1241,6 @@ async function main() {
         }),
       },
     );
-    assert.equal(setNullableMeta.meta.defaultPresetId, DEFAULT_NATIVE_PRESET_ID);
     assert.equal(setNullableMeta.meta.calendarConfig.fallbackRuleText, '测试');
     assert.equal(setNullableMeta.meta.calendarConfig.childTracker?.characterName, '零号');
 
@@ -1251,7 +1249,6 @@ async function main() {
       {
         method: 'PATCH',
         body: JSON.stringify({
-          defaultPresetId: null,
           calendarConfig: {
             fallbackRuleText: null,
             childTracker: null,
@@ -1259,13 +1256,11 @@ async function main() {
         }),
       },
     );
-    assert.equal(clearedNullableMeta.meta.defaultPresetId, undefined);
     assert.equal(clearedNullableMeta.meta.calendarConfig.fallbackRuleText, undefined);
     assert.equal(clearedNullableMeta.meta.calendarConfig.childTracker, undefined);
     const rereadAfterClear = await reqJson<{ meta: WorldPackMeta; initialState: LiveWorldState }>(
       `${baseUrl}/api/worldpacks/${tempWpId}`,
     );
-    assert.equal(rereadAfterClear.meta.defaultPresetId, undefined);
     assert.equal(rereadAfterClear.meta.calendarConfig.fallbackRuleText, undefined);
     assert.equal(rereadAfterClear.meta.calendarConfig.childTracker, undefined);
     assert.equal(rereadAfterClear.initialState.world.region, undefined);
@@ -1316,92 +1311,184 @@ async function main() {
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/relations/${newRel.relation.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${newEnt.entity.id}`, { method: 'DELETE' });
 
-    // 3.3 Presets CRUD + Compile Preview + 归属/引用/v3 便携闭环
-    const newPreset = await reqJson<{ preset: { id: string; name: string; schemaVersion: number } }>(`${baseUrl}/api/presets`, {
+    // 3.3 Presets CRUD + 通用/专属彻底分离 + 默认通用预设切换/防删/唯一性/跨作品拦截 + v5 便携闭环
+    const runTag = Date.now().toString(36);
+    const tempWpInitialMeta = (await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}`)).meta;
+    const newPreset = await reqJson<{ preset: { id: string; name: string; schemaVersion: number; ownerWorldPackId?: string } }>(`${baseUrl}/api/presets`, {
       method: 'POST',
-      body: JSON.stringify({ name: 'P3 验证预设', ownerWorldPackId: tempWpId }),
+      body: JSON.stringify({ name: '会被标题覆盖的自定义名', ownerWorldPackId: tempWpId }),
     });
     createdPresetId = newPreset.preset.id;
     assert.equal(newPreset.preset.schemaVersion, 5, '新建预设必须为 Preset v5');
+    assert.equal(newPreset.preset.ownerWorldPackId, tempWpId);
+    assert.equal(newPreset.preset.name, tempWpInitialMeta.title.trim(), '作品专属预设名称必须强制等于所属作品标题');
+
+    // 每部作品最多 1 套专属预设：重复创建返回 409 EXCLUSIVE_PRESET_EXISTS
+    const dupExclusiveRes = await fetch(`${baseUrl}/api/presets`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerWorldPackId: tempWpId }),
+    });
+    assert.equal(dupExclusiveRes.status, 409, '同作品重复创建专属预设必须返回 409');
+    assert.equal(((await dupExclusiveRes.json()) as { code?: string }).code, 'EXCLUSIVE_PRESET_EXISTS');
+
+    // 专属预设不可改名（400 EXCLUSIVE_PRESET_RENAME_FORBIDDEN）
+    const renameExclusiveRes = await fetch(`${baseUrl}/api/presets/${createdPresetId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '试图私自改名' }),
+    });
+    assert.equal(renameExclusiveRes.status, 400, '专属预设改名必须返回 400');
+    assert.equal(((await renameExclusiveRes.json()) as { code?: string }).code, 'EXCLUSIVE_PRESET_RENAME_FORBIDDEN');
+
+    // 专属预设不可设为默认通用预设（400）
+    const exclusiveAsDefaultRes = await fetch(`${baseUrl}/api/presets/${createdPresetId}/default`, {
+      method: 'PUT',
+    });
+    assert.equal(exclusiveAsDefaultRes.status, 400, '专属预设不可设为默认通用预设');
+
+    // 作品标题修改后自动同步专属预设名称
+    const renamedTitle = `P3 同步标题_${runTag}`;
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title: renamedTitle }),
+    });
+    const syncedExclusive = await reqJson<{ preset: { name: string } }>(`${baseUrl}/api/presets/${createdPresetId}`);
+    assert.equal(syncedExclusive.preset.name, renamedTitle, '作品标题修改后专属预设名必须自动同步');
+
+    // 还原标题
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title: tempWpInitialMeta.title }),
+    });
+
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}/spec`, {
       method: 'PATCH',
       body: JSON.stringify({ targetMinChars: 1100, narrativeCadence: 'novel', actionRepeatBlacklist: ['挑眉冷笑'] }),
     });
-    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
-      method: 'PATCH',
-      body: JSON.stringify({ defaultPresetId: createdPresetId }),
-    });
     const listPresetsRes = await reqJson<{
       presets: Array<{ id: string }>;
       usage: Record<string, { worldPackIds: string[]; worldPackTitles: string[]; saveCount: number }>;
+      defaultGeneralPresetId: string | null;
     }>(`${baseUrl}/api/presets`);
+    assert.ok(listPresetsRes.defaultGeneralPresetId, 'GET /api/presets 必须返回 defaultGeneralPresetId');
+    const originalDefaultGeneralPresetId = listPresetsRes.defaultGeneralPresetId!;
     assert.equal(listPresetsRes.usage[createdPresetId]?.worldPackIds.length, 1);
     assert.ok(listPresetsRes.usage[createdPresetId]?.worldPackIds.includes(tempWpId));
 
-    // 默认预设建档自动绑定 + 409 引用防护 + force 删除
+    // 默认预设建档自动绑定作品专属预设 + 409 引用防护 + force 删除
     const autoBoundSave = await reqJson<{ meta: { id: string; presetId: string } }>(`${baseUrl}/api/saves`, {
       method: 'POST',
       body: JSON.stringify({ worldPackId: tempWpId, openingId: 'op_1', title: 'R2 自动预设测试档' }),
     });
-    assert.equal(autoBoundSave.meta.presetId, createdPresetId, '创建存档未传 presetId 时必须继承作品 defaultPresetId');
+    assert.equal(autoBoundSave.meta.presetId, createdPresetId, '创建存档未传 presetId 时必须自动绑定本作品专属预设');
 
     const conflictDelRes = await fetch(`${baseUrl}/api/presets/${createdPresetId}`, { method: 'DELETE' });
-    assert.equal(conflictDelRes.status, 409, '被作品或存档引用的预设直接删除必须返回 409');
+    assert.equal(conflictDelRes.status, 409, '被存档引用的预设直接删除必须返回 409');
     const conflictDelBody = (await conflictDelRes.json()) as { code?: string };
     assert.equal(conflictDelBody.code, 'PRESET_IN_USE');
 
-    // JSON v3 打包专属预设导出 + 导入重建 + 异常失败原子回滚
-    const v3Export = await reqJson<{
+    // 复制专属预设为通用预设：剥离 ownerWorldPackId
+    const clonedGeneralName = `P3 复制通用预设_${runTag}`;
+    const clonedGeneralRes = await reqJson<{ preset: { id: string; name: string; ownerWorldPackId?: string } }>(
+      `${baseUrl}/api/presets`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ name: clonedGeneralName, cloneFromId: createdPresetId }),
+      },
+    );
+    assert.equal(clonedGeneralRes.preset.ownerWorldPackId, undefined, '专属预设复制为通用预设必须剥离 ownerWorldPackId');
+
+    // 通用预设名称唯一性：新建、改名、导入重名均返回 400 PRESET_NAME_DUPLICATE
+    const dupCreateGeneral = await fetch(`${baseUrl}/api/presets`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: `  ${clonedGeneralName.toLowerCase()}  ` }),
+    });
+    assert.equal(dupCreateGeneral.status, 400, '同名通用预设创建必须返回 400');
+    assert.equal(((await dupCreateGeneral.json()) as { code?: string }).code, 'PRESET_NAME_DUPLICATE');
+
+    const exportedGeneralJson = await reqJson<Record<string, unknown>>(
+      `${baseUrl}/api/presets/${clonedGeneralRes.preset.id}/export`,
+    );
+    const dupImportGeneral = await fetch(`${baseUrl}/api/presets/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rawJson: exportedGeneralJson }),
+    });
+    assert.equal(dupImportGeneral.status, 400, '同名通用预设导入必须返回 400');
+    assert.equal(((await dupImportGeneral.json()) as { code?: string }).code, 'PRESET_NAME_DUPLICATE');
+
+    const secondGeneralName = `P3 第二通用预设_${runTag}`;
+    const secondGeneralRes = await reqJson<{ preset: { id: string } }>(`${baseUrl}/api/presets`, {
+      method: 'POST',
+      body: JSON.stringify({ name: secondGeneralName }),
+    });
+    const dupRenameGeneral = await fetch(`${baseUrl}/api/presets/${secondGeneralRes.preset.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: clonedGeneralName }),
+    });
+    assert.equal(dupRenameGeneral.status, 400, '通用预设改名撞名必须返回 400');
+    assert.equal(((await dupRenameGeneral.json()) as { code?: string }).code, 'PRESET_NAME_DUPLICATE');
+
+    // 切换全局默认通用预设：不可删除当前默认通用预设，且无专属作品建档自动使用新默认
+    await reqJson(`${baseUrl}/api/presets/${clonedGeneralRes.preset.id}/default`, { method: 'PUT' });
+    const delDefaultRes = await fetch(`${baseUrl}/api/presets/${clonedGeneralRes.preset.id}`, { method: 'DELETE' });
+    assert.equal(delDefaultRes.status, 400, '默认通用预设不可删除');
+    assert.equal(((await delDefaultRes.json()) as { code?: string }).code, 'DEFAULT_PRESET_PROTECTED');
+
+    // JSON v5 打包专属预设导出 + 导入重建 + 跨作品绑定拦截 + 异常失败原子回滚
+    const v5Export = await reqJson<{
       version: number;
       entities: WorldPackEntity[];
       bundledPreset?: { id: string; name: string; ownerWorldPackId?: string };
     }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
-    assert.equal(v3Export.version, 5);
-    assert.equal(v3Export.bundledPreset?.id, createdPresetId, 'v3 JSON 导出必须随包打包专属默认预设');
+    assert.equal(v5Export.version, 5);
+    assert.equal(v5Export.bundledPreset?.id, createdPresetId, 'v5 JSON 导出必须随包打包专属预设');
 
-    const v3ImportRes = await reqJson<{ id: string; defaultPresetId?: string }>(`${baseUrl}/api/worldpacks/import-json`, {
+    const v5ImportRes = await reqJson<{ id: string; bundledPresetId?: string }>(`${baseUrl}/api/worldpacks/import-json`, {
       method: 'POST',
-      body: JSON.stringify(v3Export),
+      body: JSON.stringify(v5Export),
     });
-    assert.ok(v3ImportRes.id && v3ImportRes.id !== tempWpId);
-    const importedMetaRes = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${v3ImportRes.id}`);
-    const clonedPresetId = importedMetaRes.meta.defaultPresetId;
-    assert.ok(clonedPresetId && clonedPresetId !== createdPresetId, 'v3 导入必须为新作品重建独立专属预设');
-    // 删作品级联清理未使用专属预设
-    await reqJson(`${baseUrl}/api/worldpacks/${v3ImportRes.id}`, { method: 'DELETE' });
-    const afterCascadeDel = await fetch(`${baseUrl}/api/presets/${clonedPresetId}`);
-    assert.equal(afterCascadeDel.status, 404, '删除作品时未被引用的专属预设必须级联清理');
+    assert.ok(v5ImportRes.id && v5ImportRes.id !== tempWpId);
+    const clonedPresetId = v5ImportRes.bundledPresetId;
+    assert.ok(clonedPresetId && clonedPresetId !== createdPresetId, 'v5 导入必须为新作品重建独立专属预设');
 
-    // 删作品时若专属预设仍被其他存档引用，则脱钩转为共享预设而非删除
-    const v3ImportDetachRes = await reqJson<{ id: string }>(`${baseUrl}/api/worldpacks/import-json`, {
+    // 跨作品绑定专属预设拦截：POST /api/saves 与 POST /api/saves/:id/preset 必须返回 400
+    const crossWorkSaveRes = await fetch(`${baseUrl}/api/saves`, {
       method: 'POST',
-      body: JSON.stringify(v3Export),
-    });
-    const detachMetaRes = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${v3ImportDetachRes.id}`);
-    const detachedPresetId = detachMetaRes.meta.defaultPresetId!;
-    const detachSave = await reqJson<{ meta: { id: string } }>(`${baseUrl}/api/saves`, {
-      method: 'POST',
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         worldPackId: tempWpId,
         openingId: 'op_1',
-        presetId: detachedPresetId,
-        title: 'R2 脱钩保留测试档',
+        presetId: clonedPresetId,
+        title: 'R2 跨作品绑定非法档',
       }),
     });
-    await reqJson(`${baseUrl}/api/worldpacks/${v3ImportDetachRes.id}`, { method: 'DELETE' });
-    const detachedPresetCheck = await reqJson<{ preset: { id: string; ownerWorldPackId?: string } }>(
-      `${baseUrl}/api/presets/${detachedPresetId}`,
-    );
-    assert.equal(detachedPresetCheck.preset.ownerWorldPackId, undefined, '删作品但存档仍引用时专属预设须脱钩为共享预设');
-    await reqJson(`${baseUrl}/api/saves/${detachSave.meta.id}`, { method: 'DELETE' });
-    await reqJson(`${baseUrl}/api/presets/${detachedPresetId}`, { method: 'DELETE' });
+    assert.equal(crossWorkSaveRes.status, 400, '新建存档严禁绑定其他作品专属预设');
+    const crossWorkPatchRes = await fetch(`${baseUrl}/api/saves/${autoBoundSave.meta.id}/preset`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ presetId: clonedPresetId }),
+    });
+    assert.equal(crossWorkPatchRes.status, 400, '切换存档预设严禁绑定其他作品专属预设');
 
-    // v3 导入因实体主键冲突（写库阶段抛错）或坏包失败时必须原子清理预设、不得留下孤立预设
+    // 删作品级联清理未使用专属预设
+    await reqJson(`${baseUrl}/api/worldpacks/${v5ImportRes.id}`, { method: 'DELETE' });
+    const afterCascadeDel = await fetch(`${baseUrl}/api/presets/${clonedPresetId}`);
+    assert.equal(afterCascadeDel.status, 404, '删除作品时未被引用的专属预设必须级联清理');
+
+    // 恢复原默认通用预设并清理临时通用预设
+    await reqJson(`${baseUrl}/api/presets/${originalDefaultGeneralPresetId}/default`, { method: 'PUT' });
+    await reqJson(`${baseUrl}/api/presets/${secondGeneralRes.preset.id}`, { method: 'DELETE' });
+
+    // v5 导入因实体主键冲突（写库阶段抛错）或坏包失败时必须原子清理预设、不得留下孤立预设
     const presetsCountBeforeBadImport = (await reqJson<{ presets: unknown[] }>(`${baseUrl}/api/presets`)).presets.length;
     const dupEntityPayload =
-      v3Export.entities.length > 0
-        ? { ...v3Export, entities: [v3Export.entities[0], v3Export.entities[0]] }
-        : { ...v3Export, entities: null };
+      v5Export.entities.length > 0
+        ? { ...v5Export, entities: [v5Export.entities[0], v5Export.entities[0]] }
+        : { ...v5Export, entities: null };
     const dupImportRes = await fetch(`${baseUrl}/api/worldpacks/import-json`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1411,18 +1498,16 @@ async function main() {
     const badImportRes = await fetch(`${baseUrl}/api/worldpacks/import-json`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...v3Export, entities: null }),
+      body: JSON.stringify({ ...v5Export, entities: null }),
     });
     assert.equal(badImportRes.status, 400);
     const presetsCountAfterBadImport = (await reqJson<{ presets: unknown[] }>(`${baseUrl}/api/presets`)).presets.length;
-    assert.equal(presetsCountAfterBadImport, presetsCountBeforeBadImport, 'v3 JSON 导入失败必须回滚/不遗留预设');
+    assert.equal(presetsCountAfterBadImport, presetsCountBeforeBadImport, 'v5 JSON 导入失败必须回滚/不遗留预设');
 
-    // ?force=true 强删预设应清空 defaultPresetId，保留存档 presetId 且导演灵感仍可回退运行（P1-06）
+    // ?force=true 强删预设应保留存档 presetId 且导演灵感仍可回退运行（P1-06）
     const deletedOwnedPresetId = createdPresetId;
     await reqJson(`${baseUrl}/api/presets/${deletedOwnedPresetId}?force=true`, { method: 'DELETE' });
     createdPresetId = '';
-    const rereadAfterForceDel = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}`);
-    assert.equal(rereadAfterForceDel.meta.defaultPresetId, undefined);
     const saveAfterPresetForceDel = await reqJson<{ meta: { presetId: string } }>(
       `${baseUrl}/api/saves/${autoBoundSave.meta.id}`,
     );
@@ -1439,14 +1524,11 @@ async function main() {
       'P1-06：强删预设后调用 director-sparks 不得再返回 404 Preset not found',
     );
 
-    // P1-05：同库重导 SQLite 不得让新作品继承原作的专属预设
+    // P1-05：同库重导 SQLite 不得让新作品继承原作的专属预设，且无专属作品建档继承最新 defaultGeneralPresetId
+    await reqJson(`${baseUrl}/api/presets/${clonedGeneralRes.preset.id}/default`, { method: 'PUT' });
     const exclusiveForSqlite = await reqJson<{ preset: { id: string } }>(`${baseUrl}/api/presets`, {
       method: 'POST',
-      body: JSON.stringify({ name: 'P3 SQLite 专属预设', ownerWorldPackId: tempWpId }),
-    });
-    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
-      method: 'PATCH',
-      body: JSON.stringify({ defaultPresetId: exclusiveForSqlite.preset.id }),
+      body: JSON.stringify({ ownerWorldPackId: tempWpId }),
     });
     const exportSqliteRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/export`);
     assert.equal(exportSqliteRes.status, 200);
@@ -1459,11 +1541,6 @@ async function main() {
     });
     assert.equal(reimportSqliteRes.status, 201);
     const reimportedSqliteWp = (await reimportSqliteRes.json()) as { id: string; meta: WorldPackMeta };
-    assert.equal(
-      reimportedSqliteWp.meta.defaultPresetId,
-      undefined,
-      'P1-05：同库重导 SQLite 不得让新作品引用原作专属预设',
-    );
     const implicitSaveOnReimport = await reqJson<{ meta: { id: string; presetId: string } }>(`${baseUrl}/api/saves`, {
       method: 'POST',
       body: JSON.stringify({ worldPackId: reimportedSqliteWp.id, openingId: 'op_1', title: 'P1-05 隐式预设档' }),
@@ -1473,16 +1550,23 @@ async function main() {
       exclusiveForSqlite.preset.id,
       'P1-05：重导作品省略 presetId 建档不得继承原作专属预设',
     );
+    assert.equal(
+      implicitSaveOnReimport.meta.presetId,
+      clonedGeneralRes.preset.id,
+      '无专属预设作品建档必须自动继承当前全局 defaultGeneralPresetId',
+    );
+    await reqJson(`${baseUrl}/api/presets/${originalDefaultGeneralPresetId}/default`, { method: 'PUT' });
     await reqJson(`${baseUrl}/api/saves/${implicitSaveOnReimport.meta.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/worldpacks/${reimportedSqliteWp.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/presets/${exclusiveForSqlite.preset.id}?force=true`, { method: 'DELETE' });
+    await reqJson(`${baseUrl}/api/presets/${clonedGeneralRes.preset.id}`, { method: 'DELETE' });
 
     await reqJson(`${baseUrl}/api/saves/${autoBoundSave.meta.id}`, { method: 'DELETE' });
 
     // 重新创建一个常规临时预设验证模块编译预览后删除
     const tempPreviewPreset = await reqJson<{ preset: { id: string } }>(`${baseUrl}/api/presets`, {
       method: 'POST',
-      body: JSON.stringify({ name: 'P3 模块预览预设' }),
+      body: JSON.stringify({ name: `P3 模块预览预设_${runTag}` }),
     });
     createdPresetId = tempPreviewPreset.preset.id;
     await reqJson(`${baseUrl}/api/presets/${createdPresetId}/spec`, {
@@ -1556,7 +1640,7 @@ async function main() {
     // v0.13：PATCH /api/presets/:id 批量草稿、cadencePrompts 与 400/404 负例
     const batchPresetRes = await reqJson<{ preset: { id: string } }>(`${baseUrl}/api/presets`, {
       method: 'POST',
-      body: JSON.stringify({ name: 'P3 批量草稿预设' }),
+      body: JSON.stringify({ name: `P3 批量草稿预设_${runTag}` }),
     });
     const batchPresetId = batchPresetRes.preset.id;
     const batchPatchRes = await reqJson<{
@@ -1572,7 +1656,7 @@ async function main() {
     }>(`${baseUrl}/api/presets/${batchPresetId}`, {
       method: 'PATCH',
       body: JSON.stringify({
-        name: 'P3 批量草稿预设（改）',
+        name: `P3 批量草稿预设（改）_${runTag}`,
         spec: {
           targetMinChars: 600,
           targetMaxChars: null,

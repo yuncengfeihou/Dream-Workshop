@@ -26,7 +26,7 @@ import {
 } from '../engine/opening-state.js';
 import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
 import { PersonaValidationError } from '../personas.js';
-import { DEFAULT_NATIVE_PRESET_ID, isPresetUsableByWorldPack } from '../preset/preset-engine.js';
+import { isPresetUsableByWorldPack } from '../preset/preset-engine.js';
 import type { SaveCoreRouteDeps } from './route-deps.js';
 
 export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
@@ -231,19 +231,17 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     }
 
     const explicitPresetId = body.presetId?.trim();
-    const wpDefaultPresetId = wpMeta.defaultPresetId?.trim();
-    const wpDefaultPreset = wpDefaultPresetId ? presetEngine.get(wpDefaultPresetId) : null;
-    const usableWpDefaultId =
-      wpDefaultPreset && isPresetUsableByWorldPack(wpDefaultPreset, wpId)
-        ? wpDefaultPreset.id
-        : undefined;
+    if (explicitPresetId) {
+      const explicitPreset = presetEngine.get(explicitPresetId);
+      if (explicitPreset && !isPresetUsableByWorldPack(explicitPreset, wpId)) {
+        return c.json({ error: '不可为当前作品绑定其他作品的专属预设' }, 400);
+      }
+    }
     const presetId =
       (explicitPresetId && presetEngine.get(explicitPresetId)?.id) ||
       explicitPresetId ||
-      usableWpDefaultId ||
-      presetEngine.get(DEFAULT_NATIVE_PRESET_ID)?.id ||
-      presetEngine.list().find((p) => isPresetUsableByWorldPack(p, wpId))?.id ||
-      presetEngine.list()[0]?.id ||
+      presetEngine.findExclusiveForWorldPack(wpId)?.id ||
+      presetEngine.resolveDefaultGeneralPreset()?.id ||
       'default';
     const saveId = `save_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
     const fp = path.join(savesDir, `${saveId}.sqlite`);
@@ -401,7 +399,6 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
     const preset = presetEngine.resolveForSave(meta.presetId, {
       worldPackId: meta.worldPackId,
-      worldPackDefaultPresetId: wpMeta.defaultPresetId,
     })?.preset;
     const mergedRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
     const md = store.exportBookmarksMarkdown(wpMeta.title, meta.headTurnId, wpMeta, mergedRules);
@@ -581,13 +578,21 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
 
   app.post('/api/saves/:id/preset', async (c) => {
     const { presetId } = (await c.req.json()) as { presetId: string };
+    const cleanPresetId = typeof presetId === 'string' ? presetId.trim() : '';
+    const targetPreset = cleanPresetId ? presetEngine.get(cleanPresetId) : null;
+    if (!targetPreset) return c.json({ error: 'Preset not found' }, 404);
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),
       label: '切换叙事预设',
       drain: { kind: 'none' },
       abortCopilot: false,
+      validate: (_store, meta) => {
+        if (!isPresetUsableByWorldPack(targetPreset, meta.worldPackId)) {
+          throw new SaveLifecycleHttpError('不可为当前会话应用其他作品的专属预设', 400);
+        }
+      },
       run: (store) => {
-        store.updatePresetId(presetId);
+        store.updatePresetId(targetPreset.id);
         return c.json({ meta: store.getMeta() });
       },
     });
@@ -619,7 +624,6 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
     const preset = presetEngine.resolveForSave(meta.presetId, {
       worldPackId: meta.worldPackId,
-      worldPackDefaultPresetId: wpMeta.defaultPresetId,
     })?.preset;
     const mergedRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
     const md = store.exportLineageMarkdown(

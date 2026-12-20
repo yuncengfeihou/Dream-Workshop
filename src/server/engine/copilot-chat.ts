@@ -158,7 +158,6 @@ export async function runCopilotTurn(params: CopilotTurnParams): Promise<Copilot
     const preset =
       presetEngine.resolveForSave(metaAfterWait.presetId, {
         worldPackId: metaAfterWait.worldPackId,
-        worldPackDefaultPresetId: worldPack.getMeta().defaultPresetId,
       })?.preset || null;
     const frame = buildSharedContextFrame({
       saveStore,

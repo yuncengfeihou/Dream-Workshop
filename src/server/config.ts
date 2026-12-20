@@ -142,6 +142,7 @@ interface PersistedEngineSettings {
   logicFastEffort?: ReasoningEffort;
   models?: Partial<Record<ModelEndpointKey, PersistedModelOverride>>;
   globalTextRules?: TextTransformRule[];
+  defaultGeneralPresetId?: string;
 }
 
 export interface EngineRetrievalConfig {
@@ -236,6 +237,7 @@ function parseDotEnv(filePath: string): Record<string, string> {
 
 let cachedConfig: EngineConfig | null = null;
 let cachedGlobalTextRules: TextTransformRule[] | null = null;
+let cachedDefaultGeneralPresetId: string | undefined;
 let configVersion = 0;
 
 export function getEngineConfigVersion(): number {
@@ -245,6 +247,7 @@ export function getEngineConfigVersion(): number {
 export function invalidateEngineConfigCache(): void {
   cachedConfig = null;
   cachedGlobalTextRules = null;
+  cachedDefaultGeneralPresetId = undefined;
   configVersion += 1;
 }
 
@@ -482,8 +485,34 @@ export function getEngineConfig(): EngineConfig {
   if (Array.isArray(persisted.globalTextRules)) {
     cachedGlobalTextRules = stripBuiltinCleanupRules(persisted.globalTextRules);
   }
+  cachedDefaultGeneralPresetId =
+    typeof persisted.defaultGeneralPresetId === 'string' && persisted.defaultGeneralPresetId.trim()
+      ? persisted.defaultGeneralPresetId.trim()
+      : undefined;
 
   return cachedConfig;
+}
+
+export function getPersistedDefaultGeneralPresetId(): string | undefined {
+  getEngineConfig();
+  return cachedDefaultGeneralPresetId;
+}
+
+export function updateDefaultGeneralPresetId(
+  presetId: string | undefined,
+  persist = true,
+): string | undefined {
+  getEngineConfig();
+  const clean = presetId?.trim() || undefined;
+  cachedDefaultGeneralPresetId = clean;
+  if (persist) {
+    const cur = readPersistedSettings();
+    const next: PersistedEngineSettings = { ...cur };
+    if (clean) next.defaultGeneralPresetId = clean;
+    else delete next.defaultGeneralPresetId;
+    writePersistedSettings(next);
+  }
+  return cachedDefaultGeneralPresetId;
 }
 
 export function getGlobalTextRules(): TextTransformRule[] {
@@ -751,6 +780,7 @@ export function updateEngineSettings(
       logicFastEffort: nextModels.logic?.fastEffort || cfg.logic.fastEffort,
       models: nextModels,
       ...(cachedGlobalTextRules ? { globalTextRules: cachedGlobalTextRules } : {}),
+      ...(cachedDefaultGeneralPresetId ? { defaultGeneralPresetId: cachedDefaultGeneralPresetId } : {}),
     });
     // 立即热刷新配置缓存并递增版本号（自动复位所有短时熔断器，无需重启服务端）
     invalidateEngineConfigCache();

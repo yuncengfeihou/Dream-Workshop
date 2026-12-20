@@ -166,11 +166,9 @@ function verifyM20PureSliceBaseline(
   const boundary = structuredClone(baseline);
   boundary.title = '档案草稿';
   boundary.description = '   ';
-  boundary.headerFormatHint = '  〔测·地〕  ';
   boundary.protagonistName = ' 沈砚 ';
   Object.assign(boundary, {
     tags: [],
-    defaultPresetId: '',
     guardrailEnabled: false,
     guardrailRules: [],
     narrativeGuidance: {
@@ -197,7 +195,7 @@ function verifyM20PureSliceBaseline(
   const form = extractMetaFormSlice(boundary);
 
   assertM20Keys(config, [
-    'title', 'author', 'description', 'tags', 'defaultPresetId', 'headerFormatHint', 'uiConfig',
+    'title', 'author', 'description', 'tags', 'uiConfig',
   ], '档案切片');
   assertM20Keys(config.uiConfig, ['themePreset', 'defaultColorMode', 'fontPreset'], '档案切片 uiConfig');
   assertM20Keys(opening, ['protagonistName', 'protagonistMode', 'defaultProtagonistProfile'], '主角与开局切片');
@@ -213,8 +211,6 @@ function verifyM20PureSliceBaseline(
   ])), '表单切片');
 
   assert.equal(config.description, null, 'M2-0: 空白简介必须归一为 null');
-  assert.equal(config.defaultPresetId, null, 'M2-0: 空默认预设必须归一为 null');
-  assert.equal(config.headerFormatHint, '〔测·地〕', 'M2-0: 定场格式必须 trim');
   assert.deepEqual(config.tags, []);
   assert.equal(Object.hasOwn(config.uiConfig, 'sidebarLayout'), false, 'M2-0: 档案切片不得触碰 sidebarLayout');
   assert.equal(Object.hasOwn(config.uiConfig, 'coverAsset'), false);
@@ -225,7 +221,6 @@ function verifyM20PureSliceBaseline(
   assert.equal(opening.defaultProtagonistProfile, null, 'M2-0: 空白默认主角档案必须归一为 null');
   assert.equal(opening.protagonistMode, boundary.protagonistMode, 'M2-0: 主角模式纳入主角切片');
   assert.deepEqual(mechanics.narrativeGuidance, { chroniclerExtraRules: null }, 'M2-0: 机制切片仅保留 chroniclerExtraRules');
-  assert.equal(Object.hasOwn(mechanics, 'headerFormatHint'), false, 'M2-0: headerFormatHint 归档案切片');
   assert.equal(Object.hasOwn(mechanics.narrativeGuidance, 'antiComplianceDefault'), false);
   assert.equal(Object.hasOwn(mechanics.narrativeGuidance, 'safetyNailsDefault'), false);
   assert.equal(Object.hasOwn(mechanics.narrativeGuidance, 'optionDimensions'), false);
@@ -251,7 +246,6 @@ function verifyM20PureSliceBaseline(
   const mechanicsReplaced = replaceMechanicsMetaSlice(boundary, baseline);
   assert.equal(configReplaced.title, baseline.title, 'M2-0: 放弃档案必须恢复标题基线');
   assert.equal(configReplaced.description, baseline.description, 'M2-0: 放弃档案必须恢复简介基线');
-  assert.equal(configReplaced.headerFormatHint, baseline.headerFormatHint, 'M2-0: 放弃档案必须恢复定场格式基线');
   assert.deepEqual(configReplaced.meters, [], 'M2-0: 放弃档案必须保留机制草稿');
   assert.deepEqual(configReplaced.uiConfig?.sidebarLayout, boundary.uiConfig?.sidebarLayout, 'M2-0: 放弃档案必须保留隐藏页签草稿');
   assert.equal(openingReplaced.protagonistName, baseline.protagonistName, 'M2-0: 放弃主角切片必须恢复主角名基线');
@@ -700,7 +694,6 @@ async function verifyM20ApiBaseline(
   configDraft.author = '新作者';
   configDraft.description = '  新简介内容  ';
   configDraft.tags = ['甲', '乙'];
-  configDraft.headerFormatHint = '  〔新格式 · 地点〕  ';
   configDraft.uiConfig = {
     ...(configDraft.uiConfig || {}),
     themePreset: 'classic_ink',
@@ -723,24 +716,21 @@ async function verifyM20ApiBaseline(
   assert.equal(persisted.author, '新作者');
   assert.equal(persisted.description, '新简介内容', 'M2-0: description 必须 trim 后落盘');
   assert.deepEqual(persisted.tags, ['甲', '乙']);
-  assert.equal(persisted.headerFormatHint, '〔新格式 · 地点〕', 'M2-0: headerFormatHint 必须 trim');
   assert.equal(persisted.uiConfig?.themePreset, 'classic_ink');
   assert.equal(persisted.uiConfig?.defaultColorMode, 'light');
   assert.equal(persisted.uiConfig?.fontPreset, 'classic_serif');
   assert.deepEqual(configSaved.meta, persisted);
   assertM20PreservedMeta(persisted, baseline);
 
-  // 清空 description（空串）必须删除键；超长 description 返回 400；headerFormatHint 清空保留空串
+  // 清空 description（空串）必须删除键；超长 description 返回 400
   const clearDescDraft = structuredClone(persisted);
   clearDescDraft.description = '   ';
-  clearDescDraft.headerFormatHint = '   ';
   await m20Request<{ meta: WorldPackMeta }>(ctx, metaRoute, {
     method: 'PATCH',
     body: JSON.stringify(extractConfigMetaSlice(clearDescDraft)),
   });
   persisted = (await readDetail()).meta;
   assert.equal(Object.hasOwn(persisted, 'description'), false, 'M2-0: 清空简介必须删键');
-  assert.equal(persisted.headerFormatHint, '', 'M2-0: 清空定场格式必须保留空串');
   const tooLongDescRes = await ctx.app.request(metaRoute, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
@@ -750,12 +740,20 @@ async function verifyM20ApiBaseline(
   const oldRemovedFieldsRes = await ctx.app.request(metaRoute, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ subtitle: '旧副标题', genre: '旧题材', uiConfig: { terminology: { turnUnit: '章' } } }),
+    body: JSON.stringify({
+      subtitle: '旧副标题',
+      genre: '旧题材',
+      headerFormatHint: '旧格式',
+      defaultPresetId: 'dreamforge-native',
+      uiConfig: { terminology: { turnUnit: '章' } },
+    }),
   });
   assert.equal(oldRemovedFieldsRes.status, 200);
   persisted = (await readDetail()).meta;
   assert.equal(Object.hasOwn(persisted, 'subtitle'), false, 'M2-0: 已删字段 subtitle 不得复活');
   assert.equal(Object.hasOwn(persisted, 'genre'), false, 'M2-0: 已删字段 genre 不得复活');
+  assert.equal(Object.hasOwn(persisted, 'headerFormatHint'), false, 'M2-0: 已删字段 headerFormatHint 不得复活');
+  assert.equal(Object.hasOwn(persisted, 'defaultPresetId'), false, 'M2-0: 已删字段 defaultPresetId 不得复活');
   assert.equal(Object.hasOwn(persisted.uiConfig || {}, 'terminology'), false, 'M2-0: 已删字段 uiConfig.terminology 不得复活');
 
   // (2) sidebarLayout 仅允许 hiddenSections 四白名单枚举且严格拒绝已删旧键
@@ -841,7 +839,6 @@ async function verifyM20ApiBaseline(
   const boundary = structuredClone(persisted);
   Object.assign(boundary, {
     tags: [],
-    defaultPresetId: '',
     guardrailEnabled: false,
     guardrailRules: [],
     narrativeGuidance: { chroniclerExtraRules: '   ' },
@@ -863,7 +860,6 @@ async function verifyM20ApiBaseline(
   })).meta;
   persisted = (await readDetail()).meta;
   assert.deepEqual(persisted.tags, []);
-  assert.equal(persisted.defaultPresetId, undefined);
   assert.deepEqual(persisted.guardrailRules, []);
   assert.equal(persisted.guardrailEnabled, false);
   assert.deepEqual(persisted.meters, []);
@@ -1237,7 +1233,6 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     author: 'tester',
     workKind: 'original',
     protagonistName: '林栖',
-    headerFormatHint: '〔时间 · 地点 · 天气〕',
     calendarConfig: { daysPerYear: 365, benchmarks: [], generationMilestones: [] },
     capabilities: { entityMetrics: { protagonist: true } },
     meters: [{ key: 'credits', label: '信用点', unit: 'CR', min: 0, max: 1000, color: 'gold' }],
@@ -1678,12 +1673,13 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   assert.ok(
     wpConfigSource13.includes('作品基本信息') &&
       wpConfigSource13.includes('作品外观（可选）') &&
-      wpConfigSource13.includes('每回开头定场格式（可选）') &&
+      wpConfigSource13.includes('作品预设') &&
+      !wpConfigSource13.includes('每回开头定场格式（可选）') &&
       !wpConfigSource13.includes('正文写作约定（可选）') &&
       !wpConfigSource13.includes('界面术语覆盖') &&
       !wpConfigSource13.includes('TERMINOLOGY_FIELDS') &&
       !wpConfigSource13.includes('叙事形态偏置'),
-    'v0.14+: 作品档案页签必须收纳基本信息/外观折叠/单行定场格式，且不含已移除的术语覆盖与独立写作约定折叠盒',
+    'v0.14+/Round2: 作品档案页签必须收纳基本信息/外观折叠/作品预设双态卡，且不含已移除的术语覆盖与定场格式',
   );
   assert.ok(
     !wpOpeningPanelSource13.includes('保存排序') &&
@@ -1782,8 +1778,8 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
       !wpStudioSource13.includes("setTab('config')") &&
       wpStudioSource13.includes('configExpand') &&
       studioWorkspaceSource14.includes('configExpand') &&
-      studioQuickSearchSource14.includes("configExpand: 'writing'"),
-    'v0.14: 体检开场白跳转必须落 opening 页签，headerFormatHint 搜索跳转必须展开正文写作约定',
+      !studioQuickSearchSource14.includes("configExpand: 'writing'"),
+    'v0.14/Round2: 体检开场白跳转必须落 opening 页签，且 StudioQuickSearchModal 不得残留 configExpand: writing',
   );
   const sandboxDrawerSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src/web/components/SandboxDrawer.tsx'), 'utf8');
   assert.ok(sandboxDrawerSource.includes('玩法与规则'), 'v0.14: 隐藏页签空态必须指向玩法与规则');
@@ -1817,8 +1813,42 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   );
   assert.ok(
     !contextOverviewSource14.includes('导演/场记/质检规则') &&
-      contextOverviewSource14.includes("worldTab: 'config', configExpand: 'writing'"),
-    'v0.14: ContextOverviewWorkspace 不得残留旧规则分组名且主笔/导演约定必须跳转 configExpand: writing',
+      !contextOverviewSource14.includes("configExpand: 'writing'"),
+    'v0.14/Round2: ContextOverviewWorkspace 不得残留旧规则分组名或已淘汰的 configExpand: writing',
+  );
+  const wpConfigPanelSourceR2 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/WorldPackConfigPanel.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    !wpConfigPanelSourceR2.includes('headerFormatHint') &&
+      !wpConfigPanelSourceR2.includes('defaultPresetId') &&
+      !wpConfigPanelSourceR2.includes('正文写作约定') &&
+      !wpConfigPanelSourceR2.includes('每回开头定场格式') &&
+      wpConfigPanelSourceR2.includes('worldpack-preset-card') &&
+      wpConfigPanelSourceR2.includes('create-exclusive-preset-btn'),
+    'Round2: WorldPackConfigPanel 必须移除定场格式与 defaultPresetId，并提供双态作品预设卡片',
+  );
+  const presetsWsSourceR2 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/PresetsWorkspace.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    presetsWsSourceR2.includes('preset-scope-tabs') &&
+      presetsWsSourceR2.includes('preset-clone-to-general-btn') &&
+      presetsWsSourceR2.includes('preset-set-default-btn') &&
+      presetsWsSourceR2.includes('preset-rename-btn') &&
+      presetsWsSourceR2.includes('exclusive-presets-empty'),
+    'Round2: PresetsWorkspace 必须物理拆分通用/专属双 Tab 并提供复制为通用/设为默认/重命名/空态创建',
+  );
+  const textRulesWsSourceR2 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/TextRulesWorkspace.tsx'),
+    'utf8',
+  );
+  assert.equal(
+    textRulesWsSourceR2.includes('mt-1 truncate font-mono text-[10.5px] opacity-80'),
+    false,
+    'Round2: TextRulesWorkspace 折叠态正则卡片不得再显示第三行 pattern 预览',
   );
   const inspectorSourceUi18 = fs.readFileSync(
     path.join(PROJECT_ROOT, 'src/web/components/InspectorSettingsWorkspace.tsx'),

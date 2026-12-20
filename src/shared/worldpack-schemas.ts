@@ -295,11 +295,9 @@ export const WorldPackMetaSchema = z.object({
   createdAt: finiteNumber.optional(),
   workKind: z.enum(['adaptation', 'original']),
   capabilities: WorldPackCapabilitiesSchema.optional(),
-  defaultPresetId: z.string().trim().min(1).optional(),
   protagonistName: z.string().trim().min(1, 'protagonistName 不能为空'),
   protagonistMode: z.enum(['fixed', 'customizable']),
   defaultProtagonistProfile: z.string().max(8000).optional(),
-  headerFormatHint: z.string(),
   calendarConfig: CalendarConfigSchema,
   meters: z.array(CustomMeterDefSchema),
   characterMetrics: z.array(CustomMeterDefSchema).optional(),
@@ -640,7 +638,6 @@ const CustomMeterDefPatchSchema = CustomMeterDefSchema.extend({
 
 export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
   description: z.string().max(2000).nullable().optional(),
-  defaultPresetId: z.string().trim().nullable().optional(),
   defaultProtagonistProfile: z.string().max(8000).nullable().optional(),
   meters: z.array(CustomMeterDefPatchSchema).optional(),
   characterMetrics: z.array(CustomMeterDefPatchSchema).optional(),

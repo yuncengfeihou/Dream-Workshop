@@ -212,7 +212,6 @@ export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
         const wp = openWorldPack(meta.worldPackId);
         const preset = presetEngine.resolveForSave(meta.presetId, {
           worldPackId: meta.worldPackId,
-          worldPackDefaultPresetId: wp.getMeta().defaultPresetId,
         })?.preset;
         if (!preset) throw new SaveLifecycleHttpError('Preset not found', 404);
         const allEntities = wp.listEntities();

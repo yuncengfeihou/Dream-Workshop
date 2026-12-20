@@ -78,7 +78,7 @@ export interface WorldPackListItem {
   protagonistMode: WorldPackProtagonistMode;
   defaultProtagonistProfile?: string;
   calendarAgingEnabled: boolean;
-  defaultPresetId?: string;
+  exclusivePresetId?: string;
   entityCount: number;
   relationCount: number;
   hasReferenceCanon: boolean;
@@ -548,7 +548,6 @@ export const api = {
   updateWorldPackMeta: (
     id: string,
     patch: Partial<WorldPackMeta> & {
-      defaultPresetId?: string | null;
       defaultProtagonistProfile?: string | null;
     },
   ) =>
@@ -738,7 +737,17 @@ export const api = {
     req<{ ok: boolean }>(`/api/personas/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // ==================== Presets & Rules ====================
-  listPresets: () => req<{ presets: PresetDocument[]; usage?: Record<string, PresetUsageInfo> }>('/api/presets'),
+  listPresets: () =>
+    req<{
+      presets: PresetDocument[];
+      usage?: Record<string, PresetUsageInfo>;
+      defaultGeneralPresetId?: string | null;
+    }>('/api/presets'),
+  setDefaultGeneralPreset: (presetId: string) =>
+    req<{ ok: boolean; defaultGeneralPresetId: string }>(
+      `/api/presets/${encodeURIComponent(presetId)}/default`,
+      { method: 'PUT' },
+    ),
   createPreset: (body: { name?: string; description?: string; cloneFromId?: string; ownerWorldPackId?: string }) =>
     req<{ preset: PresetDocument }>('/api/presets', {
       method: 'POST',
@@ -894,7 +903,6 @@ export const api = {
           preview: string;
         }>;
         backgroundRules?: {
-          headerFormatHint: string;
           chroniclerExtraRules: string;
           guardrailEnabled: boolean;
           guardrailRulesCount: number;

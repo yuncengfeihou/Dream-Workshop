@@ -31,7 +31,7 @@ export type StudioJumpRequest =
       entityId?: string;
       openingId?: string;
       mechanicsSub?: 'metrics' | 'time_world' | 'world_entities' | 'directives' | 'skills' | 'modules' | 'rules' | 'widgets';
-      configExpand?: 'appearance' | 'writing';
+      configExpand?: 'appearance';
     }
   | {
       section: 'presets';
@@ -73,6 +73,7 @@ interface Props {
   onWorldPackChanged: () => Promise<void>;
   presets: PresetDocument[];
   presetUsage?: Record<string, PresetUsageInfo>;
+  defaultGeneralPresetId?: string | null;
   preferredPresetId?: string | null;
   onSelectedPresetChange?: (presetId: string) => void;
   activePresetId: string;
@@ -107,6 +108,7 @@ export const StudioWorkspace: React.FC<Props> = ({
   onWorldPackChanged,
   presets,
   presetUsage = {},
+  defaultGeneralPresetId = null,
   preferredPresetId,
   onSelectedPresetChange,
   activePresetId,
@@ -309,6 +311,7 @@ export const StudioWorkspace: React.FC<Props> = ({
           onMobileSubViewChange={onMobileSubViewChange}
           worldpacks={worldpacks}
           presets={presets}
+          defaultGeneralPresetId={defaultGeneralPresetId}
           saves={saves}
           preferredWorldPackId={preferredWorldPackId}
           preferredNonce={preferredNonce}
@@ -343,9 +346,11 @@ export const StudioWorkspace: React.FC<Props> = ({
           onMobileSubViewChange={onMobileSubViewChange}
           presets={presets}
           presetUsage={presetUsage}
+          defaultGeneralPresetId={defaultGeneralPresetId}
           preferredPresetId={preferredPresetId}
           onSelectedPresetChange={onSelectedPresetChange}
           activePresetId={activePresetId}
+          activeWorldPackId={activeWorldPackId}
           hasActiveSave={hasActiveSave}
           activeSaveTitle={activeSaveTitle}
           worldpacks={worldpacks}
@@ -369,6 +374,7 @@ export const StudioWorkspace: React.FC<Props> = ({
           isMobile={isMobile}
           onMobileSubViewChange={onMobileSubViewChange}
           presets={presets}
+          defaultGeneralPresetId={defaultGeneralPresetId}
           preferredPresetId={preferredPresetId}
           onSelectedPresetChange={onSelectedPresetChange}
           worldpacks={worldpacks}
@@ -390,6 +396,7 @@ export const StudioWorkspace: React.FC<Props> = ({
           isMobile={isMobile}
           worldpacks={worldpacks}
           presets={presets}
+          defaultGeneralPresetId={defaultGeneralPresetId}
           saves={saves}
           preferredWorldPackId={preferredWorldPackId || activeWorldPackId}
           preferredPresetId={preferredPresetId || activePresetId}
@@ -412,6 +419,7 @@ export const StudioWorkspace: React.FC<Props> = ({
         }
         preset={
           presets.find((p) => p.id === (preferredPresetId || activePresetId)) ||
+          presets.find((p) => !p.ownerWorldPackId && p.id === defaultGeneralPresetId) ||
           presets.find((p) => !p.ownerWorldPackId) ||
           presets[0] ||
           null

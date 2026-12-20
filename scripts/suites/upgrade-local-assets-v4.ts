@@ -225,22 +225,23 @@ function upgradeWorldPack(source: string, backupDir: string): boolean {
     ? legacyStyle.actionRepeatBlacklist.map((x) => String(x).trim()).filter(Boolean)
     : [];
 
+  const exclusiveId = `preset_${meta.id}_v5`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+  const exclusivePath = path.join(PRESETS_DIR, `${exclusiveId}.preset.json`);
   const hasCustomSpec =
-    !meta.defaultPresetId &&
+    !fs.existsSync(exclusivePath) &&
     (Number.isFinite(legacyMin) || Number.isFinite(legacyMax) || Boolean(legacyCadence) || legacyBlacklist.length > 0);
   if (hasCustomSpec) {
     const nativePath = path.join(PRESETS_DIR, `${DEFAULT_NATIVE_PRESET_ID}.preset.json`);
     const basePreset = fs.existsSync(nativePath)
       ? (normalizePresetDocument(JSON.parse(fs.readFileSync(nativePath, 'utf8'))) || buildDefaultNativePreset())
       : buildDefaultNativePreset();
-    const exclusiveId = `preset_${meta.id}_v5`.replace(/[^a-zA-Z0-9_\-]/g, '_');
     const targetMinChars = Number.isFinite(legacyMin) && legacyMin >= 50 ? Math.round(legacyMin) : (basePreset.spec?.targetMinChars ?? 2200);
     const targetMaxChars =
       Number.isFinite(legacyMax) && legacyMax >= targetMinChars ? Math.round(legacyMax) : basePreset.spec?.targetMaxChars;
     const exclusivePreset = normalizePresetDocument({
       ...structuredClone(basePreset),
       id: exclusiveId,
-      name: `${meta.title || meta.id} · 专属预设`,
+      name: meta.title || meta.id,
       ownerWorldPackId: meta.id,
       schemaVersion: PRESET_SCHEMA_VERSION,
       updatedAt: Date.now(),
@@ -253,12 +254,7 @@ function upgradeWorldPack(source: string, backupDir: string): boolean {
     });
     if (exclusivePreset) {
       fs.mkdirSync(PRESETS_DIR, { recursive: true });
-      fs.writeFileSync(
-        path.join(PRESETS_DIR, `${exclusivePreset.id}.preset.json`),
-        JSON.stringify(exclusivePreset, null, 2),
-        'utf8',
-      );
-      meta.defaultPresetId = exclusivePreset.id;
+      fs.writeFileSync(exclusivePath, JSON.stringify(exclusivePreset, null, 2), 'utf8');
       console.log(`📌 为作品「${meta.title}」迁移生成专属预设 ${exclusivePreset.id}`);
     }
   }

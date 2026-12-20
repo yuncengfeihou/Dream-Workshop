@@ -21,6 +21,7 @@ import {
   Search,
   Sliders,
   Sparkles,
+  Star,
   Trash2,
   Upload,
   X,
@@ -101,9 +102,11 @@ interface Props {
   onMobileSubViewChange?: (active: boolean) => void;
   presets: PresetDocument[];
   presetUsage?: Record<string, PresetUsageInfo>;
+  defaultGeneralPresetId?: string | null;
   preferredPresetId?: string | null;
   onSelectedPresetChange?: (presetId: string) => void;
   activePresetId: string;
+  activeWorldPackId?: string | null;
   hasActiveSave: boolean;
   activeSaveTitle?: string;
   worldpacks: WorldPackListItem[];
@@ -446,9 +449,11 @@ export const PresetsWorkspace: React.FC<Props> = ({
   onMobileSubViewChange,
   presets,
   presetUsage = {},
+  defaultGeneralPresetId = null,
   preferredPresetId,
   onSelectedPresetChange,
   activePresetId,
+  activeWorldPackId = null,
   hasActiveSave,
   activeSaveTitle,
   worldpacks,
@@ -478,12 +483,31 @@ export const PresetsWorkspace: React.FC<Props> = ({
   );
   const showToast = useCallback((msg: string) => onToast?.(msg), [onToast]);
 
+  const generalPresets = useMemo(() => presets.filter((p) => !p.ownerWorldPackId), [presets]);
+  const exclusivePresets = useMemo(() => presets.filter((p) => Boolean(p.ownerWorldPackId)), [presets]);
+
+  const effectiveDefaultGeneralId = useMemo(() => {
+    if (defaultGeneralPresetId && generalPresets.some((p) => p.id === defaultGeneralPresetId)) {
+      return defaultGeneralPresetId;
+    }
+    const native = generalPresets.find((p) => p.id === 'dreamforge-native');
+    return native?.id || generalPresets[0]?.id || null;
+  }, [defaultGeneralPresetId, generalPresets]);
+
+  const [presetScope, setPresetScope] = useState<'general' | 'exclusive'>(() => {
+    const initialId = preferredPresetId || activePresetId || '';
+    const initial = presets.find((p) => p.id === initialId);
+    return initial?.ownerWorldPackId ? 'exclusive' : 'general';
+  });
   const [selectedPresetId, setSelectedPresetId] = useState(
     preferredPresetId || activePresetId || presets[0]?.id || '',
   );
   const [selectedWpId, setSelectedWpId] = useState<string>(
     preferredWorldPackId || worldpacks[0]?.id || '',
   );
+  const [emptyExclusiveWpId, setEmptyExclusiveWpId] = useState<string>('');
+  const [creatingExclusiveForEmpty, setCreatingExclusiveForEmpty] = useState(false);
+  const [settingDefaultPreset, setSettingDefaultPreset] = useState(false);
   const [targetWpMeta, setTargetWpMeta] = useState<WorldPackMeta | null>(null);
   const [targetWpEntities, setTargetWpEntities] = useState<WorldPackEntity[]>([]);
 
@@ -571,7 +595,14 @@ export const PresetsWorkspace: React.FC<Props> = ({
   const previewAfterRef = useRef<HTMLDivElement>(null);
   const previewPostRef = useRef<HTMLDivElement>(null);
 
-  const [presetPrompt, setPresetPrompt] = useState<{ cloneFromId?: string; defaultName: string } | null>(null);
+  const [presetPrompt, setPresetPrompt] = useState<{
+    mode: 'create_general' | 'clone_general' | 'clone_exclusive_to_general' | 'rename_general';
+    cloneFromId?: string;
+    targetPresetId?: string;
+    defaultName: string;
+    title: string;
+    label: string;
+  } | null>(null);
   const [forceDeleteState, setForceDeleteState] = useState<{
     presetId: string;
     presetName: string;
@@ -591,12 +622,19 @@ export const PresetsWorkspace: React.FC<Props> = ({
   useEffect(() => () => onMobileSubViewChange?.(false), [onMobileSubViewChange]);
 
   useEffect(() => {
-    if (!selectedPresetId && (preferredPresetId || activePresetId || presets[0]?.id)) {
-      const next = preferredPresetId || activePresetId || presets[0].id;
-      setSelectedPresetId(next);
-      onSelectedPresetChange?.(next);
+    if (
+      presetScope === 'general' &&
+      !selectedPresetId &&
+      (preferredPresetId || activePresetId || generalPresets[0]?.id)
+    ) {
+      const candidateId = preferredPresetId || activePresetId || '';
+      const candidate = generalPresets.find((p) => p.id === candidateId) || generalPresets[0];
+      if (candidate) {
+        setSelectedPresetId(candidate.id);
+        onSelectedPresetChange?.(candidate.id);
+      }
     }
-  }, [preferredPresetId, activePresetId, presets, selectedPresetId, onSelectedPresetChange]);
+  }, [presetScope, preferredPresetId, activePresetId, generalPresets, selectedPresetId, onSelectedPresetChange]);
 
   useEffect(() => {
     if (preferredWorldPackId && worldpacks.some((w) => w.id === preferredWorldPackId)) {
@@ -624,10 +662,46 @@ export const PresetsWorkspace: React.FC<Props> = ({
       });
   }, [selectedWpId]);
 
-  const currentPreset = useMemo(
-    () => presets.find((p) => p.id === selectedPresetId) || presets[0] || null,
-    [presets, selectedPresetId],
+  const scopedPresets = useMemo(
+    () => (presetScope === 'exclusive' ? exclusivePresets : generalPresets),
+    [presetScope, exclusivePresets, generalPresets],
   );
+
+  const currentPreset = useMemo(
+    () => scopedPresets.find((p) => p.id === selectedPresetId) || scopedPresets[0] || null,
+    [scopedPresets, selectedPresetId],
+  );
+
+  const worldpacksWithoutExclusive = useMemo(() => {
+    const owned = new Set(exclusivePresets.map((p) => p.ownerWorldPackId).filter(Boolean));
+    return worldpacks.filter((w) => !owned.has(w.id));
+  }, [worldpacks, exclusivePresets]);
+
+  useEffect(() => {
+    if (!emptyExclusiveWpId && worldpacksWithoutExclusive[0]?.id) {
+      setEmptyExclusiveWpId(worldpacksWithoutExclusive[0].id);
+    } else if (emptyExclusiveWpId && !worldpacksWithoutExclusive.some((w) => w.id === emptyExclusiveWpId)) {
+      setEmptyExclusiveWpId(worldpacksWithoutExclusive[0]?.id || '');
+    }
+  }, [emptyExclusiveWpId, worldpacksWithoutExclusive]);
+
+  useEffect(() => {
+    if (currentPreset?.ownerWorldPackId && worldpacks.some((w) => w.id === currentPreset.ownerWorldPackId)) {
+      setSelectedWpId(currentPreset.ownerWorldPackId);
+    }
+  }, [currentPreset?.id, currentPreset?.ownerWorldPackId, worldpacks]);
+
+  useEffect(() => {
+    if (!selectedPresetId && scopedPresets[0]?.id) {
+      const next = scopedPresets[0].id;
+      setSelectedPresetId(next);
+      onSelectedPresetChange?.(next);
+    } else if (selectedPresetId && !scopedPresets.some((p) => p.id === selectedPresetId)) {
+      const next = scopedPresets[0]?.id || '';
+      setSelectedPresetId(next);
+      if (next) onSelectedPresetChange?.(next);
+    }
+  }, [scopedPresets, selectedPresetId, onSelectedPresetChange]);
 
   const otherPresets = useMemo(
     () => presets.filter((p) => p.id !== currentPreset?.id),
@@ -654,8 +728,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
   );
 
   const existingGroups = useMemo(() => {
-    if (!currentPreset) return ['基础写作设定', '文风与排版', '节奏、氛围与关系', '自定义模块'];
-    const set = new Set<string>(['基础写作设定', '文风与排版', '节奏、氛围与关系', '人物性格与剧情逻辑', '自定义模块']);
+    if (!currentPreset) return ['基础写作设定', '文风与排版', '节奏、氛围与关系', '顶部 / 尾部状态栏', '自定义模块'];
+    const set = new Set<string>(['基础写作设定', '文风与排版', '节奏、氛围与关系', '人物性格与剧情逻辑', '顶部 / 尾部状态栏', '自定义模块']);
     for (const m of currentPreset.modules) {
       if (m.group?.trim()) set.add(m.group.trim());
     }
@@ -924,6 +998,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
     const targetPreset =
       (jumpIntent.presetId ? presets.find((p) => p.id === jumpIntent.presetId) : null) || currentPreset;
     if (!targetPreset) return;
+    const targetScope: 'general' | 'exclusive' = targetPreset.ownerWorldPackId ? 'exclusive' : 'general';
+    if (targetScope !== presetScope) {
+      setPresetScope(targetScope);
+    }
     if (targetPreset.id !== selectedPresetId) {
       setSelectedPresetId(targetPreset.id);
       onSelectedPresetChange?.(targetPreset.id);
@@ -955,7 +1033,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
         }
       }
     }
-  }, [jumpIntent, presets, currentPreset, selectedPresetId, onSelectedPresetChange, editingModId, modDirty]);
+  }, [jumpIntent, presets, presetScope, currentPreset, selectedPresetId, onSelectedPresetChange, editingModId, modDirty]);
 
   const jumpGuardRef = useRef<(req: StudioJumpRequest) => Promise<boolean>>(async () => true);
   jumpGuardRef.current = async (req: StudioJumpRequest) => {
@@ -1131,16 +1209,42 @@ export const PresetsWorkspace: React.FC<Props> = ({
     }
   };
 
-  const handleCreatePreset = async (cloneFromId?: string) => {
-    const resolved = await ensureListDraftsResolved(cloneFromId ? '复制预设' : '新建预设');
-    if (!resolved.ok) return;
+  const suggestUniqueGeneralName = useCallback(
+    (baseName: string, excludeId?: string) => {
+      const clean = baseName.trim() || '新建通用预设';
+      const taken = new Set(
+        generalPresets
+          .filter((p) => p.id !== excludeId)
+          .map((p) => p.name.trim().toLowerCase()),
+      );
+      if (!taken.has(clean.toLowerCase())) return clean;
+      for (let i = 2; i < 1000; i += 1) {
+        const candidate = `${clean}（${i}）`;
+        if (!taken.has(candidate.toLowerCase())) return candidate;
+      }
+      return `${clean}（${Date.now().toString(36)}）`;
+    },
+    [generalPresets],
+  );
+
+  const openPresetPrompt = async (
+    mode: 'create_general' | 'clone_general' | 'clone_exclusive_to_general' | 'rename_general',
+  ) => {
+    const actionLabel =
+      mode === 'create_general'
+        ? '新建通用预设'
+        : mode === 'rename_general'
+          ? '重命名通用预设'
+          : mode === 'clone_exclusive_to_general'
+            ? '复制为通用预设'
+            : '复制通用预设';
+    const resolved = await ensureListDraftsResolved(actionLabel);
+    if (!resolved.ok && mode !== 'create_general') return;
     if (modDirty || newModDirty) {
       const confirmed = await confirm({
         title: '放弃模块修改？',
-        description: cloneFromId
-          ? '当前模块有未保存改动，确认放弃并复制预设？'
-          : '当前模块有未保存改动，确认放弃并新建预设？',
-        confirmText: cloneFromId ? '放弃并复制' : '放弃并新建',
+        description: `当前模块有未保存改动，确认放弃并${actionLabel}？`,
+        confirmText: `放弃并继续`,
         tone: 'danger',
       });
       if (!confirmed) return;
@@ -1149,41 +1253,151 @@ export const PresetsWorkspace: React.FC<Props> = ({
       setModuleBlacklistText('');
       setAddingModule(false);
     }
-    setPresetPrompt({ cloneFromId, defaultName: cloneFromId ? `${currentPreset?.name || '预设'} 副本` : '新建预设' });
+    if (mode === 'create_general') {
+      setPresetPrompt({
+        mode,
+        defaultName: suggestUniqueGeneralName('新建通用预设'),
+        title: '新建通用预设',
+        label: '通用预设名称（不可与已有通用预设重名）',
+      });
+      return;
+    }
+    if (!currentPreset) return;
+    if (mode === 'clone_general') {
+      setPresetPrompt({
+        mode,
+        cloneFromId: currentPreset.id,
+        defaultName: suggestUniqueGeneralName(`${currentPreset.name} 副本`),
+        title: '复制为新通用预设',
+        label: '新通用预设名称（不可与已有通用预设重名）',
+      });
+      return;
+    }
+    if (mode === 'clone_exclusive_to_general') {
+      const ownerLabel =
+        (currentPreset.ownerWorldPackId
+          ? workTitleById.get(currentPreset.ownerWorldPackId)
+          : undefined) || currentPreset.name;
+      setPresetPrompt({
+        mode,
+        cloneFromId: currentPreset.id,
+        defaultName: suggestUniqueGeneralName(`${ownerLabel}（通用）`),
+        title: '复制为通用预设',
+        label: '新通用预设名称（复制后与原作品解绑，可自由复用与改名）',
+      });
+      return;
+    }
+    setPresetPrompt({
+      mode: 'rename_general',
+      targetPresetId: currentPreset.id,
+      defaultName: currentPreset.name,
+      title: '重命名通用预设',
+      label: '新名称（不可与已有通用预设重名）',
+    });
   };
 
-  const confirmCreatePreset = async (name: string) => {
-    if (!presetPrompt || !name.trim()) return;
+  const confirmPresetPrompt = async (name: string) => {
+    if (!presetPrompt) return;
+    const clean = name.trim();
+    if (!clean) return;
+    const excludeId = presetPrompt.mode === 'rename_general' ? presetPrompt.targetPresetId : undefined;
+    if (
+      generalPresets.some(
+        (p) => p.id !== excludeId && p.name.trim().toLowerCase() === clean.toLowerCase(),
+      )
+    ) {
+      showToast(`已存在同名通用预设「${clean}」，请更换名称`);
+      return;
+    }
     try {
-      const { preset } = await api.createPreset({ name: name.trim(), cloneFromId: presetPrompt.cloneFromId });
+      if (presetPrompt.mode === 'rename_general' && presetPrompt.targetPresetId) {
+        await api.patchPresetMeta(presetPrompt.targetPresetId, { name: clean });
+        await onPresetsRefresh();
+        showToast(`已重命名通用预设为「${clean}」`);
+        setPresetPrompt(null);
+        return;
+      }
+      const { preset } = await api.createPreset({
+        name: clean,
+        cloneFromId: presetPrompt.cloneFromId,
+      });
       await onPresetsRefresh();
+      setPresetScope('general');
       setSelectedPresetId(preset.id);
       onSelectedPresetChange?.(preset.id);
-      showToast(`已创建预设「${preset.name}」`);
+      showToast(
+        presetPrompt.mode === 'clone_exclusive_to_general'
+          ? `已复制为通用预设「${preset.name}」`
+          : `已创建通用预设「${preset.name}」`,
+      );
       setPresetPrompt(null);
     } catch (err) {
-      pushError('预设', '创建预设失败', err);
+      pushError('预设', presetPrompt.mode === 'rename_general' ? '重命名预设失败' : '创建预设失败', err);
+    }
+  };
+
+  const handleSetDefaultGeneral = async () => {
+    if (!currentPreset || currentPreset.ownerWorldPackId || settingDefaultPreset) return;
+    if (currentPreset.id === effectiveDefaultGeneralId) return;
+    setSettingDefaultPreset(true);
+    try {
+      await api.setDefaultGeneralPreset(currentPreset.id);
+      await onPresetsRefresh();
+      showToast(`已将「${currentPreset.name}」设为默认通用预设`);
+    } catch (err) {
+      pushError('预设', '设置默认通用预设失败', err);
+    } finally {
+      setSettingDefaultPreset(false);
+    }
+  };
+
+  const handleCreateExclusiveFromEmpty = async () => {
+    if (!emptyExclusiveWpId || creatingExclusiveForEmpty) return;
+    setCreatingExclusiveForEmpty(true);
+    try {
+      const { preset } = await api.createPreset({
+        ...(effectiveDefaultGeneralId ? { cloneFromId: effectiveDefaultGeneralId } : {}),
+        ownerWorldPackId: emptyExclusiveWpId,
+      });
+      await Promise.all([onPresetsRefresh(), onWorldPackChanged()]);
+      setPresetScope('exclusive');
+      setSelectedPresetId(preset.id);
+      onSelectedPresetChange?.(preset.id);
+      showToast(`已为「${preset.name}」创建专属预设`);
+    } catch (err) {
+      pushError('预设', '创建作品专属预设失败', err);
+    } finally {
+      setCreatingExclusiveForEmpty(false);
     }
   };
 
   const handleDeletePreset = async () => {
     if (!currentPreset) return;
+    const isExclusive = Boolean(currentPreset.ownerWorldPackId);
+    if (!isExclusive && currentPreset.id === effectiveDefaultGeneralId) {
+      showToast('不能删除当前默认通用预设，请先将其他通用预设设为默认');
+      return;
+    }
+    if (!isExclusive && generalPresets.length <= 1) {
+      showToast('至少保留一套通用预设，不可删除最后一套');
+      return;
+    }
     const confirmed = await confirm({
-      title: '删除预设？',
-      description: `确认删除预设「${currentPreset.name}」？此操作不可撤销。`,
+      title: isExclusive ? '删除本作品专属预设？' : '删除通用预设？',
+      description: isExclusive
+        ? `确认删除「${currentPreset.name}」的专属预设？删除后该作品将自动恢复使用默认通用预设。`
+        : `确认删除通用预设「${currentPreset.name}」？此操作不可撤销。`,
       confirmText: '确认删除',
       tone: 'danger',
     });
     if (!confirmed) return;
     try {
       await api.deletePreset(currentPreset.id);
-      await onPresetsRefresh();
-      const remaining = presets.find((p) => p.id !== currentPreset.id);
-      if (remaining) {
-        setSelectedPresetId(remaining.id);
-        onSelectedPresetChange?.(remaining.id);
-      }
-      showToast('已删除预设');
+      await Promise.all([onPresetsRefresh(), ...(isExclusive ? [onWorldPackChanged()] : [])]);
+      const remaining = scopedPresets.find((p) => p.id !== currentPreset.id);
+      setSelectedPresetId(remaining?.id || '');
+      if (remaining) onSelectedPresetChange?.(remaining.id);
+      showToast(isExclusive ? '已删除专属预设，作品恢复使用默认通用预设' : '已删除通用预设');
     } catch (err) {
       if (err instanceof ApiHttpError && err.status === 409 && err.code === 'PRESET_IN_USE') {
         const usageFromErr = (err.data?.usage as PresetUsageInfo | undefined) || presetUsage[currentPreset.id] || {
@@ -1209,12 +1423,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
     try {
       await api.deletePreset(targetId, { force: true });
       await Promise.all([onPresetsRefresh(), onWorldPackChanged()]);
-      const remaining = presets.find((p) => p.id !== targetId);
-      if (remaining) {
-        setSelectedPresetId(remaining.id);
-        onSelectedPresetChange?.(remaining.id);
-      }
-      showToast('已强制删除预设，并清除关联作品默认预设绑定');
+      const remaining = scopedPresets.find((p) => p.id !== targetId);
+      setSelectedPresetId(remaining?.id || '');
+      if (remaining) onSelectedPresetChange?.(remaining.id);
+      showToast('已强制删除预设，受影响存档将自动回退至默认通用预设');
     } catch (err) {
       pushError('预设', '强制删除预设失败', err);
     }
@@ -1271,9 +1483,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
       const rawJson = JSON.parse(await file.text());
       const { preset } = await api.importNativePreset(rawJson);
       await onPresetsRefresh();
+      setPresetScope('general');
       setSelectedPresetId(preset.id);
       onSelectedPresetChange?.(preset.id);
-      showToast(`已导入造梦工坊原生预设「${preset.name}」`);
+      showToast(`已导入通用预设「${preset.name}」`);
     } catch (err) {
       pushError('预设导入', '导入原生预设 JSON 失败', err);
     } finally {
@@ -1474,6 +1687,29 @@ export const PresetsWorkspace: React.FC<Props> = ({
     registerDirtyCheck?.(() => dirtyRef.current);
     return () => registerDirtyCheck?.(null);
   }, [registerDirtyCheck]);
+
+  const handleSwitchScope = async (nextScope: 'general' | 'exclusive') => {
+    if (nextScope === presetScope) return;
+    if (listDraftDirty || modDirty || newModDirty) {
+      const confirmed = await confirm({
+        title: '放弃未保存修改？',
+        description: '当前预设有未保存修改，确认放弃并切换预设分组？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+      resetAllDraftsFromPreset(currentPreset);
+      setEditingModId(null);
+      setModDraft(null);
+      setModuleBlacklistText('');
+      setAddingModule(false);
+    }
+    setPresetScope(nextScope);
+    const nextList = nextScope === 'exclusive' ? exclusivePresets : generalPresets;
+    const nextId = nextList[0]?.id || '';
+    setSelectedPresetId(nextId);
+    if (nextId) onSelectedPresetChange?.(nextId);
+  };
 
   const handleSwitchPreset = async (nextId: string) => {
     if (nextId === selectedPresetId) return;
@@ -2013,9 +2249,54 @@ export const PresetsWorkspace: React.FC<Props> = ({
   const currentOwnerTitle = currentPreset?.ownerWorldPackId
     ? workTitleById.get(currentPreset.ownerWorldPackId) || currentPreset.ownerWorldPackId
     : undefined;
+  const isCurrentDefaultGeneral = Boolean(
+    currentPreset && !currentPreset.ownerWorldPackId && currentPreset.id === effectiveDefaultGeneralId,
+  );
+  const isDeleteProtected = Boolean(
+    currentPreset &&
+      !currentPreset.ownerWorldPackId &&
+      (currentPreset.id === effectiveDefaultGeneralId || generalPresets.length <= 1),
+  );
+  const isExclusiveForOtherWork = Boolean(
+    currentPreset?.ownerWorldPackId &&
+      activeWorldPackId &&
+      currentPreset.ownerWorldPackId !== activeWorldPackId,
+  );
+
+  const presetScopeTabsNode = (
+    <div
+      data-testid="preset-scope-tabs"
+      className={`df-segmented shrink-0 text-[11px] ${isMobile ? 'grid w-full grid-cols-2' : ''}`}
+      role="tablist"
+      aria-label="预设分类"
+    >
+      {(
+        [
+          ['general', `通用预设 (${generalPresets.length})`],
+          ['exclusive', `作品专属 (${exclusivePresets.length})`],
+        ] as const
+      ).map(([scopeKey, label]) => (
+        <button
+          key={scopeKey}
+          type="button"
+          role="tab"
+          aria-selected={presetScope === scopeKey}
+          data-active={presetScope === scopeKey ? 'true' : 'false'}
+          data-testid={`preset-scope-tab-${scopeKey}`}
+          onClick={() => void handleSwitchScope(scopeKey)}
+          className="df-segmented-item h-7 whitespace-nowrap px-2.5 font-medium"
+          style={{
+            color: presetScope === scopeKey ? 'var(--accent-primary)' : 'var(--text-muted)',
+          }}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
 
   const presetSelectorNode = currentPreset ? (
-    <div className="relative flex min-w-0 flex-1 items-center gap-2 sm:max-w-[360px]">
+    <div className="relative flex min-w-0 flex-1 items-center gap-2 sm:max-w-[340px]">
       <DfSelect
         value={currentPreset.id}
         onChange={handleSwitchPreset}
@@ -2024,29 +2305,29 @@ export const PresetsWorkspace: React.FC<Props> = ({
         prefixIcon={<Sliders className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />}
         className="min-w-0 flex-1 font-medium"
         minMenuWidth={280}
-        options={presets.map((p) => {
-          const ownerTitle = p.ownerWorldPackId ? workTitleById.get(p.ownerWorldPackId) || p.ownerWorldPackId : undefined;
+        options={scopedPresets.map((p) => {
+          if (presetScope === 'exclusive') {
+            const ownerTitle = p.ownerWorldPackId ? workTitleById.get(p.ownerWorldPackId) || p.name : p.name;
+            return {
+              value: p.id,
+              label: ownerTitle,
+              badge: '专属',
+              description: `专属于「${ownerTitle}」 · 名称跟随作品标题${hasActiveSave && p.id === activePresetId ? ' · 当前会话生效中' : ''}`,
+            };
+          }
+          const isDefault = p.id === effectiveDefaultGeneralId;
           return {
             value: p.id,
             label: p.name,
-            badge: ownerTitle ? '作品专属' : `${p.modules.filter((m) => m.enabled).length}/${p.modules.length}`,
-            description: ownerTitle
-              ? `专属于「${ownerTitle}」${hasActiveSave && p.id === activePresetId ? ' · 当前会话生效中' : ''}`
+            badge: isDefault ? '默认' : `${p.modules.filter((m) => m.enabled).length}/${p.modules.length}`,
+            description: isDefault
+              ? `默认通用预设 · 新建无专属作品自动使用${hasActiveSave && p.id === activePresetId ? ' · 当前会话生效中' : ''}`
               : hasActiveSave && p.id === activePresetId
                 ? '当前会话生效中'
                 : undefined,
           };
         })}
       />
-      {currentOwnerTitle && (
-        <span
-          className="hidden h-6 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-[10.5px] font-medium 2xl:inline-flex"
-          style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-          title={`专属预设：${currentOwnerTitle}`}
-        >
-          作品专属 · {currentOwnerTitle.slice(0, 8)}
-        </span>
-      )}
       {hasAnyDirtyDraft && (
         <span
           className="pointer-events-none absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-panel)]"
@@ -2077,6 +2358,16 @@ export const PresetsWorkspace: React.FC<Props> = ({
       >
         {isMobile ? '生效中' : '当前会话生效中'}
       </span>
+    ) : isExclusiveForOtherWork ? (
+      <button
+        type="button"
+        disabled
+        data-testid="preset-apply-wrong-work"
+        className="df-btn h-8 shrink-0 px-2.5 text-xs opacity-50"
+        title={`此预设专属于「${currentOwnerTitle}」，不可应用于当前会话作品`}
+      >
+        <span>{isMobile ? '他作专属' : '其他作品专属'}</span>
+      </button>
     ) : (
       <button
         type="button"
@@ -2137,102 +2428,224 @@ export const PresetsWorkspace: React.FC<Props> = ({
             <div className="fixed inset-0 z-30" onClick={() => setMoreMenuOpen(false)} />
             <div
               role="menu"
-              className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-52 space-y-0.5 p-1.5 text-xs"
+              className="df-popover df-popover-in absolute right-0 top-full z-40 mt-1.5 w-56 space-y-0.5 p-1.5 text-xs"
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  handleCreatePreset();
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                style={{ color: 'var(--text-main)' }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>新建预设</span>
-              </button>
-              {currentPreset && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    handleCreatePreset(currentPreset.id);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                  style={{ color: 'var(--text-main)' }}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>复制当前预设</span>
-                </button>
-              )}
-              {currentPreset && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={exporting}
-                  data-testid="preset-export-btn"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    void handleExportPreset();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                  style={{ color: 'var(--text-main)' }}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>{exporting ? '导出中…' : '导出预设文件 (JSON)'}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                disabled={importing}
-                data-testid="preset-import-btn"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  fileInputRef.current?.click();
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                style={{ color: 'var(--accent-primary)' }}
-              >
-                <Upload className="h-3.5 w-3.5" />
-                <span>{importing ? '导入中…' : '导入预设文件 (JSON)'}</span>
-              </button>
-              {currentPreset && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={syncingBuiltinModules}
-                  data-testid="preset-sync-builtin-btn"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    void handleSyncBuiltinModules();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                  style={{ color: 'var(--text-main)' }}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>{syncingBuiltinModules ? '补齐中…' : '补齐官方新增模块'}</span>
-                </button>
-              )}
-              {currentPreset && presets.length > 1 && (
+              {presetScope === 'general' ? (
                 <>
-                  <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
                   <button
                     type="button"
                     role="menuitem"
-                    data-testid="preset-delete-btn"
                     onClick={() => {
                       setMoreMenuOpen(false);
-                      void handleDeletePreset();
+                      void openPresetPrompt('create_general');
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--accent-danger-soft)]"
-                    style={{ color: 'var(--accent-danger)' }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ color: 'var(--text-main)' }}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>删除当前预设</span>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>新建通用预设</span>
                   </button>
+                  {currentPreset && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void openPresetPrompt('clone_general');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: 'var(--text-main)' }}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>复制为新通用预设</span>
+                    </button>
+                  )}
+                  {currentPreset && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="preset-rename-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void openPresetPrompt('rename_general');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: 'var(--text-main)' }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>重命名通用预设</span>
+                    </button>
+                  )}
+                  {currentPreset && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="preset-set-default-btn"
+                      disabled={isCurrentDefaultGeneral || settingDefaultPreset}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleSetDefaultGeneral();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                      style={{ color: isCurrentDefaultGeneral ? 'var(--text-muted)' : 'var(--accent-primary)' }}
+                    >
+                      <Star className="h-3.5 w-3.5" />
+                      <span>
+                        {isCurrentDefaultGeneral
+                          ? '已是默认通用预设'
+                          : settingDefaultPreset
+                            ? '设置中…'
+                            : '设为默认通用预设'}
+                      </span>
+                    </button>
+                  )}
+                  {currentPreset && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={exporting}
+                      data-testid="preset-export-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleExportPreset();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      style={{ color: 'var(--text-main)' }}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{exporting ? '导出中…' : '导出预设文件 (JSON)'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={importing}
+                    data-testid="preset-import-btn"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    style={{ color: 'var(--accent-primary)' }}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{importing ? '导入中…' : '导入通用预设 (JSON)'}</span>
+                  </button>
+                  {currentPreset && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={syncingBuiltinModules}
+                      data-testid="preset-sync-builtin-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleSyncBuiltinModules();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      style={{ color: 'var(--text-main)' }}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>{syncingBuiltinModules ? '补齐中…' : '补齐官方新增模块'}</span>
+                    </button>
+                  )}
+                  {currentPreset && (
+                    <>
+                      <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isDeleteProtected}
+                        data-testid="preset-delete-btn"
+                        title={
+                          isDeleteProtected
+                            ? '不能删除当前默认通用预设，请先将其他通用预设设为默认'
+                            : '删除当前通用预设'
+                        }
+                        onClick={() => {
+                          if (isDeleteProtected) return;
+                          setMoreMenuOpen(false);
+                          void handleDeletePreset();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--accent-danger-soft)] disabled:cursor-not-allowed disabled:opacity-40"
+                        style={{ color: 'var(--accent-danger)' }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>删除当前通用预设</span>
+                      </button>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  {currentPreset && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="preset-clone-to-general-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void openPresetPrompt('clone_exclusive_to_general');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: 'var(--accent-primary)' }}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>复制为通用预设</span>
+                    </button>
+                  )}
+                  {currentPreset && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={exporting}
+                      data-testid="preset-export-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleExportPreset();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      style={{ color: 'var(--text-main)' }}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{exporting ? '导出中…' : '导出预设文件 (JSON)'}</span>
+                    </button>
+                  )}
+                  {currentPreset && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={syncingBuiltinModules}
+                      data-testid="preset-sync-builtin-btn"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleSyncBuiltinModules();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      style={{ color: 'var(--text-main)' }}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>{syncingBuiltinModules ? '补齐中…' : '补齐官方新增模块'}</span>
+                    </button>
+                  )}
+                  {currentPreset && (
+                    <>
+                      <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="preset-delete-btn"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          void handleDeletePreset();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--accent-danger-soft)]"
+                        style={{ color: 'var(--accent-danger)' }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>删除本作品专属预设</span>
+                      </button>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -2337,6 +2750,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
               {headerTrailing}
             </div>
           </div>
+          {presetScopeTabsNode}
           {currentPreset && (
             <div className="flex items-center gap-1.5">
               {presetSelectorNode}
@@ -2352,6 +2766,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {headerLeading}
+            {presetScopeTabsNode}
             {presetSelectorNode}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -2359,6 +2774,53 @@ export const PresetsWorkspace: React.FC<Props> = ({
             {presetApplyNode}
             {presetPreviewButtonNode}
             {presetMoreMenuNode}
+          </div>
+        </div>
+      )}
+
+      {presetScope === 'exclusive' && !currentPreset && (
+        <div
+          data-testid="exclusive-presets-empty"
+          className="flex min-h-0 flex-1 items-center justify-center p-6"
+        >
+          <div className="df-card w-full max-w-md space-y-4 p-6 text-center">
+            <div className="space-y-1.5">
+              <div className="text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
+                尚无作品专属预设
+              </div>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                未建立专属预设的作品将自动使用默认通用预设。需要为某部作品独立定制文风与状态栏时，可直接在此创建（名称固定跟随作品标题）。
+              </p>
+            </div>
+            {worldpacksWithoutExclusive.length > 0 ? (
+              <div className="space-y-3 text-left">
+                <DfSelect
+                  value={emptyExclusiveWpId}
+                  onChange={setEmptyExclusiveWpId}
+                  options={worldpacksWithoutExclusive.map((w) => ({
+                    value: w.id,
+                    label: w.title,
+                    badge: `${w.entityCount}词条`,
+                  }))}
+                  placeholder="选择目标作品"
+                  size="sm"
+                  className="w-full"
+                />
+                <button
+                  type="button"
+                  disabled={!emptyExclusiveWpId || creatingExclusiveForEmpty}
+                  onClick={() => void handleCreateExclusiveFromEmpty()}
+                  className="df-btn-primary h-9 w-full text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{creatingExclusiveForEmpty ? '创建中…' : '为该作品创建专属预设'}</span>
+                </button>
+              </div>
+            ) : (
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                当前没有可创建的本地作品，请先在书架创建或导入作品。
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -2385,10 +2847,27 @@ export const PresetsWorkspace: React.FC<Props> = ({
             <div className="mx-auto max-w-[880px] space-y-3.5 text-xs sm:space-y-4">
               {isMobile && pipelineSwitcherBar}
 
-              {/* 共享预设影响范围横幅 */}
-              {!currentPreset.ownerWorldPackId &&
-                currentUsage &&
-                (currentUsage.worldPackIds.length > 0 || currentUsage.saveCount > 0) && (
+              {/* 通用 / 专属预设说明横幅 */}
+              {currentPreset.ownerWorldPackId ? (
+                <div
+                  data-testid="exclusive-preset-banner"
+                  className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[11.5px]"
+                  style={{
+                    background: 'var(--accent-secondary-soft)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
+                  <div className="min-w-0 flex-1 leading-relaxed">
+                    <span className="font-medium" style={{ color: 'var(--text-main)' }}>
+                      作品专属预设：
+                    </span>
+                    专属于「<strong>{currentOwnerTitle}</strong>」，名称固定跟随作品标题（不可改名）。如需复用给其他作品，可在右上角菜单选择「复制为通用预设」。
+                  </div>
+                </div>
+              ) : (isCurrentDefaultGeneral ||
+                  (currentUsage && (currentUsage.worldPackIds.length > 0 || currentUsage.saveCount > 0))) && (
                   <div
                     data-testid="shared-preset-impact-banner"
                     className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[11.5px]"
@@ -2401,12 +2880,12 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
                     <div className="min-w-0 flex-1 leading-relaxed">
                       <span className="font-medium" style={{ color: 'var(--text-main)' }}>
-                        共享预设影响范围：
+                        {isCurrentDefaultGeneral ? '默认通用预设：' : '通用预设影响范围：'}
                       </span>
-                      当前被{' '}
-                      <strong>{currentUsage.worldPackIds.length}</strong> 部作品默认使用
-                      {currentUsage.worldPackTitles.length > 0 ? `（${currentUsage.worldPackTitles.join('、')}）` : ''}
-                      、<strong>{currentUsage.saveCount}</strong> 条存档使用中。修改保存后将作用于上述后续回合；如需仅为某部作品独立微调，可在「作品档案」点击「复制为本作品专属预设」。
+                      {isCurrentDefaultGeneral
+                        ? `所有未建立专属预设的作品将自动使用此预设${currentUsage?.worldPackIds.length ? `（当前涉及 ${currentUsage.worldPackIds.length} 部作品）` : ''}。`
+                        : ''}
+                      当前被 <strong>{currentUsage?.saveCount || 0}</strong> 条存档使用中。修改保存后将作用于上述后续回合；如需仅为某部作品独立微调，可在「作品档案 → 作品预设」创建该作品专属预设。
                     </div>
                   </div>
                 )}
@@ -3868,7 +4347,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
         title="预设正在被引用 · 确认强制删除？"
         description={
           forceDeleteState
-            ? `预设「${forceDeleteState.presetName}」正被 ${forceDeleteState.usage.worldPackIds.length} 部作品（${forceDeleteState.usage.worldPackTitles.join('、') || '无'}）设为默认预设，并被 ${forceDeleteState.usage.saveCount} 条存档使用。强制删除将自动清空受影响作品的默认预设绑定（旧存档不受影响），确定继续？`
+            ? `预设「${forceDeleteState.presetName}」正被 ${forceDeleteState.usage.saveCount} 条存档使用。强制删除后，受影响存档在后续回合将自动回退至所属作品的专属预设或默认通用预设，确定继续？`
             : ''
         }
         confirmText="确认强制删除"
@@ -3916,11 +4395,11 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
       <PromptDialog
         open={Boolean(presetPrompt)}
-        title={presetPrompt?.cloneFromId ? '复制预设' : '新建预设'}
-        label="预设名称"
+        title={presetPrompt?.title || '预设名称'}
+        label={presetPrompt?.label || '预设名称'}
         defaultValue={presetPrompt?.defaultName}
         onClose={() => setPresetPrompt(null)}
-        onConfirm={(value) => void confirmCreatePreset(value)}
+        onConfirm={(value) => void confirmPresetPrompt(value)}
       />
     </main>
   );

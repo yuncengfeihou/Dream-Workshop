@@ -414,7 +414,6 @@ async function main() {
     author: '造梦工坊 Phase 2 自动化验证',
     workKind: 'original',
     protagonistName: '陈默',
-    headerFormatHint: '〔2099-11-04 · 地点 · 天气〕',
     calendarConfig: {
       daysPerYear: 365,
       benchmarks: [{ name: '艾娃', baseAge: 26 }],

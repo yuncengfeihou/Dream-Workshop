@@ -764,11 +764,9 @@ export interface WorldPackMeta {
   createdAt?: number;
   workKind: 'adaptation' | 'original';
   capabilities?: WorldPackCapabilities;
-  defaultPresetId?: string;
   protagonistName: string;
   protagonistMode: WorldPackProtagonistMode;
   defaultProtagonistProfile?: string;
-  headerFormatHint: string;
   calendarConfig: CalendarConfig;
   meters: CustomMeterDef[];
   characterMetrics?: CustomMeterDef[];

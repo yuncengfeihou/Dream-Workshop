@@ -644,10 +644,8 @@ async function generateTurnFromParent(
   }
 
   const saveMeta = saveStore.getMeta();
-  const wpDefaultPresetId = worldPack.getMeta().defaultPresetId;
   const resolvedPreset = presetEngine.resolveForSave(saveMeta.presetId, {
     worldPackId: saveMeta.worldPackId,
-    worldPackDefaultPresetId: wpDefaultPresetId,
   });
   const preset = resolvedPreset?.preset;
   if (!preset) throw new Error('未找到可用叙事预设，请先导入或创建预设。');

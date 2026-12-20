@@ -260,6 +260,7 @@ export const App: React.FC = () => {
   const [worldpacks, setWorldpacks] = useState<WorldPackListItem[]>([]);
   const [presets, setPresets] = useState<PresetDocument[]>([]);
   const [presetUsage, setPresetUsage] = useState<Record<string, PresetUsageInfo>>({});
+  const [defaultGeneralPresetId, setDefaultGeneralPresetId] = useState<string | null>(null);
   const [saves, setSaves] = useState<SaveListItem[]>([]);
   const [activeSave, setActiveSave] = useState<SaveDetailPayload | null>(null);
   const dispatchActiveSave = useCallback((action: ActiveSaveMergeAction) => {
@@ -909,6 +910,7 @@ export const App: React.FC = () => {
       const prRes = await api.listPresets();
       setPresets(prRes.presets);
       setPresetUsage(prRes.usage || {});
+      setDefaultGeneralPresetId(prRes.defaultGeneralPresetId ?? null);
     } catch (err) {
       pushErrorNotice('预设列表', '刷新叙事预设失败', err);
     }
@@ -925,6 +927,7 @@ export const App: React.FC = () => {
       setSaves(svRes.saves);
       setPresets(prRes.presets);
       setPresetUsage(prRes.usage || {});
+      setDefaultGeneralPresetId(prRes.defaultGeneralPresetId ?? null);
       const validWpIds = new Set(wpRes.worldpacks.map((w) => w.id));
       setStudioWorldPackId((prev) =>
         prev && !validWpIds.has(prev) ? wpRes.worldpacks[0]?.id || null : prev,
@@ -1069,6 +1072,7 @@ export const App: React.FC = () => {
     setWorldpacks(wpRes.worldpacks);
     setPresets(prRes.presets);
     setPresetUsage(prRes.usage || {});
+    setDefaultGeneralPresetId(prRes.defaultGeneralPresetId ?? null);
     setSaves(svRes.saves);
     if (setRes) {
       setSettings(setRes);
@@ -2015,21 +2019,25 @@ export const App: React.FC = () => {
   const resolveDefaultPresetForWorldPack = useCallback(
     (wpId: string | null | undefined, fallbackPresetId?: string) => {
       const targetWp = wpId ? worldpacks.find((w) => w.id === wpId) : undefined;
-      const allowed = presets.filter((p) => !p.ownerWorldPackId || p.ownerWorldPackId === targetWp?.id);
-      if (targetWp?.defaultPresetId && allowed.some((p) => p.id === targetWp.defaultPresetId)) {
-        return targetWp.defaultPresetId;
-      }
-      if (fallbackPresetId && allowed.some((p) => p.id === fallbackPresetId)) {
+      const exclusive = targetWp
+        ? presets.find((p) => p.ownerWorldPackId === targetWp.id)
+        : undefined;
+      if (exclusive) return exclusive.id;
+      const general = presets.filter((p) => !p.ownerWorldPackId);
+      if (fallbackPresetId && general.some((p) => p.id === fallbackPresetId)) {
         return fallbackPresetId;
       }
+      if (defaultGeneralPresetId && general.some((p) => p.id === defaultGeneralPresetId)) {
+        return defaultGeneralPresetId;
+      }
       return (
-        allowed.find((p) => p.id === 'dreamforge-native')?.id ||
-        allowed[0]?.id ||
+        general.find((p) => p.id === 'dreamforge-native')?.id ||
+        general[0]?.id ||
         presets[0]?.id ||
         ''
       );
     },
-    [presets, worldpacks],
+    [presets, worldpacks, defaultGeneralPresetId],
   );
 
   const refreshNewSavePersonas = useCallback(async () => {
@@ -2580,17 +2588,19 @@ export const App: React.FC = () => {
     [worldpacks],
   );
 
-  const presetSelectOptions = useMemo(
-    () =>
-      presets
-        .filter((p) => !p.ownerWorldPackId || p.ownerWorldPackId === selectedNewSaveWp?.id)
-        .map((p) => ({
-          value: p.id,
-          label: p.name,
-          ...(p.ownerWorldPackId ? { badge: '作品专属' } : {}),
-        })),
-    [presets, selectedNewSaveWp?.id],
-  );
+  const presetSelectOptions = useMemo(() => {
+    const exclusive = presets.filter((p) => p.ownerWorldPackId && p.ownerWorldPackId === selectedNewSaveWp?.id);
+    const general = presets.filter((p) => !p.ownerWorldPackId);
+    return [...exclusive, ...general].map((p) => ({
+      value: p.id,
+      label: p.name,
+      ...(p.ownerWorldPackId
+        ? { badge: '作品专属' }
+        : p.id === defaultGeneralPresetId
+          ? { badge: '默认通用' }
+          : { badge: '通用' }),
+    }));
+  }, [presets, selectedNewSaveWp?.id, defaultGeneralPresetId]);
 
   const hasErrorNotice = useMemo(
     () => noticeHistory.some((n) => n.level === 'error'),
@@ -3733,6 +3743,7 @@ export const App: React.FC = () => {
             onWorldPackChanged={refreshWorldPacksAndActive}
             presets={presets}
             presetUsage={presetUsage}
+            defaultGeneralPresetId={defaultGeneralPresetId}
             preferredPresetId={studioPresetId}
             onSelectedPresetChange={setStudioPresetId}
             activePresetId={activeSave ? activeSave.meta.presetId || '' : ''}

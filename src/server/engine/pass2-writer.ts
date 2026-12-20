@@ -105,17 +105,11 @@ export interface AssembledPass2Prompt {
   injectedMemories: ReturnType<typeof formatRecalledMemoriesWithBudgetDetailed>['injectedItems'];
 }
 
-export function buildPass2WriterRulesText(meta: Pick<WorldPackMeta, 'headerFormatHint'>): string {
-  const writerRuleLines: string[] = [
+export function buildPass2WriterRulesText(): string {
+  return [
     '1. 严格遵循下方世界观设定、写作预设与导演节拍完成本轮创作。',
-    '2. 只输出纯净正文（除非下方临笔区显式要求特定思考协议标签），严禁输出 `<UpdateVariable>`、`<JSONPatch>`、`<mirror_options>`、`<mirror_status>`、`<content>` 或任何状态栏数据块（全部状态结算、记忆归档与行动选项均由后台独立引擎自动完成）。',
-  ];
-  if (meta.headerFormatHint) {
-    writerRuleLines.push(
-      `${writerRuleLines.length + 1}. 开篇定场条：第一行固定落极简定场条 \`${meta.headerFormatHint}\`（随最新实况落笔），随后直接切入正文。`,
-    );
-  }
-  return writerRuleLines.join('\n');
+    '2. 只输出纯净正文（除非预设或设定显式要求思考框或纯视觉顶/尾部状态栏），严禁输出 `<UpdateVariable>`、`<JSONPatch>`、`<mirror_options>`、`<mirror_status>`、`<content>` 或任何用于修改后台状态的数据更新块（全部状态结算、记忆归档与行动选项均由后台独立引擎自动完成）。',
+  ].join('\n');
 }
 
 /**
@@ -185,7 +179,7 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
     protagonistName,
   );
 
-  const coldSections: string[] = [wrapXmlSection('writer_rules', buildPass2WriterRulesText(meta))];
+  const coldSections: string[] = [wrapXmlSection('writer_rules', buildPass2WriterRulesText())];
 
   if (writerPreset.systemTopText) {
     coldSections.push(wrapXmlSection('system_top_preset', writerPreset.systemTopText));
@@ -361,7 +355,6 @@ export function assemblePass2WriterPrompt(params: AssemblePass2PromptParams): As
 
   // 临笔区（L2 极热尾部）：预设 post_action 临笔锚定模块（含可编辑篇幅宏与写前自查）
   const postActionParts: string[] = [];
-  if (meta.headerFormatHint) postActionParts.push(`首行落定场条 \`${meta.headerFormatHint}\`。`);
   if (writerPreset.postActionText) postActionParts.push(writerPreset.postActionText);
   const checklistContent = postActionParts.join('\n\n');
 

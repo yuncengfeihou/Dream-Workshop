@@ -9,6 +9,7 @@ import type {
   PresetSlot,
   TextTransformRule,
 } from '../../shared/types.js';
+import { getPersistedDefaultGeneralPresetId } from '../config.js';
 import { BundledPresetDocumentSchema } from '../../shared/worldpack-schemas.js';
 import { normalizeCadencePrompts, type CadencePrompts } from '../../shared/cadence-prompts.js';
 import { PRESETS_DIR } from '../config.js';
@@ -972,7 +973,7 @@ export function buildDefaultNativePreset(): PresetDocument {
       content: `落笔前在内部静默完成以下逐项自检，核验无误后直接输出纯正文（严禁将思考过程或任何思考标签打印到正文中）：
 1. 紧扣本轮玩家行动的戏眼、当下时空地点与在场人物的真实关系立场，不草率圆场或说教洗白；
 2. 严守世界公理与信息差防火墙，出场角色反应仅限其当场五感与已知信息，绝不跨视角读心；
-3. 保持自然小说叙事质感、去套话与结尾留白交权，仅输出纯净正文，绝不混入状态标签或面板数据。`,
+3. 保持自然小说叙事质感、去套话与结尾留白交权，绝不混入未要求的状态更新标签或后台面板数据。`,
     }),
     module({
       id: 'native_cot_explicit_thoughtchain',
@@ -986,7 +987,38 @@ export function buildDefaultNativePreset(): PresetDocument {
       content: `正式落笔前，先在回复最开头用 <Thoughtchain>...</Thoughtchain> 做极简要点自检（总计 ≤180 字，逐条核对以下清单后立即闭合 </Thoughtchain>），闭合后空一行直接输出纯净正文：
 1. 紧扣本轮玩家行动的戏眼、当下时空地点与在场人物的真实关系立场，不草率圆场或说教洗白；
 2. 严守世界公理与信息差防火墙，出场角色反应仅限其当场五感与已知信息，绝不跨视角读心；
-3. 保持自然小说叙事质感、去套话与结尾留白交权，仅输出纯净正文，绝不混入状态标签或面板数据。`,
+3. 保持自然小说叙事质感、去套话与结尾留白交权，绝不混入未要求的状态更新标签或后台面板数据。`,
+    }),
+    module({
+      id: 'native_status_top_scene',
+      name: '顶部状态栏 · 极简时间地点定场条（示例）',
+      group: '顶部 / 尾部状态栏',
+      kind: 'toggle',
+      enabled: false,
+      slot: 'post_action',
+      order: 885,
+      content: `每回正文开篇第一行固定输出一行极简视觉定场条：
+〔时间 · 地点 · 天气/氛围〕
+空一行后直接起笔正文。要求：
+- 严格承接当前剧情历法、真实所处地点与环境氛围，整行 ≤25 字；
+- 仅作视觉定场装饰，严禁夹带数值计算或任何后台状态更新标签；
+- 若作品有专属格式约定，可直接在此修改括号样式与字段项。`,
+    }),
+    module({
+      id: 'native_status_bottom_panel',
+      name: '尾部状态栏 · 角色与场景速览面板（示例）',
+      group: '顶部 / 尾部状态栏',
+      kind: 'toggle',
+      enabled: false,
+      slot: 'post_action',
+      order: 890,
+      content: `每回正文结束后空一行，追加一块纯视觉速览状态栏（仅作展示，可配合「正则」组件美化渲染，并会被 \`<df-ornament>\` 防回灌规则自动隔离）：
+<df-ornament type="status">
+【当前场景】地点｜时间｜天气或氛围
+【焦点状态】在场核心角色当下衣着/神态/姿态简述（仅限已显现信息）
+【当下事务】眼前悬而未决的 1–2 件实务或线索
+</df-ornament>
+要求：严格基于本回已发生内容如实填写，严禁剧透未出场角色秘密，严禁输出 \`<UpdateVariable>\`、\`<JSONPatch>\` 等后台状态更新标签。`,
     }),
 
     // ==================== 槽位 5–7：后台辅助与专属调度（director / options / critic） ====================
@@ -1267,6 +1299,10 @@ export function parseImportedNativePreset(
   return normalized;
 }
 
+export function normalizePresetNameKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
 export function isPresetUsableByWorldPack(
   preset: Pick<PresetDocument, 'ownerWorldPackId'>,
   worldPackId?: string,
@@ -1326,35 +1362,95 @@ export class PresetEngine {
       const doc = this.get(file.replace(/\.preset\.json$/, ''));
       if (doc) docs.push(doc);
     }
+    const defaultGeneralId = getPersistedDefaultGeneralPresetId() || DEFAULT_NATIVE_PRESET_ID;
     return docs.sort((a, b) => {
-      const aDefault = a.id === DEFAULT_NATIVE_PRESET_ID ? 1 : 0;
-      const bDefault = b.id === DEFAULT_NATIVE_PRESET_ID ? 1 : 0;
+      const aGeneral = a.ownerWorldPackId ? 0 : 1;
+      const bGeneral = b.ownerWorldPackId ? 0 : 1;
+      if (aGeneral !== bGeneral) return bGeneral - aGeneral;
+      const aDefault = !a.ownerWorldPackId && a.id === defaultGeneralId ? 1 : 0;
+      const bDefault = !b.ownerWorldPackId && b.id === defaultGeneralId ? 1 : 0;
       return bDefault - aDefault || b.updatedAt - a.updatedAt;
     });
   }
 
+  public listGeneralPresets(): PresetDocument[] {
+    return this.list().filter((p) => !p.ownerWorldPackId);
+  }
+
+  public listExclusivePresets(): PresetDocument[] {
+    return this.list().filter((p) => Boolean(p.ownerWorldPackId));
+  }
+
+  public findExclusiveForWorldPack(worldPackId?: string): PresetDocument | null {
+    const clean = worldPackId?.trim();
+    if (!clean) return null;
+    const matches = this.list()
+      .filter((p) => p.ownerWorldPackId === clean)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    return matches[0] || null;
+  }
+
+  public hasDuplicateGeneralPresetName(name: string, excludeId?: string): boolean {
+    const key = normalizePresetNameKey(name);
+    if (!key) return false;
+    return this.listGeneralPresets().some(
+      (p) => p.id !== excludeId && normalizePresetNameKey(p.name) === key,
+    );
+  }
+
+  public buildUniqueGeneralPresetName(baseName: string, excludeId?: string): string {
+    const clean = baseName.trim() || '新建通用预设';
+    if (!this.hasDuplicateGeneralPresetName(clean, excludeId)) return clean;
+    for (let i = 2; i < 1000; i += 1) {
+      const candidate = `${clean}（${i}）`;
+      if (!this.hasDuplicateGeneralPresetName(candidate, excludeId)) return candidate;
+    }
+    return `${clean}（${Date.now().toString(36)}）`;
+  }
+
+  public resolveDefaultGeneralPreset(preferredId?: string): PresetDocument | null {
+    const candidateId = (preferredId ?? getPersistedDefaultGeneralPresetId())?.trim();
+    if (candidateId) {
+      const preferred = this.get(candidateId);
+      if (preferred && !preferred.ownerWorldPackId) return preferred;
+    }
+    const nativePreset = this.get(DEFAULT_NATIVE_PRESET_ID);
+    if (nativePreset && !nativePreset.ownerWorldPackId) return nativePreset;
+    const general = this.listGeneralPresets();
+    if (general.length > 0) return general[0];
+    return this.list()[0] || null;
+  }
+
+  public resolveDefaultGeneralPresetId(preferredId?: string): string | null {
+    return this.resolveDefaultGeneralPreset(preferredId)?.id || null;
+  }
+
+  public syncExclusivePresetName(presetId: string, worldPackTitle: string): PresetDocument | null {
+    const doc = this.get(presetId);
+    if (!doc || !doc.ownerWorldPackId) return doc;
+    const cleanTitle = worldPackTitle.trim();
+    if (!cleanTitle || doc.name === cleanTitle) return doc;
+    doc.name = cleanTitle;
+    return this.save(doc);
+  }
+
   public resolveForSave(
     savePresetId: string,
-    options?: { worldPackId?: string; worldPackDefaultPresetId?: string },
+    options?: { worldPackId?: string },
   ): { preset: PresetDocument; fallbackFromPresetId?: string } | null {
     const exact = savePresetId ? this.get(savePresetId) : null;
     if (exact) return { preset: exact };
 
     const wpId = options?.worldPackId;
-    const wpDefaultId = options?.worldPackDefaultPresetId?.trim();
-    const wpDefault = wpDefaultId ? this.get(wpDefaultId) : null;
-    if (wpDefault && isPresetUsableByWorldPack(wpDefault, wpId)) {
-      return { preset: wpDefault, fallbackFromPresetId: savePresetId || undefined };
+    const exclusive = this.findExclusiveForWorldPack(wpId);
+    if (exclusive) {
+      return { preset: exclusive, fallbackFromPresetId: savePresetId || undefined };
     }
-    const nativePreset = this.get(DEFAULT_NATIVE_PRESET_ID);
-    if (nativePreset && isPresetUsableByWorldPack(nativePreset, wpId)) {
-      return { preset: nativePreset, fallbackFromPresetId: savePresetId || undefined };
+    const defaultGeneral = this.resolveDefaultGeneralPreset();
+    if (defaultGeneral) {
+      return { preset: defaultGeneral, fallbackFromPresetId: savePresetId || undefined };
     }
-    const allPresets = this.list();
-    const fallback =
-      allPresets.find((p) => isPresetUsableByWorldPack(p, wpId)) || allPresets[0] || null;
-    if (!fallback) return null;
-    return { preset: fallback, fallbackFromPresetId: savePresetId || undefined };
+    return null;
   }
 
   public ensureDefaultPreset(): PresetDocument {
@@ -1394,11 +1490,12 @@ export class PresetEngine {
     };
   }
 
-  public clearOwnerWorldPackId(presetId: string): PresetDocument | null {
+  public detachToGeneralPreset(presetId: string): PresetDocument | null {
     const doc = this.get(presetId);
     if (!doc) return null;
     if (!doc.ownerWorldPackId) return doc;
     delete doc.ownerWorldPackId;
+    doc.name = this.buildUniqueGeneralPresetName(doc.name, doc.id);
     return this.save(doc);
   }
 

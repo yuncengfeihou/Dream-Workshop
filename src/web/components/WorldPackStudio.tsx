@@ -108,7 +108,7 @@ export interface WorldPackJumpIntent {
   entityId?: string;
   openingId?: string;
   mechanicsSub?: MechanicsPanelKey;
-  configExpand?: 'appearance' | 'writing';
+  configExpand?: 'appearance';
   nonce: number;
 }
 
@@ -124,6 +124,7 @@ interface Props {
   worldpacks: WorldPackListItem[];
   saves?: SaveListItem[];
   presets?: PresetDocument[];
+  defaultGeneralPresetId?: string | null;
   preferredWorldPackId?: string | null;
   preferredNonce?: number;
   jumpIntent?: WorldPackJumpIntent | null;
@@ -186,6 +187,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   worldpacks,
   saves = [],
   presets = [],
+  defaultGeneralPresetId = null,
   preferredWorldPackId,
   preferredNonce,
   jumpIntent,
@@ -244,7 +246,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [mechanicsFocusNonce, setMechanicsFocusNonce] = useState(0);
   const [openingDrawerResetNonce, setOpeningDrawerResetNonce] = useState(0);
   const [configExpandTarget, setConfigExpandTarget] = useState<{
-    section: 'appearance' | 'writing';
+    section: 'appearance';
     nonce: number;
   } | null>(null);
   const [regionAssetsDraft, setRegionAssetsDraft] = useState<Record<string, string>>({});
@@ -465,11 +467,9 @@ export const WorldPackStudio: React.FC<Props> = ({
       normalizedTab === 'config' && jumpIntent.openingId ? 'opening' : normalizedTab;
     if (finalTab) setTab(finalTab);
     const rawExpand =
-      rawTab === 'appearance'
+      rawTab === 'appearance' || jumpIntent.configExpand === 'appearance'
         ? 'appearance'
-        : jumpIntent.configExpand === 'appearance' || jumpIntent.configExpand === 'writing'
-          ? jumpIntent.configExpand
-          : undefined;
+        : undefined;
     if (rawExpand) {
       setConfigExpandTarget({ section: rawExpand, nonce: jumpIntent.nonce });
     }
@@ -1703,7 +1703,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     } else if (scope === 'opening') {
       if (!openingMetaDirty && !initialStateDirty && !openingOrderDirty && !options?.saveInitialState) return false;
     }
-    const prevDefaultPresetId = detail.meta.defaultPresetId || '';
+    const prevTitle = detail.meta.title.trim();
     const seq = wpLoadSeqRef.current;
     setSavingMeta(true);
     try {
@@ -1897,9 +1897,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       await onWorldPackChanged();
       if (seq !== wpLoadSeqRef.current) return false;
       if (scope === 'config' && metaSaved) {
-        const latestMeta = detailRef.current?.meta;
-        void latestMeta;
-        if ((prevDefaultPresetId || '') !== (metaDraft.defaultPresetId || '')) {
+        if (prevTitle !== metaDraft.title.trim()) {
           await onPresetsRefresh?.();
           if (seq !== wpLoadSeqRef.current) return false;
         }
@@ -2891,14 +2889,16 @@ export const WorldPackStudio: React.FC<Props> = ({
         />
       )}
 
-      {/* ==================== TAB 1: 作品档案（基本信息 + 默认预设 + 外观/写作约定折叠） ==================== */}
+      {/* ==================== TAB 1: 作品档案（基本信息 + 作品预设 + 作品外观折叠） ==================== */}
       {tab === 'config' && detail && metaDraft && (
         <WorldPackConfigPanel
           detail={detail}
           metaDraft={metaDraft}
           onMetaChange={setMetaDraft}
           presets={presets}
+          defaultGeneralPresetId={defaultGeneralPresetId}
           onPresetsRefresh={onPresetsRefresh || (async () => {})}
+          onWorldPackChanged={onWorldPackChanged}
           onEditPreset={onEditPreset}
           onVisualAssetsSaved={async (updatedMeta) => {
             const nextVisualPatch = {

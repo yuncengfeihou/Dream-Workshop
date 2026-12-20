@@ -178,18 +178,6 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           jump: { section: 'world', worldPackId: wpId, worldTab: 'mechanics', mechanicsSub: 'rules' },
         });
       }
-
-      if (wpDetail.meta.headerFormatHint?.trim()) {
-        items.push({
-          key: 'wp-rule:header',
-          group: 'mechanics',
-          title: '场景状态栏格式提示',
-          subtitle: wpDetail.meta.headerFormatHint.slice(0, 72),
-          badge: '场记 / 主笔',
-          searchText: `headerFormatHint 场景状态栏 ${wpDetail.meta.headerFormatHint}`.toLowerCase(),
-          jump: { section: 'world', worldPackId: wpId, worldTab: 'config', configExpand: 'writing' },
-        });
-      }
     }
 
     if (preset) {

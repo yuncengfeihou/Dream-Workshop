@@ -125,7 +125,6 @@ function baseMeta(params: {
     protagonistName: params.protagonistName,
     protagonistMode: 'customizable',
     capabilities: params.capabilities,
-    headerFormatHint: '',
     calendarConfig: {
       daysPerYear: 365,
       benchmarks: [],

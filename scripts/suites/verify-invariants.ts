@@ -255,7 +255,6 @@ function makeGenericMeta(withRegions = true): WorldPackMeta {
       entityMetrics: { protagonist: true },
     },
     protagonistName: '沈砚',
-    headerFormatHint: '〔历法 · 地点 · 天气〕',
     calendarConfig: {
       daysPerYear: 365,
       benchmarks: [{ name: '陆青', baseAge: 24 }],
@@ -478,7 +477,6 @@ function makeMinimalKernelMeta(): WorldPackMeta {
     workKind: 'original',
     capabilities: {},
     protagonistName: '阿禾',
-    headerFormatHint: '〔时辰 · 地点〕',
     calendarConfig: { daysPerYear: 365, benchmarks: [], generationMilestones: [] },
     meters: [],
     buckets: [],
@@ -7116,6 +7114,15 @@ async function runTests() {
       assert.ok(nativeDoc.modules.some((m) => m.slot === 'director' && m.enabled), 'T45: 默认预设必须包含启用的 director 专属模块');
       const craftIds = ['native_craft_scene_framing', 'native_craft_committed_action', 'native_craft_improv_gm'];
       assert.ok(craftIds.every((id) => nativeDoc.modules.some((m) => m.id === id && m.enabled && m.slot === 'before_history' && m.syncToDirector && !/\{\{(?:random|roll)/.test(m.content))), 'T45: 三条戏剧控场模块必须默认开启、同步导演且不含随机宏');
+      const statusBarIds = ['native_status_top_scene', 'native_status_bottom_panel'];
+      assert.ok(
+        statusBarIds.every((id) =>
+          nativeDoc.modules.some(
+            (m) => m.id === id && m.slot === 'post_action' && m.enabled === false && m.group === '顶部 / 尾部状态栏',
+          ),
+        ),
+        'T45: 默认预设必须包含默认关闭的顶/尾部状态栏示范模块',
+      );
 
       const t45Dir = path.join(tmpDir, 't45_presets');
       fs.mkdirSync(t45Dir, { recursive: true });
@@ -9406,7 +9413,7 @@ async function runTests() {
       assert.ok(longLineDiff.every((line) => line.text.length <= 240), 'T64: 单行 diff 必须封顶 240 字');
 
       // 04: 真实主笔规则文本（含反引号单边示例标签）与无反引号 <thinking> 干扰下的四段拆解
-      const realWriterRules = buildPass2WriterRulesText(meta);
+      const realWriterRules = buildPass2WriterRulesText();
       const realCold = [
         wrapXmlSection('writer_rules', realWriterRules),
         wrapXmlSection('system_top_preset', '顶槽规则保留原貌；提示词示例：未闭合 <thinking> 仅作说明。'),

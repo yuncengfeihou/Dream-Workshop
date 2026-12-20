@@ -252,7 +252,6 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
         const wpMeta = openWorldPack(meta.worldPackId).getMeta();
         const preset = presetEngine.resolveForSave(meta.presetId, {
           worldPackId: meta.worldPackId,
-          worldPackDefaultPresetId: wpMeta.defaultPresetId,
         })?.preset;
         const textRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
         const volume = await rebuildL2VolumeById({

@@ -129,7 +129,6 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
         const wpMeta = openWorldPack(meta.worldPackId).getMeta();
         const preset = presetEngine.resolveForSave(meta.presetId, {
           worldPackId: meta.worldPackId,
-          worldPackDefaultPresetId: wpMeta.defaultPresetId,
         })?.preset;
         const textRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
         const cleaned = applyTextRules(String(proseText || ''), textRules, 'on_store');
@@ -199,7 +198,6 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
           const wp = openWorldPack(meta.worldPackId);
           const preset = presetEngine.resolveForSave(meta.presetId, {
             worldPackId: meta.worldPackId,
-            worldPackDefaultPresetId: wp.getMeta().defaultPresetId,
           })?.preset;
           if (!preset) {
             throw new SaveLifecycleHttpError('Preset not found', 404);
@@ -371,7 +369,6 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
       worldPack = openWorldPack(saveMeta.worldPackId);
       const resolvedPreset = presetEngine.resolveForSave(saveMeta.presetId, {
         worldPackId: saveMeta.worldPackId,
-        worldPackDefaultPresetId: worldPack.getMeta().defaultPresetId,
       });
       if (!resolvedPreset) return c.json({ error: 'Preset not found' }, 404);
       const preset = resolvedPreset.preset;

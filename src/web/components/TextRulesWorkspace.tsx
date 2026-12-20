@@ -62,6 +62,7 @@ interface Props {
   isMobile?: boolean;
   onMobileSubViewChange?: (active: boolean) => void;
   presets: PresetDocument[];
+  defaultGeneralPresetId?: string | null;
   preferredPresetId?: string | null;
   onSelectedPresetChange?: (presetId: string) => void;
   worldpacks: WorldPackListItem[];
@@ -201,6 +202,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
   isMobile = false,
   onMobileSubViewChange,
   presets,
+  defaultGeneralPresetId = null,
   preferredPresetId,
   onSelectedPresetChange,
   worldpacks,
@@ -321,9 +323,33 @@ export const TextRulesWorkspace: React.FC<Props> = ({
       });
   }, [selectedWpId, pushError]);
 
+  const scopedPresets = useMemo(() => {
+    const exclusive = presets.filter((p) => p.ownerWorldPackId && p.ownerWorldPackId === selectedWpId);
+    const general = presets.filter((p) => !p.ownerWorldPackId);
+    return [...exclusive, ...general];
+  }, [presets, selectedWpId]);
+
+  useEffect(() => {
+    if (!selectedWpId) return;
+    if (selectedPresetId && scopedPresets.some((p) => p.id === selectedPresetId)) return;
+    const exclusive = scopedPresets.find((p) => p.ownerWorldPackId === selectedWpId);
+    const defaultGeneral =
+      (defaultGeneralPresetId ? scopedPresets.find((p) => !p.ownerWorldPackId && p.id === defaultGeneralPresetId) : null) ||
+      scopedPresets.find((p) => !p.ownerWorldPackId);
+    const nextId = exclusive?.id || defaultGeneral?.id || scopedPresets[0]?.id || '';
+    if (nextId && nextId !== selectedPresetId) {
+      if (editTier === 'preset') {
+        setEditingRule(null);
+        setRuleIsNew(false);
+        setEditingOwnerKey(`preset:${nextId}`);
+      }
+      setSelectedPresetId(nextId);
+    }
+  }, [selectedWpId, selectedPresetId, scopedPresets, defaultGeneralPresetId, editTier]);
+
   const currentPreset = useMemo(
-    () => presets.find((p) => p.id === selectedPresetId) || presets[0] || null,
-    [presets, selectedPresetId],
+    () => scopedPresets.find((p) => p.id === selectedPresetId) || scopedPresets[0] || null,
+    [scopedPresets, selectedPresetId],
   );
 
   const inspectedMerged = useMemo(
@@ -945,16 +971,6 @@ export const TextRulesWorkspace: React.FC<Props> = ({
             </span>
           )}
         </div>
-
-        {r.pattern && (
-          <div
-            className="mt-1 truncate font-mono text-[10.5px] opacity-80"
-            style={{ color: 'var(--text-secondary)' }}
-            title={r.pattern}
-          >
-            {r.pattern}
-          </div>
-        )}
       </div>
     );
   };
@@ -979,19 +995,23 @@ export const TextRulesWorkspace: React.FC<Props> = ({
           </div>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {(filterTier === 'all' || filterTier === 'preset') && presets.length > 0 && (
+          {(filterTier === 'all' || filterTier === 'preset') && scopedPresets.length > 0 && (
             <DfSelect
               value={currentPreset?.id || ''}
               onChange={handleSwitchPreset}
-              options={presets.map((p) => ({
+              options={scopedPresets.map((p) => ({
                 value: p.id,
-                label: `预设：${p.name}`,
-                badge: `${(p.textRules || []).length}`,
+                label: p.ownerWorldPackId ? `专属：${p.name}` : `通用：${p.name}`,
+                badge: p.ownerWorldPackId
+                  ? '专属'
+                  : p.id === defaultGeneralPresetId
+                    ? '默认'
+                    : `${(p.textRules || []).length}`,
               }))}
               placeholder="选择预设"
               size="sm"
               variant="subtle"
-              className="min-w-[140px] flex-1 sm:w-[180px] sm:flex-none"
+              className="min-w-[140px] flex-1 sm:w-[200px] sm:flex-none"
             />
           )}
           {(filterTier === 'all' || filterTier === 'worldpack') && worldpacks.length > 0 && (

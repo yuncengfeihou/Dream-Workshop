@@ -44,7 +44,7 @@ export function normalizeCalendarConfigSlice(meta: WorldPackMeta) {
 
 /**
  * 切片 1：Tab 1「作品档案」专属切片
- * 基本信息 + 默认预设 + 每回开头定场格式 + 作品外观（主题/明暗/字体）
+ * 基本信息 + 作品外观（主题/明暗/字体）
  * 绝不触碰 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets / paletteOverrides。
  */
 export function extractConfigMetaSlice(meta: WorldPackMeta) {
@@ -53,8 +53,6 @@ export function extractConfigMetaSlice(meta: WorldPackMeta) {
     author: meta.author,
     description: meta.description?.trim() ? meta.description.trim() : null,
     tags: meta.tags,
-    defaultPresetId: meta.defaultPresetId?.trim() ? meta.defaultPresetId.trim() : null,
-    headerFormatHint: (meta.headerFormatHint || '').trim(),
     uiConfig: {
       themePreset: meta.uiConfig?.themePreset,
       defaultColorMode: meta.uiConfig?.defaultColorMode,
@@ -68,13 +66,10 @@ export function replaceConfigMetaSlice(meta: WorldPackMeta, savedMeta: WorldPack
     ...meta,
     title: savedMeta.title,
     author: savedMeta.author,
-    headerFormatHint: savedMeta.headerFormatHint,
     tags: savedMeta.tags,
   };
   if (savedMeta.description?.trim()) next.description = savedMeta.description.trim();
   else delete next.description;
-  if (savedMeta.defaultPresetId?.trim()) next.defaultPresetId = savedMeta.defaultPresetId.trim();
-  else delete next.defaultPresetId;
 
   const uiConfig = { ...(meta.uiConfig || {}) };
   if (savedMeta.uiConfig?.themePreset !== undefined) uiConfig.themePreset = savedMeta.uiConfig.themePreset;
@@ -192,7 +187,6 @@ export function extractMetaFormSlice(meta: WorldPackMeta): Partial<WorldPackMeta
     ...cfg,
     ...opening,
     defaultProtagonistProfile: opening.defaultProtagonistProfile as unknown as string | undefined,
-    defaultPresetId: (cfg.defaultPresetId ?? null) as unknown as string | undefined,
     description: cfg.description as unknown as string | undefined,
     capabilities: mech.capabilities,
     calendarConfig: mech.calendarConfig as unknown as WorldPackMeta['calendarConfig'],
