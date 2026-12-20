@@ -1,8 +1,8 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
-> **引擎版本**：`DreamForge v0.16.0`（`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，静态业务路由 `142` 条，服务端口 `127.0.0.1:3789`）
-> **当前状态**　v0.16.0 应用插件系统已完成 Batch 1–6 施工、两轮独立复核（R-01 ~ R-38）、插件系统工程化补完（`PL-01 ~ PL-25` 全绿）以及首个全栈应用插件 `plugins/hypno-link/` 主审验收归档（`test:hypno-link` R1-A~R1-F 与 V2 双端实机目检通过）；`docs/design/` 一级目录当前仅保留常驻核心契约。
-> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[已完成]HYPNO-LINK 应用插件移植施工方案](./design/archive/%5B已完成%5DHYPNO-LINK应用插件移植施工方案.md)（已归档） ｜ [[已完成]应用界面与阅读体验调整施工方案](./design/archive/%5B已完成%5D应用界面与阅读体验调整施工方案.md)（已归档） ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
+> **引擎版本**：`DreamForge v0.16.0`（`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，静态业务路由 `144` 条，服务端口 `127.0.0.1:3789`）
+> **当前状态**　v0.16.0 应用插件系统已完成 Batch 1–6 施工、两轮独立复核（R-01 ~ R-38）、插件系统工程化补完（`PL-01 ~ PL-25` 全绿）以及首个全栈应用插件 `plugins/hypno-link/` 主审验收归档（`test:hypno-link` R1-A~R1-F 与 V2 双端实机目检通过）；已完成 2026-12-20 预设分离 / 定场格式移除 / 排序统一改造与全仓只读深度审计，待第三方 Agent 按活跃施工方案收口。
+> **活跃方案**　[[未开工]全站缺陷修复、交互打磨与术语统一施工方案](./design/%5B未开工%5D全站缺陷修复、交互打磨与术语统一施工方案.md) ｜ [常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[已完成]HYPNO-LINK 应用插件移植施工方案](./design/archive/%5B已完成%5DHYPNO-LINK应用插件移植施工方案.md)（已归档） ｜ [[已完成]应用界面与阅读体验调整施工方案](./design/archive/%5B已完成%5D应用界面与阅读体验调整施工方案.md)（已归档） ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -21,6 +21,7 @@
     │   └── 应用插件开发指南.md                     # v0.16 应用插件开发指南：manifest、Server/Client SDK、生命周期与安全模式
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
+    │   ├── [未开工]全站缺陷修复、交互打磨与术语统一施工方案.md # 【待第三方施工】Batch 1–6：P1 实锤 Bug、清空语义、未保存拦截、触屏 ≡ 拖拽/窄屏布局、全站术语大一统与去黑话（零 Schema / 144 路由）
     │   └── archive/                           # 【已完成方案历史归档（24 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
     │       ├── [已完成]HYPNO-LINK应用插件移植施工方案.md # 【2026-12-19 已验收归档】独立全栈应用插件 plugins/hypno-link/（零 Schema 变更 / 三层存储 / 异步心声附件 / R1-A~F & V2 双端实机通过）
     │       ├── [已完成]造梦工坊v0.16应用插件系统架构与施工方案.md # 【v0.16.0 已验收归档】全栈应用插件体系：共享宿主子进程、方案B硬链接降级、18条路由、Termux跨平台与P1–P10铁律（SAVE=10 / 142路由）

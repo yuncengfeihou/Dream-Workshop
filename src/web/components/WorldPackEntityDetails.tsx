@@ -339,7 +339,7 @@ export const WorldPackEntityDetails: FC<WorldPackEntityDetailsProps> = ({
               {renderEntityFieldError('id')}
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>排序权重 priority</span>
+              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>排序权重 priority（越大越靠前）</span>
               <input
                 type="number"
                 value={entityDraft.priority}

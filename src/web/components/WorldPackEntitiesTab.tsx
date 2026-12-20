@@ -2,6 +2,7 @@ import type { FC, ReactNode } from 'react';
 import { ArrowLeft, Plus, Search, Zap } from 'lucide-react';
 import type { ActivationPolicy, LiveWorldState, WorldPackEntity } from '../../shared/types.js';
 import { DfSelect } from './DfSelect.js';
+import { useDragReorder } from './useDragReorder.js';
 import { CATEGORY_ICONS, CATEGORY_LABELS, POLICY_LABELS } from './worldpack-studio-constants.js';
 
 export interface WorldPackEntitiesTabProps {
@@ -34,6 +35,8 @@ export interface WorldPackEntitiesTabProps {
   onSelectEntity: (entity: WorldPackEntity) => void;
   onMobileBack: () => void;
   onSaveEntity: () => void;
+  onReorderAlwaysEntities?: (orderedIds: string[]) => Promise<void>;
+  reorderingEntities?: boolean;
   detailContent: ReactNode;
 }
 
@@ -67,8 +70,37 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
   onSelectEntity,
   onMobileBack,
   onSaveEntity,
+  onReorderAlwaysEntities,
+  reorderingEntities = false,
   detailContent,
-}) => (
+}) => {
+  const canReorderEntities =
+    !entSearch.trim() &&
+    filteredEntities.length > 1 &&
+    Boolean(onReorderAlwaysEntities);
+
+  const reorderByMove = (draggedId: string, targetId: string, position: 'before' | 'after') => {
+    if (!onReorderAlwaysEntities || draggedId === targetId || reorderingEntities) return;
+    const ids = filteredEntities.map((item) => item.id);
+    if (!ids.includes(draggedId) || !ids.includes(targetId)) return;
+    const withoutDragged = ids.filter((id) => id !== draggedId);
+    const targetIdx = withoutDragged.indexOf(targetId);
+    if (targetIdx < 0) return;
+    withoutDragged.splice(position === 'before' ? targetIdx : targetIdx + 1, 0, draggedId);
+    void onReorderAlwaysEntities(withoutDragged);
+  };
+
+  const entityDragReorder = useDragReorder<WorldPackEntity>({
+    items: filteredEntities,
+    getId: (entity) => entity.id,
+    getLabel: (entity) => `拖拽调整词条顺序：${entity.comment}`,
+    disabled: !canReorderEntities || reorderingEntities,
+    onReorder: (draggedId, targetId, position) => {
+      reorderByMove(draggedId, targetId, position);
+    },
+  });
+
+  return (
   <div className="flex min-h-0 flex-1 overflow-hidden">
     {/* 左侧紧凑筛选与列表 */}
     <div
@@ -184,6 +216,13 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
       </div>
 
       <div className="flex-1 space-y-1 overflow-y-auto p-2">
+        {canReorderEntities && (
+          <div className="px-1 pb-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+            {entPolicy === 'always'
+              ? '拖拽 ≡ 调整常驻词条顺序（权重越大越靠前注入，Alt+↑/↓ 微调）'
+              : '拖拽 ≡ 整理词条顺序（按需/自动词条在生成时按相关性动态召回）'}
+          </div>
+        )}
         {filteredEntities.map((e) => {
           const pol = e.activationPolicy || (e.constant ? 'always' : 'semantic');
           const polMeta = POLICY_LABELS[pol];
@@ -194,17 +233,38 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
             liveState &&
             e.mvuNames.some((n) => Boolean(liveState.characters[n]));
           return (
-            <button
+            <div
               key={e.id}
-              type="button"
+              role="button"
+              tabIndex={0}
+              {...(canReorderEntities ? entityDragReorder.getRowProps(e) : {})}
               onClick={() => onSelectEntity(e)}
-              className="w-full rounded-xl p-2.5 text-left transition-colors"
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onSelectEntity(e);
+                }
+              }}
+              className="df-drag-row w-full cursor-pointer rounded-xl p-2.5 text-left transition-colors"
               style={{
                 background: selected ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
               }}
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-semibold">
+                  {canReorderEntities && (
+                    <button
+                      type="button"
+                      data-testid="entity-drag-handle"
+                      {...entityDragReorder.getHandleProps(e)}
+                      onClick={(event) => event.stopPropagation()}
+                      className="df-btn-ghost -ml-1 h-5 w-5 shrink-0 cursor-grab p-0 active:cursor-grabbing"
+                      style={{ color: 'var(--text-muted)' }}
+                      title="拖拽调整词条顺序（Alt+↑/↓ 微调）"
+                    >
+                      <span aria-hidden="true">≡</span>
+                    </button>
+                  )}
                   {hasLive && (
                     <span
                       className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
@@ -226,6 +286,9 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
                   <CategoryIcon className="h-3 w-3" />
                   {CATEGORY_LABELS[e.category] || e.category}
                 </span>
+                {pol === 'always' && (
+                  <span className="df-tabular font-mono opacity-85">· 权重 {e.priority}</span>
+                )}
                 {showRegions && e.region && <span>· {e.region}</span>}
                 {showStoryPhases && (
                   <span>· 第{e.minPhase}{e.maxPhase ? `–${e.maxPhase}` : '+'}阶段</span>
@@ -239,7 +302,7 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
                   {e.shortHook}
                 </div>
               )}
-            </button>
+            </div>
           );
         })}
       </div>
@@ -292,4 +355,5 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
       </div>
     </div>
   </div>
-);
+  );
+};

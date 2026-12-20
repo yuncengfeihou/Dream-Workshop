@@ -881,13 +881,53 @@ export class WorldPackStore {
     return Number(res.changes || 0) > 0;
   }
 
+  public reorderEntityPriorities(orderedIds: string[]): WorldPackEntity[] {
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+      throw new Error('orderedIds 必须是非空的词条 ID 数组');
+    }
+    const cleanIds = orderedIds.map((id) => (typeof id === 'string' ? id.trim() : ''));
+    if (cleanIds.some((id) => !id) || new Set(cleanIds).size !== cleanIds.length) {
+      throw new Error('orderedIds 必须是不重复的非空词条 ID 数组');
+    }
+    const all = this.listEntities();
+    const byId = new Map(all.map((entity) => [entity.id, entity]));
+    const targets: WorldPackEntity[] = [];
+    for (const id of cleanIds) {
+      const entity = byId.get(id);
+      if (!entity) throw new Error(`词条不存在: ${id}`);
+      targets.push(entity);
+    }
+    const sortedDesc = targets
+      .map((entity) => Math.round(Number(entity.priority ?? 100)))
+      .sort((a, b) => b - a);
+    const slots = [...sortedDesc];
+    for (let i = slots.length - 2; i >= 0; i -= 1) {
+      if (slots[i] <= slots[i + 1]) {
+        slots[i] = slots[i + 1] + 1;
+      }
+    }
+    const updateStmt = this.db.prepare('UPDATE entities SET priority = ? WHERE id = ?');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (let idx = 0; idx < cleanIds.length; idx += 1) {
+        updateStmt.run(slots[idx], cleanIds[idx]);
+      }
+      this.db.exec('COMMIT');
+      this.invalidateEntitiesCache();
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.listEntities();
+  }
+
   public listEntities(options?: { phase?: number; includeConstant?: boolean }): WorldPackEntity[] {
     let all: WorldPackEntity[];
     if (this.entitiesCache && this.entitiesCache.version === this.entitiesVersion) {
       all = this.entitiesCache.all;
     } else {
       const rows = this.db
-        .prepare('SELECT * FROM entities ORDER BY priority ASC, id ASC')
+        .prepare('SELECT * FROM entities ORDER BY priority DESC, id ASC')
         .all() as Array<Record<string, unknown>>;
       all = rows.map((r) => {
         const category = String(r.category) as WorldPackEntity['category'];

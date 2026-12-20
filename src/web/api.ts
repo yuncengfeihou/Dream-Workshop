@@ -657,6 +657,11 @@ export const api = {
       `/api/worldpacks/${encodeURIComponent(id)}/openings/${encodeURIComponent(openingId)}`,
       { method: 'DELETE' },
     ),
+  reorderWorldPackEntities: (id: string, orderedIds: string[]) =>
+    req<{ entities: WorldPackEntity[] }>(`/api/worldpacks/${encodeURIComponent(id)}/entities/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ orderedIds }),
+    }),
   reorderWorldPackOpenings: (id: string, orderedIds: string[]) =>
     req<{ openings: WorldPackOpening[] }>(`/api/worldpacks/${encodeURIComponent(id)}/openings/reorder`, {
       method: 'PUT',

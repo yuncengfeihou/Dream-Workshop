@@ -66,6 +66,7 @@ const EXPECTED_API_ROUTES = [
   ['PATCH', '/api/worldpacks/:id/meta'],
   ['PATCH', '/api/worldpacks/:id/initial-state'],
   ['GET', '/api/worldpacks/:id/entities'],
+  ['PUT', '/api/worldpacks/:id/entities/reorder'],
   ['POST', '/api/worldpacks/:id/entities'],
   ['PUT', '/api/worldpacks/:id/entities/:entityId'],
   ['DELETE', '/api/worldpacks/:id/entities/:entityId'],
@@ -172,15 +173,15 @@ const EXPECTED_API_ROUTES = [
 ] as const satisfies ReadonlyArray<readonly [string, string]>;
 
 function assertRouteInventory(app: Hono): void {
-  assert.equal(EXPECTED_API_ROUTES.length, 143, '静态预期表必须固定为 143 条');
+  assert.equal(EXPECTED_API_ROUTES.length, 144, '静态预期表必须固定为 144 条');
   const expectedKeys = EXPECTED_API_ROUTES.map(([method, routePath]) => `${method} ${routePath}`);
   assert.equal(new Set(expectedKeys).size, expectedKeys.length, '静态预期表自身不得重复');
   const businessRoutes = app.routes.filter(
     (route) => route.method !== 'ALL' && route.path.startsWith('/api/') && !route.path.includes('*'),
   );
-  assert.equal(businessRoutes.length, 143, 'Hono 业务路由总数必须严格等于 143');
+  assert.equal(businessRoutes.length, 144, 'Hono 业务路由总数必须严格等于 144');
   const actualKeys = businessRoutes.map((route) => `${route.method} ${route.path}`);
-  assert.equal(new Set(actualKeys).size, 143, 'Hono 业务路由不得重复');
+  assert.equal(new Set(actualKeys).size, 144, 'Hono 业务路由不得重复');
   const expectedCounts = new Map<string, number>();
   const actualCounts = new Map<string, number>();
   for (const key of expectedKeys) expectedCounts.set(key, (expectedCounts.get(key) || 0) + 1);
@@ -617,7 +618,7 @@ async function verifyM1RouteBaseline(): Promise<void> {
     await pendingTask;
     pendingTask = undefined;
     await fixtureA.aftermathQueue.waitForSaveIdle(saveId);
-    console.log('✅ M1-0a/b：142 条独立静态路由基线、高风险真实命中与同进程双实例隔离全部通过！\n');
+    console.log('✅ M1-0a/b：144 条独立静态路由基线、高风险真实命中与同进程双实例隔离全部通过！\n');
   } finally {
     releaseTask?.();
     if (pendingTask) await pendingTask;
@@ -1306,6 +1307,70 @@ async function main() {
       },
     );
     assert.equal(patchedInitialCharacters.initialState.characters['零号'].role, '黑市黑客');
+
+    // 常驻词条 priority DESC 排序与 PUT /api/worldpacks/:id/entities/reorder 验证
+    const entReorderA = await reqJson<{ entity: WorldPackEntity }>(`${baseUrl}/api/worldpacks/${tempWpId}/entities`, {
+      method: 'POST',
+      body: JSON.stringify({
+        comment: '重排常驻甲',
+        category: 'rule',
+        activationPolicy: 'always',
+        constant: true,
+        content: '常驻内容甲',
+        priority: 120,
+      }),
+    });
+    const entReorderB = await reqJson<{ entity: WorldPackEntity }>(`${baseUrl}/api/worldpacks/${tempWpId}/entities`, {
+      method: 'POST',
+      body: JSON.stringify({
+        comment: '重排常驻乙',
+        category: 'rule',
+        activationPolicy: 'always',
+        constant: true,
+        content: '常驻内容乙',
+        priority: 150,
+      }),
+    });
+    const wpBeforeReorder = await reqJson<{ entities: WorldPackEntity[] }>(`${baseUrl}/api/worldpacks/${tempWpId}`);
+    const idxABefore = wpBeforeReorder.entities.findIndex((e) => e.id === entReorderA.entity.id);
+    const idxBBefore = wpBeforeReorder.entities.findIndex((e) => e.id === entReorderB.entity.id);
+    assert.ok(idxBBefore < idxABefore, 'listEntities 必须按 priority DESC 返回（高权重在前）');
+
+    const badReorderEmpty = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/entities/reorder`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ orderedIds: [] }),
+    });
+    assert.equal(badReorderEmpty.status, 400, '空 orderedIds 必须返回 400');
+    const badReorderDup = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/entities/reorder`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ orderedIds: [entReorderA.entity.id, entReorderA.entity.id] }),
+    });
+    assert.equal(badReorderDup.status, 400, '重复 orderedIds 必须返回 400');
+    const badReorderUnknown = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/entities/reorder`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ orderedIds: ['ent_missing_xyz'] }),
+    });
+    assert.equal(badReorderUnknown.status, 400, '未知词条 ID 必须返回 400');
+
+    const reorderedRes = await reqJson<{ entities: WorldPackEntity[] }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/entities/reorder`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ orderedIds: [entReorderA.entity.id, entReorderB.entity.id] }),
+      },
+    );
+    const idxAAfter = reorderedRes.entities.findIndex((e) => e.id === entReorderA.entity.id);
+    const idxBAfter = reorderedRes.entities.findIndex((e) => e.id === entReorderB.entity.id);
+    assert.ok(idxAAfter < idxBAfter, '重排后列表顺序必须按新 priority DESC 对齐');
+    assert.ok(
+      reorderedRes.entities[idxAAfter].priority > reorderedRes.entities[idxBAfter].priority,
+      '重排后首项 priority 必须严格大于次项',
+    );
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${entReorderA.entity.id}`, { method: 'DELETE' });
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${entReorderB.entity.id}`, { method: 'DELETE' });
 
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/openings/${newOp.opening.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/relations/${newRel.relation.id}`, { method: 'DELETE' });

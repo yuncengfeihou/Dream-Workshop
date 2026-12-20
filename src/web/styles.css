@@ -1656,6 +1656,23 @@ body {
   box-shadow: inset 0 -2px 0 var(--accent-primary);
 }
 
+.df-drag-row {
+  position: relative;
+  transition: opacity 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.df-drag-row[data-dragging="true"] {
+  opacity: 0.45;
+}
+
+.df-drag-row[data-drag-over="before"] {
+  box-shadow: inset 0 2px 0 var(--accent-primary);
+}
+
+.df-drag-row[data-drag-over="after"] {
+  box-shadow: inset 0 -2px 0 var(--accent-primary);
+}
+
 .df-preset-toggle-row:hover,
 .df-preset-toggle-row:focus-within {
   background: color-mix(in srgb, var(--bg-elevated) 62%, transparent);

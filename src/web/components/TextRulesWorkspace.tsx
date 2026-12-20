@@ -41,6 +41,7 @@ import { DfSelect } from './DfSelect.js';
 import { DfSwitch } from './DfSwitch.js';
 import { ConfirmDialog, useConfirmDialog } from './DialogModal.js';
 import { ProseRenderer } from './ProseRenderer.js';
+import { useDragReorder } from './useDragReorder.js';
 import type { StudioJumpRequest } from './StudioWorkspace.js';
 
 export type TextRuleFilterTier = 'all' | 'global' | 'preset' | 'worldpack';
@@ -495,12 +496,16 @@ export const TextRulesWorkspace: React.FC<Props> = ({
 
   const visibleEntries = useMemo(() => {
     const q = ruleSearch.trim().toLowerCase();
-    return inspectedMerged.tierEntries.filter((entry) => {
-      if (entry.tier === 'builtin') return false;
-      if (filterTier !== 'all' && entry.tier !== filterTier) return false;
-      if (scopeFilter !== 'all' && entry.rule.scope !== scopeFilter) return false;
-      return matchesRuleSearch(entry, q);
-    });
+    return inspectedMerged.tierEntries
+      .map((entry, idx) => ({ entry, idx }))
+      .filter(({ entry }) => {
+        if (entry.tier === 'builtin') return false;
+        if (filterTier !== 'all' && entry.tier !== filterTier) return false;
+        if (scopeFilter !== 'all' && entry.rule.scope !== scopeFilter) return false;
+        return matchesRuleSearch(entry, q);
+      })
+      .sort((a, b) => (a.entry.rule.order ?? 100) - (b.entry.rule.order ?? 100) || a.idx - b.idx)
+      .map(({ entry }) => entry);
   }, [inspectedMerged.tierEntries, filterTier, scopeFilter, ruleSearch, matchesRuleSearch]);
 
   const visibleBuiltinEntries = useMemo(() => {
@@ -848,9 +853,62 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     onSelectedWorldPackChange?.(nextWpId);
   };
 
+  const [reorderingRules, setReorderingRules] = useState(false);
+
   const canWriteTargetTier =
     (writeTier !== 'preset' || Boolean(currentPreset)) &&
     (writeTier !== 'worldpack' || Boolean(targetWpMeta));
+
+  const canReorderRules =
+    filterTier !== 'all' &&
+    !ruleSearch.trim() &&
+    canWriteTargetTier &&
+    visibleEntries.length > 1;
+
+  const handleReorderTierRules = async (
+    draggedId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ) => {
+    if (filterTier === 'all' || draggedId === targetId || reorderingRules) return;
+    const tier: EditableRuleTier = filterTier;
+    const sorted = rulesForTier(tier)
+      .map((rule, idx) => ({ rule, idx }))
+      .sort((a, b) => (a.rule.order ?? 100) - (b.rule.order ?? 100) || a.idx - b.idx)
+      .map(({ rule }) => rule);
+    const dragged = sorted.find((r) => r.id === draggedId);
+    if (!dragged) return;
+    const withoutDragged = sorted.filter((r) => r.id !== draggedId);
+    const targetIdx = withoutDragged.findIndex((r) => r.id === targetId);
+    if (targetIdx < 0) return;
+    withoutDragged.splice(position === 'before' ? targetIdx : targetIdx + 1, 0, dragged);
+    const reordered = withoutDragged.map((r, idx) => ({ ...r, order: (idx + 1) * 10 }));
+    const newOrderById = new Map(reordered.map((r) => [r.id, r.order]));
+    setReorderingRules(true);
+    try {
+      await persistTierRules(tier, reordered, '已更新正则执行顺序');
+      if (editingRule && editTier === tier) {
+        const updatedOrder = newOrderById.get(editingRule.id);
+        if (updatedOrder !== undefined) {
+          setEditingRule((prev) => (prev ? { ...prev, order: updatedOrder } : prev));
+        }
+      }
+    } catch (err) {
+      pushError('正则', '调整正则执行顺序失败', err);
+    } finally {
+      setReorderingRules(false);
+    }
+  };
+
+  const ruleDragReorder = useDragReorder<InspectedTextRuleEntry>({
+    items: visibleEntries,
+    getId: (entry) => entry.rule.id,
+    getLabel: (entry) => `拖拽排序：${entry.rule.name}`,
+    disabled: !canReorderRules || reorderingRules,
+    onReorder: (draggedId, targetId, position) => {
+      void handleReorderTierRules(draggedId, targetId, position);
+    },
+  });
 
   const renderRuleEntry = (entry: InspectedTextRuleEntry) => {
     const { rule: r, tier, status, overriddenByTier } = entry;
@@ -859,11 +917,13 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     const selected = isBuiltin
       ? !editingRule && selectedBuiltinRuleId === r.id
       : editingRule?.id === r.id && editTier === tier;
+    const showReorderControls = !isBuiltin && canReorderRules;
     return (
       <div
         key={`${tier}::${r.id}`}
+        {...(showReorderControls ? ruleDragReorder.getRowProps(entry) : {})}
         data-selected={selected ? 'true' : 'false'}
-        className="w-full cursor-pointer rounded-xl p-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]"
+        className={`df-drag-row w-full cursor-pointer rounded-xl p-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]`}
         style={{
           background: selected ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
         }}
@@ -901,7 +961,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
           if (isMobile) setMobileRuleView('editor');
         }}
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-1.5">
           <span
             className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs font-semibold"
             style={{
@@ -911,6 +971,19 @@ export const TextRulesWorkspace: React.FC<Props> = ({
             }}
             title={r.name}
           >
+            {showReorderControls && (
+              <button
+                type="button"
+                data-testid="rule-drag-handle"
+                {...ruleDragReorder.getHandleProps(entry)}
+                onClick={(e) => e.stopPropagation()}
+                className="df-btn-ghost -ml-1 h-5 w-5 shrink-0 cursor-grab p-0 active:cursor-grabbing"
+                style={{ color: 'var(--text-muted)' }}
+                title="拖拽调整执行顺序（Alt+↑/↓ 微调）"
+              >
+                <span aria-hidden="true">≡</span>
+              </button>
+            )}
             {isBuiltin && <Lock className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-secondary)' }} />}
             <span className="truncate">{r.name}</span>
           </span>
@@ -1294,6 +1367,11 @@ export const TextRulesWorkspace: React.FC<Props> = ({
               </div>
             ) : (
               <>
+                {canReorderRules && (
+                  <div className="px-1 pb-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    拖拽 ≡ 调整执行顺序（越小越先执行，Alt+↑/↓ 微调）
+                  </div>
+                )}
                 {visibleEntries.map(renderRuleEntry)}
                 {(filterTier === 'all' || filterTier === 'global') && visibleBuiltinEntries.length > 0 && (
                   <div className="mt-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>

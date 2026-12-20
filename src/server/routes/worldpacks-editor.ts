@@ -133,6 +133,26 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
     return c.json({ entities: list, total: wp.listEntities().length });
   });
 
+  app.put('/api/worldpacks/:id/entities/reorder', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { orderedIds?: unknown } | null;
+    const orderedIds = body?.orderedIds;
+    if (
+      !Array.isArray(orderedIds) ||
+      orderedIds.length === 0 ||
+      orderedIds.some((id) => typeof id !== 'string' || !id.trim()) ||
+      new Set(orderedIds.map((id) => (id as string).trim())).size !== orderedIds.length
+    ) {
+      return c.json({ error: 'orderedIds 必须是不重复的非空词条 ID 数组' }, 400);
+    }
+    const wp = openWorldPack(c.req.param('id'));
+    try {
+      const entities = wp.reorderEntityPriorities(orderedIds.map((id) => (id as string).trim()));
+      return c.json({ entities });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
   app.post('/api/worldpacks/:id/entities', async (c) => {
     const wp = openWorldPack(c.req.param('id'));
     const parsed = WorldPackEntityInputSchema.safeParse(await c.req.json().catch(() => null));

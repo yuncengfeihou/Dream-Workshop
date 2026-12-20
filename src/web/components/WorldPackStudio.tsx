@@ -336,6 +336,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [isNewEntity, setIsNewEntity] = useState(false);
   const [mvuManuallyEdited, setMvuManuallyEdited] = useState(false);
   const [savingEntity, setSavingEntity] = useState(false);
+  const [reorderingEntities, setReorderingEntities] = useState(false);
 
   // Relations tab state
   const [relSearch, setRelSearch] = useState('');
@@ -1150,6 +1151,29 @@ export const WorldPackStudio: React.FC<Props> = ({
   }, [entityDraft, liveState, selectedWpId, activeWorldPackId]);
 
   // ==================== 切片隔离写盘（根治 BUG-4） ====================
+
+  const handleReorderAlwaysEntities = async (orderedIds: string[]) => {
+    if (!selectedWpId || !detail || reorderingEntities || orderedIds.length < 2) return;
+    setReorderingEntities(true);
+    try {
+      const res = await api.reorderWorldPackEntities(selectedWpId, orderedIds);
+      const priorityById = new Map(res.entities.map((item) => [item.id, item.priority]));
+      setDetail((prev) => (prev && prev.meta.id === selectedWpId ? { ...prev, entities: res.entities } : prev));
+      setEntityDraft((prev) => {
+        if (!prev || isNewEntity) return prev;
+        const nextPriority = priorityById.get(prev.id);
+        return nextPriority !== undefined && nextPriority !== prev.priority
+          ? { ...prev, priority: nextPriority }
+          : prev;
+      });
+      await onWorldPackChanged();
+      showToast('已更新词条排序');
+    } catch (err) {
+      pushError('词条排序', '调整词条顺序失败', err);
+    } finally {
+      setReorderingEntities(false);
+    }
+  };
 
   const handleSaveEntity = async () => {
     if (!entityDraft) return;
@@ -2722,6 +2746,8 @@ export const WorldPackStudio: React.FC<Props> = ({
           isNewEntity={isNewEntity}
           entityDirty={entityDirty}
           savingEntity={savingEntity}
+          reorderingEntities={reorderingEntities}
+          onReorderAlwaysEntities={handleReorderAlwaysEntities}
           hasEntityDraft={Boolean(entityDraft)}
           detailTitle={entityDraft ? (isNewEntity ? '新设定词条' : entityDraft.comment) : '词条详情'}
           isActiveWorldPack={selectedWpId === activeWorldPackId}

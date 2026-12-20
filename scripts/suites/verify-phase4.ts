@@ -1850,6 +1850,29 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     false,
     'Round2: TextRulesWorkspace 折叠态正则卡片不得再显示第三行 pattern 预览',
   );
+  const wpEntitiesTabSourceR3 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/WorldPackEntitiesTab.tsx'),
+    'utf8',
+  );
+  const wpStoreSourceR3 = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/server/db/worldpack.ts'),
+    'utf8',
+  );
+  assert.ok(
+    presetsWsSourceR2.includes('preset-group-drag-handle') &&
+      presetsWsSourceR2.includes('reorderGroupInSection') &&
+      !presetsWsSourceR2.includes('preset-group-move-up') &&
+      textRulesWsSourceR2.includes('useDragReorder') &&
+      textRulesWsSourceR2.includes('rule-drag-handle') &&
+      !textRulesWsSourceR2.includes('rule-move-up') &&
+      !textRulesWsSourceR2.includes('· 序 ') &&
+      wpEntitiesTabSourceR3.includes('useDragReorder') &&
+      wpEntitiesTabSourceR3.includes('entity-drag-handle') &&
+      !wpEntitiesTabSourceR3.includes('entity-move-up') &&
+      !wpEntitiesTabSourceR3.includes("entPolicy === 'always' &&") &&
+      wpStoreSourceR3.includes('ORDER BY priority DESC, id ASC'),
+    'Round3+: 预设/正则/全词条必须统一使用 ≡ 拖拽手柄且无冗余 ↑/↓ 按钮与正则序号显示，priority DESC 排序生效',
+  );
   const inspectorSourceUi18 = fs.readFileSync(
     path.join(PROJECT_ROOT, 'src/web/components/InspectorSettingsWorkspace.tsx'),
     'utf8',

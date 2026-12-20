@@ -1568,71 +1568,102 @@ export const PresetsWorkspace: React.FC<Props> = ({
     });
   };
 
-  const reorderToggleModules = (
-    draggedId: string,
-    targetId: string,
+  const reorderGroupInSection = (
+    sectionKey: PresetUiSectionKey,
+    draggedGroupName: string,
+    targetGroupName: string,
     position: 'before' | 'after',
   ) => {
-    if (!currentPreset) return;
+    if (!currentPreset || draggedGroupName === targetGroupName) return;
     const mods = new Map(currentPreset.modules.map((m) => [m.id, m]));
-    const dragged = mods.get(draggedId);
-    const target = mods.get(targetId);
-    if (!dragged || !target || dragged.kind === 'radio' || target.kind === 'radio') return;
-    const draggedGroup = dragged.group || '自定义模块';
-    const targetGroup = target.group || '自定义模块';
-    if (dragged.slot !== target.slot || draggedGroup !== targetGroup) return;
-    const isEligible = (id: string) => {
-      const m = mods.get(id);
-      return Boolean(
-        m &&
-          m.kind !== 'radio' &&
-          m.slot === dragged.slot &&
-          (m.group || '自定义模块') === draggedGroup,
-      );
-    };
     const baseOrder = effectiveDraftModuleOrder;
-    const groupIds = baseOrder.filter(isEligible);
-    const nextGroup = groupIds.filter((id) => id !== draggedId);
-    const targetIdx = nextGroup.indexOf(targetId);
+    const sectionIndices: number[] = [];
+    const groups: Array<{ groupName: string; ids: string[] }> = [];
+    const groupByName = new Map<string, { groupName: string; ids: string[] }>();
+    baseOrder.forEach((id, idx) => {
+      const m = mods.get(id);
+      if (!m || derivePresetUiSection(m) !== sectionKey) return;
+      sectionIndices.push(idx);
+      const g = m.group?.trim() || '自定义模块';
+      let bucket = groupByName.get(g);
+      if (!bucket) {
+        bucket = { groupName: g, ids: [] };
+        groupByName.set(g, bucket);
+        groups.push(bucket);
+      }
+      bucket.ids.push(id);
+    });
+    const curIdx = groups.findIndex((g) => g.groupName === draggedGroupName);
+    if (curIdx < 0) return;
+    const nextGroups = groups.filter((g) => g.groupName !== draggedGroupName);
+    const targetIdx = nextGroups.findIndex((g) => g.groupName === targetGroupName);
     if (targetIdx < 0) return;
-    nextGroup.splice(position === 'before' ? targetIdx : targetIdx + 1, 0, draggedId);
-    let groupCursor = 0;
-    const nextOrder = baseOrder.map((id) => (isEligible(id) ? nextGroup[groupCursor++] : id));
+    nextGroups.splice(position === 'before' ? targetIdx : targetIdx + 1, 0, groups[curIdx]);
+    const flattened = nextGroups.flatMap((g) => g.ids);
+    const nextOrder = [...baseOrder];
+    sectionIndices.forEach((pos, i) => {
+      nextOrder[pos] = flattened[i];
+    });
     setDraftModuleOrder(nextOrder);
   };
 
-  const dragReorder = useDragReorder<PresetModule>({
-    items: draftOrderedModules,
-    getId: (m) => m.id,
-    getLabel: (m) => `拖拽排序：${m.name}`,
-    canReorderPair: (draggedId, targetId, items) => {
-      const a = items.find((item) => item.id === draggedId);
-      const b = items.find((item) => item.id === targetId);
-      return Boolean(
-        a &&
-          b &&
-          a.kind !== 'radio' &&
-          b.kind !== 'radio' &&
-          a.slot === b.slot &&
-          (a.group || '自定义模块') === (b.group || '自定义模块'),
-      );
-    },
-    findNeighbor: (id, direction, items) => {
-      const cur = items.find((item) => item.id === id);
-      if (!cur) return null;
-      const siblings = items.filter(
-        (item) =>
-          item.kind !== 'radio' &&
-          item.slot === cur.slot &&
-          (item.group || '自定义模块') === (cur.group || '自定义模块'),
-      );
-      const idx = siblings.findIndex((item) => item.id === id);
-      if (idx < 0) return null;
-      return siblings[idx + direction]?.id ?? null;
-    },
-    onReorder: (draggedId, targetId, position) =>
-      reorderToggleModules(draggedId, targetId, position),
-  });
+  const reorderUnitsInGroup = (
+    sectionKey: PresetUiSectionKey,
+    groupName: string,
+    draggedKey: string,
+    targetKey: string,
+    position: 'before' | 'after',
+  ) => {
+    if (!currentPreset || draggedKey === targetKey) return;
+    const mods = new Map(currentPreset.modules.map((m) => [m.id, m]));
+    const baseOrder = effectiveDraftModuleOrder;
+    const eligibleIndices: number[] = [];
+    const units: Array<{ key: string; ids: string[] }> = [];
+    const unitByKey = new Map<string, { key: string; ids: string[] }>();
+    baseOrder.forEach((id, idx) => {
+      const m = mods.get(id);
+      if (!m) return;
+      if (derivePresetUiSection(m) !== sectionKey) return;
+      if ((m.group?.trim() || '自定义模块') !== groupName) return;
+      eligibleIndices.push(idx);
+      const unitKey =
+        m.kind === 'radio' && m.radioGroup?.trim()
+          ? `rg::${formatRadioGroupLabel(m.radioGroup.trim())}`
+          : `mod::${m.id}`;
+      let unit = unitByKey.get(unitKey);
+      if (!unit) {
+        unit = { key: unitKey, ids: [] };
+        unitByKey.set(unitKey, unit);
+        units.push(unit);
+      }
+      unit.ids.push(id);
+    });
+    const draggedIdx = units.findIndex((u) => u.key === draggedKey);
+    if (draggedIdx < 0) return;
+    const nextUnits = units.filter((u) => u.key !== draggedKey);
+    const targetIdx = nextUnits.findIndex((u) => u.key === targetKey);
+    if (targetIdx < 0) return;
+    nextUnits.splice(position === 'before' ? targetIdx : targetIdx + 1, 0, units[draggedIdx]);
+    const flattened = nextUnits.flatMap((u) => u.ids);
+    const nextOrder = [...baseOrder];
+    eligibleIndices.forEach((pos, i) => {
+      nextOrder[pos] = flattened[i];
+    });
+    setDraftModuleOrder(nextOrder);
+  };
+
+  interface GroupCardItem {
+    sectionKey: PresetUiSectionKey;
+    groupName: string;
+    label: string;
+  }
+
+  interface GroupUnitItem {
+    key: string;
+    sectionKey: PresetUiSectionKey;
+    groupName: string;
+    label: string;
+  }
 
   const openStitchModal = async () => {
     if (!(await ensureListDraftsResolved('导入其他预设模块')).ok) return;
@@ -1748,6 +1779,101 @@ export const PresetsWorkspace: React.FC<Props> = ({
     }
     return map;
   }, [modulesBySection]);
+
+  const groupCardItems = useMemo<GroupCardItem[]>(() => {
+    const list: GroupCardItem[] = [];
+    for (const s of SECTION_ORDER) {
+      for (const bucket of groupsBySection.get(s.key) || []) {
+        list.push({
+          sectionKey: s.key,
+          groupName: bucket.groupName,
+          label: formatGroupDisplayTitle(bucket, s.defaultSlot),
+        });
+      }
+    }
+    return list;
+  }, [groupsBySection]);
+
+  const groupDragReorder = useDragReorder<GroupCardItem>({
+    items: groupCardItems,
+    getId: (g) => `${g.sectionKey}::${g.groupName}`,
+    getLabel: (g) => `拖拽分组：${g.label}`,
+    disabled: Boolean(deferredModuleSearch.trim()),
+    canReorderPair: (draggedId, targetId, items) => {
+      const a = items.find((item) => `${item.sectionKey}::${item.groupName}` === draggedId);
+      const b = items.find((item) => `${item.sectionKey}::${item.groupName}` === targetId);
+      return Boolean(a && b && a.sectionKey === b.sectionKey);
+    },
+    findNeighbor: (id, direction, items) => {
+      const cur = items.find((item) => `${item.sectionKey}::${item.groupName}` === id);
+      if (!cur) return null;
+      const siblings = items.filter((item) => item.sectionKey === cur.sectionKey);
+      const idx = siblings.findIndex((item) => `${item.sectionKey}::${item.groupName}` === id);
+      if (idx < 0) return null;
+      const next = siblings[idx + direction];
+      return next ? `${next.sectionKey}::${next.groupName}` : null;
+    },
+    onReorder: (draggedId, targetId, position) => {
+      const a = groupCardItems.find((item) => `${item.sectionKey}::${item.groupName}` === draggedId);
+      const b = groupCardItems.find((item) => `${item.sectionKey}::${item.groupName}` === targetId);
+      if (!a || !b || a.sectionKey !== b.sectionKey) return;
+      reorderGroupInSection(a.sectionKey, a.groupName, b.groupName, position);
+    },
+  });
+
+  const groupUnitItems = useMemo<GroupUnitItem[]>(() => {
+    const list: GroupUnitItem[] = [];
+    for (const s of SECTION_ORDER) {
+      for (const bucket of groupsBySection.get(s.key) || []) {
+        for (const entry of bucket.items) {
+          if (entry.kind === 'radio_group') {
+            list.push({
+              key: `rg::${entry.group}`,
+              sectionKey: s.key,
+              groupName: bucket.groupName,
+              label: formatRadioGroupLabel(entry.group),
+            });
+          } else {
+            list.push({
+              key: `mod::${entry.module.id}`,
+              sectionKey: s.key,
+              groupName: bucket.groupName,
+              label: entry.module.name,
+            });
+          }
+        }
+      }
+    }
+    return list;
+  }, [groupsBySection]);
+
+  const dragReorder = useDragReorder<GroupUnitItem>({
+    items: groupUnitItems,
+    getId: (u) => `${u.sectionKey}::${u.groupName}::${u.key}`,
+    getLabel: (u) => `拖拽排序：${u.label}`,
+    canReorderPair: (draggedId, targetId, items) => {
+      const a = items.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === draggedId);
+      const b = items.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === targetId);
+      return Boolean(a && b && a.sectionKey === b.sectionKey && a.groupName === b.groupName);
+    },
+    findNeighbor: (id, direction, items) => {
+      const cur = items.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === id);
+      if (!cur) return null;
+      const siblings = items.filter(
+        (item) => item.sectionKey === cur.sectionKey && item.groupName === cur.groupName,
+      );
+      const idx = siblings.findIndex((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === id);
+      if (idx < 0) return null;
+      const next = siblings[idx + direction];
+      return next ? `${next.sectionKey}::${next.groupName}::${next.key}` : null;
+    },
+    onReorder: (draggedId, targetId, position) => {
+      const a = groupUnitItems.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === draggedId);
+      const b = groupUnitItems.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === targetId);
+      if (!a || !b || a.sectionKey !== b.sectionKey || a.groupName !== b.groupName) return;
+      reorderUnitsInGroup(a.sectionKey, a.groupName, a.key, b.key, position);
+    },
+  });
 
   const coldHotTokenStats = useMemo(() => {
     if (!currentPreset) {
@@ -2027,24 +2153,44 @@ export const PresetsWorkspace: React.FC<Props> = ({
           const subEnabled = bucket.modules.filter((m) => getDraftModuleEnabled(m)).length;
           const hasDirector = bucket.modules.some((m) => getDraftModuleSync(m));
           const activeSummary = !open ? buildGroupActiveSummary(bucket, getDraftModuleEnabled) : '';
-          const toggleSiblingIds = bucket.items
-            .filter((it): it is { kind: 'module'; module: PresetModule } => it.kind === 'module')
-            .map((it) => it.module.id);
           const dotColor = deriveBucketDotColor(sectionKey, bucket.modules, defaultAddSlot);
           const displayTitle = formatGroupDisplayTitle(bucket, defaultAddSlot);
+          const canReorderGroups = !isFocusedFilter && buckets.length > 1;
+          const canReorderUnits = !isFocusedFilter && bucket.items.length > 1;
+
+          const groupCardItem: GroupCardItem = {
+            sectionKey,
+            groupName: bucket.groupName,
+            label: displayTitle,
+          };
+          const groupHandleProps = groupDragReorder.getHandleProps(groupCardItem);
 
           return (
             <div
               key={`${sectionKey}__${bucket.groupName}`}
-              className="df-preset-group-card"
+              {...(canReorderGroups ? groupDragReorder.getRowProps(groupCardItem) : {})}
+              className="df-preset-group-card df-drag-row"
               data-preset-subgroup={bucket.groupName}
             >
               <div className="flex items-center justify-between gap-1.5 pr-2">
+                {canReorderGroups && (
+                  <button
+                    type="button"
+                    data-testid="preset-group-drag-handle"
+                    {...groupHandleProps}
+                    onClick={(event) => event.stopPropagation()}
+                    className="df-btn-ghost ml-2 h-6 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
+                    style={{ color: 'var(--text-muted)' }}
+                    title="拖拽调整分组顺序（Alt+↑/↓ 微调）"
+                  >
+                    <span aria-hidden="true">≡</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => toggleGroupOpen(sectionKey, bucket.groupName, open)}
                   aria-expanded={open}
-                  className="df-preset-group-header flex-1"
+                  className={`df-preset-group-header flex-1 ${canReorderGroups ? 'pl-1' : ''}`}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-x-2">
                     {open ? (
@@ -2071,17 +2217,19 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     {subEnabled}/{bucket.modules.length}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void openAddModuleDrawer(defaultAddSlot, { group: bucket.groupName })}
-                  className="df-btn-ghost h-7 shrink-0 gap-1 px-2 text-[11px]"
-                  style={{ color: 'var(--accent-primary)' }}
-                  title="在此分组新增模块"
-                  aria-label={`在「${displayTitle}」新增模块`}
-                >
-                  <Plus className="h-3 w-3" />
-                  <span className="hidden sm:inline">添加</span>
-                </button>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void openAddModuleDrawer(defaultAddSlot, { group: bucket.groupName })}
+                    className="df-btn-ghost h-7 shrink-0 gap-1 px-2 text-[11px]"
+                    style={{ color: 'var(--accent-primary)' }}
+                    title="在此分组新增模块"
+                    aria-label={`在「${displayTitle}」新增模块`}
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span className="hidden sm:inline">添加</span>
+                  </button>
+                </div>
               </div>
 
               {open && (
@@ -2090,10 +2238,38 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     if (entry.kind === 'radio_group') {
                       const activeRadio = entry.modules.find((m) => getDraftModuleEnabled(m)) || null;
                       const defaultEditTarget = activeRadio || entry.modules[0];
+                      const radioUnitKey = `rg::${entry.group}`;
+                      const radioUnit: GroupUnitItem = {
+                        key: radioUnitKey,
+                        sectionKey,
+                        groupName: bucket.groupName,
+                        label: formatRadioGroupLabel(entry.group),
+                      };
+                      const radioHandleProps = dragReorder.getHandleProps(radioUnit);
 
                       return (
-                        <div key={`rg_${entry.group}`} className="border-t first:border-t-0" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <div
+                          key={`rg_${entry.group}`}
+                          {...dragReorder.getRowProps(radioUnit)}
+                          className="df-drag-row border-t first:border-t-0"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
                           <div className="df-preset-radio-row" data-radio-group={entry.group}>
+                            {canReorderUnits && (
+                              <button
+                                type="button"
+                                {...radioHandleProps}
+                                onDragStart={(event) => {
+                                  event.stopPropagation();
+                                  radioHandleProps.onDragStart(event);
+                                }}
+                                className="df-btn-ghost inline-flex h-6 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
+                                style={{ color: 'var(--text-muted)' }}
+                                title="拖拽排序（≡，Alt+↑/↓ 微调）"
+                              >
+                                <span aria-hidden="true">≡</span>
+                              </button>
+                            )}
                             <span className="w-[84px] shrink-0 text-xs font-medium sm:w-[92px]" style={{ color: 'var(--text-secondary)' }}>
                               {formatRadioGroupLabel(entry.group)}
                             </span>
@@ -2134,6 +2310,14 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     }
 
                     const m = entry.module;
+                    const modUnitKey = `mod::${m.id}`;
+                    const modUnit: GroupUnitItem = {
+                      key: modUnitKey,
+                      sectionKey,
+                      groupName: bucket.groupName,
+                      label: m.name,
+                    };
+                    const modHandleProps = dragReorder.getHandleProps(modUnit);
                     const isEditingThis = editingModId === m.id;
                     const supportsSync = isMainPresetSlot(m.slot);
                     const draftEnabled = getDraftModuleEnabled(m);
@@ -2141,17 +2325,21 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     return (
                       <div
                         key={m.id}
-                        {...dragReorder.getRowProps(m)}
+                        {...dragReorder.getRowProps(modUnit)}
                         className="df-preset-toggle-row flex-wrap sm:flex-nowrap"
                         data-editing={isEditingThis ? 'true' : 'false'}
                         data-preset-module={m.id}
                       >
                         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
-                          {toggleSiblingIds.length > 1 ? (
+                          {canReorderUnits ? (
                             <button
                               type="button"
-                              {...dragReorder.getHandleProps(m)}
-                              className="df-btn-ghost h-6 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
+                              {...modHandleProps}
+                              onDragStart={(event) => {
+                                event.stopPropagation();
+                                modHandleProps.onDragStart(event);
+                              }}
+                              className="df-btn-ghost inline-flex h-6 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
                               style={{ color: 'var(--text-muted)' }}
                               title="拖拽排序（≡，Alt+↑/↓ 微调）"
                             >
