@@ -11,13 +11,16 @@
 
 ```text
 造梦工坊/
+├── .agents/skills/                              # Agent 技能（工程审查 / 施工方案 / 世界包 / 预设规则 / 扩展插件 / ST 迁移）
 ├── ARCHITECTURE.md                              # 核心 6 层上下文架构与五层解耦蓝图
 ├── 造梦工坊及小说改编角色卡开发经验文档.md         # 造梦工坊与小说改编卡避坑、调优与实战主库
 └── docs/
     ├── README.md                                # [本文件] 文档与测试脚本总索引
     ├── guides/
-    │   ├── ST资产迁移与造梦工坊格式转换指南.md   # ST 世界书/预设/MVU 转 WorldPack/Preset 指南
-    │   ├── 自定义UI面板SDK开发指南.md             # v0.8 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
+    │   ├── 造梦工坊产品与创作手册.md               # 面向玩家/创作者的产品全景手册（含《霜港雾灯》贯穿示例与附录）
+    │   ├── 创作工坊资产Schema与开发规范.md         # 面向创作者/Agent 的 WorldPack JSON v5、Preset v5、23项体检与 API 规范
+    │   ├── ST资产迁移与造梦工坊格式转换指南.md     # ST 世界书/预设/MVU 转 WorldPack/Preset 指南
+    │   ├── 自定义UI面板SDK开发指南.md              # v0.8 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
     │   └── 应用插件开发指南.md                     # v0.16 应用插件开发指南：manifest、Server/Client SDK、生命周期与安全模式
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
@@ -72,6 +75,9 @@
 | :--- | :--- | :---: | :--- |
 | `pnpm run verify:all` | `package.json` | 耗时随环境变化，含 Jev 探测 | **全量回归**　`tsc --noEmit` + `lint:worldpack` + `test:text-llm` + `invariants` + `batch-d` + `lifecycle` + `rollback` + `v2` + `test:plugins` + `phase3` + `phase4` + `vite build`。套件使用隔离目录与端口串行运行 |
 | `pnpm run plugin:check` | [check-plugin.ts](../scripts/suites/check-plugin.ts) | ~1s / 无 API | **应用插件静态检查**：目录与 `manifest.id` 大小写全等、Manifest Schema、入口存在性与安全相对路径、`node --check` 语法检查、禁区模式扫描（子进程/SQLite/浏览器存储/eval/allow-same-origin/宿主密钥）；可传 `plugins/<id>` 或 `plugins` 目录 |
+| `pnpm run df` | [studio-cli.ts](../scripts/suites/studio-cli.ts) | 即时 / 无模型费 | **创作工坊本地 CLI**：复用 [studio-bridge.ts](../scripts/suites/studio-bridge.ts)，支持离线校验（WorldPack JSON v5 / Preset v5）、插件脚手架与体检，以及通过 HTTP API 增量管理词条/关系/开场白、运行 23 项 `lint` 与 0 费 `simulate`（不直连 SQLite） |
+| `pnpm run mcp` | [studio-mcp.ts](../scripts/suites/studio-mcp.ts) | 常驻 stdio / 无模型费 | **零依赖 Stdio MCP Server**：暴露 16 个高内聚创作工坊工具（JSON-RPC 2.0 NDJSON），供 Claude Desktop / IDE Agent 安全操作创作工坊 |
+| `pnpm run test:studio-tools` | [verify-studio-tools.ts](../scripts/suites/verify-studio-tools.ts) | ~6s / 无模型费 | **创作工坊工具链隔离回归**：T-Bridge 离线校验与插件脚手架、T-CLI 子进程端到端、T-MCP 真实 stdin/stdout NDJSON 协议交互与鉴权 401 验证 |
 | `pnpm run test:plugins` | [verify-plugins.ts](../scripts/suites/verify-plugins.ts) | ~20s / 无真实模型费 | **v0.16 应用插件系统回归 PL-01 ~ PL-25**：事务 A 原子落盘、重放与到期、删回/重续/分叉/重抽场记/切开场白、媒体 Range 与孤儿清理、插件禁用/删除、心跳超时熔断、Copilot 并行附件、隔离与安全模式、两轮主审核补测（PL-23），以及工程化补完回归（PL-24 服务端 SDK 闭环/`plugin.state_updated`/`prose_done.pluginStates`/启用集过滤 与 PL-25 前端 Runtime SDK/`{ update, unmount }` 原地句柄/子模块语法检查）；全程隔离临时目录与本地 Mock LLM |
 | `pnpm run test:hypno-link` | [verify-hypno-link.ts](../scripts/suites/verify-hypno-link.ts) | ~15s / 无真实模型费 | **HYPNO·LINK 应用插件专项回归（R1-A ~ R1-F）**：8 术式状态转换、预算裁剪与空闲 0 字节、隔离服务端配置/清空/心声附件/STALE_TASK_TOKEN/删回/重续/分叉/删除插件、前端视图与控制器运行时回归、`host_process` 子进程冒烟与前端静态契约；全程隔离临时目录与本地 Mock LLM |
 | `pnpm run server:restart` | [restart-server.ts](../scripts/suites/restart-server.ts) | ~2s / 无 API | **统一服务重启与健康核验**：停止当前监听端口旧进程、后台启动新版 `src/server/index.ts`（控制台日志统一写 `logs/server-console*.log`）并轮询 `/api/health` HTTP 200 |

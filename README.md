@@ -115,6 +115,9 @@ pnpm run test:rollback                            # 线性时间线物理回滚�
 pnpm run test:v2                                  # 记忆分区、线性时间线与审查修复回归套件
 pnpm run test:plugins                             # v0.16 应用插件系统全量回归 (PL-01 ~ PL-25)
 pnpm run plugin:check scripts/fixtures/stress-test-plugin  # 应用插件清单、路径与禁区静态检查
+pnpm run df -- health                                      # 创作工坊本地 CLI（校验/导入/试演/插件脚手架）
+pnpm run mcp                                               # 零依赖 Stdio MCP Server（16 个创作工坊工具）
+pnpm run test:studio-tools                                 # CLI / MCP / Bridge 隔离回归测试
 pnpm run test:phase3                              # 全栈 CRUD（144 路由）、主题与零作品硬编码审计
 pnpm run test:phase4                              # 沙盒 iframe 安全审计与微件协议校验
 pnpm run server:restart                           # 停止旧进程、后台拉起最新服务并校验 /api/health
@@ -124,6 +127,9 @@ pnpm run server:restart                           # 停止旧进程、后台拉�
 
 ## 核心文档导航
 
+- [造梦工坊产品与创作手册（产品书）](./docs/guides/造梦工坊产品与创作手册.md)
+- [创作工坊资产 Schema 与开发规范（面向创作者 / Agent）](./docs/guides/创作工坊资产Schema与开发规范.md)
+- Agent 创作技能：`.agents/skills/`（`dreamforge-worldpack` / `dreamforge-preset-rules` / `dreamforge-extensions` / `dreamforge-st-migrate`）
 - [架构设计蓝图](./ARCHITECTURE.md)
 - [上下文生命周期与世界包核心契约（SSOT）](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
 - [文档与测试命令总索引](./docs/README.md)
