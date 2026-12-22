@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import {
   DEFAULT_GLOBAL_TEXT_RULES,
   SYSTEM_BUILTIN_CLEANUP_RULES,
@@ -168,6 +169,107 @@ export interface EngineRetrievalConfig {
   enableProseDrill: boolean;
   enableGraphPpr: boolean;
   enableAgenticEscapeHatch: boolean;
+}
+
+export const RETRIEVAL_PATCH_SCHEMA = z
+  .object({
+    routerProvider: z.enum(['jev', 'llm_fast', 'local_graph_fts']).optional(),
+    memoryRerankMode: z
+      .enum(['tiered_auto', 'rrf_jev', 'direct_jev_small_pool', 'hybrid_rerank_jev'])
+      .optional(),
+    queryRewriteMode: z.enum(['adaptive', 'off', 'rule_0ms', 'fast_llm']).optional(),
+    smallPoolDirectJevLimit: z.number().int().min(8).max(60).optional(),
+    wideRerankPoolThreshold: z.number().int().min(40).max(2000).optional(),
+    wideRerankCandidates: z.number().int().min(24).max(160).optional(),
+    wideRerankTopN: z.number().int().min(12).max(38).optional(),
+    rerankDocMaxChars: z.number().int().min(300).max(3000).optional(),
+    jevCardMaxChars: z.number().int().min(300).max(2400).optional(),
+    fullProseTopK: z.number().int().min(0).max(12).optional(),
+    proseDrillMode: z.enum(['rich_900', 'compact_320']).optional(),
+    windowMinTurns: z.number().int().min(2).max(16).optional(),
+    windowBatchSize: z.number().int().min(2).max(16).optional(),
+    enableProseDrill: z.boolean().optional(),
+    enableGraphPpr: z.boolean().optional(),
+    enableAgenticEscapeHatch: z.boolean().optional(),
+  })
+  .strict();
+
+function pickNormalizedInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function pickEnabledEnum<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
+export function normalizePersistedRetrieval(
+  raw: unknown,
+  baseRetrieval: EngineRetrievalConfig,
+): EngineRetrievalConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...baseRetrieval };
+  const rec = raw as Record<string, unknown>;
+  return {
+    routerProvider: pickEnabledEnum(
+      rec.routerProvider,
+      ['jev', 'llm_fast', 'local_graph_fts'] as const,
+      baseRetrieval.routerProvider,
+    ),
+    memoryRerankMode: pickEnabledEnum(
+      rec.memoryRerankMode,
+      ['tiered_auto', 'rrf_jev', 'direct_jev_small_pool', 'hybrid_rerank_jev'] as const,
+      baseRetrieval.memoryRerankMode,
+    ),
+    queryRewriteMode: pickEnabledEnum(
+      rec.queryRewriteMode,
+      ['adaptive', 'off', 'rule_0ms', 'fast_llm'] as const,
+      baseRetrieval.queryRewriteMode,
+    ),
+    smallPoolDirectJevLimit: pickNormalizedInt(
+      rec.smallPoolDirectJevLimit,
+      8,
+      60,
+      baseRetrieval.smallPoolDirectJevLimit,
+    ),
+    wideRerankPoolThreshold: pickNormalizedInt(
+      rec.wideRerankPoolThreshold,
+      40,
+      2000,
+      baseRetrieval.wideRerankPoolThreshold,
+    ),
+    wideRerankCandidates: pickNormalizedInt(
+      rec.wideRerankCandidates,
+      24,
+      160,
+      baseRetrieval.wideRerankCandidates,
+    ),
+    wideRerankTopN: pickNormalizedInt(rec.wideRerankTopN, 12, 38, baseRetrieval.wideRerankTopN),
+    rerankDocMaxChars: pickNormalizedInt(
+      rec.rerankDocMaxChars,
+      300,
+      3000,
+      baseRetrieval.rerankDocMaxChars,
+    ),
+    jevCardMaxChars: pickNormalizedInt(rec.jevCardMaxChars, 300, 2400, baseRetrieval.jevCardMaxChars),
+    fullProseTopK: pickNormalizedInt(rec.fullProseTopK, 0, 12, baseRetrieval.fullProseTopK),
+    proseDrillMode: pickEnabledEnum(
+      rec.proseDrillMode,
+      ['rich_900', 'compact_320'] as const,
+      baseRetrieval.proseDrillMode,
+    ),
+    windowMinTurns: pickNormalizedInt(rec.windowMinTurns, 2, 16, baseRetrieval.windowMinTurns),
+    windowBatchSize: pickNormalizedInt(rec.windowBatchSize, 2, 16, baseRetrieval.windowBatchSize),
+    enableProseDrill:
+      typeof rec.enableProseDrill === 'boolean'
+        ? rec.enableProseDrill
+        : baseRetrieval.enableProseDrill,
+    enableGraphPpr:
+      typeof rec.enableGraphPpr === 'boolean' ? rec.enableGraphPpr : baseRetrieval.enableGraphPpr,
+    enableAgenticEscapeHatch:
+      typeof rec.enableAgenticEscapeHatch === 'boolean'
+        ? rec.enableAgenticEscapeHatch
+        : baseRetrieval.enableAgenticEscapeHatch,
+  };
 }
 
 export interface EngineConfig {
@@ -518,24 +620,7 @@ export function getEngineConfig(): EngineConfig {
       model: rerankModel,
       timeoutMs: rerankTimeoutMs,
     },
-    retrieval: {
-      routerProvider: persistedRetrieval.routerProvider ?? baseRetrieval.routerProvider,
-      memoryRerankMode: persistedRetrieval.memoryRerankMode ?? baseRetrieval.memoryRerankMode,
-      queryRewriteMode: persistedRetrieval.queryRewriteMode ?? baseRetrieval.queryRewriteMode,
-      smallPoolDirectJevLimit: persistedRetrieval.smallPoolDirectJevLimit ?? baseRetrieval.smallPoolDirectJevLimit,
-      wideRerankPoolThreshold: persistedRetrieval.wideRerankPoolThreshold ?? baseRetrieval.wideRerankPoolThreshold,
-      wideRerankCandidates: persistedRetrieval.wideRerankCandidates ?? baseRetrieval.wideRerankCandidates,
-      wideRerankTopN: persistedRetrieval.wideRerankTopN ?? baseRetrieval.wideRerankTopN,
-      rerankDocMaxChars: persistedRetrieval.rerankDocMaxChars ?? baseRetrieval.rerankDocMaxChars,
-      jevCardMaxChars: persistedRetrieval.jevCardMaxChars ?? baseRetrieval.jevCardMaxChars,
-      fullProseTopK: persistedRetrieval.fullProseTopK ?? baseRetrieval.fullProseTopK,
-      proseDrillMode: persistedRetrieval.proseDrillMode ?? baseRetrieval.proseDrillMode,
-      windowMinTurns: persistedRetrieval.windowMinTurns ?? baseRetrieval.windowMinTurns,
-      windowBatchSize: persistedRetrieval.windowBatchSize ?? baseRetrieval.windowBatchSize,
-      enableProseDrill: persistedRetrieval.enableProseDrill ?? baseRetrieval.enableProseDrill,
-      enableGraphPpr: persistedRetrieval.enableGraphPpr ?? baseRetrieval.enableGraphPpr,
-      enableAgenticEscapeHatch: persistedRetrieval.enableAgenticEscapeHatch ?? baseRetrieval.enableAgenticEscapeHatch,
-    },
+    retrieval: normalizePersistedRetrieval(persistedRetrieval, baseRetrieval),
   };
 
   if (Array.isArray(persisted.globalTextRules)) {
@@ -591,48 +676,41 @@ export function updateRetrievalConfig(
   patch: Partial<EngineRetrievalConfig>,
   persist = false,
 ): EngineRetrievalConfig {
+  const parsed = RETRIEVAL_PATCH_SCHEMA.safeParse(patch);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw new SettingsValidationError(
+      first ? `${first.path.join('.') || 'retrieval'}：${first.message}` : '检索配置格式不正确',
+      'INVALID_RETRIEVAL_CONFIG',
+    );
+  }
+  const clean = parsed.data;
   const cfg = getEngineConfig();
-  if (patch.routerProvider) cfg.retrieval.routerProvider = patch.routerProvider;
-  if (patch.memoryRerankMode) cfg.retrieval.memoryRerankMode = patch.memoryRerankMode;
-  if (patch.queryRewriteMode) cfg.retrieval.queryRewriteMode = patch.queryRewriteMode;
-  if (typeof patch.smallPoolDirectJevLimit === 'number' && patch.smallPoolDirectJevLimit >= 8) {
-    cfg.retrieval.smallPoolDirectJevLimit = Math.min(60, Math.round(patch.smallPoolDirectJevLimit));
+  if (clean.routerProvider !== undefined) cfg.retrieval.routerProvider = clean.routerProvider;
+  if (clean.memoryRerankMode !== undefined) cfg.retrieval.memoryRerankMode = clean.memoryRerankMode;
+  if (clean.queryRewriteMode !== undefined) cfg.retrieval.queryRewriteMode = clean.queryRewriteMode;
+  if (clean.smallPoolDirectJevLimit !== undefined) {
+    cfg.retrieval.smallPoolDirectJevLimit = clean.smallPoolDirectJevLimit;
   }
-  if (typeof patch.wideRerankPoolThreshold === 'number' && patch.wideRerankPoolThreshold >= 40) {
-    cfg.retrieval.wideRerankPoolThreshold = Math.min(2000, Math.round(patch.wideRerankPoolThreshold));
+  if (clean.wideRerankPoolThreshold !== undefined) {
+    cfg.retrieval.wideRerankPoolThreshold = clean.wideRerankPoolThreshold;
   }
-  if (typeof patch.wideRerankCandidates === 'number' && patch.wideRerankCandidates >= 24) {
-    cfg.retrieval.wideRerankCandidates = Math.min(160, Math.round(patch.wideRerankCandidates));
+  if (clean.wideRerankCandidates !== undefined) {
+    cfg.retrieval.wideRerankCandidates = clean.wideRerankCandidates;
   }
-  if (typeof patch.wideRerankTopN === 'number' && patch.wideRerankTopN >= 12) {
-    cfg.retrieval.wideRerankTopN = Math.min(38, Math.round(patch.wideRerankTopN));
+  if (clean.wideRerankTopN !== undefined) cfg.retrieval.wideRerankTopN = clean.wideRerankTopN;
+  if (clean.rerankDocMaxChars !== undefined) {
+    cfg.retrieval.rerankDocMaxChars = clean.rerankDocMaxChars;
   }
-  if (typeof patch.rerankDocMaxChars === 'number' && patch.rerankDocMaxChars >= 300) {
-    cfg.retrieval.rerankDocMaxChars = Math.min(3000, Math.round(patch.rerankDocMaxChars));
-  }
-  if (typeof patch.jevCardMaxChars === 'number' && patch.jevCardMaxChars >= 300) {
-    cfg.retrieval.jevCardMaxChars = Math.min(2400, Math.round(patch.jevCardMaxChars));
-  }
-  if (typeof patch.fullProseTopK === 'number' && patch.fullProseTopK >= 0) {
-    cfg.retrieval.fullProseTopK = Math.min(12, Math.round(patch.fullProseTopK));
-  }
-  if (patch.proseDrillMode === 'rich_900' || patch.proseDrillMode === 'compact_320') {
-    cfg.retrieval.proseDrillMode = patch.proseDrillMode;
-  }
-  if (typeof patch.windowMinTurns === 'number' && patch.windowMinTurns >= 2 && patch.windowMinTurns <= 16) {
-    cfg.retrieval.windowMinTurns = Math.round(patch.windowMinTurns);
-  }
-  if (typeof patch.windowBatchSize === 'number' && patch.windowBatchSize >= 2 && patch.windowBatchSize <= 16) {
-    cfg.retrieval.windowBatchSize = Math.round(patch.windowBatchSize);
-  }
-  if (typeof patch.enableProseDrill === 'boolean') {
-    cfg.retrieval.enableProseDrill = patch.enableProseDrill;
-  }
-  if (typeof patch.enableGraphPpr === 'boolean') {
-    cfg.retrieval.enableGraphPpr = patch.enableGraphPpr;
-  }
-  if (typeof patch.enableAgenticEscapeHatch === 'boolean') {
-    cfg.retrieval.enableAgenticEscapeHatch = patch.enableAgenticEscapeHatch;
+  if (clean.jevCardMaxChars !== undefined) cfg.retrieval.jevCardMaxChars = clean.jevCardMaxChars;
+  if (clean.fullProseTopK !== undefined) cfg.retrieval.fullProseTopK = clean.fullProseTopK;
+  if (clean.proseDrillMode !== undefined) cfg.retrieval.proseDrillMode = clean.proseDrillMode;
+  if (clean.windowMinTurns !== undefined) cfg.retrieval.windowMinTurns = clean.windowMinTurns;
+  if (clean.windowBatchSize !== undefined) cfg.retrieval.windowBatchSize = clean.windowBatchSize;
+  if (clean.enableProseDrill !== undefined) cfg.retrieval.enableProseDrill = clean.enableProseDrill;
+  if (clean.enableGraphPpr !== undefined) cfg.retrieval.enableGraphPpr = clean.enableGraphPpr;
+  if (clean.enableAgenticEscapeHatch !== undefined) {
+    cfg.retrieval.enableAgenticEscapeHatch = clean.enableAgenticEscapeHatch;
   }
   if (persist) {
     const cur = readPersistedSettings();

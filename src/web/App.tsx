@@ -80,13 +80,9 @@ import type { ExternalActionDraft } from './components/ActionDock.js';
 import { AppearancePanel } from './components/AppearancePanel.js';
 import { DfSelect } from './components/DfSelect.js';
 import { useConfirmDialog, useEscapeKey } from './components/DialogModal.js';
-import {
-  InspectorSettingsWorkspace,
-  type SettingsJumpRequest,
-} from './components/InspectorSettingsWorkspace.js';
+import type { SettingsJumpRequest } from './components/InspectorSettingsWorkspace.js';
 import { LibraryWorkspace } from './components/LibraryWorkspace.js';
 import { PersonaManagerModal } from './components/PersonaManagerModal.js';
-import { MemoryDagWorkspace } from './components/MemoryDagWorkspace.js';
 import { NavRail, type WorkspaceId } from './components/NavRail.js';
 import { NoticeHistoryModal, NoticePopupStack } from './components/NoticePopupStack.js';
 import { PlayWorkspace, type PlaySidePanel } from './components/PlayWorkspace.js';
@@ -96,11 +92,7 @@ import {
   type AftermathWatchPhase,
   type AftermathWatcher,
 } from './aftermath-watcher.js';
-import {
-  StudioWorkspace,
-  type StudioSection,
-  type WorldPackStudioTab,
-} from './components/StudioWorkspace.js';
+import type { StudioSection, WorldPackStudioTab } from './components/StudioWorkspace.js';
 import { TurnInspectModal } from './components/TurnInspectModal.js';
 import type { LiveContextInfo, LiveUsageInfo } from './components/TurnTelemetryBar.js';
 import { PluginFloatingHost } from './components/PluginFloatingHost.js';
@@ -136,6 +128,29 @@ const EMPTY_TRACE_STEPS: TurnTraceStep[] = [];
 const EMPTY_PLUGIN_STATES: ProjectedPluginState[] = [];
 const EMPTY_ATTACHMENTS: TurnAttachmentRecord[] = [];
 
+const InspectorSettingsWorkspace = React.lazy(() =>
+  import('./components/InspectorSettingsWorkspace.js').then((m) => ({ default: m.InspectorSettingsWorkspace })),
+);
+const MemoryDagWorkspace = React.lazy(() =>
+  import('./components/MemoryDagWorkspace.js').then((m) => ({ default: m.MemoryDagWorkspace })),
+);
+const StudioWorkspace = React.lazy(() =>
+  import('./components/StudioWorkspace.js').then((m) => ({ default: m.StudioWorkspace })),
+);
+
+const WorkspaceLazyFallback: React.FC = () => (
+  <div
+    className="df-canvas flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-xs"
+    style={{ color: 'var(--text-muted)' }}
+  >
+    <div
+      className="h-5 w-5 animate-spin rounded-full border-2 border-t-transparent"
+      style={{ borderColor: 'var(--accent-primary)', borderTopColor: 'transparent' }}
+    />
+    <span>正在加载工作区…</span>
+  </div>
+);
+
 interface NewSavePersonaDraftState {
   mode: SavePersonaSource;
   name: string;
@@ -162,7 +177,12 @@ export function resolveInitialDrawerOpen({
   return viewportWidth >= 1100 && sidebarDefaultOpen !== false;
 }
 
-export const App: React.FC = () => {
+export interface AppProps {
+  authRequired?: boolean;
+  onLogout?: () => void;
+}
+
+export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
   const [workspace, setWorkspace] = useState<WorkspaceId>('play');
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,
@@ -2244,6 +2264,17 @@ export const App: React.FC = () => {
   const registerSettingsDirtyGuard = useCallback((fn: (() => string | null) | null) => {
     settingsDirtyGuardRef.current = fn;
   }, []);
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const dirtyLabel = studioDirtyGuardRef.current?.() || settingsDirtyGuardRef.current?.();
+      if (dirtyLabel) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
 
   const rememberSidebarOpenPref = useCallback((next: boolean) => {
     if (typeof window === 'undefined' || window.innerWidth < 1100) return;
@@ -2477,7 +2508,8 @@ export const App: React.FC = () => {
     [handleSubmitTurn],
   );
 
-  const activePresetDoc = presets.find((p) => p.id === activeSave?.meta.presetId);
+  const activePresetId = activeSave ? activeSave.resolvedPresetId || activeSave.meta.presetId || '' : '';
+  const activePresetDoc = presets.find((p) => p.id === activePresetId);
   const mergedDisplayRules = useMemo(
     () =>
       mergeTextRules(
@@ -3651,7 +3683,6 @@ export const App: React.FC = () => {
             }}
             hasUnsentDraft={hasUnsentDraft}
             onQuickInspect={handleQuickInspect}
-            onFullInspect={handleFullInspect}
             onQuickResolveLoop={handleQuickResolveLoop}
             onJumpWorkspace={setWorkspace}
             onNotice={pushNotice}
@@ -3728,6 +3759,7 @@ export const App: React.FC = () => {
         )}
 
         {workspace === 'studio' && (
+          <React.Suspense fallback={<WorkspaceLazyFallback />}>
           <StudioWorkspace
             section={studioSection}
             onSectionChange={setStudioSection}
@@ -3753,7 +3785,7 @@ export const App: React.FC = () => {
             defaultGeneralPresetId={defaultGeneralPresetId}
             preferredPresetId={studioPresetId}
             onSelectedPresetChange={setStudioPresetId}
-            activePresetId={activeSave ? activeSave.meta.presetId || '' : ''}
+            activePresetId={activePresetId}
             hasActiveSave={Boolean(activeSave)}
             globalTextRules={globalTextRules}
             onPresetsRefresh={refreshPresets}
@@ -3765,6 +3797,8 @@ export const App: React.FC = () => {
                   type: 'PATCH_META_FIELDS',
                   saveId: activeSave.meta.id,
                   patch: { presetId },
+                  resolvedPresetId: presetId,
+                  presetFallback: null,
                 });
                 return true;
               } catch (err) {
@@ -3779,9 +3813,11 @@ export const App: React.FC = () => {
             onNotice={pushNotice}
             onToast={pushToast}
           />
+          </React.Suspense>
         )}
 
         {workspace === 'memory' && activeSave && (
+          <React.Suspense fallback={<WorkspaceLazyFallback />}>
           <MemoryDagWorkspace
             isMobile={isMobile}
             activeSave={activeSave}
@@ -3811,6 +3847,7 @@ export const App: React.FC = () => {
             }}
             onToggleEvent={handleToggleEvent}
           />
+          </React.Suspense>
         )}
 
         {workspace === 'memory' && !activeSave && (
@@ -3847,6 +3884,7 @@ export const App: React.FC = () => {
         )}
 
         {workspace === 'settings' && (
+          <React.Suspense fallback={<WorkspaceLazyFallback />}>
           <InspectorSettingsWorkspace
             isMobile={isMobile}
             activeSave={activeSave}
@@ -3866,7 +3904,10 @@ export const App: React.FC = () => {
             onNotice={pushNotice}
             onToast={pushToast}
             registerDirtyGuard={registerSettingsDirtyGuard}
+            authRequired={authRequired}
+            onLogout={onLogout}
           />
+          </React.Suspense>
         )}
       </div>
 

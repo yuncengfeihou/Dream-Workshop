@@ -465,11 +465,16 @@ export function buildLiveScopedDirectory(params: {
   currentRegion: string;
   /** 外置大脑考据天眼：放开 phase / triggers / hidden 门控（仅本回合只读上下文） */
   unlockHiddenLore?: boolean;
+  charCanonicalizer?: EntityCanonicalizer;
+  worldEntityCanonicalizer?: WorldEntityCanonicalizer;
 }): string {
   const { state, meta, ageReport, allEntities, currentRegion } = params;
   const unlockHiddenLore = Boolean(params.unlockHiddenLore);
   const caps = resolveWorldCapabilities(meta);
   const normCurrRegion = normalizeRegionName(currentRegion, meta);
+  const charCanonicalizer = params.charCanonicalizer ?? new EntityCanonicalizer({ entities: allEntities, state });
+  const worldEntityCanonicalizer =
+    params.worldEntityCanonicalizer ?? new WorldEntityCanonicalizer({ entities: allEntities, state });
 
   const timeSeg = caps.calendarAging
     ? `${state.world.eraDate}（距开局已历 ${ageReport.elapsedYears} 年 / ${state.world.elapsedDays} 天）`
@@ -589,6 +594,8 @@ export function buildLiveScopedDirectory(params: {
       allEntities,
       unlockHiddenLore,
       characterName: e.category === 'character' ? primaryName : undefined,
+      charCanonicalizer,
+      worldEntityCanonicalizer,
     });
     if (!access.allowed) {
       if (e.category === 'character' && access.reason === 'character_inactive') {
@@ -629,7 +636,7 @@ export function buildLiveScopedDirectory(params: {
       e.category === 'rule'
     ) {
       const matched = findLiveWorldEntityForStatic(e);
-      if ((e.constant || e.activationPolicy === 'always') && !matched) continue;
+      if (e.activationPolicy === 'always' && !matched) continue;
       if (matched) {
         coveredWorldKeys.add(matched.key);
         if (matched.we.status !== 'active') continue;
@@ -643,7 +650,7 @@ export function buildLiveScopedDirectory(params: {
       else if (e.category === 'rule') ruleLines.push(line);
       else placeAndInstLines.push(line);
     } else if (e.category === 'event') {
-      if ((e.constant || e.activationPolicy === 'always') && !findLiveWorldEntityForStatic(e)) continue;
+      if (e.activationPolicy === 'always' && !findLiveWorldEntityForStatic(e)) continue;
       activeEventLines.push(`- ${cleanEntityDisplayName(e)}：${e.shortHook || e.card.slice(0, 28)}`);
     }
   }
@@ -673,6 +680,8 @@ export function buildLiveScopedDirectory(params: {
         allEntities,
         charEntityByName: entityByPrimaryName,
         unlockHiddenLore,
+        charCanonicalizer,
+        worldEntityCanonicalizer,
       }).allowed
     ) {
       continue;
@@ -882,7 +891,7 @@ export async function runPass0Compiler(params: {
 
   // 全部本阶段非 always 实体，并经唯一准入裁判 evaluateEntityAccess(..., purpose='semantic_pool') 过滤
   const rawPhaseNonConstant = allEntities.filter(
-    (e) => !(e.constant || e.activationPolicy === 'always'),
+    (e) => !(e.activationPolicy === 'always'),
   );
   const eligible: WorldPackEntity[] = [];
 
@@ -892,18 +901,22 @@ export async function runPass0Compiler(params: {
       meta,
       allEntities,
       unlockHiddenLore,
+      charCanonicalizer,
+      worldEntityCanonicalizer,
     });
     if (!access.allowed) continue;
     eligible.push(e);
   }
   const aliasSourceEntities = [...eligible];
   for (const entity of allEntities) {
-    if (!(entity.constant || entity.activationPolicy === 'always')) continue;
+    if (!(entity.activationPolicy === 'always')) continue;
     const access = evaluateEntityAccess(entity, state, currentRegion, {
       purpose: 'constant',
       meta,
       allEntities,
       unlockHiddenLore,
+      charCanonicalizer,
+      worldEntityCanonicalizer,
     });
     if (access.allowed && !aliasSourceEntities.includes(entity)) aliasSourceEntities.push(entity);
   }
@@ -1830,6 +1843,8 @@ export async function runPass0Compiler(params: {
         allEntities,
         unlockHiddenLore,
         actionText: actionIntent.text,
+        charCanonicalizer,
+        worldEntityCanonicalizer,
       });
       if (autoEval.active) {
         const floor =
@@ -1852,6 +1867,8 @@ export async function runPass0Compiler(params: {
         meta,
         allEntities,
         unlockHiddenLore,
+        charCanonicalizer,
+        worldEntityCanonicalizer,
       });
       if (!channelAccess.allowed) continue;
       const matchedLoc = (e.attachedLocations || []).find((loc) => loc && locationSurface.includes(loc));
@@ -1970,6 +1987,8 @@ export async function runPass0Compiler(params: {
         allEntities,
         charEntityByName: entityByMvuName,
         unlockHiddenLore,
+        charCanonicalizer,
+        worldEntityCanonicalizer,
       }).allowed
     ) {
       presentHints.add(tgt);
@@ -2035,6 +2054,8 @@ export async function runPass0Compiler(params: {
       allEntities,
       charEntityByName: entityByMvuName,
       unlockHiddenLore,
+      charCanonicalizer,
+      worldEntityCanonicalizer,
     });
     if (!access.allowed) continue;
     const ent = entityByMvuName.get(name);
@@ -2059,6 +2080,8 @@ export async function runPass0Compiler(params: {
       allEntities,
       charEntityByName: entityByMvuName,
       unlockHiddenLore,
+      charCanonicalizer,
+      worldEntityCanonicalizer,
     });
     if (!access.allowed && access.reason !== 'region_mismatch') return;
     const terms = [name, ...aliases.filter((al) => al && al.length >= 2)];
@@ -2074,13 +2097,15 @@ export async function runPass0Compiler(params: {
 
   for (const e of allEntities) {
     if (e.category !== 'character') continue;
-    if (e.activationPolicy !== 'always' && !e.constant) continue;
+    if (e.activationPolicy !== 'always') continue;
     if (
       !evaluateEntityAccess(e, state, currentRegion, {
         purpose: 'constant',
         meta,
         allEntities,
         unlockHiddenLore,
+        charCanonicalizer,
+        worldEntityCanonicalizer,
       }).allowed
     ) {
       continue;
@@ -2134,12 +2159,14 @@ export async function runPass0Compiler(params: {
   const excludedEntityDiagnostics: ExcludedEntityDiagnostic[] = allEntities
     .filter((entity) => !finalActivatedIds.has(entity.id))
     .flatMap((entity) => {
-      if (entity.constant || entity.activationPolicy === 'always') {
+      if (entity.activationPolicy === 'always') {
         const constantAccess = evaluateEntityAccess(entity, state, currentRegion, {
           purpose: 'constant',
           meta,
           allEntities,
           unlockHiddenLore,
+          charCanonicalizer,
+          worldEntityCanonicalizer,
         });
         if (constantAccess.allowed) return [];
         return [{
@@ -2155,6 +2182,8 @@ export async function runPass0Compiler(params: {
         allEntities,
         unlockHiddenLore,
         actionText: actionIntent.text,
+        charCanonicalizer,
+        worldEntityCanonicalizer,
       });
       if (autoEval.access.allowed && entity.directoryVisibility !== 'hidden' && entity.activationPolicy !== 'auto' && !entity.attachedLocations?.length && !autoEval.access.triggersInfo?.hasTriggers) return [];
       const channel: ExcludedEntityDiagnostic['channel'] = !autoEval.access.allowed
@@ -2163,7 +2192,14 @@ export async function runPass0Compiler(params: {
           ? 'directory_hidden'
           : 'auto_unmatched';
       const directoryAccess = channel === 'directory_hidden'
-        ? evaluateEntityAccess(entity, state, currentRegion, { purpose: 'directory', meta, allEntities, unlockHiddenLore })
+        ? evaluateEntityAccess(entity, state, currentRegion, {
+            purpose: 'directory',
+            meta,
+            allEntities,
+            unlockHiddenLore,
+            charCanonicalizer,
+            worldEntityCanonicalizer,
+          })
         : undefined;
       return [{
         id: entity.id,
@@ -2216,6 +2252,8 @@ export async function runPass0Compiler(params: {
       allEntities,
       currentRegion,
       unlockHiddenLore,
+      charCanonicalizer,
+      worldEntityCanonicalizer,
     }),
     protagonistName,
   );

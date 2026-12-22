@@ -9,6 +9,7 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  LogOut,
   Puzzle,
   RefreshCw,
   RotateCcw,
@@ -70,6 +71,8 @@ interface Props {
   onNotice?: (notice: PipelineNotice) => void;
   onToast?: (msg: string) => void;
   registerDirtyGuard?: (fn: (() => string | null) | null) => void;
+  authRequired?: boolean;
+  onLogout?: () => void;
 }
 
 interface ModelDraftItem {
@@ -397,6 +400,8 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   onNotice,
   onToast,
   registerDirtyGuard,
+  authRequired = false,
+  onLogout,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('engine');
   const [diagSubTab, setDiagSubTab] = useState<'inspect' | 'logs'>('inspect');
@@ -842,7 +847,31 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
               </p>
             </div>
           </div>
+          {authRequired && onLogout && (
+            <button
+              type="button"
+              onClick={() => void onLogout()}
+              className="df-btn h-8 shrink-0 px-3 text-xs"
+              title="清除当前设备的访问凭据并返回解锁页"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>锁定此设备（退出登录）</span>
+            </button>
+          )}
         </div>
+        {authRequired && onLogout && (
+          <div className="flex justify-end px-3 pt-2 pb-1 sm:hidden">
+            <button
+              type="button"
+              onClick={() => void onLogout()}
+              className="df-btn h-7 shrink-0 px-2.5 text-[11px]"
+              title="清除当前设备的访问凭据并返回解锁页"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>锁定此设备（退出登录）</span>
+            </button>
+          </div>
+        )}
 
         <div
           role="tablist"

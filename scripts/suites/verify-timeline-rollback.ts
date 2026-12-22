@@ -14,7 +14,6 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { toChineseBigrams } from '../../src/shared/calendar.js';
 import type {
-  ActionIntent,
   LiveWorldState,
   TurnInspectSnapshot,
   TurnRecord,
@@ -133,7 +132,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['沈砚'],
       card: '沈砚档案',
       content: '沈砚常驻核心。',
-      constant: true,
       activationPolicy: 'always',
       directoryVisibility: 'always',
       shortHook: '主角',
@@ -153,7 +151,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['寒铁军营'],
       card: '寒铁军营概况',
       content: '北境雪原军营。',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       shortHook: '北境军营',
@@ -444,7 +441,7 @@ async function runRT1(wpPath: string, meta: WorldPackMeta, tmpDir: string) {
       // 被删回合 Canary 零检索命中（正文 FTS + L1 检索（仅真实命中 score>0）+ raw FTS）
       const deletedProseCanary = `ZPR${cutN}X${cutN * 17 + 9}Q`;
       const deletedL1Canary = `ZL1${cutN}Y${cutN * 23 + 7}Q`;
-      assert.equal(clone.searchProse({ q: deletedProseCanary, scope: 'all', limit: 10 }).hits.length, 0);
+      assert.equal(clone.searchProse({ q: deletedProseCanary, limit: 10 }).hits.length, 0);
       const l1BatchHits = clone.searchLineageMemoriesBatch({
         targetTurnId: delRes.meta.headTurnId,
         excludeRecentTurnIds: new Set(),
@@ -826,12 +823,12 @@ async function runRT3AndRT4(wp: WorldPackStore, meta: WorldPackMeta, tmpDir: str
     assert.equal(countTableRows(dbPath, 'copilot_topics'), 0);
     for (const canary of ['CANARY_FUTURE_T4', 'CANARY_FUTURE_T5', 'CANARY_FUTURE_T6']) {
       if (canary !== 'CANARY_FUTURE_T4') {
-        assert.equal(store.searchProse({ q: canary, scope: 'all', limit: 10 }).hits.length, 0);
+        assert.equal(store.searchProse({ q: canary, limit: 10 }).hits.length, 0);
       }
     }
     // 确认旧 turn4 正文 Canary 已被新正文取代
-    assert.equal(store.searchProse({ q: '未来地点_CANARY_FUTURE_T4', scope: 'all', limit: 10 }).hits.length, 0);
-    assert.ok(store.searchProse({ q: 'NEW_REGEN_PROSE_V2', scope: 'all', limit: 10 }).hits.length >= 1);
+    assert.equal(store.searchProse({ q: '未来地点_CANARY_FUTURE_T4', limit: 10 }).hits.length, 0);
+    assert.ok(store.searchProse({ q: 'NEW_REGEN_PROSE_V2', limit: 10 }).hits.length >= 1);
   } finally {
     store.close();
   }
@@ -1064,7 +1061,7 @@ async function runRT6(meta: WorldPackMeta, tmpDir: string) {
     assert.equal(fork.assertLinearTimeline().turnCount, 6);
     assert.equal(fork.getSaveUiState().readingTurnId, srcTurns[5].id);
     assert.equal(fork.getSaveUiState().draftText, '');
-    assert.equal(fork.searchProse({ q: '_FORK_BODY_9', scope: 'all', limit: 10 }).hits.length, 0);
+    assert.equal(fork.searchProse({ q: '_FORK_BODY_9', limit: 10 }).hits.length, 0);
     assert.equal(fork.getLineageL2Volumes(srcTurns[5].id).length, 1);
     assert.equal(fork.listBookmarksWithTurn(srcTurns[5].id).length, 1);
     assert.equal(fork.listCopilotTopics().length, 1);
@@ -1085,7 +1082,7 @@ async function runRT6(meta: WorldPackMeta, tmpDir: string) {
     });
     assert.equal(forkTurn6.turnIndex, 6);
     assert.equal(src.assertLinearTimeline().turnCount, 2, 'R-T6: 分叉档推进绝不得影响源档');
-    assert.equal(src.searchProse({ q: '_INDEPENDENT_FORK', scope: 'all', limit: 10 }).hits.length, 0);
+    assert.equal(src.searchProse({ q: '_INDEPENDENT_FORK', limit: 10 }).hits.length, 0);
   } finally {
     fork.close();
     src.close();
@@ -1327,7 +1324,7 @@ async function runRT8(meta: WorldPackMeta, tmpDir: string) {
     role: 'user',
     content: '关于旧开篇的问题',
   });
-  assert.equal(store.searchProse({ q: 'OLD_OPENING_CANARY', scope: 'all', limit: 10 }).hits.length, 1);
+  assert.equal(store.searchProse({ q: 'OLD_OPENING_CANARY', limit: 10 }).hits.length, 1);
 
   const switched = store.switchOpening({
     openingId: 'op2',
@@ -1338,8 +1335,8 @@ async function runRT8(meta: WorldPackMeta, tmpDir: string) {
   assert.equal(switched.meta.timelineRevision, revBefore + 1, 'R-T8: switchOpening 必须递增 timelineRevision');
   assert.equal(store.listCopilotTopics().length, 0, 'R-T8: 切换开篇必须清除绑定 Turn 0 的 Copilot 话题');
   assert.equal(countTableRows(dbPath, 'copilot_messages'), 0);
-  assert.equal(store.searchProse({ q: 'OLD_OPENING_CANARY', scope: 'all', limit: 10 }).hits.length, 0);
-  assert.equal(store.searchProse({ q: 'NEW_OPENING_CANARY', scope: 'all', limit: 10 }).hits.length, 1);
+  assert.equal(store.searchProse({ q: 'OLD_OPENING_CANARY', limit: 10 }).hits.length, 0);
+  assert.equal(store.searchProse({ q: 'NEW_OPENING_CANARY', limit: 10 }).hits.length, 1);
   assert.deepEqual(store.checkForeignKeys(), []);
 
   store.close();

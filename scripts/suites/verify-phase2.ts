@@ -14,7 +14,6 @@ import {
 import type {
   LiveWorldState,
   TextTransformRule,
-  TurnRecord,
   WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
@@ -34,7 +33,6 @@ import { createRouterProvider } from '../../src/server/llm/router-provider.js';
 import {
   buildDefaultNativePreset,
   DEFAULT_NATIVE_PRESET_ID,
-  interpolatePresetText,
   parseImportedNativePreset,
   PresetEngine,
   PresetImportValidationError,
@@ -463,7 +461,6 @@ async function main() {
       keywords: ['雾城', '义体'],
       card: '雾城由三大财团与下城黑市并行掌控，枪械与军用芯片受公司巡逻队严格缉查。',
       content: '雾城由三大财团与下城黑市并行掌控；下城九号街区雨夜遍布义体诊所与匿名酒吧，信用点与人情同等重要。',
-      constant: true,
       activationPolicy: 'always',
       directoryVisibility: 'hidden',
       shortHook: '雾城财团与黑市并存法则',
@@ -481,7 +478,6 @@ async function main() {
       keywords: ['老周', '诊所', '芯片'],
       card: '老周（九号街区地下义体医师，嗜喝廉价速溶咖啡，掌握黑市失窃神经芯片的买家风声，绝不赊账）',
       content: '九号街区地下义体诊所老板老周，五十岁独臂老匠人，嘴硬贪财却守江湖规矩，手里握着失窃芯片最近一次过手记录。',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       shortHook: '九号地下义体医师，知晓芯片买家风声',

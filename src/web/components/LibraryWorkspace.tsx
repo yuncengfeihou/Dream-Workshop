@@ -858,10 +858,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
     const tags = (workTagsMap.get(wp.id) || []).slice(0, 3);
     const isCurrent = wp.id === activeWorldPackId;
     const grp = showGroupBadge ? groupByWpId.get(wp.id) : undefined;
-    const progressText =
-      stats && stats.latestTurnCount !== null
-        ? `${stats.latestTurnCount} 回合`
-        : '尚未开篇';
     const lastActiveText = stats?.lastActiveAt ? new Date(stats.lastActiveAt).toLocaleDateString('zh-CN') : '尚未游玩';
 
     return (

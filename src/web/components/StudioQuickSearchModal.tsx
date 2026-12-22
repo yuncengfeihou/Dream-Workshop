@@ -101,7 +101,7 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           group: 'entities',
           title: entity.comment,
           subtitle: `${CATEGORY_LABELS[entity.category] || entity.category} · ${entity.content.slice(0, 72)}`,
-          badge: entity.constant || entity.activationPolicy === 'always' ? '常驻' : entity.region || '条件',
+          badge: entity.activationPolicy === 'always' ? '常驻' : entity.region || '条件',
           searchText: `${entity.comment} ${entity.id} ${entity.category} ${entity.keywords.join(' ')} ${entity.aliases.join(' ')} ${entity.content}`.toLowerCase(),
           jump: { section: 'world', worldPackId: wpId, worldTab: 'entities', entityId: entity.id },
         });

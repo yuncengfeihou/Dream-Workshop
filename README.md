@@ -1,6 +1,6 @@
 # 造梦工坊 · DreamForge
 
-> 面向**长篇小说改编**与**纯原创设定集**的本地自研 AI 交互文游独立引擎（当前版本：**`v0.16.0`**，`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，静态业务路由 `142` 条）。
+> 面向**长篇小说改编**与**纯原创设定集**的本地自研 AI 交互文游独立引擎（当前版本：**`v0.16.0`**，`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，静态业务路由 `144` 条）。
 
 造梦工坊采用 **Pass 0–3 多段式管线 + SQLite Event Sourcing（单根单链线性时间线 + `VACUUM INTO` 独立分叉）+ 6 层千轮上下文与记忆 Harness + 全栈应用插件体系**，将状态投影、长程记忆召回、呼吸节奏导演、纯文学流式正文写作与外部扩展彻底解耦，摆脱传统单 Pass 角色卡的宏胶水与上下文腐烂问题。
 
@@ -94,7 +94,7 @@ pnpm start
 pnpm run server:restart
 ```
 
-- 需要从局域网设备访问时，可设置 `DF_HOST=0.0.0.0` 并建议同时配置 `DF_ACCESS_TOKEN`。
+- 需要从局域网设备访问时，可设置 `DF_HOST=0.0.0.0` 并建议同时配置 `DF_ACCESS_TOKEN`（建议使用足够长的随机口令，例如 `openssl rand -hex 24`）。配置后，局域网浏览器首次访问会进入解锁页输入口令；服务端校验通过后种下 `HttpOnly; SameSite=Lax` 的 `df_session` Cookie（无状态 HMAC 指纹，默认 30 天；HTTPS 或 `x-forwarded-proto: https` 时自动附加 `Secure`），无需也不得把口令写入浏览器存储；同一来源 IP 连续输错 10 次冷却 60 秒，接口仍兼容 `Authorization: Bearer <token>`。未配置 `DF_ACCESS_TOKEN` 时 Web UI 免鉴权直接进入主界面。
 - 在 Android/Termux 等低内存环境运行插件时，可设置 `DF_PLUGIN_RUNTIME_MODE=in_process`。
 - 若客户端插件异常导致界面卡死，可访问 `http://127.0.0.1:3789/?safeMode=1` 跳过客户端插件加载并在设置页排查停用。
 
@@ -108,14 +108,14 @@ pnpm run typecheck                                # 全量 TypeScript 类型检�
 pnpm run build                                    # 前端构建 + TS 校验
 pnpm run lint:worldpack                           # WorldPack 23 项静态契约体检
 pnpm run test:text-llm                            # 三协议文本 LLM 离线回归
-pnpm run test:invariants                          # 上下文生命周期与世界包契约对抗测试 (T1–T87)
+pnpm run test:invariants                          # 上下文生命周期与世界包契约对抗测试 (T1–T89)
 pnpm run test:batch-d                             # 开局模板、状态抽屉与升格闭环测试
 pnpm run test:lifecycle                           # 生命周期加固并发与负例对抗测试 (H-1–H-12)
 pnpm run test:rollback                            # 线性时间线物理回滚、重续与物理分叉对抗测试 (R-T1–R-T9)
 pnpm run test:v2                                  # 记忆分区、线性时间线与审查修复回归套件
-pnpm run test:plugins                             # v0.16 应用插件系统全量回归 (PL-01 ~ PL-23)
+pnpm run test:plugins                             # v0.16 应用插件系统全量回归 (PL-01 ~ PL-25)
 pnpm run plugin:check scripts/fixtures/stress-test-plugin  # 应用插件清单、路径与禁区静态检查
-pnpm run test:phase3                              # 全栈 CRUD（142 路由）、主题与零作品硬编码审计
+pnpm run test:phase3                              # 全栈 CRUD（144 路由）、主题与零作品硬编码审计
 pnpm run test:phase4                              # 沙盒 iframe 安全审计与微件协议校验
 pnpm run server:restart                           # 停止旧进程、后台拉起最新服务并校验 /api/health
 ```

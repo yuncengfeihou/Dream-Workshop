@@ -22,7 +22,6 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   LiveWorldState,
   PipelineNotice,
-  PresetDocument,
   StoredDomainEvent,
   TurnRecord,
   WorldPackEntity,
@@ -51,7 +50,7 @@ import {
   sanitizeRawDomainEvent,
 } from '../../src/server/engine/pass3-aftermath.js';
 import { projectWorldState } from '../../src/server/engine/state-projector.js';
-import { buildDefaultNativePreset, PresetEngine } from '../../src/server/preset/preset-engine.js';
+import { PresetEngine } from '../../src/server/preset/preset-engine.js';
 import { createDefaultSaveUiState, createDefaultUiState } from '../../src/shared/ui-state.js';
 import { resolveUiTheme } from '../../src/shared/themes.js';
 import { buildWidgetSnapshot } from '../../src/shared/widget-sdk.js';
@@ -243,7 +242,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['陆青', '同伴'],
       card: '陆青，核心同伴，现居王都。',
       content: '陆青详卡正文：长期配合调查。',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'always',
       region: '王都',
@@ -262,7 +260,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['苏璃', '暗线'],
       card: '苏璃，西市暗线商贾。',
       content: '苏璃详卡正文：掌握西市商路暗账。',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       region: '王都',
@@ -281,7 +278,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['幽影密探'],
       card: '幽影密探摘要（99天后才触发）。',
       content: '幽影密探详卡_TRIGGER_UNMET',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'hidden',
       region: '王都',
@@ -301,7 +297,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['旧阶段法令'],
       card: '第一阶段临时法令',
       content: 'EXPIRED_CONSTANT_MAXPHASE1_CONTENT',
-      constant: true,
       activationPolicy: 'always',
       directoryVisibility: 'hidden',
       region: '通用',
@@ -320,7 +315,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['旧部老周'],
       card: '第一阶段老周（阶段2应退场）。',
       content: 'EXPIRED_ALWAYS_CHAR_CONTENT',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'always',
       region: '王都',
@@ -339,7 +333,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['白羽', '雪营'],
       card: '白羽，北境校尉。',
       content: 'REMOTE_REGION_NORTH_BEIYU',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       region: '北境',
@@ -358,7 +351,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['墓碑旧人'],
       card: '已故角色。',
       content: 'DEAD_TOMBSTONE_CHAR',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       region: '王都',
@@ -377,7 +369,6 @@ function makeEntities(): WorldPackEntity[] {
       keywords: ['城南茶坊', '阿青'],
       card: '茶坊外号叫阿青。',
       content: '城南茶坊详卡：民间俗称阿青茶铺。',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       region: '王都',
@@ -1367,7 +1358,6 @@ async function main() {
         keywords: ['临场路人乙'],
         card: '路人乙摘要',
         content: '路人乙详卡',
-        constant: false,
         activationPolicy: 'semantic',
         directoryVisibility: 'auto',
         region: '王都',

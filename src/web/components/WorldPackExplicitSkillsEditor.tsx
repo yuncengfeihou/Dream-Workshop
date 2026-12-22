@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Plus, Trash2, Zap } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import type { ExplicitSkillDef, WorldPackMeta } from '../../shared/types.js';
 import { DfSelect } from './DfSelect.js';
 

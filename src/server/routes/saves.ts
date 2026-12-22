@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 import type {
   CreateSavePersonaInput,
   SavePersonaSnapshot,
@@ -25,9 +26,25 @@ import {
   withProtagonistName,
 } from '../engine/opening-state.js';
 import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
+import { log } from '../logger.js';
 import { PersonaValidationError } from '../personas.js';
 import { isPresetUsableByWorldPack } from '../preset/preset-engine.js';
+import { readJsonBody, readJsonObject } from './http-utils.js';
 import type { SaveCoreRouteDeps } from './route-deps.js';
+
+const SavePatchBodySchema = z
+  .object({
+    title: z.string().trim().min(1, '存档标题不能为空').max(120),
+    presetId: z.string().trim().min(1),
+  })
+  .partial()
+  .strict();
+
+const SavePresetSwitchBodySchema = z
+  .object({
+    presetId: z.string().trim().min(1),
+  })
+  .strict();
 
 export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
   const {
@@ -53,10 +70,11 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const files = fs.existsSync(savesDir)
       ? fs.readdirSync(savesDir).filter((f) => f.endsWith('.sqlite'))
       : [];
+    const unreadableSaves: Array<{ id: string; reason: string }> = [];
     const list = files
       .map((f) => {
+        const id = f.replace(/\.sqlite$/, '');
         try {
-          const id = f.replace(/\.sqlite$/, '');
           const store = openSave(id);
           const meta = store.getMeta();
           const wp = openWorldPack(meta.worldPackId);
@@ -69,17 +87,45 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
             location: state.world.location,
             phaseName: state.world.phaseName,
           };
-        } catch {
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          log.warn('saves.list_unreadable', `无法读取存档 ${id}：${reason}`);
+          unreadableSaves.push({ id, reason });
           return null;
         }
       })
       .filter(Boolean)
       .sort((a, b) => (b?.updatedAt || 0) - (a?.updatedAt || 0));
-    return c.json({ saves: list });
+    return c.json({ saves: list, unreadableSaves });
   });
 
   app.post('/api/saves', async (c) => {
-    const body = (await c.req.json()) as {
+    const rawBody = await readJsonObject(c);
+    const isOptString = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string';
+    const rawCustomOpening = rawBody.customOpening;
+    if (
+      !isOptString(rawBody.worldPackId) ||
+      !isOptString(rawBody.openingId) ||
+      !isOptString(rawBody.presetId) ||
+      !isOptString(rawBody.title) ||
+      (rawCustomOpening !== undefined &&
+        rawCustomOpening !== null &&
+        (typeof rawCustomOpening !== 'object' || Array.isArray(rawCustomOpening)))
+    ) {
+      return c.json({ error: '建档参数格式不正确' }, 400);
+    }
+    if (rawCustomOpening && typeof rawCustomOpening === 'object') {
+      const co = rawCustomOpening as Record<string, unknown>;
+      if (
+        !isOptString(co.title) ||
+        !isOptString(co.content) ||
+        !isOptString(co.initialLocation) ||
+        !isOptString(co.initialWeather)
+      ) {
+        return c.json({ error: '建档参数格式不正确' }, 400);
+      }
+    }
+    const body = rawBody as {
       worldPackId?: string;
       openingId?: string;
       presetId?: string;
@@ -91,7 +137,7 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
         content?: string;
         initialLocation?: string;
         initialWeather?: string;
-      };
+      } | null;
     };
     const availableIds = listAvailableWorldPackIds();
     const wpId = body.worldPackId || availableIds[0];
@@ -231,15 +277,18 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     }
 
     const explicitPresetId = body.presetId?.trim();
+    let explicitPreset: ReturnType<typeof presetEngine.get> = null;
     if (explicitPresetId) {
-      const explicitPreset = presetEngine.get(explicitPresetId);
-      if (explicitPreset && !isPresetUsableByWorldPack(explicitPreset, wpId)) {
+      explicitPreset = presetEngine.get(explicitPresetId);
+      if (!explicitPreset) {
+        return c.json({ error: 'Preset not found' }, 404);
+      }
+      if (!isPresetUsableByWorldPack(explicitPreset, wpId)) {
         return c.json({ error: '不可为当前作品绑定其他作品的专属预设' }, 400);
       }
     }
     const presetId =
-      (explicitPresetId && presetEngine.get(explicitPresetId)?.id) ||
-      explicitPresetId ||
+      explicitPreset?.id ||
       presetEngine.findExclusiveForWorldPack(wpId)?.id ||
       presetEngine.resolveDefaultGeneralPreset()?.id ||
       'default';
@@ -381,10 +430,9 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const matchIn: 'all' | 'prose' | 'user' = rawMatchIn === 'prose' || rawMatchIn === 'user' ? rawMatchIn : 'all';
     const rawBookmarkedOnly = c.req.query('bookmarkedOnly');
     const bookmarkedOnly = rawBookmarkedOnly === '1' || rawBookmarkedOnly === 'true';
-    const scope = c.req.query('scope') === 'all' ? 'all' : 'lineage';
     const rawLimit = Number(c.req.query('limit') ?? 30);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 30;
-    return c.json(store.searchProse({ q, scope, limit, matchIn, bookmarkedOnly }));
+    return c.json(store.searchProse({ q, limit, matchIn, bookmarkedOnly }));
   });
 
   app.get('/api/saves/:id/bookmarks', (c) => {
@@ -491,16 +539,23 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
   });
 
   app.patch('/api/saves/:id', async (c) => {
-    const body = (await c.req.json()) as { title?: string; presetId?: string };
-    const cleanPresetId =
-      body.presetId !== undefined
-        ? typeof body.presetId === 'string'
-          ? body.presetId.trim()
-          : ''
-        : undefined;
+    const parsedBody = SavePatchBodySchema.safeParse(await readJsonBody(c));
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: parsedBody.error.issues[0]?.message || '存档参数不正确',
+          issues: parsedBody.error.issues.map((issue) => ({
+            path: issue.path.join('.'),
+            message: issue.message,
+          })),
+        },
+        400,
+      );
+    }
+    const body = parsedBody.data;
     const targetPreset =
-      cleanPresetId === undefined ? null : cleanPresetId ? presetEngine.get(cleanPresetId) : null;
-    if (cleanPresetId !== undefined && !targetPreset) {
+      body.presetId === undefined ? null : presetEngine.get(body.presetId) ?? null;
+    if (body.presetId !== undefined && !targetPreset) {
       return c.json({ error: 'Preset not found' }, 404);
     }
     return lifecycle.mutateContentInPlace({
@@ -588,14 +643,26 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
 
   app.delete('/api/saves/:id', async (c) => {
     const id = c.req.param('id').replace(/[^a-zA-Z0-9_\-]/g, '_');
+    const existed = fs.existsSync(path.join(savesDir, `${id}.sqlite`));
     await lifecycle.deleteSaveCompletely(id);
-    return c.json({ ok: true });
+    return c.json({ ok: true, deleted: existed });
   });
 
   app.post('/api/saves/:id/preset', async (c) => {
-    const { presetId } = (await c.req.json()) as { presetId: string };
-    const cleanPresetId = typeof presetId === 'string' ? presetId.trim() : '';
-    const targetPreset = cleanPresetId ? presetEngine.get(cleanPresetId) : null;
+    const parsedBody = SavePresetSwitchBodySchema.safeParse(await readJsonBody(c));
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: parsedBody.error.issues[0]?.message || '预设参数不正确',
+          issues: parsedBody.error.issues.map((issue) => ({
+            path: issue.path.join('.'),
+            message: issue.message,
+          })),
+        },
+        400,
+      );
+    }
+    const targetPreset = presetEngine.get(parsedBody.data.presetId);
     if (!targetPreset) return c.json({ error: 'Preset not found' }, 404);
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),

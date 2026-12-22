@@ -557,7 +557,7 @@ export function reconcileDeepDirectorCast(params: {
     const ent = allEntities.find(
       (e) =>
         e.category === 'character' &&
-        !(e.constant || e.activationPolicy === 'always') &&
+        !(e.activationPolicy === 'always') &&
         (e.mvuNames.includes(name) || e.aliases.includes(name)),
     );
     return Boolean(ent && compiled.entityDetailLevels[ent.id] !== 'full');
@@ -647,7 +647,7 @@ export function reconcileDeepDirectorCast(params: {
           }).allowed,
       ) ?? undefined;
 
-    if (!charEnt || charEnt.constant || charEnt.activationPolicy === 'always') continue;
+    if (!charEnt || charEnt.activationPolicy === 'always') continue;
 
     const prevLevel = detailLevelMap.get(charEnt.id);
     const nextScore = Number(Math.max(routingScores[charEnt.id] ?? 0, 2.2).toFixed(3));

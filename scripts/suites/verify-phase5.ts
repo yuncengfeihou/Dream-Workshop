@@ -76,7 +76,7 @@ async function main() {
     const preset = presetEngine.get('dreamforge-native') || presetEngine.ensureDefaultPreset();
     const constantEntities = wp
       .listEntities({ phase: 4, includeConstant: true })
-      .filter((e) => e.constant || e.activationPolicy === 'always');
+      .filter((e) => e.activationPolicy === 'always');
 
     const head999 = getSliceTurnId(store, 999);
     const lineage999 = store.getLineageTurns(head999);

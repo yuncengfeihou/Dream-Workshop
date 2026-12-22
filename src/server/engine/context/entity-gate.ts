@@ -5,7 +5,6 @@ import {
   matchesTombstone,
   normalizeRegionName,
   resolveCurrentRegion,
-  resolveWorldCapabilities,
   STATIC_TO_WORLD_ENTITY_KIND,
 } from '../../../shared/world-capabilities.js';
 import type {
@@ -16,6 +15,12 @@ import type {
   WorldPackMeta,
 } from '../../../shared/types.js';
 import { evaluateConditionSpec } from './condition-evaluator.js';
+import type { EntityCanonicalizer, WorldEntityCanonicalizer } from '../entity-canonicalizer.js';
+
+export interface EntityCanonicalizerRefs {
+  charCanonicalizer?: EntityCanonicalizer;
+  worldEntityCanonicalizer?: WorldEntityCanonicalizer;
+}
 
 export type EntityAccessPurpose = 'directory' | 'semantic_pool' | 'auto_channel' | 'presence' | 'constant';
 
@@ -109,12 +114,19 @@ export function evaluateEntityTriggers(
     'capabilities' | 'meters' | 'characterMetrics' | 'factionMetrics' | 'customModules' | 'storyDirectives' | 'protagonistName'
   >,
   allEntities?: WorldPackEntity[],
+  canonicalizers?: EntityCanonicalizerRefs,
 ): { hasTriggers: boolean; matched: boolean; failedChecks?: string[] } {
   const res = evaluateConditionSpec(triggers, {
     state,
     currentRegion,
     meta,
     allEntities,
+    ...(canonicalizers?.charCanonicalizer
+      ? { charCanonicalizer: canonicalizers.charCanonicalizer }
+      : {}),
+    ...(canonicalizers?.worldEntityCanonicalizer
+      ? { worldEntityCanonicalizer: canonicalizers.worldEntityCanonicalizer }
+      : {}),
   });
   return {
     hasTriggers: res.hasConditions,
@@ -232,6 +244,8 @@ export function evaluateEntityAccess(
     allEntities: WorldPackEntity[];
     unlockHiddenLore?: boolean;
     characterName?: string;
+    charCanonicalizer?: EntityCanonicalizer;
+    worldEntityCanonicalizer?: WorldEntityCanonicalizer;
   },
 ): EntityAccessResult {
   const unlockHiddenLore = Boolean(opts.unlockHiddenLore);
@@ -253,13 +267,17 @@ export function evaluateEntityAccess(
     if (entity.minPhase > phase || (entity.maxPhase !== null && entity.maxPhase < phase)) {
       return { allowed: false, reason: 'phase_out_of_range' };
     }
-    const trig = evaluateEntityTriggers(entity.triggers, state, currentRegion, opts.meta, opts.allEntities);
-    if (trig.hasTriggers && !trig.matched) {
-      return { allowed: false, reason: 'triggers_not_matched', triggersInfo: trig };
-    }
   }
 
-  const trigInfo = evaluateEntityTriggers(entity.triggers, state, currentRegion, opts.meta, opts.allEntities);
+  const trigInfo = evaluateEntityTriggers(entity.triggers, state, currentRegion, opts.meta, opts.allEntities, {
+    ...(opts.charCanonicalizer ? { charCanonicalizer: opts.charCanonicalizer } : {}),
+    ...(opts.worldEntityCanonicalizer
+      ? { worldEntityCanonicalizer: opts.worldEntityCanonicalizer }
+      : {}),
+  });
+  if (!unlockHiddenLore && trigInfo.hasTriggers && !trigInfo.matched) {
+    return { allowed: false, reason: 'triggers_not_matched', triggersInfo: trigInfo };
+  }
 
   if (opts.purpose === 'constant') {
     if (!unlockHiddenLore && isSingleEntityDeceased(entity, state)) {
@@ -357,6 +375,8 @@ export function evaluateAutoEntityActivation(
     allEntities: WorldPackEntity[];
     unlockHiddenLore?: boolean;
     actionText?: string;
+    charCanonicalizer?: EntityCanonicalizer;
+    worldEntityCanonicalizer?: WorldEntityCanonicalizer;
   },
 ): AutoEntityActivationResult {
   const access = evaluateEntityAccess(entity, state, currentRegion, {
@@ -364,6 +384,10 @@ export function evaluateAutoEntityActivation(
     meta: opts.meta,
     allEntities: opts.allEntities,
     unlockHiddenLore: opts.unlockHiddenLore,
+    ...(opts.charCanonicalizer ? { charCanonicalizer: opts.charCanonicalizer } : {}),
+    ...(opts.worldEntityCanonicalizer
+      ? { worldEntityCanonicalizer: opts.worldEntityCanonicalizer }
+      : {}),
   });
   if (!access.allowed) {
     return { active: false, access, reason: access.reason };
@@ -419,6 +443,8 @@ export function evaluateCharacterPresence(
     allEntities: WorldPackEntity[];
     charEntityByName?: Map<string, WorldPackEntity>;
     unlockHiddenLore?: boolean;
+    charCanonicalizer?: EntityCanonicalizer;
+    worldEntityCanonicalizer?: WorldEntityCanonicalizer;
   },
 ): EntityAccessResult {
   const clean = (name || '').trim();
@@ -445,6 +471,10 @@ export function evaluateCharacterPresence(
       allEntities: opts.allEntities,
       unlockHiddenLore: opts.unlockHiddenLore,
       characterName: clean,
+      ...(opts.charCanonicalizer ? { charCanonicalizer: opts.charCanonicalizer } : {}),
+      ...(opts.worldEntityCanonicalizer
+        ? { worldEntityCanonicalizer: opts.worldEntityCanonicalizer }
+        : {}),
     });
   }
 

@@ -130,7 +130,7 @@ export function buildSharedContextFrame(params: {
   }));
 
   const permittedAlways = allWpEntities
-    .filter((e) => e.constant || e.activationPolicy === 'always')
+    .filter((e) => e.activationPolicy === 'always')
     .filter(
       (e) =>
         evaluateEntityAccess(e, state, regionResolved.region, {
@@ -138,6 +138,8 @@ export function buildSharedContextFrame(params: {
           meta: wpMeta,
           allEntities: allWpEntities,
           unlockHiddenLore,
+          charCanonicalizer: canonicalizer,
+          worldEntityCanonicalizer,
         }).allowed,
     );
 

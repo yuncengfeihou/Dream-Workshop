@@ -2125,7 +2125,7 @@ export function extractCriticRuleReference(constantEntities?: WorldPackEntity[],
       (entity) =>
         entity &&
         entity.category === 'rule' &&
-        (entity.activationPolicy === 'always' || entity.constant === true),
+        entity.activationPolicy === 'always',
     )
     .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
   const parts: string[] = [];

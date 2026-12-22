@@ -252,6 +252,7 @@ export function registerPluginRoutes(deps: PluginRouteDeps): void {
     return c.body(source, 200, {
       'content-type': 'application/javascript; charset=utf-8',
       'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
     });
   });
 
@@ -262,6 +263,9 @@ export function registerPluginRoutes(deps: PluginRouteDeps): void {
     }
     const entry = pluginRegistry.getEntry(pluginId);
     if (!entry) return c.json({ error: 'Plugin not found' }, 404);
+    if (!pluginRegistry.isEnabled(pluginId)) {
+      return c.json({ error: '插件未启用', code: 'PLUGIN_DISABLED' }, 409);
+    }
     const relPath = c.req.query('path');
     if (typeof relPath !== 'string' || !relPath.trim()) {
       return c.json({ error: '缺少 path 查询参数' }, 400);
@@ -277,10 +281,16 @@ export function registerPluginRoutes(deps: PluginRouteDeps): void {
       return c.json({ error: '资源不存在' }, 404);
     }
     const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
-    return c.body(ab, 200, {
+    const ext = path.extname(resolved.filePath).toLowerCase();
+    const headers: Record<string, string> = {
       'content-type': clientAssetMime(resolved.filePath),
       'cache-control': 'no-store',
       'content-length': String(buf.byteLength),
-    });
+      'x-content-type-options': 'nosniff',
+    };
+    if (ext === '.html' || ext === '.htm' || ext === '.svg') {
+      headers['content-security-policy'] = 'sandbox';
+    }
+    return c.body(ab, 200, headers);
   });
 }

@@ -383,7 +383,7 @@ export function lintWorldPack(input: {
     entityIdSet.add(e.id);
 
     // 1. EMPTY_ENTITY_TEXT (error)
-    const isAlways = e.constant || e.activationPolicy === 'always';
+    const isAlways = e.activationPolicy === 'always';
     if (!e.content?.trim() || (!isAlways && !e.card?.trim())) {
       pushIssue({
         code: 'EMPTY_ENTITY_TEXT',
@@ -397,7 +397,7 @@ export function lintWorldPack(input: {
     }
 
     // ALWAYS_VOLATILE_CONDITION (error)
-    if ((e.constant || e.activationPolicy === 'always') && hasVolatileCondition(e.triggers)) {
+    if (e.activationPolicy === 'always' && hasVolatileCondition(e.triggers)) {
       pushIssue({
         code: 'ALWAYS_VOLATILE_CONDITION',
         severity: 'error',

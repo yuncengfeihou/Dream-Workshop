@@ -17,7 +17,6 @@ import type {
   LifeStatus,
   LiveWorldState,
   MemoryRerankMode,
-  NarrativeSpec,
   OpeningInitialStateOverrides,
   OpenLoopItem,
   PipelineNotice,
@@ -62,8 +61,8 @@ import type {
   TurnAttachmentRecord,
 } from '../shared/plugin-types.js';
 import type { WorldPackLintIssue, WorldPackLintReport } from '../shared/worldpack-linter.js';
-import type { WorldPackTemplateDescriptor, WorldPackTemplateId } from '../shared/worldpack-templates.js';
-import type { SaveUiStatePatch, SaveUiStateRecord, UiStateDocument, UiStatePatch } from '../shared/ui-state.js';
+import type { WorldPackTemplateId } from '../shared/worldpack-templates.js';
+import type { SaveUiStateRecord, UiStateDocument, UiStatePatch } from '../shared/ui-state.js';
 
 export interface WorldPackListItem {
   id: string;
@@ -139,6 +138,12 @@ export interface SaveAuditEventItem {
 
 export interface SaveDetailPayload {
   meta: SaveMeta;
+  resolvedPresetId?: string | null;
+  presetFallback?: {
+    missingPresetId: string;
+    resolvedPresetId: string;
+    resolvedPresetName: string;
+  };
   worldPackMeta: WorldPackMeta;
   worldPackOpenings?: WorldPackOpening[];
   hasReferenceCanon: boolean;
@@ -385,6 +390,16 @@ export interface PromoteEntityPayload {
   cseSituational?: string;
 }
 
+export interface AuthSessionState {
+  authRequired: boolean;
+  authenticated: boolean;
+}
+
+export function notifyAuthRequired(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new Event('df:auth-required'));
+}
+
 export class ApiHttpError extends Error {
   public readonly status: number;
   public readonly code?: string;
@@ -440,6 +455,7 @@ async function req<T>(url: string, init?: RequestInit, options?: { signal?: Abor
   const send = async (): Promise<T> => {
     const res = await fetch(url, { ...init, headers, signal: controller.signal });
     if (!res.ok) {
+      if (res.status === 401 && !url.startsWith('/api/auth/session')) notifyAuthRequired();
       const raw = await res.text().catch(() => '');
       let msg = `HTTP ${res.status}: ${raw.slice(0, 200)}`;
       let code: string | undefined;
@@ -476,6 +492,15 @@ async function req<T>(url: string, init?: RequestInit, options?: { signal?: Abor
 }
 
 export const api = {
+  // ==================== Auth Session ====================
+  getAuthSession: () => req<AuthSessionState>('/api/auth/session'),
+  loginAuthSession: (token: string) =>
+    req<{ ok: boolean; authRequired: boolean; authenticated: boolean }>('/api/auth/session', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  logoutAuthSession: () => req<{ ok: boolean }>('/api/auth/session', { method: 'DELETE' }),
+
   // ==================== Health & Settings ====================
   health: () =>
     req<{
@@ -514,16 +539,8 @@ export const api = {
         typeof targetOrOptions === 'string' ? { target: targetOrOptions } : targetOrOptions,
       ),
     }),
-  getRetrievalSettings: () => req<{ retrieval: RetrievalSettingsState }>('/api/settings/retrieval'),
-  updateRetrievalSettings: (patch: Partial<RetrievalSettingsState>) =>
-    req<{ retrieval: RetrievalSettingsState }>('/api/settings/retrieval', {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
 
   // ==================== WorldPack Studio CRUD ====================
-  listWorldPackTemplates: () =>
-    req<{ templates: WorldPackTemplateDescriptor[] }>('/api/worldpacks/templates'),
   listWorldPacks: () => req<{ worldpacks: WorldPackListItem[] }>('/api/worldpacks'),
   getWorldPack: (id: string) => req<WorldPackDetailPayload>(`/api/worldpacks/${encodeURIComponent(id)}`),
   lintWorldPack: (
@@ -566,16 +583,6 @@ export const api = {
         body: JSON.stringify(patch),
       },
     ),
-  listWorldPackEntities: (id: string, params?: { category?: string; q?: string; region?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.category) qs.set('category', params.category);
-    if (params?.q) qs.set('q', params.q);
-    if (params?.region) qs.set('region', params.region);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return req<{ entities: WorldPackEntity[]; total: number }>(
-      `/api/worldpacks/${encodeURIComponent(id)}/entities${suffix}`,
-    );
-  },
   createWorldPackEntity: (
     id: string,
     entity: Omit<Partial<WorldPackEntity>, 'region' | 'triggers' | 'physiologyAnchor'> & {
@@ -687,7 +694,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   deleteWorldPack: (id: string) =>
-    req<{ ok: boolean; deletedSaveIds: string[] }>(`/api/worldpacks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    req<{ ok: boolean; deleted?: boolean; deletedSaveIds: string[] }>(`/api/worldpacks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   exportWorldPackUrl: (id: string) => `/api/worldpacks/${encodeURIComponent(id)}/export`,
   exportWorldPackJsonUrl: (id: string) => `/api/worldpacks/${encodeURIComponent(id)}/export-json`,
   importWorldPack: async (file: File) => {
@@ -715,14 +722,6 @@ export const api = {
     return req<{ asset: { id: string; url: string; size: number; mime: string } }>(
       `/api/assets/${encodeURIComponent(scope)}`,
       { method: 'POST', body: form, headers: {} },
-    );
-  },
-  deleteAsset: (assetId: string) => {
-    const [scope, ...rest] = assetId.split('/');
-    const file = rest.join('/');
-    return req<{ ok: boolean }>(
-      `/api/assets/${encodeURIComponent(scope)}/${encodeURIComponent(file)}`,
-      { method: 'DELETE' },
     );
   },
 
@@ -850,11 +849,6 @@ export const api = {
       `/api/presets/${encodeURIComponent(presetId)}/modules/${encodeURIComponent(moduleId)}`,
       { method: 'DELETE' },
     ),
-  reorderPresetModules: (presetId: string, orderedModuleIds: string[]) =>
-    req<{ preset: PresetDocument }>(`/api/presets/${encodeURIComponent(presetId)}/modules/reorder`, {
-      method: 'POST',
-      body: JSON.stringify({ orderedModuleIds }),
-    }),
   copyPresetModulesFrom: (
     presetId: string,
     body: {
@@ -927,7 +921,7 @@ export const api = {
     }),
 
   // ==================== Saves, Timeline Rollback/Fork, Memories & Open Loops ====================
-  listSaves: () => req<{ saves: SaveListItem[] }>('/api/saves'),
+  listSaves: () => req<{ saves: SaveListItem[]; unreadableSaves?: Array<{ id: string; reason: string }> }>('/api/saves'),
   createSave: (body: {
     worldPackId?: string;
     openingId?: string;
@@ -1003,7 +997,7 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ title }),
     }),
-  deleteSave: (id: string) => req<{ ok: boolean }>(`/api/saves/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteSave: (id: string) => req<{ ok: boolean; deleted?: boolean }>(`/api/saves/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   setSavePreset: (saveId: string, presetId: string) =>
     req<{ meta: SaveMeta }>(`/api/saves/${encodeURIComponent(saveId)}/preset`, {
       method: 'POST',
@@ -1042,13 +1036,6 @@ export const api = {
     }>(`/api/saves/${encodeURIComponent(saveId)}/fork`, {
       method: 'POST',
       body: JSON.stringify({ turnId, ...(title?.trim() ? { title: title.trim() } : {}) }),
-    }),
-  getSaveUiState: (saveId: string) =>
-    req<{ uiState: SaveUiStateRecord }>(`/api/saves/${encodeURIComponent(saveId)}/ui-state`),
-  patchSaveUiState: (saveId: string, patch: SaveUiStatePatch) =>
-    req<{ uiState: SaveUiStateRecord }>(`/api/saves/${encodeURIComponent(saveId)}/ui-state`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
     }),
   listMemories: (saveId: string, filter?: { q?: string; arcTag?: string; entity?: string }) => {
     const qs = new URLSearchParams();
@@ -1258,14 +1245,12 @@ export const api = {
     saveId: string,
     params: {
       q: string;
-      scope?: 'lineage' | 'all';
       limit?: number;
       matchIn?: 'all' | 'prose' | 'user';
       bookmarkedOnly?: boolean;
     },
   ) => {
     const qs = new URLSearchParams({ q: params.q });
-    if (params.scope) qs.set('scope', params.scope);
     if (params.limit !== undefined) qs.set('limit', String(params.limit));
     if (params.matchIn && params.matchIn !== 'all') qs.set('matchIn', params.matchIn);
     if (params.bookmarkedOnly) qs.set('bookmarkedOnly', '1');
@@ -1387,15 +1372,6 @@ export const api = {
     `/api/plugins/${encodeURIComponent(pluginId)}/client`,
   pluginClientAssetUrl: (pluginId: string, relPath: string) =>
     `/api/plugins/${encodeURIComponent(pluginId)}/client-asset?path=${encodeURIComponent(relPath)}`,
-  listAttachments: (saveId: string, query?: { turnId?: string; pluginId?: string }) => {
-    const qs = new URLSearchParams();
-    if (query?.turnId) qs.set('turnId', query.turnId);
-    if (query?.pluginId) qs.set('pluginId', query.pluginId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return req<{ attachments: TurnAttachmentRecord[] }>(
-      `/api/saves/${encodeURIComponent(saveId)}/attachments${suffix}`,
-    );
-  },
   deleteAttachment: (saveId: string, attachmentId: string) =>
     req<{ ok: true; attachmentRevision: number }>(
       `/api/saves/${encodeURIComponent(saveId)}/attachments/${encodeURIComponent(attachmentId)}`,
@@ -1469,6 +1445,7 @@ async function openSseResponse(
     body: JSON.stringify(body),
     signal,
   });
+  if (res.status === 401 && !url.startsWith('/api/auth/session')) notifyAuthRequired();
   if (!res.ok || !res.body) {
     const raw = await res.text().catch(() => '');
     let msg = `${label} HTTP ${res.status}`;
@@ -1627,14 +1604,7 @@ export async function editResendCopilotMessage(
   await readSseStream(res, (event, data) => onEvent({ event, data } as CopilotSSEEvent));
 }
 
-// ==================== v0.16 应用插件全局 SSE（fetch + ReadableStream 兼容 Bearer Auth 与退避重连） ====================
-
-function getClientAuthHeaders(): Record<string, string> {
-  if (typeof window === 'undefined') return {};
-  const w = window as unknown as { __DF_ACCESS_TOKEN__?: string; __DF_TOKEN__?: string };
-  const token = String(w.__DF_ACCESS_TOKEN__ || w.__DF_TOKEN__ || '').trim();
-  return token ? { authorization: `Bearer ${token}` } : {};
-}
+// ==================== v0.16 应用插件全局 SSE（fetch + ReadableStream + HttpOnly Cookie 与退避重连） ====================
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -1683,10 +1653,14 @@ export function subscribeGlobalEvents(
       try {
         const res = await fetch('/api/events/stream', {
           method: 'GET',
-          headers: { accept: 'text/event-stream', ...getClientAuthHeaders() },
+          headers: { accept: 'text/event-stream' },
           signal: controller.signal,
           cache: 'no-store',
         });
+        if (res.status === 401) {
+          notifyAuthRequired();
+          break;
+        }
         if (!res.ok || !res.body) {
           throw new Error(`SSE HTTP ${res.status}`);
         }

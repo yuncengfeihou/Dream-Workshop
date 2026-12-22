@@ -1823,12 +1823,14 @@ export class SaveStore {
     };
   }
 
-  public toggleEventEnabled(eventId: string, enabled: boolean): void {
+  public toggleEventEnabled(eventId: string, enabled: boolean): boolean {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.prepare('UPDATE domain_events SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, eventId);
-      this.bumpContentRevisionNoTx();
+      const res = this.db.prepare('UPDATE domain_events SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, eventId);
+      const changed = Number(res.changes || 0) > 0;
+      if (changed) this.bumpContentRevisionNoTx();
       this.db.exec('COMMIT');
+      return changed;
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
@@ -1916,7 +1918,6 @@ export class SaveStore {
    */
   public searchProse(params: {
     q: string;
-    scope?: 'lineage' | 'all';
     limit: number;
     targetTurnId?: string;
     matchIn?: 'all' | 'prose' | 'user';

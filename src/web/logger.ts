@@ -23,11 +23,18 @@ interface ClientLogEntry {
 const QUEUE_KEY = 'df_log_queue_v1';
 const MAX_QUEUE = 300;
 const SESSION_ID = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+const MAX_BATCH_BYTES = 48 * 1024;
+const MAX_BATCH_COUNT = 50;
+const MAX_SINGLE_ENTRY_BYTES = 40 * 1024;
+const utf8Encoder = new TextEncoder();
 
 let queue: ClientLogEntry[] = [];
 let flushTimer: number | null = null;
 let flushing = false;
 let installed = false;
+let authPaused = true;
+let flushRetryDelayMs = 8000;
+let batchByteLimit = MAX_BATCH_BYTES;
 let context: Record<string, unknown> = {};
 const breadcrumbs: Array<Record<string, unknown>> = [];
 
@@ -69,8 +76,13 @@ export function applyClientLogSettings(s: { clientLevel?: ClientLogLevel; captur
 }
 
 async function refreshSettings(): Promise<void> {
+  if (authPaused) return;
   try {
     const res = await origFetch('/api/logs/settings');
+    if (res.status === 401) {
+      authPaused = true;
+      return;
+    }
     if (res.ok) {
       const j = (await res.json()) as { settings?: { clientLevel?: ClientLogLevel; captureConsole?: boolean } };
       if (j.settings) applyClientLogSettings(j.settings);
@@ -109,37 +121,134 @@ export function clientLog(level: ClientLogLevel, event: string, msg: string, dat
 }
 
 function scheduleFlush(delay: number): void {
-  if (flushTimer != null) return;
+  if (authPaused || flushTimer != null) return;
   flushTimer = window.setTimeout(() => {
     flushTimer = null;
     void flush();
   }, delay);
 }
 
-async function flush(): Promise<void> {
-  if (flushing || queue.length === 0) return;
-  flushing = true;
-  const batch = queue.slice(0, 100);
+function jsonByteLength(value: unknown): number {
   try {
-    const res = await origFetch('/api/logs/client', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ entries: batch }),
-      keepalive: true,
-    });
-    if (res.ok) {
-      queue = queue.slice(batch.length);
-      persistQueue();
-    } else {
-      scheduleFlush(8000);
+    const serialized = JSON.stringify(value);
+    return serialized === undefined ? 0 : utf8Encoder.encode(serialized).length;
+  } catch {
+    return MAX_SINGLE_ENTRY_BYTES + 1;
+  }
+}
+
+function serializeDataPreview(data: unknown): string {
+  try {
+    const raw = JSON.stringify(data);
+    return typeof raw === 'string' ? raw : String(raw ?? '');
+  } catch {
+    return String(data);
+  }
+}
+
+function shrinkOversizedEntry(entry: ClientLogEntry, maxBytes: number): ClientLogEntry {
+  const safeMsg = typeof entry.msg === 'string' ? entry.msg : stringifyArg(entry.msg);
+  const safeEvent = typeof entry.event === 'string' ? entry.event : String(entry.event ?? 'client');
+  let current: ClientLogEntry = { ...entry, event: safeEvent, msg: safeMsg };
+  if (jsonByteLength(current) <= maxBytes) return current;
+  const msgLimit = 1200;
+  if (current.msg.length > msgLimit) current = { ...current, msg: `${current.msg.slice(0, msgLimit)}…` };
+  if (jsonByteLength(current) > maxBytes) {
+    current = {
+      ...current,
+      data: { session: SESSION_ID, truncated: true, preview: serializeDataPreview(entry.data).slice(0, 1200) },
+    };
+  }
+  if (jsonByteLength(current) > maxBytes) {
+    current = {
+      ...current,
+      msg: current.msg.slice(0, 200),
+      data: { session: SESSION_ID, truncated: true },
+    };
+  }
+  if (jsonByteLength(current) > maxBytes) {
+    current = {
+      ts: current.ts,
+      level: current.level,
+      event: current.event.slice(0, 80),
+      msg: current.msg.slice(0, 80),
+      data: { session: SESSION_ID },
+    };
+  }
+  return current;
+}
+
+function takeByteBoundedBatch(
+  entries: ClientLogEntry[],
+  maxBytes = MAX_BATCH_BYTES,
+  maxCount = MAX_BATCH_COUNT,
+): ClientLogEntry[] {
+  const batch: ClientLogEntry[] = [];
+  let bytes = 14; // {"entries":[]} outer JSON wrapper
+  for (const entry of entries) {
+    if (batch.length >= maxCount) break;
+    let candidate = entry;
+    let entryBytes = jsonByteLength(candidate);
+    if (batch.length === 0 && entryBytes > Math.min(MAX_SINGLE_ENTRY_BYTES, maxBytes)) {
+      candidate = shrinkOversizedEntry(entry, Math.min(MAX_SINGLE_ENTRY_BYTES, maxBytes));
+      entryBytes = jsonByteLength(candidate);
+    }
+    if (batch.length === 0) {
+      if (entryBytes + 14 > maxBytes) {
+        candidate = shrinkOversizedEntry(entry, Math.max(256, maxBytes - 14));
+        entryBytes = jsonByteLength(candidate);
+        if (entryBytes + 14 > maxBytes) break;
+      }
+    } else if (bytes + 1 + entryBytes > maxBytes) {
+      break;
+    }
+    batch.push(candidate);
+    bytes += (batch.length === 1 ? 0 : 1) + entryBytes;
+  }
+  return batch;
+}
+
+async function flush(): Promise<void> {
+  if (flushing || authPaused || queue.length === 0) return;
+  flushing = true;
+  let scheduleNextMs: number | null = null;
+  try {
+    while (!authPaused && queue.length > 0) {
+      const batch = takeByteBoundedBatch(queue, batchByteLimit, MAX_BATCH_COUNT);
+      if (batch.length === 0) break;
+      const res = await origFetch('/api/logs/client', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entries: batch }),
+      });
+      if (res.ok) {
+        queue = queue.slice(batch.length);
+        persistQueue();
+        flushRetryDelayMs = 8000;
+        batchByteLimit = MAX_BATCH_BYTES;
+        if (queue.length > 0) scheduleNextMs = 1500;
+        break;
+      }
+      if (res.status === 401) {
+        authPaused = true;
+        break;
+      }
+      if (res.status === 413 && batchByteLimit > 1024) {
+        batchByteLimit = Math.max(1024, Math.floor(batchByteLimit / 2));
+        continue;
+      }
+      scheduleNextMs = flushRetryDelayMs;
+      flushRetryDelayMs = Math.min(30000, flushRetryDelayMs * 2);
+      break;
     }
   } catch {
-    // 服务不可达：保留在队列里，稍后重试
-    scheduleFlush(8000);
+    // 服务不可达：保留在队列里，按 8s→16s→30s 封顶退避重试
+    scheduleNextMs = flushRetryDelayMs;
+    flushRetryDelayMs = Math.min(30000, flushRetryDelayMs * 2);
   } finally {
     flushing = false;
-    if (queue.length > 0 && flushTimer == null) scheduleFlush(1500);
   }
+  if (scheduleNextMs != null && !authPaused && flushTimer == null) scheduleFlush(scheduleNextMs);
 }
 
 /** 记录当前所处位置（工作区/存档/作品等），后续所有日志自动附带 */
@@ -290,13 +399,37 @@ export function installClientLogger(): void {
   })());
   window.addEventListener('beforeunload', () => {
     try {
-      if (queue.length) navigator.sendBeacon('/api/logs/client', new Blob([JSON.stringify({ entries: queue.slice(0, 100) })], { type: 'application/json' }));
+      if (authPaused || !queue.length) return;
+      const batch = takeByteBoundedBatch(queue, MAX_BATCH_BYTES, MAX_BATCH_COUNT);
+      if (!batch.length) return;
+      navigator.sendBeacon(
+        '/api/logs/client',
+        new Blob([JSON.stringify({ entries: batch })], { type: 'application/json' }),
+      );
     } catch {
       /* ignore */
     }
   });
 
-  void refreshSettings();
+  window.addEventListener('df:auth-required', () => {
+    authPaused = true;
+    if (flushTimer != null) {
+      window.clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+  });
+
+  window.addEventListener('df:auth-unlocked', () => {
+    authPaused = false;
+    flushRetryDelayMs = 8000;
+    batchByteLimit = MAX_BATCH_BYTES;
+    if (flushTimer != null) {
+      window.clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    void refreshSettings();
+    void flush();
+  });
+
   window.setInterval(() => void refreshSettings(), 60_000);
-  void flush();
 }

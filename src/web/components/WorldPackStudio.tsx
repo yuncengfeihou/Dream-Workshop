@@ -4,16 +4,12 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Code2,
   Download,
   Eye,
   GitFork,
   Layers,
   MoreHorizontal,
-  Palette,
-  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -70,7 +66,6 @@ import { WorldPackOpeningDrawer } from './WorldPackOpeningDrawer.js';
 import { WorldPackOpeningPanel } from './WorldPackOpeningPanel.js';
 import { WorldPackSimulatorPanel } from './WorldPackSimulatorPanel.js';
 import { WorldPackEntitiesTab } from './WorldPackEntitiesTab.js';
-import { WorldPackEntityConditions } from './WorldPackEntityConditions.js';
 import { WorldPackEntityDetails } from './WorldPackEntityDetails.js';
 import { WorldPackRelationsTab } from './WorldPackRelationsTab.js';
 import { WorldPackRelationDrawer } from './WorldPackRelationDrawer.js';
@@ -147,11 +142,6 @@ interface Props {
   onNotice?: (notice: PipelineNotice) => void;
   onToast?: (msg: string) => void;
   onOpenTextRules?: () => void;
-}
-
-function replaceLiteralAll(text: string | undefined, from: string, to: string): string {
-  if (!text || !from || from === to) return text || '';
-  return text.split(from).join(to);
 }
 
 function createFreshWidget(): WorldPackUiExtension {
@@ -435,7 +425,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   // 实体切换时重置触发规则折叠态；如命中常驻条件冲突警告则自动展开
   const hasAlwaysVolatileWarning = Boolean(
     entityDraft &&
-      (entityDraft.activationPolicy === 'always' || entityDraft.constant) &&
+      entityDraft.activationPolicy === 'always' &&
       hasVolatileCondition(entityDraft.triggers),
   );
 
@@ -767,7 +757,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const policyCounts = useMemo(() => {
     const counts: Record<ActivationPolicy, number> = { always: 0, auto: 0, semantic: 0 };
     for (const entity of detail?.entities || []) {
-      counts[entity.activationPolicy || (entity.constant ? 'always' : 'semantic')] += 1;
+      counts[entity.activationPolicy || 'semantic'] += 1;
     }
     return counts;
   }, [detail?.entities]);
@@ -775,7 +765,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const alwaysTokenEstimate = useMemo(() => {
     if (!detail) return 0;
     return detail.entities
-      .filter((entity) => (entity.activationPolicy || (entity.constant ? 'always' : 'semantic')) === 'always')
+      .filter((entity) => (entity.activationPolicy || 'semantic') === 'always')
       .reduce((total, entity) => total + estimateTokens(`${entity.card}\n${entity.content}`), 0);
   }, [detail]);
 
@@ -821,7 +811,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     return detail.entities.filter((e) => {
       if (entCategory !== 'all' && e.category !== entCategory) return false;
       if (entRegion !== 'all' && (e.region || '通用') !== entRegion) return false;
-      const pol = e.activationPolicy || (e.constant ? 'always' : 'semantic');
+      const pol = e.activationPolicy || 'semantic';
       if (entPolicy !== 'all' && pol !== entPolicy) return false;
       if (q) {
         const hay = [
@@ -1210,14 +1200,11 @@ export const WorldPackStudio: React.FC<Props> = ({
     const seq = wpLoadSeqRef.current;
     setSavingEntity(true);
     try {
-      const isAlways =
-        (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always';
       const card = resolveQuickEntityCard(entityDraft);
       if (card !== entityDraft.card) setEntityDraft({ ...entityDraft, card });
       const payload = {
         ...entityDraft,
         card,
-        constant: isAlways,
         region: entityDraft.region?.trim() ? entityDraft.region.trim() : null,
         triggers: entityDraft.triggers ?? null,
         physiologyAnchor: entityDraft.physiologyAnchor?.trim() ? entityDraft.physiologyAnchor.trim() : null,
@@ -1319,7 +1306,6 @@ export const WorldPackStudio: React.FC<Props> = ({
       card: '',
       content: '',
       canonArcHints: [],
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       shortHook: '',
@@ -1698,10 +1684,6 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const handleReorderOpenings = (orderedIds: string[]) => {
     setOpeningOrderDraft(orderedIds);
-  };
-
-  const handleDiscardOpeningOrder = () => {
-    discardOpeningOrderDraft();
   };
 
   const handleSaveOpeningOrder = async (): Promise<boolean> => {
@@ -2251,7 +2233,6 @@ export const WorldPackStudio: React.FC<Props> = ({
       ...(entityDirty && entityDraft
         ? { entity: {
             ...entityDraft,
-            constant: (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always',
             card: resolveQuickEntityCard(entityDraft),
           } }
         : {}),
@@ -2460,7 +2441,7 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const triggerRuleSummary = useMemo(() => {
     if (!entityDraft) return '';
-    const pol = entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic');
+    const pol = entityDraft.activationPolicy || 'semantic';
     const vis = entityDraft.directoryVisibility || 'auto';
     const effectiveMeta = metaDraft || detail?.meta;
     const caps = effectiveMeta ? resolveWorldCapabilities(effectiveMeta) : null;
@@ -2483,7 +2464,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const isSimpleAlwaysEntity = Boolean(
     entityDraft &&
       entityDraft.category !== 'character' &&
-      (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) === 'always',
+      (entityDraft.activationPolicy || 'semantic') === 'always',
   );
   const resolvedCaps = metaDraft ? resolveWorldCapabilities(metaDraft) : null;
   const mobileSubViewActive = isMobile && (
@@ -2845,7 +2826,6 @@ export const WorldPackStudio: React.FC<Props> = ({
                 setEntityDraft((prev) => prev ? {
                   ...prev,
                   activationPolicy: policy,
-                  constant: policy === 'always',
                 } : prev);
                 if (policy === 'auto') setTriggerRuleExpanded(true);
               }}

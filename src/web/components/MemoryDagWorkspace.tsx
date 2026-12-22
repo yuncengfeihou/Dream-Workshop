@@ -666,7 +666,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
           {activeSave.state.world.eraDate} · {activeSave.state.world.location}
         </span>
         <span className="df-tabular shrink-0 font-mono text-[10.5px]">
-          共 {activeSave.totalTurns + 1} 回 · 伏笔 {activeLoopsCount}
+          共 {activeSave.totalTurns} 回 · 伏笔 {activeLoopsCount}
         </span>
       </div>
 
@@ -675,7 +675,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
         <span>{activeSave.state.world.eraDate}</span>
         <span>地点：{activeSave.state.world.location}</span>
         <span>已推进 {activeSave.state.world.elapsedDays} 日</span>
-        <span>共 {activeSave.totalTurns + 1} 回</span>
+        <span>共 {activeSave.totalTurns} 回</span>
         <span>待收伏笔 {activeLoopsCount} 条</span>
         <span>已归档 {activeSave.l2Volumes.length} 卷</span>
         {onJumpToTurnInPlay && (

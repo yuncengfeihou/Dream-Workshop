@@ -497,7 +497,7 @@ export class WorldPackStore {
       const insFts = this.db.prepare('INSERT INTO entities_fts (entity_id, bigrams) VALUES (?, ?)');
 
       for (const e of bundle.entities) {
-        const activationPolicy: ActivationPolicy = e.activationPolicy ?? (e.constant ? 'always' : 'semantic');
+        const activationPolicy: ActivationPolicy = e.activationPolicy ?? 'semantic';
         const isConstant = activationPolicy === 'always';
         const directoryVisibility: DirectoryVisibility =
           e.directoryVisibility ?? defaultDirectoryVisibility(e.category);
@@ -757,7 +757,7 @@ export class WorldPackStore {
   }
 
   public upsertEntity(e: WorldPackEntity): WorldPackEntity {
-    const activationPolicy: ActivationPolicy = e.activationPolicy ?? (e.constant ? 'always' : 'semantic');
+    const activationPolicy: ActivationPolicy = e.activationPolicy ?? 'semantic';
     const isConstant = activationPolicy === 'always';
     const directoryVisibility: DirectoryVisibility =
       e.directoryVisibility ?? defaultDirectoryVisibility(e.category);
@@ -946,13 +946,10 @@ export class WorldPackStore {
       all = rows.map((r) => {
         const category = String(r.category) as WorldPackEntity['category'];
         const rawPolicy = String(r.activation_policy || '');
-        const constantFlag = Number(r.constant) === 1;
         const activationPolicy: ActivationPolicy =
           rawPolicy === 'always' || rawPolicy === 'auto' || rawPolicy === 'semantic'
             ? rawPolicy
-            : constantFlag
-              ? 'always'
-              : 'semantic';
+            : 'semantic';
         const rawVis = String(r.directory_visibility || '');
         const directoryVisibility: DirectoryVisibility =
           rawVis === 'auto' || rawVis === 'hidden' || rawVis === 'always'
@@ -976,7 +973,6 @@ export class WorldPackStore {
           card,
           content: String(r.content || ''),
           canonArcHints: safeParseJsonArray<CanonArcHint>(r.canon_arc_hints_json),
-          constant: activationPolicy === 'always' || constantFlag,
           activationPolicy,
           directoryVisibility,
           shortHook,
@@ -991,7 +987,7 @@ export class WorldPackStore {
     }
 
     return all.filter((e) => {
-      if (options?.includeConstant === false && (e.constant || e.activationPolicy === 'always')) {
+      if (options?.includeConstant === false && e.activationPolicy === 'always') {
         return false;
       }
       if (options?.phase !== undefined) {

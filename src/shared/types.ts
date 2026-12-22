@@ -167,8 +167,7 @@ export interface WorldPackEntity {
   card: string;
   content: string; // 纯静态底卡（静动剥离，不含后期剧透死讯）
   canonArcHints?: CanonArcHint[]; // 静动剥离：仅在达到 minPhase 且实时未改写/未亡时作为旧剧本参考轨
-  constant: boolean; // 兼容旧版，v3 与 activationPolicy === 'always' 保持同步
-  activationPolicy?: ActivationPolicy; // v3：always（L0永驻）| auto（0ms图谱/条件自动）| semantic（语义分级）
+  activationPolicy: ActivationPolicy; // always（L0永驻）| auto（0ms图谱/条件自动）| semantic（语义分级）
   directoryVisibility?: DirectoryVisibility; // v3：auto（按域显隐）| hidden（秘密/未解锁隐藏）| always（跨区常显）
   shortHook?: string; // v3：15–25 字单行钩子，供 L2 分域活体目录展示
   region?: string; // v3：所属大区（空或 '通用' 表示全区通用）
@@ -1167,7 +1166,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('OPEN_LOOP_UPSERTED'),
     loopId: z.string().min(1),
-    kind: OpenLoopKindSchema.default('promise'),
+    kind: OpenLoopKindSchema.optional(),
     title: z.string().min(1),
     detail: z.string().min(1),
     owner: z.string().optional(),
@@ -1175,7 +1174,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     dueHint: z.string().optional(),
     triggerAfterDay: z.number().int().min(0).max(36500).optional(),
     exactQuote: z.string().optional(),
-    status: OpenLoopStatusSchema.default('open'),
+    status: OpenLoopStatusSchema.optional(),
     tensionStage: OpenLoopTensionStageSchema.optional(),
     resolutionNote: z.string().optional(),
     clearFields: z.array(z.enum(['owner', 'counterparty', 'dueHint', 'resolutionNote', 'triggerAfterDay', 'tensionStage', 'exactQuote'])).optional(),

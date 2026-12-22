@@ -2,34 +2,34 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { TEXT_LLM_PROTOCOLS, type ReasoningEffort, type TextTransformRule } from '../../shared/types.js';
 import { ASSET_EXT_MIME, ASSET_MAX_BYTES, ASSET_MIME_EXT, validateCopilotPrefsPatch } from '../../shared/ui-state.js';
 import { TextTransformRuleSchema } from '../../shared/worldpack-schemas.js';
 import {
+  RETRIEVAL_PATCH_SCHEMA,
   SettingsValidationError,
   getEngineConfig,
   getGlobalTextRules,
   getMaskedModelsSummary,
   probeModelConnectivity,
   updateEngineSettings,
-  updateRetrievalConfig,
-  type EngineRetrievalConfig,
   type ModelEndpointKey,
   type ModelEndpointPatch,
 } from '../config.js';
 import { patchUiState, readUiState } from '../ui-state.js';
+import { readJsonBody } from './http-utils.js';
 import type { SystemRouteDeps } from './route-deps.js';
 
 const MODEL_ENDPOINT_KEY_SCHEMA = z.enum(['writer', 'logic', 'fastRewrite', 'jev', 'embedding', 'rerank']);
 const TEXT_PROTOCOL_SCHEMA = z.enum(['anthropic_messages', 'openai_chat', 'openai_responses']);
+const REASONING_EFFORT_SCHEMA = z.enum(['low', 'medium', 'high', 'max']);
 const CONTEXT_WINDOW_TOKENS_SCHEMA = z.number().int().min(4096).max(10_000_000);
 const MODEL_PATCH_SCHEMA = z.object({
   baseUrl: z.string().optional(),
   apiKey: z.string().optional(),
   model: z.string().optional(),
   timeoutMs: z.number().finite().optional(),
-  effort: z.enum(['low', 'medium', 'high', 'max']).optional(),
-  fastEffort: z.enum(['low', 'medium', 'high', 'max']).optional(),
+  effort: REASONING_EFFORT_SCHEMA.optional(),
+  fastEffort: REASONING_EFFORT_SCHEMA.optional(),
   protocol: TEXT_PROTOCOL_SCHEMA.optional(),
   disableThinking: z.boolean().optional(),
   reuseSiliconFlowKey: z.boolean().optional(),
@@ -38,6 +38,13 @@ const MODEL_PATCH_SCHEMA = z.object({
   clearEffort: z.boolean().optional(),
   contextWindowTokens: CONTEXT_WINDOW_TOKENS_SCHEMA.optional(),
   clearContextWindowTokens: z.boolean().optional(),
+}).strict();
+const PATCH_SETTINGS_SCHEMA = z.object({
+  retrieval: RETRIEVAL_PATCH_SCHEMA.optional(),
+  logicEffort: REASONING_EFFORT_SCHEMA.optional(),
+  logicFastEffort: REASONING_EFFORT_SCHEMA.optional(),
+  models: z.record(MODEL_ENDPOINT_KEY_SCHEMA, MODEL_PATCH_SCHEMA).optional(),
+  globalTextRules: z.array(TextTransformRuleSchema).optional(),
 }).strict();
 
 const TEST_MODELS_SCHEMA = z.object({
@@ -54,19 +61,6 @@ function validateModelChannelContextFields(rawModels: unknown): string | null {
       patch.contextWindowTokens !== undefined || patch.clearContextWindowTokens !== undefined;
     if (hasContextFields && key !== 'writer') {
       return `上下文窗口上限仅支持 writer 主笔通道，收到非法通道：${key}`;
-    }
-  }
-  return null;
-}
-
-function validateRetrievalPatch(raw: unknown): string | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return '检索配置必须是有效的 JSON 对象';
-  }
-  const patch = raw as Record<string, unknown>;
-  for (const key of ['enableGraphPpr', 'enableAgenticEscapeHatch']) {
-    if (patch[key] !== undefined && typeof patch[key] !== 'boolean') {
-      return '检索布尔开关必须是 boolean';
     }
   }
   return null;
@@ -134,72 +128,21 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
   });
 
   app.patch('/api/settings', async (c) => {
-    const rawBody = await c.req.json().catch(() => null);
-    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-      return c.json({ error: '请求体必须是有效的 JSON 对象' }, 400);
+    const rawBody = await readJsonBody(c);
+    const parsedBody = PATCH_SETTINGS_SCHEMA.safeParse(rawBody);
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: '设置参数格式不正确',
+          issues: formatZodIssues(parsedBody.error),
+        },
+        400,
+      );
     }
-    const body = rawBody as {
-      retrieval?: Partial<EngineRetrievalConfig>;
-      logicEffort?: ReasoningEffort;
-      logicFastEffort?: ReasoningEffort;
-      models?: Partial<Record<ModelEndpointKey, ModelEndpointPatch>>;
-      globalTextRules?: unknown;
-    };
-    if (body.retrieval !== undefined) {
-      const retrievalError = validateRetrievalPatch(body.retrieval);
-      if (retrievalError) return c.json({ error: retrievalError }, 400);
-    }
-    let validatedRules: TextTransformRule[] | undefined;
-    if (body.globalTextRules !== undefined) {
-      const parsedRules = z.array(TextTransformRuleSchema).safeParse(body.globalTextRules);
-      if (!parsedRules.success) {
-        return c.json(
-          {
-            error: '全局文本规则格式不正确',
-            issues: formatZodIssues(parsedRules.error),
-          },
-          400,
-        );
-      }
-      validatedRules = parsedRules.data;
-    }
-    if (body.models !== undefined) {
-      if (!body.models || typeof body.models !== 'object' || Array.isArray(body.models)) {
-        return c.json({ error: '模型配置格式不正确' }, 400);
-      }
-      const channelContextError = validateModelChannelContextFields(body.models);
-      if (channelContextError) {
-        return c.json({ error: channelContextError }, 400);
-      }
-      for (const [key, val] of Object.entries(body.models)) {
-        if (!MODEL_ENDPOINT_KEY_SCHEMA.safeParse(key).success) {
-          return c.json({ error: `未知的模型通道：${key}` }, 400);
-        }
-        if (val && typeof val === 'object' && 'protocol' in val && val.protocol !== undefined) {
-          if (!TEXT_LLM_PROTOCOLS.includes(val.protocol)) {
-            return c.json({ error: `不支持的文本模型协议：${String(val.protocol)}` }, 400);
-          }
-        }
-        if (val && typeof val === 'object') {
-          const modelPatch = val as Record<string, unknown>;
-          if (key === 'writer' && modelPatch.contextWindowTokens !== undefined) {
-            const parsedWindow = CONTEXT_WINDOW_TOKENS_SCHEMA.safeParse(modelPatch.contextWindowTokens);
-            if (!parsedWindow.success) {
-              return c.json(
-                {
-                  error: 'contextWindowTokens 必须是 4096–10,000,000 之间的整数',
-                  issues: formatZodIssues(parsedWindow.error),
-                },
-                400,
-              );
-            }
-          }
-          if (key === 'writer' && modelPatch.clearContextWindowTokens !== undefined &&
-            typeof modelPatch.clearContextWindowTokens !== 'boolean') {
-            return c.json({ error: 'clearContextWindowTokens 必须是 boolean' }, 400);
-          }
-        }
-      }
+    const body = parsedBody.data;
+    const channelContextError = validateModelChannelContextFields(body.models);
+    if (channelContextError) {
+      return c.json({ error: channelContextError }, 400);
     }
     try {
       const updated = updateEngineSettings(
@@ -207,8 +150,8 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
           retrieval: body.retrieval,
           logicEffort: body.logicEffort,
           logicFastEffort: body.logicFastEffort,
-          models: body.models,
-          globalTextRules: validatedRules,
+          models: body.models as Partial<Record<ModelEndpointKey, ModelEndpointPatch>> | undefined,
+          globalTextRules: body.globalTextRules,
         },
         true,
       );
@@ -255,19 +198,6 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
       }
       throw err;
     }
-  });
-
-  app.get('/api/settings/retrieval', (c) => {
-    return c.json({ retrieval: getEngineConfig().retrieval });
-  });
-
-  app.patch('/api/settings/retrieval', async (c) => {
-    const rawBody = await c.req.json().catch(() => null);
-    const validationError = validateRetrievalPatch(rawBody);
-    if (validationError) return c.json({ error: validationError }, 400);
-    const body = rawBody as Partial<EngineRetrievalConfig>;
-    const updated = updateRetrievalConfig(body, true);
-    return c.json({ retrieval: updated });
   });
 
   app.get('/api/ui-state', (c) => {

@@ -224,7 +224,7 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
           </div>
         )}
         {filteredEntities.map((e) => {
-          const pol = e.activationPolicy || (e.constant ? 'always' : 'semantic');
+          const pol = e.activationPolicy || 'semantic';
           const polMeta = POLICY_LABELS[pol];
           const CategoryIcon = CATEGORY_ICONS[e.category] || CATEGORY_ICONS.culture;
           const selected = selectedEntityId === e.id && !isNewEntity;

@@ -68,7 +68,6 @@ function readEntity(row: JsonRecord): WorldPackEntity {
     card: cleanText(row.card),
     content: cleanText(row.content),
     canonArcHints: parseJson(row.canon_arc_hints_json, []),
-    constant: activationPolicy === 'always',
     activationPolicy,
     directoryVisibility,
     shortHook: cleanText(row.short_hook),

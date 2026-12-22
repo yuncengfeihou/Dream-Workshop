@@ -38,7 +38,7 @@ async function main() {
     const preset = presetEngine.get('dreamforge-native') || presetEngine.ensureDefaultPreset();
     const constantEntities = wp
       .listEntities({ phase: 4, includeConstant: true })
-      .filter((e) => e.constant || e.activationPolicy === 'always');
+      .filter((e) => e.activationPolicy === 'always');
 
     // =========================================================================
     // Part A: 200 / 500 / 1000 轮 6→12 黄金丰满区 Token 曲线实测

@@ -585,9 +585,6 @@ export const PresetsWorkspace: React.FC<Props> = ({
   const [previewCadencePromptInjected, setPreviewCadencePromptInjected] = useState(false);
   const [previewCadencePromptText, setPreviewCadencePromptText] = useState('');
   const [worldContextPreview, setWorldContextPreview] = useState<WorldContextPreviewState | null>(null);
-  const [previewHighlight, setPreviewHighlight] = useState<
-    'world_rules' | 'system_top' | 'constant_lore' | 'before' | 'after' | 'post' | null
-  >(null);
   const previewWorldRulesRef = useRef<HTMLDivElement>(null);
   const previewSystemTopRef = useRef<HTMLDivElement>(null);
   const previewConstantLoreRef = useRef<HTMLDivElement>(null);
@@ -717,7 +714,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
   const constantLoreTokens = useMemo(
     () =>
       targetWpEntities
-        .filter((entity) => entity.constant || entity.activationPolicy === 'always')
+        .filter((entity) => entity.activationPolicy === 'always')
         .reduce((total, entity) => total + estimateTokens(`### ${entity.comment}\n${entity.content}`), 0),
     [targetWpEntities],
   );
@@ -763,13 +760,6 @@ export const PresetsWorkspace: React.FC<Props> = ({
     [currentPreset?.spec],
   );
 
-  const savedModuleStates = useMemo(() => {
-    const map: Record<string, { enabled: boolean; syncToDirector: boolean }> = {};
-    for (const m of currentPreset?.modules || []) {
-      map[m.id] = { enabled: m.enabled, syncToDirector: m.syncToDirector === true };
-    }
-    return map;
-  }, [currentPreset?.modules]);
 
   const savedModuleOrder = useMemo(
     () =>
@@ -3735,7 +3725,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       title="作品常驻设定词条"
                       detail={
                         targetWpMeta
-                          ? `作品「${targetWpMeta.title}」的 ${worldContextPreview?.constantLoreCount ?? targetWpEntities.filter((e) => e.constant || e.activationPolicy === 'always').length} 条常驻词条`
+                          ? `作品「${targetWpMeta.title}」的 ${worldContextPreview?.constantLoreCount ?? targetWpEntities.filter((e) => e.activationPolicy === 'always').length} 条常驻词条`
                           : '选择透视作品后可展开查看实际常驻设定词条全文'
                       }
                       tokens={worldContextPreview?.constantLoreEstTokens ?? constantLoreTokens}

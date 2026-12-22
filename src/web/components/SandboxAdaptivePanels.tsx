@@ -14,7 +14,6 @@ import {
   Plus,
   Scroll,
   ShieldAlert,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {

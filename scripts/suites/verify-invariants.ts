@@ -1,6 +1,6 @@
 /**
  * DreamForge 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T88：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13–v0.16 交互/缺陷修复契约回归。
+ * 覆盖 T1–T89：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13–v0.16 交互/缺陷修复契约回归。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -45,7 +45,6 @@ import type {
   SaveMeta,
   StoredDomainEvent,
   StoryArcCompass,
-  StoryDirective,
   StorySpark,
   TextTransformRule,
   TurnInspectPromptSegment,
@@ -106,7 +105,6 @@ import {
   stepDirectorOnTurn,
 } from '../../src/server/engine/context/story-director.js';
 import {
-  evaluateAutoEntityActivation,
   evaluateCharacterPresence,
   evaluateEntityAccess,
   resolveCurrentRegion,
@@ -535,7 +533,6 @@ function makeStaticEntity(overrides: Partial<WorldPackEntity> & Pick<WorldPackEn
     card: '摘要',
     content: '详卡正文',
     canonArcHints: [],
-    constant: false,
     activationPolicy: 'semantic',
     directoryVisibility: 'auto',
     region: '通用',
@@ -944,7 +941,7 @@ async function runV016RegressionTests(
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.16.0 不变量与资产契约对抗测试（T1–T88）...\n');
+    console.log('🛡️ 启动 DreamForge v0.16.0 不变量与资产契约对抗测试（T1–T89）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -960,7 +957,6 @@ async function runTests() {
         card: '陆青，北境协理员。',
         content: '陆青详卡正文：擅长盘账与线索交叉核验。',
         canonArcHints: [],
-        constant: false,
         activationPolicy: 'semantic',
         directoryVisibility: 'auto',
         region: '北境',
@@ -980,7 +976,6 @@ async function runTests() {
         card: '白羽，王都金钟巷档案官。',
         content: '白羽详卡正文：掌管王都密档库钥匙。',
         canonArcHints: [],
-        constant: false,
         activationPolicy: 'semantic',
         directoryVisibility: 'auto',
         region: '王都',
@@ -1000,7 +995,6 @@ async function runTests() {
         card: '星尘，潜伏黑市暗桩的隐秘联络员。',
         content: '星尘详卡正文：仅在黑市暗桩接头的秘密使者。',
         canonArcHints: [],
-        constant: false,
         activationPolicy: 'semantic',
         directoryVisibility: 'hidden',
         region: '北境',
@@ -1021,7 +1015,6 @@ async function runTests() {
         card: '未发生的高潮兵变事件摘要',
         content: '高潮剧透正文：钟楼敲响十三下后伏兵尽出。',
         canonArcHints: [],
-        constant: false,
         activationPolicy: 'semantic',
         directoryVisibility: 'auto',
         region: '王都',
@@ -1149,7 +1142,7 @@ async function runTests() {
           true,
           'T3: Pass 0 searchLineageMemoriesBatch 必须召回第 1 回玄铁密档（不被后续 200 回挤出或泄露）',
         );
-        const proseSearch = s.searchProse({ q: '玄铁密档', scope: 'lineage', limit: 30, targetTurnId: head20 });
+        const proseSearch = s.searchProse({ q: '玄铁密档', limit: 30, targetTurnId: head20 });
         assert.equal(proseSearch.hits.length, 1, 'T3: searchProse(targetTurnId=20) 严格命中第 1 回 1 条，0 未来泄露');
         assert.equal(proseSearch.hits[0].turnIndex, 1);
         console.log('✅ T3 (A3) SQL CTE 血统前置 FTS 彻底消灭 200 未来噪音挤出与泄露 PASSED');
@@ -1368,7 +1361,6 @@ async function runTests() {
         keywords: ['霜刃'],
         card: '霜刃摘要',
         content: '霜刃详卡：需经过 99 天才能解锁。',
-        constant: false,
         activationPolicy: 'semantic',
         directoryVisibility: 'hidden',
         region: '北境',
@@ -1534,19 +1526,19 @@ async function runTests() {
         {
           id: 'bad_empty', comment: '空卡', category: 'institution', entityScope: 'single',
           minPhase: 1, maxPhase: null, mvuNames: [], aliases: [], keywords: [],
-          card: '', content: '', canonArcHints: [], constant: false, activationPolicy: 'semantic',
+          card: '', content: '', canonArcHints: [], activationPolicy: 'semantic',
           directoryVisibility: 'auto', region: '不存在大区', attachedLocations: [], priority: 10,
         },
         {
           id: 'bad_dup_char', comment: 'L1-【角色】重复陆青', category: 'character', entityScope: 'single',
           minPhase: 1, maxPhase: null, mvuNames: ['陆青'], aliases: [], keywords: [],
-          card: 'c', content: 'c', canonArcHints: [], constant: false, activationPolicy: 'semantic',
+          card: 'c', content: 'c', canonArcHints: [], activationPolicy: 'semantic',
           directoryVisibility: 'auto', region: '北境', attachedLocations: [], priority: 10,
         },
         {
           id: 'bad_hidden_short', comment: 'L1-【角色】白雪', category: 'character', entityScope: 'single',
           minPhase: 1, maxPhase: null, mvuNames: ['白雪'], aliases: [], keywords: [],
-          card: 'c', content: 'c', canonArcHints: [], constant: false, activationPolicy: 'semantic',
+          card: 'c', content: 'c', canonArcHints: [], activationPolicy: 'semantic',
           directoryVisibility: 'hidden', region: '北境', attachedLocations: [], priority: 10,
         },
       ];
@@ -1582,7 +1574,6 @@ async function runTests() {
         category: 'rule',
         card: '',
         content: '常驻词条正文必须完整进入 L0，不依赖摘要字段。',
-        constant: true,
         activationPolicy: 'always',
         directoryVisibility: 'hidden',
       });
@@ -2997,7 +2988,7 @@ async function runTests() {
           id: 'ent_t25_always', comment: 'L1-【角色】塔灵', category: 'character',
           mvuNames: ['塔灵'], aliases: [], keywords: ['塔灵'],
           card: '塔灵，红月塔的守护意志。', content: '详卡：仅在理智濒危时显现的低语者。',
-          constant: true, activationPolicy: 'always', directoryVisibility: 'always', region: '红月城',
+          activationPolicy: 'always', directoryVisibility: 'always', region: '红月城',
           triggers: { metricChecks: [{ scope: 'protagonist', key: 'sanity', op: 'lt', value: 50 }] },
         }),
       ];
@@ -3303,7 +3294,7 @@ async function runTests() {
 
         // 3. Pass 3 快照基于 stateAfterLayer0 + 后场新满足 resolvedCondition 写 layer=1
         let capturedChroniclerUser = '';
-        const p3Res = await runPass3Aftermath({
+        await runPass3Aftermath({
           meta: t26Meta,
           worldPackEntities: t26Entities,
           preset,
@@ -4977,7 +4968,7 @@ async function runTests() {
       const wpAEntities: WorldPackEntity[] = [
         makeStaticEntity({
           id: 'ent_a_always', comment: 'L0-【规则】王城禁令', category: 'rule',
-          activationPolicy: 'always', constant: true, card: '禁令', content: '详卡',
+          activationPolicy: 'always', card: '禁令', content: '详卡',
         }),
         makeStaticEntity({
           id: 'ent_a_p2', comment: 'L1-【角色】边关大将', category: 'character',
@@ -6032,7 +6023,6 @@ async function runTests() {
         comment: '顾老暗语规则',
         category: 'rule',
         activationPolicy: 'always',
-        constant: true,
         triggers: { characterChecks: [{ name: '顾老', status: '活跃' }] },
         content: '只有顾老在场时才生效的暗语约定。',
       });
@@ -6041,7 +6031,6 @@ async function runTests() {
         comment: '最高世界公理',
         category: 'rule',
         activationPolicy: 'always',
-        constant: true,
         priority: 120,
         content: '不可虚构未发生时间线。\n\n\n必须守住已知事实边界。',
       });
@@ -6050,7 +6039,6 @@ async function runTests() {
         comment: '次级世界公理',
         category: 'rule',
         activationPolicy: 'always',
-        constant: true,
         priority: 110,
         content: '角色只能依据已知信息行动。',
       });
@@ -6206,7 +6194,6 @@ async function runTests() {
         comment: '未来阶段公理',
         category: 'rule',
         activationPolicy: 'always',
-        constant: true,
         minPhase: 99,
         content: '第九十九阶段才会揭晓的秘密。',
       });
@@ -6547,7 +6534,11 @@ async function runTests() {
         // 3. smallPoolDirectJevLimit = 45 不硬截 38，且保留最新
         const updatedRetCfg = updateRetrievalConfig({ smallPoolDirectJevLimit: 45 }, false);
         assert.equal(updatedRetCfg.smallPoolDirectJevLimit, 45);
-        assert.equal(updateRetrievalConfig({ smallPoolDirectJevLimit: 99 }, false).smallPoolDirectJevLimit, 60);
+        assert.throws(
+          () => updateRetrievalConfig({ smallPoolDirectJevLimit: 99 }, false),
+          /smallPoolDirectJevLimit/,
+          'T41: 越界 smallPoolDirectJevLimit 必须被严格校验拒绝',
+        );
         cfg41.jev.apiKey = 'test-jev-key-t41';
         cfg41.jev.baseUrl = 'https://jev.invalid/v1/systemone';
         cfg41.jev.model = 'jev-test';
@@ -6992,7 +6983,7 @@ async function runTests() {
 
       // 1. 清空可空字段重读为 undefined + 改主角名/阶段名同步 initialState & /simulate & 新开档
       const clearMetaRes = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/meta`, {
-        method: 'PUT',
+        method: 'PATCH',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           protagonistName: '顾白',
@@ -7073,7 +7064,6 @@ async function runTests() {
         category: 'rule',
         card: '',
         content: '',
-        constant: true,
         activationPolicy: 'always',
       }));
       const lintImportRes = await t44Ctx.app.request('/api/worldpacks/import-json', {
@@ -7312,9 +7302,9 @@ async function runTests() {
         updateGlobalTextRules(prevGlobalRules44, false);
       }
 
-      // (b) PUT /meta 清空 narrativeGuidance 可空字段 + PUT /entities 局部更新不丢未传字段 + PUT /openings 清空 initialLocation
+      // (b) PATCH /meta 清空 narrativeGuidance 可空字段 + PUT /entities 局部更新不丢未传字段 + PUT /openings 清空 initialLocation
       const guidanceClearRes44 = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/meta`, {
-        method: 'PUT',
+        method: 'PATCH',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           narrativeGuidance: {
@@ -7525,7 +7515,6 @@ async function runTests() {
         category: 'rule',
         card: '',
         content: '世界法则正文',
-        constant: true,
         activationPolicy: 'always',
         directoryVisibility: 'hidden',
       });
@@ -7650,7 +7639,7 @@ async function runTests() {
       assert.deepEqual(((await syncApiRes.json()) as { addedModuleIds: string[] }).addedModuleIds, craftIds, 'T45: 同步 API 必须返回新增模块 ID');
 
       const patchRestoredRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/meta`, {
-        method: 'PUT',
+        method: 'PATCH',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           narrativeGuidance: { oocPlaceholder: '独立意志测试' },
@@ -7663,7 +7652,7 @@ async function runTests() {
       assert.deepEqual(patched45.meta.calendarConfig.protagonistAppearance, { minAge: 18, note: '外观定格十八岁' });
 
       const clearRestoredMetaRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/meta`, {
-        method: 'PUT',
+        method: 'PATCH',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           narrativeGuidance: { oocPlaceholder: null },
@@ -7740,8 +7729,7 @@ async function runTests() {
     // ==================== T46–T49: 精确召回、统计图谱、强单路保底与逃生舱 ====================
     const recallEntity = (id: string, category: WorldPackEntity['category'], names: string[], aliases: string[]): WorldPackEntity => ({
       id, comment: names[0] || id, category, entityScope: 'single', minPhase: 1, maxPhase: null,
-      mvuNames: names, aliases, keywords: [], card: '', content: '', constant: false,
-      activationPolicy: 'semantic', directoryVisibility: 'auto', priority: 50,
+      mvuNames: names, aliases, keywords: [], card: '', content: '', activationPolicy: 'semantic', directoryVisibility: 'auto', priority: 50,
     });
     const recallEntities = [
       recallEntity('protagonist', 'character', ['主角甲'], ['甲大人', '甲']),
@@ -7907,15 +7895,95 @@ async function runTests() {
       const settingsBody = await getSettings.json() as { retrieval: { enableGraphPpr: boolean; enableAgenticEscapeHatch: boolean } };
       assert.equal(typeof settingsBody.retrieval.enableGraphPpr, 'boolean');
       assert.equal(typeof settingsBody.retrieval.enableAgenticEscapeHatch, 'boolean');
-      assert.equal((await recallApp.app.request('/api/settings/retrieval', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enableGraphPpr: 'yes' }) })).status, 400);
+      assert.equal((await recallApp.app.request('/api/settings', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ retrieval: { enableGraphPpr: 'yes' } }) })).status, 400);
       assert.equal((await recallApp.app.request('/api/settings', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ retrieval: { enableAgenticEscapeHatch: 1 } }) })).status, 400);
-      assert.equal((await recallApp.app.request('/api/settings/retrieval', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{' })).status, 400);
+      assert.equal((await recallApp.app.request('/api/settings', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{' })).status, 400);
+      for (const badRetrieval of [
+        { routerProvider: 'bad' },
+        { memoryRerankMode: 'bad' },
+        { queryRewriteMode: 'bad' },
+        { proseDrillMode: 'bad' },
+        { smallPoolDirectJevLimit: 7 },
+      ]) {
+        const badRetrievalRes = await recallApp.app.request('/api/settings', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ retrieval: badRetrieval }),
+        });
+        assert.equal(badRetrievalRes.status, 400, `T49: 非法检索配置必须 400：${JSON.stringify(badRetrieval)}`);
+        const badRetrievalBody = (await badRetrievalRes.json()) as { issues?: unknown[] };
+        assert.ok(Array.isArray(badRetrievalBody.issues) && badRetrievalBody.issues.length > 0, 'T49: 非法检索配置 400 必须含 issues');
+      }
+      const badWriterModelRes = await recallApp.app.request('/api/settings', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ models: { writer: { unknownModelField: true } } }),
+      });
+      assert.equal(badWriterModelRes.status, 400, 'T49: 非法 models.writer 字段必须 400');
+
+      const settingsBeforeDirtyProbe = fs.existsSync(ENGINE_SETTINGS_PATH)
+        ? fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')
+        : null;
+      try {
+        const persistedBeforeDirty = settingsBeforeDirtyProbe
+          ? (JSON.parse(settingsBeforeDirtyProbe) as Record<string, unknown>)
+          : {};
+        const rawRetrieval =
+          typeof persistedBeforeDirty.retrieval === 'object' && persistedBeforeDirty.retrieval
+            ? (persistedBeforeDirty.retrieval as Record<string, unknown>)
+            : {};
+        fs.writeFileSync(
+          ENGINE_SETTINGS_PATH,
+          JSON.stringify({
+            ...persistedBeforeDirty,
+            retrieval: {
+              ...rawRetrieval,
+              routerProvider: 'bad-provider',
+              memoryRerankMode: 'bad-rerank',
+              queryRewriteMode: 'bad-rewrite',
+              proseDrillMode: 'bad-drill',
+              smallPoolDirectJevLimit: 9999,
+              fullProseTopK: -5,
+              enableGraphPpr: 'yes',
+            },
+          }),
+          'utf8',
+        );
+        invalidateEngineConfigCache();
+        const normalized = getEngineConfig().retrieval;
+        assert.ok(
+          ['jev', 'llm_fast', 'local_graph_fts'].includes(normalized.routerProvider),
+          'T49: 持久化非法 routerProvider 加载必须归一化回退',
+        );
+        assert.ok(
+          ['tiered_auto', 'rrf_jev', 'direct_jev_small_pool', 'hybrid_rerank_jev'].includes(normalized.memoryRerankMode),
+          'T49: 持久化非法 memoryRerankMode 加载必须归一化回退',
+        );
+        assert.ok(
+          ['adaptive', 'off', 'rule_0ms', 'fast_llm'].includes(normalized.queryRewriteMode),
+          'T49: 持久化非法 queryRewriteMode 加载必须归一化回退',
+        );
+        assert.ok(
+          ['rich_900', 'compact_320'].includes(normalized.proseDrillMode),
+          'T49: 持久化非法 proseDrillMode 加载必须归一化回退',
+        );
+        assert.ok(
+          normalized.smallPoolDirectJevLimit >= 8 && normalized.smallPoolDirectJevLimit <= 60,
+          'T49: 持久化越界 smallPoolDirectJevLimit 必须钳制到合法范围',
+        );
+        assert.ok(normalized.fullProseTopK >= 0 && normalized.fullProseTopK <= 12);
+        assert.equal(typeof normalized.enableGraphPpr, 'boolean', 'T49: 持久化非法布尔必须回退为合法布尔');
+      } finally {
+        if (settingsBeforeDirtyProbe !== null) fs.writeFileSync(ENGINE_SETTINGS_PATH, settingsBeforeDirtyProbe, 'utf8');
+        else fs.rmSync(ENGINE_SETTINGS_PATH, { force: true });
+        invalidateEngineConfigCache();
+      }
       for (const preset of [
         { enableGraphPpr: true, enableAgenticEscapeHatch: true },
         { enableGraphPpr: true, enableAgenticEscapeHatch: false },
         { enableGraphPpr: true, enableAgenticEscapeHatch: true },
       ]) {
-        const response = await recallApp.app.request('/api/settings/retrieval', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(preset) });
+        const response = await recallApp.app.request('/api/settings', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ retrieval: preset }) });
         assert.equal(response.status, 200, 'T49: 三档布尔开关必须可通过 API 持久化');
       }
       updateRetrievalConfig({ enableGraphPpr: false, enableAgenticEscapeHatch: true, smallPoolDirectJevLimit: 36, memoryRerankMode: 'rrf_jev', queryRewriteMode: 'rule_0ms' }, false);
@@ -8203,7 +8271,7 @@ async function runTests() {
 
       const entities53 = [
         makeStaticEntity({ id: 'ent_t53_hidden_active', comment: '隐藏客人', category: 'character', mvuNames: ['隐藏客人'], keywords: ['暗号词'], directoryVisibility: 'hidden' }),
-        makeStaticEntity({ id: 'ent_t53_always', comment: '常驻法则', category: 'rule', constant: true, activationPolicy: 'always' }),
+        makeStaticEntity({ id: 'ent_t53_always', comment: '常驻法则', category: 'rule', activationPolicy: 'always' }),
         makeStaticEntity({ id: 'ent_t53_gate', comment: '阶段门控词条', category: 'item', minPhase: 2 }),
         makeStaticEntity({ id: 'ent_t53_auto', comment: '未命中自动词条', category: 'item', activationPolicy: 'auto' }),
         makeStaticEntity({ id: 'ent_t53_hidden_idle', comment: '隐藏未激活词条', category: 'item', directoryVisibility: 'hidden' }),
@@ -8930,7 +8998,7 @@ async function runTests() {
 
       const impactEntity61: WorldPackEntity = {
         id: 'char61', comment: '旧主角', category: 'character', entityScope: 'single', minPhase: 1, maxPhase: null,
-        mvuNames: ['旧主角'], aliases: ['旧主角别名'], keywords: [], card: '', content: '', constant: false, priority: 50,
+        mvuNames: ['旧主角'], aliases: ['旧主角别名'], keywords: [], card: '', content: '', activationPolicy: 'semantic', priority: 50,
       };
       const impactMeta61: WorldPackMeta = {
         ...renamedMeta61,
@@ -8998,8 +9066,8 @@ async function runTests() {
         assert.equal(openingRow61.initial_weather, '大雪', 'T61: 天气覆盖必须去空白存盘');
         openingDb61.close();
 
-        const renameMetaRes61 = await request61(`/api/worldpacks/${meta61.id}/meta`, 'PUT', { protagonistName: '新主角' });
-        assert.equal(renameMetaRes61.status, 200, 'T61: PUT /meta 改名必须成功');
+        const renameMetaRes61 = await request61(`/api/worldpacks/${meta61.id}/meta`, 'PATCH', { protagonistName: '新主角' });
+        assert.equal(renameMetaRes61.status, 200, 'T61: PATCH /meta 改名必须成功');
         const renamedWp61 = new WorldPackStore(wpPath61);
         const renamedByMeta61 = renamedWp61.getInitialState();
         assert.equal(renamedByMeta61.protagonist.name, '新主角', 'T61: 作品改名必须同步初始主角');
@@ -9098,7 +9166,7 @@ async function runTests() {
         });
         assert.equal(oldSaveRes62.status, 200);
         const oldSave62 = (await oldSaveRes62.json()) as { meta: SaveMeta };
-        const renameRes62 = await request62(`/api/worldpacks/${meta62.id}/meta`, 'PUT', { protagonistName: '新主角' });
+        const renameRes62 = await request62(`/api/worldpacks/${meta62.id}/meta`, 'PATCH', { protagonistName: '新主角' });
         assert.equal(renameRes62.status, 200);
         const newSaveRes62 = await request62('/api/saves', 'POST', {
           worldPackId: meta62.id, openingId: 'op_default', presetId: presetDoc62.id,
@@ -11238,7 +11306,7 @@ async function runTests() {
         updateRetrievalConfig({
           ...getEngineConfig().retrieval,
           enableAgenticEscapeHatch: true,
-          smallPoolDirectJevLimit: 1,
+          smallPoolDirectJevLimit: 8,
           memoryRerankMode: 'rrf_jev',
           queryRewriteMode: 'off',
           enableGraphPpr: false,
@@ -11615,7 +11683,6 @@ async function runTests() {
       );
       const userHit69 = store69.searchProse({
         q: '暗号甲',
-        scope: 'lineage',
         limit: 30,
         matchIn: 'user',
       });
@@ -11627,7 +11694,6 @@ async function runTests() {
       assert.equal(userHit69.hits[0]?.matchSource, 'user', 'T69: matchIn=user 命中来源必须为 user');
       const proseHit69 = store69.searchProse({
         q: '暗号甲',
-        scope: 'lineage',
         limit: 30,
         matchIn: 'prose',
       });
@@ -11640,7 +11706,6 @@ async function runTests() {
       store69.createBookmark(t69b.id, '收藏标记', ['T69']);
       const bookmarkHit69 = store69.searchProse({
         q: '暗号甲',
-        scope: 'lineage',
         limit: 30,
         bookmarkedOnly: true,
       });
@@ -11664,7 +11729,6 @@ async function runTests() {
       assert.equal(
         store69.searchProse({
           q: '抹除秘密正文独有词',
-          scope: 'lineage',
           limit: 30,
           matchIn: 'prose',
         }).hits.length,
@@ -11672,7 +11736,7 @@ async function runTests() {
         'T69: user_deleted 回合不得被 searchProse 检索泄露',
       );
       assert.equal(
-        store69.searchProse({ q: '抹除秘密摘要', scope: 'lineage', limit: 30 }).hits.length,
+        store69.searchProse({ q: '抹除秘密摘要', limit: 30 }).hits.length,
         0,
         'T69: user_deleted 摘要不得进入检索结果',
       );
@@ -11700,7 +11764,6 @@ async function runTests() {
       store69.createBookmark(longTargetId, '长档收藏', ['T69-long']);
       const longBookmarkHit = store69.searchProse({
         q: '长档频词',
-        scope: 'lineage',
         limit: 10,
         bookmarkedOnly: true,
       });
@@ -11711,7 +11774,6 @@ async function runTests() {
       );
       const longUserHit = store69.searchProse({
         q: '长档频词',
-        scope: 'lineage',
         limit: 10,
         matchIn: 'user',
       });
@@ -12429,7 +12491,6 @@ async function runTests() {
         category: 'rule',
         content: '高级规则不可僭越。',
         activationPolicy: 'always',
-        constant: true,
         priority: 120,
       });
       const ruleA75 = makeStaticEntity({
@@ -12438,7 +12499,6 @@ async function runTests() {
         category: 'rule',
         content: '规则甲正文。',
         activationPolicy: 'always',
-        constant: true,
         priority: 100,
       });
       const ruleB75 = makeStaticEntity({
@@ -12447,7 +12507,6 @@ async function runTests() {
         category: 'rule',
         content: '规则乙正文。',
         activationPolicy: 'always',
-        constant: true,
         priority: 100,
       });
       const nonRule75 = makeStaticEntity({
@@ -12456,7 +12515,6 @@ async function runTests() {
         category: 'culture',
         content: '非规则文化词条。',
         activationPolicy: 'always',
-        constant: true,
         priority: 999,
       });
       const nonAlways75 = makeStaticEntity({
@@ -12465,7 +12523,6 @@ async function runTests() {
         category: 'rule',
         content: '非 always 规则不得进入 Critic 红线。',
         activationPolicy: 'auto',
-        constant: false,
         priority: 500,
       });
       const ref75 = extractCriticRuleReference([nonRule75, ruleB75, ruleHigh75, ruleA75, nonAlways75]);
@@ -12482,7 +12539,6 @@ async function runTests() {
         category: 'rule',
         content: '禁'.repeat(2000),
         activationPolicy: 'always',
-        constant: true,
         priority: 999,
       });
       const longRef75 = extractCriticRuleReference([longRule75, ruleA75]);
@@ -12499,7 +12555,6 @@ async function runTests() {
         category: 'rule',
         content: '当前可用规则正文。',
         activationPolicy: 'always',
-        constant: true,
         priority: 80,
         region: '北境',
       });
@@ -12509,7 +12564,6 @@ async function runTests() {
         category: 'rule',
         content: '未来阶段规则不得提前注入。',
         activationPolicy: 'always',
-        constant: true,
         priority: 90,
         minPhase: 2,
         region: '北境',
@@ -12520,7 +12574,6 @@ async function runTests() {
         category: 'rule',
         content: '王都区域规则不得跨区注入。',
         activationPolicy: 'always',
-        constant: true,
         priority: 95,
         region: '王都',
       });
@@ -12769,7 +12822,6 @@ async function runTests() {
         comment: '常驻信物规则',
         category: 'rule',
         activationPolicy: 'always',
-        constant: true,
         priority: 110,
         directoryVisibility: 'hidden',
         content: '常驻规则：{{user}} 拥有旧王朝血脉，{{protagonist}} 是持钥人。',
@@ -13209,7 +13261,6 @@ async function runTests() {
         comment: '血脉公理',
         category: 'rule',
         activationPolicy: 'always',
-        constant: true,
         priority: 120,
         directoryVisibility: 'hidden',
         content: '{{user}}持有旧王朝血脉；{{protagonist}}是唯一继承人。',
@@ -13814,9 +13865,11 @@ async function runTests() {
       console.log('✅ T83 fixed 作品拦截非默认面具 + initialBaseAge 落盘与 switchOpening 保留 PASSED');
     }
 
+    await runT89HardeningRegressions();
+
     await runV016RegressionTests(meta, initState, baseEntities);
 
-    console.log('\n🎉 DreamForge v0.16.0 应用插件系统与全站缺陷修复契约对抗套件（T1–T88）全部通过！');
+    console.log('\n🎉 DreamForge v0.16.0 应用插件系统与全站缺陷修复契约对抗套件（T1–T89）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }
@@ -13827,6 +13880,161 @@ async function runTests() {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     } catch { /* ignore Windows handle release delay */ }
   }
+}
+
+
+async function runT89HardeningRegressions(): Promise<void> {
+  // ==================== T89: 工程化加固回归（OPEN_LOOP_UPSERTED 局部更新 + 准入矩阵） ====================
+  {
+    const t89Meta = makeGenericMeta(true);
+    const t89State = makeGenericState('北境·雪原驿');
+    t89State.world.phase = 2;
+    t89State.openLoops = [
+      {
+        loopId: 't89_existing',
+        kind: 'threat',
+        title: '旧威胁伏笔',
+        detail: '旧详情',
+        status: 'progressed',
+        tensionStage: 'cracking',
+        createdTurnId: 't89_t1',
+        updatedTurnId: 't89_t1',
+      },
+    ];
+    const parsedExisting = DomainEventSchema.safeParse({
+      type: 'OPEN_LOOP_UPSERTED',
+      loopId: 't89_existing',
+      title: '旧威胁伏笔',
+      detail: '局部更新后的详情',
+    });
+    assert.equal(parsedExisting.success, true, 'T89: OPEN_LOOP_UPSERTED 省略 kind/status 必须通过 DomainEventSchema');
+    if (parsedExisting.success) {
+      assert.equal('kind' in parsedExisting.data, false, 'T89: schema 不得为省略的 kind 注入默认值');
+      assert.equal('status' in parsedExisting.data, false, 'T89: schema 不得为省略的 status 注入默认值');
+    }
+    const parsedNewLoop = DomainEventSchema.safeParse({
+      type: 'OPEN_LOOP_UPSERTED',
+      loopId: 't89_new',
+      title: '新建伏笔',
+      detail: '新建详情',
+    });
+    assert.equal(parsedNewLoop.success, true, 'T89: 新建伏笔省略 kind/status 必须通过 DomainEventSchema');
+    const t89Events: StoredDomainEvent[] = [];
+    if (parsedExisting.success) t89Events.push(makeStoredEvent('t89_e1', 't89_t2', 'chronicler', parsedExisting.data));
+    if (parsedNewLoop.success) t89Events.push(makeStoredEvent('t89_e2', 't89_t2', 'chronicler', parsedNewLoop.data));
+    assert.equal(t89Events.length, 2, 'T89: 两条 OPEN_LOOP_UPSERTED 事件解析必须成功');
+    const t89Projected = projectWorldState(t89State, t89Events, t89Meta);
+    const existingLoop = t89Projected.openLoops.find((loop) => loop.loopId === 't89_existing');
+    assert.equal(existingLoop?.kind, 'threat', 'T89: 局部更新不得覆盖已有 kind');
+    assert.equal(existingLoop?.status, 'progressed', 'T89: 局部更新不得覆盖已有 status');
+    assert.equal(existingLoop?.detail, '局部更新后的详情');
+    assert.equal(existingLoop?.tensionStage, 'cracking');
+    const createdLoop = t89Projected.openLoops.find((loop) => loop.loopId === 't89_new');
+    assert.equal(createdLoop?.kind, 'promise', 'T89: 新建伏笔省略 kind 必须回退 promise');
+    assert.equal(createdLoop?.status, 'open', 'T89: 新建伏笔省略 status 必须回退 open');
+
+    const t89State2 = makeGenericState('北境·雪原驿');
+    t89State2.world.phase = 2;
+    t89State2.characters['未登场乙'] = { ...t89State2.characters['陆青'], status: '未登场', location: '北境·雪原驿' };
+    t89State2.characters['已故丙'] = { ...t89State2.characters['陆青'], status: '已故', location: '北境·雪原驿' };
+    const aliveItem = makeStaticEntity({
+      id: 't89_alive', comment: '活物', category: 'item', region: '北境', activationPolicy: 'semantic', priority: 50,
+    });
+    const phaseOut = makeStaticEntity({
+      id: 't89_phase', comment: '跨阶段', category: 'item', minPhase: 3, region: '北境', activationPolicy: 'semantic', priority: 50,
+    });
+    const hiddenItem = makeStaticEntity({
+      id: 't89_hidden', comment: '隐秘物', category: 'item', directoryVisibility: 'hidden', region: '北境', activationPolicy: 'semantic', priority: 50,
+    });
+    const triggerUnmatched = makeStaticEntity({
+      id: 't89_trig_unmatched', comment: '触发未满足', category: 'item', region: '北境', triggers: { minElapsedDays: 99 }, activationPolicy: 'semantic', priority: 50,
+    });
+    const triggerMatched = makeStaticEntity({
+      id: 't89_trig_matched', comment: '触发已满足', category: 'item', region: '北境', triggers: { minElapsedDays: 0 }, activationPolicy: 'semantic', priority: 50,
+    });
+    const regionMismatch = makeStaticEntity({
+      id: 't89_region', comment: '跨区物', category: 'item', region: '王都', activationPolicy: 'semantic', priority: 50,
+    });
+    const deceasedChar = makeStaticEntity({
+      id: 't89_dead', comment: '已故者', category: 'character', mvuNames: ['已故丙'], region: '北境', activationPolicy: 'semantic', priority: 50,
+    });
+    const inactiveChar = makeStaticEntity({
+      id: 't89_inactive', comment: '未登场者', category: 'character', mvuNames: ['未登场乙'], region: '北境', activationPolicy: 'semantic', priority: 50,
+    });
+    const activeChar = makeStaticEntity({
+      id: 't89_active', comment: '活跃者', category: 'character', mvuNames: ['陆青'], region: '北境', activationPolicy: 'semantic', priority: 50,
+    });
+    const t89All = [
+      aliveItem, phaseOut, hiddenItem, triggerUnmatched, triggerMatched, regionMismatch,
+      deceasedChar, inactiveChar, activeChar,
+    ];
+    const evalAccess = (
+      entity: WorldPackEntity,
+      purpose: 'directory' | 'semantic_pool' | 'auto_channel' | 'presence' | 'constant',
+      extra: { unlockHiddenLore?: boolean } = {},
+    ) => evaluateEntityAccess(entity, t89State2, '北境', {
+      purpose,
+      meta: t89Meta,
+      allEntities: t89All,
+      ...extra,
+    });
+    assert.equal(evalAccess(aliveItem, 'directory').allowed, true, 'T89: 活跃普通词条 directory 准入');
+    const phaseDenied = evalAccess(phaseOut, 'directory');
+    assert.equal(phaseDenied.allowed, false, 'T89: 阶段不符必须拒绝');
+    assert.equal(phaseDenied.reason, 'phase_out_of_range');
+    assert.equal(evalAccess(phaseOut, 'semantic_pool').allowed, false, 'T89: 阶段门槛先于 semantic_pool');
+    assert.equal(evalAccess(phaseOut, 'semantic_pool', { unlockHiddenLore: true }).allowed, true, 'T89: 天眼模式豁免阶段门槛');
+    const hiddenDenied = evalAccess(hiddenItem, 'directory');
+    assert.equal(hiddenDenied.allowed, false, 'T89: hidden 词条未解锁目录不可见');
+    assert.equal(hiddenDenied.reason, 'hidden_in_directory');
+    assert.equal(evalAccess(hiddenItem, 'semantic_pool').allowed, true, 'T89: 语义池不因 hidden 拦截');
+    assert.equal(evalAccess(hiddenItem, 'directory', { unlockHiddenLore: true }).allowed, true);
+    const triggerDenied = evalAccess(triggerUnmatched, 'semantic_pool');
+    assert.equal(triggerDenied.allowed, false, 'T89: 未满足 triggers 必须拒绝');
+    assert.equal(triggerDenied.reason, 'triggers_not_matched');
+    assert.equal(triggerDenied.triggersInfo?.hasTriggers, true);
+    assert.equal(triggerDenied.triggersInfo?.matched, false);
+    assert.equal(evalAccess(triggerUnmatched, 'semantic_pool', { unlockHiddenLore: true }).allowed, true);
+    assert.equal(evalAccess(triggerMatched, 'directory').allowed, true, 'T89: 已满足 triggers 必须放行');
+    const regionDenied = evalAccess(regionMismatch, 'directory');
+    assert.equal(regionDenied.allowed, false, 'T89: 大区不兼容必须拒绝');
+    assert.equal(regionDenied.reason, 'region_mismatch');
+    const deadDirectory = evalAccess(deceasedChar, 'directory');
+    assert.equal(deadDirectory.allowed, false, 'T89: 已故角色目录必须拒绝');
+    assert.equal(deadDirectory.reason, 'deceased');
+    const deadConstant = evalAccess(deceasedChar, 'constant');
+    assert.equal(deadConstant.allowed, false, 'T89: constant 用途下已故角色必须拒绝');
+    assert.equal(deadConstant.reason, 'deceased');
+    assert.equal(evalAccess(deceasedChar, 'presence').allowed, false);
+    const inactivePresence = evalAccess(inactiveChar, 'presence');
+    assert.equal(inactivePresence.allowed, false, 'T89: 未登场角色 presence 必须拒绝');
+    assert.equal(inactivePresence.reason, 'character_inactive');
+    assert.equal(evalAccess(activeChar, 'presence').allowed, true, 'T89: 活跃角色 presence 必须放行');
+    const charCanon89 = new EntityCanonicalizer({ entities: t89All, state: t89State2 });
+    const weCanon89 = new WorldEntityCanonicalizer({ entities: t89All, state: t89State2 });
+    for (const entity of t89All) {
+      for (const purpose of ['directory', 'semantic_pool', 'auto_channel', 'presence', 'constant'] as const) {
+        const direct = evaluateEntityAccess(entity, t89State2, '北境', {
+          purpose,
+          meta: t89Meta,
+          allEntities: t89All,
+        });
+        const reused = evaluateEntityAccess(entity, t89State2, '北境', {
+          purpose,
+          meta: t89Meta,
+          allEntities: t89All,
+          charCanonicalizer: charCanon89,
+          worldEntityCanonicalizer: weCanon89,
+        });
+        assert.deepEqual(reused, direct, `T89: canonicalizer 复用必须与默认构造等价 (${entity.id}/${purpose})`);
+      }
+    }
+    assert.equal(evalAccess(deceasedChar, 'auto_channel').reason, 'deceased', 'T89: auto_channel 必须拦截已故角色');
+    assert.equal(evalAccess(inactiveChar, 'auto_channel').reason, 'character_inactive', 'T89: auto_channel 必须拦截未登场角色');
+    console.log('✅ T89 OPEN_LOOP_UPSERTED 局部更新保真 + evaluateEntityAccess 准入矩阵等价 PASSED');
+  }
+
+
 }
 
 runTests().catch((err) => {

@@ -45,7 +45,6 @@ import {
   shouldSyncConditionDraft,
 } from '../../src/web/components/ConditionSpecEditor.js';
 import {
-  normalizeOpeningInitialStateOverrides,
   resolveEffectiveOpeningPreview,
 } from '../../src/shared/opening-state.js';
 import { inspectMergedTextRules } from '../../src/shared/text-rules.js';
@@ -1023,8 +1022,7 @@ async function main() {
 
   const quickEntity62: WorldPackEntity = {
     id: 'ent_quick', comment: 'Quick', category: 'character', entityScope: 'single', minPhase: 1, maxPhase: null,
-    mvuNames: ['Quick'], aliases: [], keywords: [], card: '', content: '首句正文。第二句。', constant: false,
-    activationPolicy: 'auto', priority: 50,
+    mvuNames: ['Quick'], aliases: [], keywords: [], card: '', content: '首句正文。第二句。', activationPolicy: 'auto', priority: 50,
   };
   assert.equal(validateQuickEntityDraft(quickEntity62, [], true).comment, undefined);
   assert.ok(validateQuickEntityDraft({ ...quickEntity62, comment: ' ' }, [], true).comment);
@@ -1035,7 +1033,7 @@ async function main() {
   assert.equal(resolveQuickEntityCard(quickEntity62), '首句正文。');
   assert.equal(resolveQuickEntityCard({ ...quickEntity62, card: '手写摘要' }), '手写摘要');
   assert.equal(
-    resolveQuickEntityCard({ ...quickEntity62, constant: true, activationPolicy: 'auto' }),
+    resolveQuickEntityCard({ ...quickEntity62, activationPolicy: 'auto' }),
     '首句正文。',
     'P4-R2: 原常驻词条切到 auto 后必须按当前策略补卡',
   );
@@ -2367,7 +2365,7 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     let r4Persisted = demoMeta;
     for (const testCase of r4Cases) {
       const updated = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
-        method: 'PUT',
+        method: 'PATCH',
         body: JSON.stringify({
           uiConfig: {
             sidebarLayout: structuredClone(testCase.patch),
@@ -2398,13 +2396,13 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
       { uiConfig: { sidebarLayout: { hiddenSections: ['overview'], futurePanel: { density: 'compact' } } } },
     ]) {
       const badRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
-        method: 'PUT',
+        method: 'PATCH',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(invalidBody),
       });
       assert.equal(badRes.status, 400, `R4: 非法 sidebarLayout 载荷必须返回 400：${JSON.stringify(invalidBody)}`);
     }
-    console.log('✅ R4 sidebarLayout hiddenSections 白名单 PUT 往返、空数组删键与非法旧键 400 校验通过，并保留微件、规则与资产！\n');
+    console.log('✅ R4 sidebarLayout hiddenSections 白名单 PATCH 往返、空数组删键与非法旧键 400 校验通过，并保留微件、规则与资产！\n');
 
     // 4.1 通过 PATCH /api/worldpacks/:id/meta 动态新增第 3 个微件并验证持久化
     const customWidget: WorldPackUiExtension = {

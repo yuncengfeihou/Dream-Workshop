@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { PresetDocument, WorldPackEntity, WorldPackMeta, WorldPackOpening } from '../../shared/types.js';
+import type { WorldPackEntity, WorldPackMeta, WorldPackOpening } from '../../shared/types.js';
 import { ASSET_EXT_MIME, ASSET_FILE_RE } from '../../shared/ui-state.js';
 import { lintWorldPack } from '../../shared/worldpack-linter.js';
 import { WorldPackJsonImportSchema } from '../../shared/worldpack-schemas.js';
@@ -138,6 +138,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
 
   app.delete('/api/worldpacks/:id', async (c) => {
     const id = safeWorldPackKey(c.req.param('id'));
+    const existed = fs.existsSync(path.join(worldPacksDir, `${id}.worldpack.sqlite`));
     const deletedSaveIds: string[] = [];
     if (fs.existsSync(savesDir)) {
       for (const f of fs.readdirSync(savesDir).filter((x) => x.endsWith('.sqlite'))) {
@@ -199,7 +200,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
         }
       }
     }
-    return c.json({ ok: true, deletedSaveIds, deletedPresetIds, detachedPresetIds });
+    return c.json({ ok: true, deleted: existed, deletedSaveIds, deletedPresetIds, detachedPresetIds });
   });
 
   app.get('/api/worldpacks/:id/export-json', (c) => {
@@ -278,7 +279,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     const initialState = alignInitialStateWithMeta(data.initialState, meta);
     const entities: WorldPackEntity[] = data.entities.map((entity) => ({
       ...entity,
-      constant: entity.constant ?? entity.activationPolicy === 'always',
+      activationPolicy: entity.activationPolicy ?? 'semantic',
       region: entity.region?.trim() || undefined,
       triggers: entity.triggers ?? undefined,
       physiologyAnchor: entity.physiologyAnchor?.trim() || undefined,

@@ -17,7 +17,6 @@ import path from 'node:path';
 import type {
   DomainEventPayload,
   FloorMemoryRecord,
-  OpenLoopItem,
   WorldPackEntity,
 } from '../../../src/shared/types.js';
 import { DATA_DIR, getExternalPaths, resolveExternalDir } from '../../../src/server/config.js';

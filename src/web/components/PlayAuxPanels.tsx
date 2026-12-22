@@ -5,7 +5,6 @@ import {
   ExternalLink,
   List,
   Loader2,
-  Search,
   Star,
   Trash2,
   X,
@@ -413,7 +412,6 @@ export const DirectoryDrawerPanel: React.FC<DirectoryDrawerPanelProps> = ({
     try {
       const res = await api.searchSaveProse(saveId, {
         q,
-        scope: 'lineage',
         limit: 30,
         matchIn:
           activeFilter === 'prose' ? 'prose' : activeFilter === 'user' ? 'user' : 'all',

@@ -22,7 +22,6 @@ import { mergeUiStatePatch, sanitizeUiState } from '../../src/shared/ui-state.js
 import { resolveUiTheme } from '../../src/shared/themes.js';
 import { buildWidgetSnapshot, compileSandboxWidgetSrcDoc } from '../../src/shared/widget-sdk.js';
 import type {
-  ActionIntent,
   CopilotMessageRecord,
   DirectorBeatSheet,
   FloorMemoryRecord,
@@ -178,7 +177,6 @@ function makeTestEntities(): WorldPackEntity[] {
       keywords: ['长老'],
       card: '机关馆守门人，掌管档案库钥匙',
       content: '常驻长老在机关馆值守三十年，最恨他人欺瞒。',
-      constant: true,
       activationPolicy: 'always',
       directoryVisibility: 'always',
       shortHook: '机关馆守门人',
@@ -198,7 +196,6 @@ function makeTestEntities(): WorldPackEntity[] {
       keywords: ['白鸦'],
       card: '西市情报贩子',
       content: '白鸦极擅打探消息。',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       shortHook: '西市线人',
@@ -218,7 +215,6 @@ function makeTestEntities(): WorldPackEntity[] {
       keywords: ['军营'],
       card: '北境前线大营',
       content: '驻扎在雪线之外的重甲兵营。',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       shortHook: '北境重甲军营',
@@ -238,7 +234,6 @@ function makeTestEntities(): WorldPackEntity[] {
       keywords: ['黑铁'],
       card: '边镇私锻军械案',
       content: '涉及边境走私的案子。',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       shortHook: '边镇私锻军械案',
@@ -489,7 +484,7 @@ async function main() {
     const winTurn5 = { ...rootTurn, id: 't_win_5', turnIndex: 5, userInput: '第5回行动' };
     const p2Turbo = assemblePass2WriterPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset,
       presetEngine,
       state: initState,
@@ -501,7 +496,7 @@ async function main() {
     });
     const p2Deep = assemblePass2WriterPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset,
       presetEngine,
       state: initState,
@@ -522,7 +517,6 @@ async function main() {
       'B4: L0 与 L1 卷宗必须使用粗粒度 XML 外壳',
     );
     const hotMsgDeep = String(p2Deep.messages[p2Deep.messages.length - 1].content);
-    const hotMsgTurbo = String(p2Turbo.messages[p2Turbo.messages.length - 1].content);
     assert.ok(
       hotMsgDeep.includes('<turn_context>') &&
         hotMsgDeep.includes('<live_directory>') &&
@@ -556,7 +550,7 @@ async function main() {
     };
     const p2TurboHot = assemblePass2WriterPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset: presetWithHotDir,
       presetEngine,
       state: initState,
@@ -568,7 +562,7 @@ async function main() {
     });
     const p2DeepHot = assemblePass2WriterPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset: presetWithHotDir,
       presetEngine,
       state: initState,
@@ -1383,11 +1377,11 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.equal(projected45.protagonist.meters.focus, 35, 'B3-1: 批量事件投影必须保持 100% 精确');
 
     // B6A: 线性存档检索前缀边界隔离 + 物理分叉互不污染
-    const mainSearch = b3Store.searchProse({ q: '平行线分支', scope: 'lineage', limit: 10 });
+    const mainSearch = b3Store.searchProse({ q: '平行线分支', limit: 10 });
     assert.equal(mainSearch.hits.length, 0, 'B6A: 分叉平行线正文绝不得污染主线存档检索');
     const forkPrefixSearch = b3ForkStore.searchProse({ q: '平行线分支', targetTurnId: forkAnchorId, limit: 10 });
     assert.equal(forkPrefixSearch.hits.length, 0, 'B6A: 传入 targetTurnId 前缀时不得命中目标节点之后的回合');
-    const forkAllSearch = b3ForkStore.searchProse({ q: '平行线分支', scope: 'all', limit: 10 });
+    const forkAllSearch = b3ForkStore.searchProse({ q: '平行线分支', limit: 10 });
     const altHit = forkAllSearch.hits.find((h) => h.turnId === altTurn21.id);
     assert.ok(altHit && altHit.snippet.includes('平行线分支') && altHit.highlightRanges.length > 0);
     b3ForkStore.close();
@@ -1485,20 +1479,19 @@ document.getElementById('root').textContent = s.saveTitle;
     console.log('--- [11/13] B6A 全文检索与 B6B 收藏（Schema v4） ---');
     if (!store) throw new Error('SaveStore 未初始化');
     const b6Store = store;
-    const multiSearch = b6Store.searchProse({ q: '寒铁军营', scope: 'lineage', limit: 30 });
+    const multiSearch = b6Store.searchProse({ q: '寒铁军营', limit: 30 });
     assert.ok(multiSearch.total > 0, 'B6A: 多字检索必须命中');
     assert.ok(
       multiSearch.hits.some((h) => h.matchSource !== 'user' && h.snippet.includes('寒铁军营')),
       'B6A: 正文命中必须回表生成原文片段与高亮',
     );
-    const singleCharSearch = b6Store.searchProse({ q: '剑', scope: 'lineage', limit: 10 });
+    const singleCharSearch = b6Store.searchProse({ q: '剑', limit: 10 });
     assert.ok(
       singleCharSearch.hits.some((h) => h.turnId === rootTurn.id),
       'B6A: 单字查询必须回表 instr 兜底命中序幕正文',
     );
     const orFallbackSearch = b6Store.searchProse({
       q: '寒铁 绝对不存在的词XYZ',
-      scope: 'lineage',
       limit: 10,
     });
     assert.ok(orFallbackSearch.total > 0, 'B6A: AND 粗筛零命中必须回退 OR 散词命中');
@@ -1777,7 +1770,7 @@ document.getElementById('root').textContent = s.saveTitle;
     ];
     const copilotPrompt = assembleCopilotPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset: { name: '测试预设' },
       state: stateForCopilot,
       l2Volumes: fakeVolumes,
@@ -1835,7 +1828,7 @@ document.getElementById('root').textContent = s.saveTitle;
 
     const eyePrompt = assembleCopilotPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset: { name: '测试预设' },
       state: stateForCopilot,
       l2Volumes: [],
@@ -1950,14 +1943,14 @@ document.getElementById('root').textContent = s.saveTitle;
       /序幕阶段/,
       'B7: 推进到第 1 回合后必须禁止再切换开场白',
     );
-    const cotSearchHit = b7Store.searchProse({ q: mainThinkingMarker, scope: 'all', limit: 10 });
+    const cotSearchHit = b7Store.searchProse({ q: mainThinkingMarker, limit: 10 });
     assert.equal(cotSearchHit.total, 0, 'B7: 思维链绝对不可进入 turns_prose_fts 检索');
 
     const b7PresetEngine = new PresetEngine(path.join(tmpDir, 'presets_b7'));
     const defaultPreset = buildDefaultNativePreset();
     const pass2WithCotHistory = assemblePass2WriterPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset: defaultPreset,
       presetEngine: b7PresetEngine,
       state: makeInitialState(),
@@ -2005,7 +1998,7 @@ document.getElementById('root').textContent = s.saveTitle;
 
     const copilotPromptNoCot = assembleCopilotPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset: { name: '测试预设' },
       state: stateForCopilot,
       l2Volumes: [],
@@ -2264,7 +2257,7 @@ document.getElementById('root').textContent = s.saveTitle;
       );
       const p2Res = assemblePass2WriterPrompt({
         meta,
-        constantEntities: entities.filter((e) => e.constant),
+        constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
         preset,
         presetEngine,
         state: initState,
@@ -2285,7 +2278,7 @@ document.getElementById('root').textContent = s.saveTitle;
       }
       const cpRes = assembleCopilotPrompt({
         meta,
-        constantEntities: entities.filter((e) => e.constant),
+        constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
         preset: { name: '测试预设' },
         state: stateForCopilot,
         l2Volumes: fix3Volumes,
@@ -2310,7 +2303,7 @@ document.getElementById('root').textContent = s.saveTitle;
     // 当全部卷宗都被更大 L1 滑窗覆盖时，Copilot volumesChars 必须精确为 0 且不产生空 <story_volumes>
     const cpAllFiltered = assembleCopilotPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset: { name: '测试预设' },
       state: stateForCopilot,
       l2Volumes: [fix3Volumes[0]],
@@ -2339,7 +2332,7 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.equal(repairedTurn.proseVersion, beforeVer + 1, 'Fix-4: 精修落库必须递增 proseVersion');
     assert.equal(repairedTurn.guardrailAlerts.length, 0, 'Fix-4: clearGuardrailAlerts 必须清空告警');
     assert.ok(
-      store.searchProse({ q: '锦绣山河', scope: 'all', limit: 10 }).hits.some((h) => h.turnId === lockTurn.id),
+      store.searchProse({ q: '锦绣山河', limit: 10 }).hits.some((h) => h.turnId === lockTurn.id),
       'Fix-4: 精修落库必须同步更新 FTS 索引',
     );
 
@@ -2465,7 +2458,7 @@ document.getElementById('root').textContent = s.saveTitle;
     // skew: 18 条消息中 .slice(-16) 从 idx=2 ('assistant' 回答1) 开始；裁剪后首条必须为 user 且无连续同角色
     const skewedPrompt = assembleCopilotPrompt({
       meta,
-      constantEntities: entities.filter((e) => e.constant),
+      constantEntities: entities.filter((e) => e.activationPolicy === 'always'),
       preset: { name: '测试预设' },
       state: stateForCopilot,
       l2Volumes: [],
@@ -2793,7 +2786,7 @@ document.getElementById('root').textContent = s.saveTitle;
     };
     for (const mode of ['card', 'snippet', 'full_prose'] as const) {
       const assembled = assemblePass2WriterPrompt({
-        meta, constantEntities: entities.filter((entity) => entity.constant), preset, presetEngine,
+        meta, constantEntities: entities.filter((entity) => entity.activationPolicy === 'always'), preset, presetEngine,
         state: initState, l2Volumes: [], windowTurns: [rootTurn],
         compiled: {
           ...r3Compiled,
@@ -2839,7 +2832,7 @@ document.getElementById('root').textContent = s.saveTitle;
       globalThis.fetch = originalFetchR3;
     }
     const copilot = assembleCopilotPrompt({
-      meta, constantEntities: entities.filter((entity) => entity.constant), preset: { name: 'R3' },
+      meta, constantEntities: entities.filter((entity) => entity.activationPolicy === 'always'), preset: { name: 'R3' },
       state: initState, l2Volumes: [], windowTurns: [rootTurn], compiled: r3Compiled,
       history: [], question: 'R3', persona: 'companion', unlockHiddenLore: false, textRules: DEFAULT_GLOBAL_TEXT_RULES,
     });
@@ -2860,7 +2853,7 @@ document.getElementById('root').textContent = s.saveTitle;
     ];
     const budgetCompiled: CompiledTurnContext = { ...r3Compiled, recalledMemories: r3BudgetMemories, memoryDiagnostics: r3Diagnostics, proseSnippetsByTurnId: new Map() };
     const budgetPass2 = assemblePass2WriterPrompt({
-      meta, constantEntities: entities.filter((entity) => entity.constant), preset, presetEngine,
+      meta, constantEntities: entities.filter((entity) => entity.activationPolicy === 'always'), preset, presetEngine,
       state: initState, l2Volumes: [], windowTurns: [rootTurn], compiled: budgetCompiled,
       directorSheet: turboSheet, actionIntent: { text: 'R3', directorMode: 'turbo' }, recalledMemoryBudgetChars: budget,
     });
@@ -2932,7 +2925,6 @@ document.getElementById('root').textContent = s.saveTitle;
     };
     const shortMarked = markOpeningMiddle('short', makeR3Opening(1076));
     const longMarked = markOpeningMiddle('long', makeR3Opening(3976));
-    const shortOpening = shortMarked.prose;
     const longOpening = longMarked.prose;
     const openingCases = [
       { name: 'short', ...shortMarked },

@@ -111,6 +111,12 @@ export interface WorldPackEditorRouteDeps {
 
 export interface SaveDetailResponse {
   meta: SaveMeta;
+  resolvedPresetId: string | null;
+  presetFallback?: {
+    missingPresetId: string;
+    resolvedPresetId: string;
+    resolvedPresetName: string;
+  };
   worldPackMeta: WorldPackMeta;
   worldPackOpenings: WorldPackOpening[];
   hasReferenceCanon: boolean;

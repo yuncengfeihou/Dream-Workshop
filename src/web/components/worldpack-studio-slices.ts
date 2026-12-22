@@ -271,6 +271,6 @@ export function validateQuickEntityDraft(
 }
 
 export function resolveQuickEntityCard(entity: WorldPackEntity): string {
-  const policy = entity.activationPolicy || (entity.constant ? 'always' : 'semantic');
+  const policy = entity.activationPolicy || 'semantic';
   return policy !== 'always' && !entity.card.trim() ? deriveEntityCard(entity.content) : entity.card;
 }

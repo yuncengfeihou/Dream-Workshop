@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { DfSelect } from './DfSelect.js';
-import { AlertTriangle, Layers, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { hasAnyCondition } from '../../shared/world-capabilities.js';
 import type {
   CustomModuleDef,

@@ -782,7 +782,7 @@ function describeSingleEventDiff(params: {
       const aLoop = next.openLoops.find((l) => l.loopId === p.loopId);
       const stripTurn = (l: typeof bLoop) => (l ? { ...l, updatedTurnId: '' } : null);
       if (JSON.stringify(stripTurn(bLoop)) === JSON.stringify(stripTurn(aLoop))) return null;
-      return `未决事项「${p.title}」[${p.status}]`;
+      return `未决事项「${p.title}」[${p.status ?? aLoop?.status ?? bLoop?.status ?? 'open'}]`;
     }
 
     case 'FACT_LEARNED': {

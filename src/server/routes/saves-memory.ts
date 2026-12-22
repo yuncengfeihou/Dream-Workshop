@@ -1,30 +1,113 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import type { FloorMemoryRecord, OpenLoopItem, PipelineNotice } from '../../shared/types.js';
+import {
+  OpenLoopKindSchema,
+  OpenLoopStatusSchema,
+  OpenLoopTensionStageSchema,
+  type PipelineNotice,
+} from '../../shared/types.js';
 import { mergeTextRules } from '../../shared/text-rules.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import { rebuildL2VolumeById } from '../engine/pass3-aftermath.js';
 import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
 import { embedSingle, getLastEmbeddingError } from '../llm/embedding.js';
+import { readJsonBody } from './http-utils.js';
 import type { SaveMemoryRouteDeps } from './route-deps.js';
 
 const MAX_TRIGGER_AFTER_DAY = 36500;
 
-function parseTriggerAfterDay(
-  raw: unknown,
-  allowNull: boolean,
-): { ok: true; value: number | null | undefined } | { ok: false; error: string } {
-  if (raw === undefined) return { ok: true, value: undefined };
-  if (raw === null) return { ok: true, value: allowNull ? null : undefined };
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-    return { ok: false, error: 'triggerAfterDay 必须为 0–36500 之间的有限数字' };
-  }
-  const rounded = Math.round(raw);
-  if (rounded < 0 || rounded > MAX_TRIGGER_AFTER_DAY) {
-    return { ok: false, error: 'triggerAfterDay 必须在 0–36500 之间' };
-  }
-  return { ok: true, value: rounded };
+function formatZodIssues(error: z.ZodError): Array<{ path: string; message: string }> {
+  return error.issues.map((issue) => ({
+    path: issue.path.join('.'),
+    message: issue.message,
+  }));
 }
+
+const OpenLoopCreateBodySchema = z
+  .object({
+    loopId: z.string().trim().min(1).optional(),
+    kind: OpenLoopKindSchema.default('task'),
+    title: z.string().trim().min(1, '事项标题不能为空').max(200),
+    detail: z.string().max(4000).optional(),
+    owner: z.string().max(200).optional(),
+    counterparty: z.string().max(200).optional(),
+    dueHint: z.string().max(500).optional(),
+    exactQuote: z.string().max(4000).optional(),
+    resolutionNote: z.string().max(4000).optional(),
+    triggerAfterDay: z.number().int().min(0).max(MAX_TRIGGER_AFTER_DAY).optional(),
+    status: OpenLoopStatusSchema.default('open'),
+    tensionStage: OpenLoopTensionStageSchema.optional(),
+  })
+  .strict();
+
+const OpenLoopPatchBodySchema = z
+  .object({
+    kind: OpenLoopKindSchema.optional(),
+    title: z.string().max(200).optional(),
+    detail: z.string().max(4000).optional(),
+    owner: z.string().max(200).nullable().optional(),
+    counterparty: z.string().max(200).nullable().optional(),
+    dueHint: z.string().max(500).nullable().optional(),
+    resolutionNote: z.string().max(4000).nullable().optional(),
+    exactQuote: z.string().max(4000).nullable().optional(),
+    triggerAfterDay: z.number().int().min(0).max(MAX_TRIGGER_AFTER_DAY).nullable().optional(),
+    status: OpenLoopStatusSchema.optional(),
+    tensionStage: OpenLoopTensionStageSchema.nullable().optional(),
+  })
+  .strict();
+
+export const FloorMemoryPatchSchema = z
+  .object({
+    eraDate: z.string().max(200).optional(),
+    location: z.string().max(500).optional(),
+    region: z.string().max(200).optional(),
+    summary: z.string().max(20000).optional(),
+    arcTag: z.string().max(200).optional(),
+    presentEntities: z.array(z.string().max(200)).max(200).optional(),
+    mentionedEntities: z.array(z.string().max(200)).max(200).optional(),
+    locations: z.array(z.string().max(200)).max(200).optional(),
+    keyActions: z
+      .array(
+        z
+          .object({
+            actor: z.string().max(200),
+            target: z.string().max(200).optional(),
+            action: z.string().max(2000),
+            outcome: z.string().max(2000),
+          })
+          .strict(),
+      )
+      .max(200)
+      .optional(),
+    exactQuotes: z
+      .array(
+        z
+          .object({
+            speaker: z.string().max(200),
+            quote: z.string().max(4000),
+            context: z.string().max(4000),
+          })
+          .strict(),
+      )
+      .max(200)
+      .optional(),
+    commitments: z.array(z.string().max(1000)).max(200).optional(),
+    infoTransfers: z
+      .array(
+        z
+          .object({
+            from: z.string().max(200),
+            to: z.string().max(200),
+            content: z.string().max(4000),
+          })
+          .strict(),
+      )
+      .max(200)
+      .optional(),
+    notableDetails: z.array(z.string().max(1000)).max(200).optional(),
+    privateNotes: z.string().max(4000).optional(),
+  })
+  .strict();
 
 export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
   const { app, openSave, openWorldPack, lifecycle, presetEngine, projectCanonicalState } = deps;
@@ -41,7 +124,17 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
 
   app.patch('/api/saves/:id/memories/:memoryId', async (c) => {
     const memoryId = c.req.param('memoryId');
-    const body = (await c.req.json()) as Partial<FloorMemoryRecord>;
+    const parsedBody = FloorMemoryPatchSchema.safeParse(await readJsonBody(c));
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: parsedBody.error.issues[0]?.message || '记忆参数不正确',
+          issues: formatZodIssues(parsedBody.error),
+        },
+        400,
+      );
+    }
+    const body = parsedBody.data;
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),
       label: '修改记忆卡片',
@@ -126,11 +219,18 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
   });
 
   app.post('/api/saves/:id/open-loops', async (c) => {
-    const body = (await c.req.json()) as Partial<OpenLoopItem>;
-    if (!body.title?.trim()) return c.json({ error: '事项标题不能为空' }, 400);
-    const triggerParsed = parseTriggerAfterDay(body.triggerAfterDay, false);
-    if (!triggerParsed.ok) return c.json({ error: triggerParsed.error }, 400);
-    const triggerAfterDay = triggerParsed.value === null ? undefined : triggerParsed.value;
+    const parsedBody = OpenLoopCreateBodySchema.safeParse(await readJsonBody(c));
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: parsedBody.error.issues[0]?.message || '伏笔事项参数不正确',
+          issues: formatZodIssues(parsedBody.error),
+        },
+        400,
+      );
+    }
+    const body = parsedBody.data;
+    const triggerAfterDay = body.triggerAfterDay;
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),
       label: '新增伏笔事项',
@@ -138,22 +238,22 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
       abortCopilot: true,
       run: (store, meta) => {
         const wp = openWorldPack(meta.worldPackId);
-        const loopId = body.loopId?.trim() || `loop_${crypto.randomBytes(4).toString('hex')}`;
+        const loopId = body.loopId || `loop_${crypto.randomBytes(4).toString('hex')}`;
         const inserted = store.appendDomainEvents(meta.headTurnId, [
           {
             source: 'user_edit',
             payload: {
               type: 'OPEN_LOOP_UPSERTED',
               loopId,
-              kind: body.kind || 'task',
-              title: body.title!.trim(),
-              detail: body.detail?.trim() || body.title!.trim(),
+              kind: body.kind,
+              title: body.title,
+              detail: body.detail?.trim() || body.title,
               owner: body.owner?.trim() || undefined,
               counterparty: body.counterparty?.trim() || undefined,
               dueHint: body.dueHint?.trim() || undefined,
               triggerAfterDay,
               exactQuote: body.exactQuote?.trim() || undefined,
-              status: body.status || 'open',
+              status: body.status,
               tensionStage: body.tensionStage,
               resolutionNote: body.resolutionNote?.trim() || undefined,
             },
@@ -167,17 +267,17 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
 
   app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
     const loopId = c.req.param('loopId');
-    const body = (await c.req.json()) as Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage' | 'exactQuote'>> & {
-      owner?: string | null;
-      counterparty?: string | null;
-      dueHint?: string | null;
-      resolutionNote?: string | null;
-      triggerAfterDay?: number | null;
-      tensionStage?: OpenLoopItem['tensionStage'] | null;
-      exactQuote?: string | null;
-    };
-    const triggerParsed = parseTriggerAfterDay(body.triggerAfterDay, true);
-    if (!triggerParsed.ok) return c.json({ error: triggerParsed.error }, 400);
+    const parsedBody = OpenLoopPatchBodySchema.safeParse(await readJsonBody(c));
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: parsedBody.error.issues[0]?.message || '伏笔事项参数不正确',
+          issues: formatZodIssues(parsedBody.error),
+        },
+        400,
+      );
+    }
+    const body = parsedBody.data;
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),
       label: '更新伏笔事项',
@@ -214,10 +314,10 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
                 body.counterparty !== undefined ? body.counterparty?.trim() || undefined : existing.counterparty,
               dueHint: body.dueHint !== undefined ? body.dueHint?.trim() || undefined : existing.dueHint,
               triggerAfterDay:
-                triggerParsed.value === null
+                body.triggerAfterDay === null
                   ? undefined
-                  : triggerParsed.value !== undefined
-                    ? triggerParsed.value
+                  : body.triggerAfterDay !== undefined
+                    ? body.triggerAfterDay
                     : existing.triggerAfterDay,
               exactQuote:
                 body.exactQuote === null
@@ -283,13 +383,21 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
           worldPackId: meta.worldPackId,
         })?.preset;
         const textRules = mergeTextRules(getGlobalTextRules(), preset?.textRules, wpMeta.textRules);
-        const volume = await rebuildL2VolumeById({
-          saveStore: store,
-          volumeId,
-          textRules,
-          signal: c.req.raw.signal,
-        });
-        return c.json({ ok: true, volume });
+        try {
+          const volume = await rebuildL2VolumeById({
+            saveStore: store,
+            volumeId,
+            textRules,
+            signal: c.req.raw.signal,
+          });
+          return c.json({ ok: true, volume });
+        } catch (err) {
+          if (err instanceof SaveLifecycleHttpError) throw err;
+          return c.json(
+            { error: `卷宗重建失败：${err instanceof Error ? err.message : String(err)}` },
+            502,
+          );
+        }
       },
     });
   });

@@ -9,7 +9,6 @@ import {
 import type {
   CharacterLiveState,
   CustomMeterDef,
-  CustomModuleLiveState,
   EpistemicFact,
   LiveWorldState,
   PipelineNotice,
@@ -1004,7 +1003,7 @@ export function projectWorldState(
             ev.source === 'user_edit' && Boolean(p.clearFields?.includes(field));
           state.openLoops.push({
             ...cur,
-            kind: p.kind || cur.kind,
+            kind: p.kind ?? cur.kind,
             title: p.title || cur.title,
             detail: p.detail || cur.detail,
             owner: shouldClear('owner') ? undefined : ownerCanon || cur.owner,
@@ -1014,7 +1013,7 @@ export function projectWorldState(
               ? undefined
               : p.triggerAfterDay !== undefined ? p.triggerAfterDay : cur.triggerAfterDay,
             exactQuote: shouldClear('exactQuote') ? undefined : p.exactQuote || cur.exactQuote,
-            status: p.status,
+            status: p.status ?? cur.status,
             tensionStage: shouldClear('tensionStage') ? undefined : p.tensionStage || cur.tensionStage,
             resolutionNote: shouldClear('resolutionNote') ? undefined : p.resolutionNote || cur.resolutionNote,
             updatedTurnId: ev.turnId,
@@ -1022,7 +1021,7 @@ export function projectWorldState(
         } else {
           state.openLoops.push({
             loopId: p.loopId,
-            kind: p.kind,
+            kind: p.kind ?? 'promise',
             title: p.title,
             detail: p.detail,
             owner: ownerCanon,
@@ -1030,7 +1029,7 @@ export function projectWorldState(
             dueHint: p.dueHint,
             triggerAfterDay: p.triggerAfterDay,
             exactQuote: p.exactQuote,
-            status: p.status,
+            status: p.status ?? 'open',
             tensionStage: p.tensionStage,
             resolutionNote: p.resolutionNote,
             createdTurnId: ev.turnId,

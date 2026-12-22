@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownToLine,
   ClipboardCopy,
-  Download,
-  FileText,
   Radio,
   RefreshCw,
   Save,
@@ -13,6 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { notifyAuthRequired } from '../api.js';
 import { applyClientLogSettings, getClientEnvSummary } from '../logger.js';
 import { DfSelect } from './DfSelect.js';
 import { useConfirmDialog } from './DialogModal.js';
@@ -289,6 +288,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
           fetch(`/api/logs/tail?${p.toString()}`),
           fetch(`/api/logs/stats?${sp.toString()}`),
         ]);
+        if (tailRes.status === 401 || statRes.status === 401) notifyAuthRequired();
         if (!tailRes.ok) throw new Error(`HTTP ${tailRes.status}`);
         const tail = (await tailRes.json()) as { entries: LogEntry[]; truncated: boolean };
         setEntries(tail.entries);
@@ -317,6 +317,10 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
   const loadSettings = useCallback(async () => {
     try {
       const res = await fetch('/api/logs/settings');
+      if (res.status === 401) {
+        notifyAuthRequired();
+        return;
+      }
       if (res.ok) {
         const j = (await res.json()) as { settings: LogSettings };
         setSettings(j.settings);
@@ -444,6 +448,10 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
   const handleCopyDiagnostic = async () => {
     try {
       const res = await fetch('/api/logs/diagnostic');
+      if (res.status === 401) {
+        notifyAuthRequired();
+        return;
+      }
       const text = await res.text();
       const env = `## 当前浏览器环境\n${JSON.stringify(getClientEnvSummary(), null, 2)}\n\n`;
       const ok = await copyText(env + text);
@@ -468,6 +476,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(settingsDraft),
       });
+      if (res.status === 401) notifyAuthRequired();
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const j = (await res.json()) as { settings: LogSettings };
       setSettings(j.settings);
@@ -484,6 +493,10 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
   const handleResetSettings = async () => {
     try {
       const res = await fetch('/api/logs/settings/reset', { method: 'POST' });
+      if (res.status === 401) {
+        notifyAuthRequired();
+        return;
+      }
       const j = (await res.json()) as { settings: LogSettings };
       setSettings(j.settings);
       setSettingsDraft(j.settings);
@@ -510,6 +523,7 @@ export const LogsPanel: React.FC<LogsPanelProps> = ({ onToast }) => {
     try {
       const qs = olderThanDays !== undefined ? `?olderThanDays=${olderThanDays}` : '';
       const res = await fetch(`/api/logs${qs}`, { method: 'DELETE' });
+      if (res.status === 401) notifyAuthRequired();
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       showToast('日志已清理');
       await load();

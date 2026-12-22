@@ -106,7 +106,7 @@ export function stepDirectorOnTurn(params: {
   recentTurns: TurnRecord[];
   parentTurnId: string;
 }): { birthPacingEvent: DomainEventPayload; directorPacket: DirectorPacket } {
-  const { stateBefore, parentTurnEvents, actionIntent, compiled, meta, preset, recentTurns, parentTurnId } = params;
+  const { stateBefore, parentTurnEvents, actionIntent, compiled, meta, preset, recentTurns } = params;
   const cadence = resolveEffectiveNarrativeCadence(meta, preset);
   const pacing = structuredClone(stateBefore.director?.pacing || emptyPacing());
   let pending = structuredClone(stateBefore.director?.pendingCue);

@@ -1,4 +1,4 @@
-import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import React, { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { interpolateProtagonistPlaceholders } from '../../shared/protagonist-placeholders.js';
 import { createPortal } from 'react-dom';
 import {
@@ -194,7 +194,6 @@ export interface TurnCardProps {
     turnIndex: number,
     initialTab?: 'trace' | 'entities' | 'memories' | 'prompt',
   ) => void;
-  onFullInspect: (turnId: string) => void;
 }
 
 export const TurnCard: React.FC<TurnCardProps> = React.memo(({
@@ -230,7 +229,6 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   onWriteDirectorNote,
   onToggleEvent,
   onQuickInspect,
-  onFullInspect,
 }) => {
   const [directorExpanded, setDirectorExpanded] = useState(false);
   const [eventsExpanded, setEventsExpanded] = useState(false);

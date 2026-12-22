@@ -6,6 +6,7 @@ import '@fontsource/inter/latin-600.css';
 import '@fontsource/inter/latin-700.css';
 import 'lxgw-wenkai-screen-webfont/lxgwwenkaiscreen.css';
 import { App } from './App.js';
+import { AuthGate } from './components/AuthGate.js';
 import { clientLog, installClientLogger } from './logger.js';
 import './styles.css';
 
@@ -39,7 +40,9 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, {
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <RootErrorBoundary>
-      <App />
+      <AuthGate>
+        {({ authRequired, onLogout }) => <App authRequired={authRequired} onLogout={onLogout} />}
+      </AuthGate>
     </RootErrorBoundary>
   </React.StrictMode>,
 );

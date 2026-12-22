@@ -74,7 +74,7 @@ const PresetBatchPatchSchema = PresetMetaPatchSchema.extend({
     .optional(),
   orderedModuleIds: z.array(z.string().min(1)).optional(),
 }).strict();
-const PresetReorderSchema = z.object({ orderedModuleIds: z.array(z.string().min(1)) });
+const PresetReorderSchema = z.object({ orderedModuleIds: z.array(z.string().min(1)).min(1) });
 const PresetCopySchema = z.object({
   sourcePresetId: z.string().trim().min(1),
   moduleIds: z.array(z.string().min(1)).min(1),
@@ -107,6 +107,8 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       }
     }
   };
+  // 启动（路由注册）阶段一次性同步专属预设标题；GET /api/presets 保持纯只读
+  syncAllExclusivePresetNames();
 
   const computePresetUsage = (defaultGeneralPresetId: string | null) => {
     const usage: Record<string, { worldPackIds: string[]; worldPackTitles: string[]; saveCount: number }> = {};
@@ -147,7 +149,6 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
   };
 
   app.get('/api/presets', (c) => {
-    syncAllExclusivePresetNames();
     const defaultGeneralPresetId = presetEngine.resolveDefaultGeneralPresetId();
     return c.json({
       presets: presetEngine.list(),
@@ -398,7 +399,7 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
         const meta = wp.getMeta();
         const entities = wp.listEntities();
         const constantList = entities
-          .filter((e) => (e.constant || e.activationPolicy === 'always') && !hasVolatileCondition(e.triggers))
+          .filter((e) => e.activationPolicy === 'always' && !hasVolatileCondition(e.triggers))
           .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
         protagonist = c.req.query('protagonist') || meta.protagonistName || '主角';
         const writerRulesText = buildPass2WriterRulesText();
@@ -532,10 +533,17 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
     const parsed = PresetModuleInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: '预设模块格式不正确', issues: formatZodIssues(parsed.error) }, 400);
     const body = parsed.data;
+    const presetId = c.req.param('id');
+    const existingPreset = presetEngine.get(presetId);
+    if (!existingPreset) return c.json({ error: 'Preset not found' }, 404);
     const slot: PresetSlot = body.slot || 'before_history';
     const kind = body.kind === 'radio' ? 'radio' : 'toggle';
+    const moduleId = body.id?.trim() || `mod_${crypto.randomBytes(4).toString('hex')}`;
+    if (existingPreset.modules.some((item) => item.id === moduleId)) {
+      return c.json({ error: `模块 ID 已存在：${moduleId}`, code: 'MODULE_ID_DUPLICATE' }, 400);
+    }
     const mod: PresetModule = {
-      id: body.id?.trim() || `mod_${crypto.randomBytes(4).toString('hex')}`,
+      id: moduleId,
       name: body.name.trim(),
       group: body.group?.trim() || '自定义模块',
       kind,
@@ -546,7 +554,7 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       order: Number.isFinite(Number(body.order)) ? Number(body.order) : 900,
       content: body.content || '',
     };
-    const updated = presetEngine.addModule(c.req.param('id'), mod);
+    const updated = presetEngine.addModule(presetId, mod);
     return c.json({ preset: updated }, 201);
   });
 
@@ -568,7 +576,11 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
       });
       return c.json(result);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith('Preset not found') || msg.startsWith('Source preset not found')) {
+        return c.json({ error: msg }, 404);
+      }
+      return c.json({ error: msg }, 400);
     }
   });
 
@@ -587,14 +599,25 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
   app.delete('/api/presets/:id/modules/:moduleId', (c) => {
     const moduleId = c.req.param('moduleId');
     const preset = presetEngine.get(c.req.param('id'));
-    if (preset && preset.modules.length <= 1 && preset.modules.some((m) => m.id === moduleId)) {
+    if (!preset) return c.json({ error: 'Preset not found' }, 404);
+    if (!preset.modules.some((m) => m.id === moduleId)) {
+      return c.json({ error: 'Module not found' }, 404);
+    }
+    if (preset.modules.length <= 1) {
       return c.json(
         { code: 'LAST_MODULE_PROTECTED', error: '至少保留 1 条预设模块，不可删除最后一条' },
         400,
       );
     }
-    const updated = presetEngine.deleteModule(c.req.param('id'), moduleId);
-    return c.json({ preset: updated });
+    try {
+      const updated = presetEngine.deleteModule(c.req.param('id'), moduleId);
+      return c.json({ preset: updated });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith('Module not found')) return c.json({ error: 'Module not found' }, 404);
+      if (msg.startsWith('Preset not found')) return c.json({ error: 'Preset not found' }, 404);
+      throw err;
+    }
   });
 
   app.patch('/api/presets/:id/spec', async (c) => {

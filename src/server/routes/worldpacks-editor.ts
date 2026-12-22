@@ -22,21 +22,6 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
     return c.json({ meta: wp.getMeta() });
   });
 
-  app.put('/api/worldpacks/:id/meta', async (c) => {
-    const wpId = c.req.param('id');
-    const wp = openWorldPack(wpId);
-    const parsed = WorldPackMetaPatchSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) {
-      return c.json({ error: '作品配置格式不正确', issues: formatZodIssues(parsed.error) }, 400);
-    }
-    const meta = wp.updateMeta(parsed.data as unknown as Partial<WorldPackMeta>);
-    const exclusive = presetEngine.findExclusiveForWorldPack(wpId);
-    if (exclusive && exclusive.name !== meta.title.trim()) {
-      presetEngine.syncExclusivePresetName(exclusive.id, meta.title.trim());
-    }
-    return c.json({ meta });
-  });
-
   app.patch('/api/worldpacks/:id/meta', async (c) => {
     const wpId = c.req.param('id');
     const wp = openWorldPack(wpId);
@@ -176,7 +161,7 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
     }
     const body = normalizeWorldPackEntityInput(parsed.data);
     const id = body.id?.trim() || `ent_${crypto.randomBytes(4).toString('hex')}`;
-    const activationPolicy: ActivationPolicy = body.activationPolicy || (body.constant ? 'always' : 'semantic');
+    const activationPolicy: ActivationPolicy = body.activationPolicy || 'semantic';
     const content = body.content || '';
     if (activationPolicy === 'always' && !content.trim()) {
       return c.json({ error: '常驻词条 content 不能为空' }, 400);
@@ -194,7 +179,6 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
       card: body.card || '',
       content,
       canonArcHints: Array.isArray(body.canonArcHints) ? body.canonArcHints : [],
-      constant: activationPolicy === 'always',
       activationPolicy,
       ...(body.directoryVisibility ? { directoryVisibility: body.directoryVisibility } : {}),
       shortHook: body.shortHook || '',
@@ -218,7 +202,7 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
       return c.json({ error: '词条格式不正确', issues: formatZodIssues(parsed.error) }, 400);
     }
     const body = normalizeWorldPackEntityInput(parsed.data);
-    const activationPolicy: ActivationPolicy = body.activationPolicy || existing.activationPolicy || (existing.constant ? 'always' : 'semantic');
+    const activationPolicy: ActivationPolicy = body.activationPolicy || existing.activationPolicy || 'semantic';
     const content = body.content ?? existing.content;
     if (activationPolicy === 'always' && !content.trim()) {
       return c.json({ error: '常驻词条 content 不能为空' }, 400);
@@ -229,7 +213,6 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
       id: entityId,
       comment: body.comment?.trim() || existing.comment,
       content,
-      constant: activationPolicy === 'always',
       activationPolicy,
       maxPhase: 'maxPhase' in body ? (body.maxPhase ?? null) : existing.maxPhase,
       region: 'region' in body ? (body.region?.trim() ? body.region.trim() : undefined) : existing.region,
@@ -374,11 +357,15 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
 
   app.delete('/api/worldpacks/:id/openings/:openingId', (c) => {
     const wp = openWorldPack(c.req.param('id'));
+    const openingId = c.req.param('openingId');
     const list = wp.listOpenings();
+    if (!list.some((opening) => opening.id === openingId)) {
+      return c.json({ error: 'Opening not found' }, 404);
+    }
     if (list.length <= 1) {
       return c.json({ error: '至少保留一条开场白，不可删除最后一条' }, 400);
     }
-    const ok = wp.deleteOpening(c.req.param('openingId'));
+    const ok = wp.deleteOpening(openingId);
     if (!ok) return c.json({ error: 'Opening not found' }, 404);
     return c.json({ ok: true });
   });

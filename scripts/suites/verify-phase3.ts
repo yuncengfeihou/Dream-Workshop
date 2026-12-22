@@ -17,11 +17,13 @@ import type {
 } from '../../src/shared/types.js';
 import { ENGINE_SETTINGS_PATH, PRESETS_DIR, PROJECT_ROOT, SAVES_DIR, UI_STATE_PATH, WORLDPACKS_DIR } from '../../src/server/config.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
+import { getSaveMediaDir } from '../../src/server/db/save-media.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.js';
 import { SaveMutationCoordinator } from '../../src/server/engine/orchestrator.js';
 import { DEFAULT_NATIVE_PRESET_ID, PresetEngine } from '../../src/server/preset/preset-engine.js';
 import { createAppContext } from '../../src/server/index.js';
+import { loadLogSettings, queryLogs, updateLogSettings } from '../../src/server/logger.js';
 import { dropUiStateForWorldPack } from '../../src/server/ui-state.js';
 
 // M1-0a: independent pre-refactor inventory. Never derive expectations from app.routes.
@@ -40,8 +42,6 @@ const EXPECTED_API_ROUTES = [
   ['GET', '/api/settings'],
   ['PATCH', '/api/settings'],
   ['POST', '/api/settings/test-models'],
-  ['GET', '/api/settings/retrieval'],
-  ['PATCH', '/api/settings/retrieval'],
   ['GET', '/api/ui-state'],
   ['PUT', '/api/ui-state'],
   ['GET', '/api/assets/:scope/:file'],
@@ -63,7 +63,6 @@ const EXPECTED_API_ROUTES = [
   ['GET', '/api/worldpacks/:id/lint'],
   ['POST', '/api/worldpacks/:id/lint'],
   ['GET', '/api/worldpacks/:id/meta'],
-  ['PUT', '/api/worldpacks/:id/meta'],
   ['PATCH', '/api/worldpacks/:id/meta'],
   ['PATCH', '/api/worldpacks/:id/initial-state'],
   ['GET', '/api/worldpacks/:id/entities'],
@@ -171,6 +170,9 @@ const EXPECTED_API_ROUTES = [
   ['POST', '/api/saves/:id/plugins/:pluginId/state-ops'],
   ['GET', '/api/saves/:id/plugins/:pluginId/kv'],
   ['PUT', '/api/saves/:id/plugins/:pluginId/kv/:key'],
+  ['GET', '/api/auth/session'],
+  ['POST', '/api/auth/session'],
+  ['DELETE', '/api/auth/session'],
 ] as const satisfies ReadonlyArray<readonly [string, string]>;
 
 function assertRouteInventory(app: Hono): void {
@@ -631,6 +633,615 @@ async function verifyM1RouteBaseline(): Promise<void> {
   }
 }
 
+async function verifyR1Hardening(): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dreamforge-r1-'));
+  const previousToken = process.env.DF_ACCESS_TOKEN;
+  process.env.DF_ACCESS_TOKEN = M1_TEST_TOKEN;
+  let fixture: ReturnType<typeof createIsolatedFixture> | undefined;
+  try {
+    fixture = createIsolatedFixture(root, 'r1_instance');
+    const { ctx, worldPackId, saveId, presetId } = fixture;
+    const app = ctx.app;
+    const auth = (extra: Record<string, string> = {}): Record<string, string> => ({
+      authorization: `Bearer ${M1_TEST_TOKEN}`,
+      ...extra,
+    });
+    const jsonReq = (method: string, routePath: string, body?: unknown, extraHeaders: Record<string, string> = {}) =>
+      app.request(`http://localhost${routePath}`, {
+        method,
+        headers: {
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+          ...auth(),
+          ...extraHeaders,
+        },
+        ...(body !== undefined ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
+      });
+
+    // 1) 已删除的 3 条冗余路由必须 404
+    const deletedGet = await app.request('http://localhost/api/settings/retrieval', { headers: auth() });
+    assert.equal(deletedGet.status, 404, 'R1: GET /api/settings/retrieval 必须已删除并返回 404');
+    const deletedPatch = await jsonReq('PATCH', '/api/settings/retrieval', {});
+    assert.equal(deletedPatch.status, 404, 'R1: PATCH /api/settings/retrieval 必须已删除并返回 404');
+    const deletedPutMeta = await jsonReq('PUT', `/api/worldpacks/${worldPackId}/meta`, { title: '旧入口' });
+    assert.equal(deletedPutMeta.status, 404, 'R1: PUT /api/worldpacks/:id/meta 必须已删除并返回 404');
+
+    // 2) 局域网无状态 Cookie 鉴权闭环 + Bearer 兼容
+    const sessionAnon = await app.request('http://localhost/api/auth/session');
+    assert.equal(sessionAnon.status, 200);
+    assert.equal(sessionAnon.headers.get('cache-control'), 'no-store');
+    const sessionAnonBody = (await sessionAnon.json()) as { authRequired: boolean; authenticated: boolean };
+    assert.deepEqual(sessionAnonBody, { authRequired: true, authenticated: false }, 'R1: 未登录会话探测必须返回 authRequired=true/authenticated=false');
+
+    const lockIp = '198.51.100.77';
+    let wrongLast: Response | undefined;
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      wrongLast = await app.request('http://localhost/api/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': lockIp },
+        body: JSON.stringify({ token: 'wrong-r1-token' }),
+      });
+      if (attempt < 10) {
+        assert.equal(wrongLast.status, 401, `R1: 第 ${attempt} 次错口令必须 401`);
+        const wrongBody = (await wrongLast.json()) as { code?: string };
+        assert.equal(wrongBody.code, 'INVALID_ACCESS_TOKEN');
+      }
+    }
+    assert.equal(wrongLast?.status, 429, 'R1: 连续第 10 次错口令必须触发 429 防爆破冷却');
+    assert.equal(wrongLast?.headers.get('retry-after'), '60');
+    const lockBody = (await wrongLast!.json()) as { code?: string; retryAfterSeconds?: number };
+    assert.equal(lockBody.code, 'TOO_MANY_ATTEMPTS');
+    assert.equal(lockBody.retryAfterSeconds, 60);
+    const lockedCorrect = await app.request('http://localhost/api/auth/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': lockIp },
+      body: JSON.stringify({ token: M1_TEST_TOKEN }),
+    });
+    assert.equal(lockedCorrect.status, 429, 'R1: 冷却期内同来源正确口令也必须 429');
+
+    const loginRes = await app.request('http://localhost/api/auth/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.78' },
+      body: JSON.stringify({ token: M1_TEST_TOKEN }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginBody = (await loginRes.json()) as { ok: boolean; authRequired: boolean; authenticated: boolean };
+    assert.deepEqual(loginBody, { ok: true, authRequired: true, authenticated: true });
+    const loginSetCookie = loginRes.headers.get('set-cookie') || '';
+    assert.match(loginSetCookie, /^df_session=[0-9a-f]{64};/, 'R1: 登录必须下发 HMAC 派生 df_session Cookie');
+    assert.match(loginSetCookie, /HttpOnly/i, 'R1: df_session 必须带 HttpOnly');
+    assert.match(loginSetCookie, /SameSite=Lax/i, 'R1: df_session 必须带 SameSite=Lax');
+    assert.match(loginSetCookie, /Max-Age=2592000/i, 'R1: df_session 必须带 30 天 Max-Age');
+    assert.equal(/;\s*Secure\b/i.test(loginSetCookie), false, 'R1: 局域网 HTTP 登录不得带 Secure');
+    const cookie = loginSetCookie.split(';')[0];
+
+    const httpsLoginRes = await app.request('http://localhost/api/auth/session', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-for': '198.51.100.79',
+        'x-forwarded-proto': 'https',
+      },
+      body: JSON.stringify({ token: M1_TEST_TOKEN }),
+    });
+    assert.equal(httpsLoginRes.status, 200);
+    const httpsSetCookie = httpsLoginRes.headers.get('set-cookie') || '';
+    assert.match(httpsSetCookie, /;\s*Secure\b/i, 'R1: HTTPS / x-forwarded-proto=https 登录必须带 Secure');
+
+    const bearerSaves = await app.request('http://localhost/api/saves', { headers: auth() });
+    assert.equal(bearerSaves.status, 200, 'R1: 原有 Authorization: Bearer 必须继续兼容');
+    const sessionBearerRes = await app.request('http://localhost/api/auth/session', { headers: auth() });
+    const sessionBearerBody = (await sessionBearerRes.json()) as { authenticated: boolean };
+    assert.equal(sessionBearerBody.authenticated, true);
+    const cookieSaves = await app.request('http://localhost/api/saves', { headers: { cookie } });
+    assert.equal(cookieSaves.status, 200, 'R1: Cookie 访问受保护业务接口必须放行');
+    const cookieSaveDetail = await app.request(`http://localhost/api/saves/${saveId}`, { headers: { cookie } });
+    assert.equal(cookieSaveDetail.status, 200);
+
+    const sseAbort = new AbortController();
+    const sseRes = await app.request('http://localhost/api/events/stream', {
+      headers: { cookie },
+      signal: sseAbort.signal,
+    });
+    assert.equal(sseRes.status, 200, 'R1: Cookie 访问 /api/events/stream 必须放行');
+    sseAbort.abort();
+    await sseRes.body?.cancel().catch(() => undefined);
+
+    const mediaDir = getSaveMediaDir(fixture.savesDir, saveId);
+    const probeMediaFile = 'cookie_probe.png';
+    const probeMediaBytes = Buffer.from('cookie-media-bytes');
+    fs.mkdirSync(mediaDir, { recursive: true });
+    fs.writeFileSync(path.join(mediaDir, probeMediaFile), probeMediaBytes);
+    const probeStore = new SaveStore(path.join(fixture.savesDir, `${saveId}.sqlite`));
+    try {
+      const probeMeta = probeStore.getMeta();
+      probeStore.upsertTurnAttachment({
+        turnId: probeMeta.headTurnId,
+        pluginId: 'r1_probe_plugin',
+        slotKey: 'r1_cookie_media',
+        kind: 'image',
+        title: 'R1 Cookie 媒体',
+        mimeType: 'image/png',
+        mediaFile: probeMediaFile,
+        mediaBytes: probeMediaBytes.byteLength,
+      });
+    } finally {
+      probeStore.close();
+    }
+    const mediaCookieRes = await app.request(`http://localhost/api/saves/${saveId}/media/${probeMediaFile}`, {
+      headers: { cookie },
+    });
+    assert.equal(mediaCookieRes.status, 200, 'R1: Cookie 访问媒体接口必须放行');
+    assert.equal(Buffer.from(await mediaCookieRes.arrayBuffer()).toString('utf8'), 'cookie-media-bytes');
+    const mediaAnonRes = await app.request(`http://localhost/api/saves/${saveId}/media/${probeMediaFile}`);
+    assert.equal(mediaAnonRes.status, 401, 'R1: 未鉴权媒体访问必须 401');
+
+    const pluginClientCookie = await app.request('http://localhost/api/plugins/r1_probe_plugin/client', {
+      headers: { cookie },
+    });
+    assert.notEqual(pluginClientCookie.status, 401, 'R1: Cookie 访问 /api/plugins/:id/client 必须放行');
+    const anonSseAbort = new AbortController();
+    const anonSseRes = await app.request('http://localhost/api/events/stream', { signal: anonSseAbort.signal });
+    anonSseAbort.abort();
+    await anonSseRes.body?.cancel().catch(() => undefined);
+    assert.equal(anonSseRes.status, 401, 'R1: 匿名访问 /api/events/stream 必须 401');
+    const anonPluginClient = await app.request('http://localhost/api/plugins/r1_probe_plugin/client');
+    assert.equal(anonPluginClient.status, 401, 'R1: 匿名访问 /api/plugins/:id/client 必须 401');
+
+    // 2b) 双实例限流隔离：另一独立实例不被 lockIp 的 429 跨实例污染
+    let fixtureIsolatedAuth: ReturnType<typeof createIsolatedFixture> | undefined;
+    try {
+      fixtureIsolatedAuth = createIsolatedFixture(root, 'r1_auth_isolated_b');
+      const otherLogin = await fixtureIsolatedAuth.ctx.app.request('http://localhost/api/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': lockIp },
+        body: JSON.stringify({ token: M1_TEST_TOKEN }),
+      });
+      assert.equal(otherLogin.status, 200, 'R1: 限流 Map 必须按实例隔离，不得跨实例误锁');
+    } finally {
+      fixtureIsolatedAuth?.ctx.closeAll();
+    }
+
+    // 2c) 未配置 DF_ACCESS_TOKEN 模式：authRequired=false / authenticated=true 且 POST 不种 Cookie
+    const noAuthApp = createAppContext({
+      savesDir: path.join(root, 'noauth', 'saves'),
+      worldPacksDir: path.join(root, 'noauth', 'worldpacks'),
+      presetsDir: path.join(root, 'noauth', 'presets'),
+      assetsDir: path.join(root, 'noauth', 'assets'),
+      tmpDir: path.join(root, 'noauth', 'tmp'),
+      personasPath: path.join(root, 'noauth', 'personas.json'),
+      skipProcessHooks: true,
+      accessToken: '',
+    });
+    try {
+      const noAuthSession = await noAuthApp.app.request('http://localhost/api/auth/session');
+      assert.equal(noAuthSession.status, 200);
+      assert.deepEqual(await noAuthSession.json(), { authRequired: false, authenticated: true });
+      const noAuthPost = await noAuthApp.app.request('http://localhost/api/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'anything' }),
+      });
+      assert.equal(noAuthPost.status, 200);
+      assert.deepEqual(await noAuthPost.json(), { ok: true, authRequired: false, authenticated: true });
+      assert.equal(noAuthPost.headers.get('set-cookie'), null, 'R1: 未配置口令时 POST /api/auth/session 不得种 Cookie');
+    } finally {
+      await noAuthApp.closeAll();
+    }
+
+    // 2d) verbose 日志模式下 /api/auth/session 严禁采集 reqBody（防止短口令/符号口令明文落盘）
+    const logSettingsPath = path.join(PROJECT_ROOT, 'data', 'log-settings.json');
+    const hadLogSettings = fs.existsSync(logSettingsPath);
+    const prevLogSettingsRaw = hadLogSettings ? fs.readFileSync(logSettingsPath, 'utf8') : '';
+    const secretProbeToken = 's!t@9';
+    const verboseStartedAt = Date.now() - 10;
+    try {
+      updateLogSettings({ verbosity: 'verbose', level: 'info' });
+      const verboseAuthRes = await app.request('http://localhost/api/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.88' },
+        body: JSON.stringify({ token: secretProbeToken }),
+      });
+      assert.equal(verboseAuthRes.status, 401);
+      const authLogs = queryLogs({
+        lines: 20,
+        src: 'server',
+        category: 'http',
+        since: verboseStartedAt,
+      }).entries.filter((e) => e.msg.includes('/api/auth/session'));
+      assert.ok(authLogs.length > 0, 'R1: verbose 校验应检索到 /api/auth/session 请求日志');
+      for (const entry of authLogs) {
+        const serialized = JSON.stringify(entry);
+        assert.equal(serialized.includes(secretProbeToken), false, 'R1: verbose 日志严禁落盘访问口令明文');
+        assert.equal(
+          (entry.data as Record<string, unknown> | undefined)?.reqBody,
+          undefined,
+          'R1: /api/auth/* 请求日志严禁包含 reqBody',
+        );
+      }
+    } finally {
+      if (hadLogSettings) fs.writeFileSync(logSettingsPath, prevLogSettingsRaw, 'utf8');
+      else if (fs.existsSync(logSettingsPath)) fs.unlinkSync(logSettingsPath);
+      loadLogSettings();
+    }
+
+    const logoutRes = await app.request('http://localhost/api/auth/session', {
+      method: 'DELETE',
+      headers: { cookie },
+    });
+    assert.equal(logoutRes.status, 200);
+    const clearSetCookie = logoutRes.headers.get('set-cookie') || '';
+    assert.match(clearSetCookie, /df_session=;/, 'R1: 退出登录必须清除 df_session Cookie');
+    assert.match(clearSetCookie, /Max-Age=0/i, 'R1: 退出登录 Cookie 必须立即过期');
+    const afterLogoutNoCookie = await app.request('http://localhost/api/saves');
+    assert.equal(afterLogoutNoCookie.status, 401, 'R1: 退出后无 Cookie 请求必须 401');
+    const emptyCookieRes = await app.request('http://localhost/api/saves', {
+      headers: { cookie: 'df_session=' },
+    });
+    assert.equal(emptyCookieRes.status, 401, 'R1: 空 df_session Cookie 必须 401');
+
+    // 3) POST /api/saves 缺失 presetId 404 + 强删绑定预设后的 resolvedPresetId / presetFallback
+    const missingPresetSave = await jsonReq('POST', '/api/saves', {
+      worldPackId,
+      openingId: 'opening_1',
+      presetId: 'r1_missing_preset',
+    });
+    assert.equal(missingPresetSave.status, 404, 'R1: POST /api/saves 不存在 presetId 必须 404');
+    const missingPresetBody = (await missingPresetSave.json()) as { error: string };
+    assert.match(missingPresetBody.error, /Preset not found/i);
+
+    const patchSaveMissingPreset = await jsonReq('PATCH', `/api/saves/${saveId}`, { presetId: 'r1_missing_patch_preset' });
+    assert.equal(patchSaveMissingPreset.status, 404, 'R1: PATCH /api/saves/:id 不存在 presetId 必须 404');
+
+    const customPresetRes = await jsonReq('POST', '/api/presets', { name: `R1 强删预设 ${Date.now()}` });
+    assert.equal(customPresetRes.status, 201);
+    const customPreset = ((await customPresetRes.json()) as { preset: { id: string } }).preset;
+    const boundSaveRes = await jsonReq('POST', '/api/saves', {
+      worldPackId,
+      openingId: 'opening_1',
+      presetId: customPreset.id,
+      title: 'R1 强删绑定预设存档',
+    });
+    assert.equal(boundSaveRes.status, 200);
+    const boundSaveId = ((await boundSaveRes.json()) as { meta: { id: string } }).meta.id;
+    const forceDeletePreset = await jsonReq('DELETE', `/api/presets/${customPreset.id}?force=true`);
+    assert.equal(forceDeletePreset.status, 200, 'R1: force 强删绑定预设必须成功');
+    const fallbackDetail = await jsonReq('GET', `/api/saves/${boundSaveId}`);
+    assert.equal(fallbackDetail.status, 200);
+    const fallbackBody = (await fallbackDetail.json()) as {
+      resolvedPresetId?: string | null;
+      presetFallback?: { missingPresetId: string; resolvedPresetId: string; resolvedPresetName: string };
+    };
+    assert.ok(fallbackBody.resolvedPresetId, 'R1: 强删绑定预设后 GET /api/saves/:id 必须返回有效 resolvedPresetId');
+    assert.equal(fallbackBody.presetFallback?.missingPresetId, customPreset.id);
+    assert.equal(fallbackBody.presetFallback?.resolvedPresetId, fallbackBody.resolvedPresetId);
+    assert.ok(fallbackBody.presetFallback?.resolvedPresetName);
+
+    // 4) GET /api/saves 损坏存档可观测性
+    const corruptPath = path.join(fixture.savesDir, 'corrupt_r1_probe.sqlite');
+    fs.writeFileSync(corruptPath, Buffer.from('not a valid sqlite database file'));
+    try {
+      const listRes = await app.request('http://localhost/api/saves', { headers: auth() });
+      assert.equal(listRes.status, 200, 'R1: 存在损坏存档时 GET /api/saves 不得崩溃');
+      const listBody = (await listRes.json()) as {
+        saves: Array<{ id: string }>;
+        unreadableSaves: Array<{ id: string; reason: string }>;
+      };
+      assert.ok(Array.isArray(listBody.unreadableSaves), 'R1: GET /api/saves 必须恒返回 unreadableSaves 数组');
+      assert.ok(
+        listBody.unreadableSaves.some((entry) => entry.id === 'corrupt_r1_probe' && typeof entry.reason === 'string'),
+        'R1: 损坏存档必须进入 unreadableSaves 并附 reason',
+      );
+      assert.ok(listBody.saves.some((entry) => entry.id === saveId), 'R1: 正常存档仍须返回');
+    } finally {
+      for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${corruptPath}${suffix}`, { force: true });
+    }
+
+    // 5) 严格 Zod 校验（结构化 400）
+    const assertStructured400 = async (label: string, resPromise: Response | Promise<Response>): Promise<void> => {
+      const res = await resPromise;
+      assert.equal(res.status, 400, `R1: ${label} 必须返回 400`);
+      const body = (await res.json()) as { error?: unknown; issues?: unknown };
+      assert.equal(typeof body.error, 'string', `R1: ${label} 必须含 error`);
+      assert.ok(Array.isArray(body.issues) && body.issues.length > 0, `R1: ${label} 必须含 issues 数组`);
+    };
+    await assertStructured400(
+      'POST /api/saves/:id/open-loops 未知字段',
+      jsonReq('POST', `/api/saves/${saveId}/open-loops`, { title: '合法标题', unknownField: 1 }),
+    );
+    await assertStructured400(
+      'PATCH /api/saves/:id/open-loops/:loopId 非法 title 类型',
+      jsonReq('PATCH', `/api/saves/${saveId}/open-loops/loop_r1_missing`, { title: 123 }),
+    );
+    await assertStructured400(
+      'PATCH /api/saves/:id/memories/:memoryId 非法 summary 类型',
+      jsonReq('PATCH', `/api/saves/${saveId}/memories/mem_r1_missing`, { summary: 123 }),
+    );
+    await assertStructured400(
+      'POST /api/saves/:id/promote-entity 未知字段',
+      jsonReq('POST', `/api/saves/${saveId}/promote-entity`, {
+        targetType: 'character',
+        name: '测试角色',
+        unknownField: true,
+      }),
+    );
+    await assertStructured400(
+      'PATCH /api/saves/:id 非法 title 类型',
+      jsonReq('PATCH', `/api/saves/${saveId}`, { title: 123 }),
+    );
+    await assertStructured400(
+      'PATCH /api/settings 非法 routerProvider 枚举',
+      jsonReq('PATCH', '/api/settings', { retrieval: { routerProvider: 'bad' } }),
+    );
+    await assertStructured400(
+      'PATCH /api/settings 非法 models.writer 字段',
+      jsonReq('PATCH', '/api/settings', { models: { writer: { unknownModelField: true } } }),
+    );
+    const badChannelRes = await jsonReq('PATCH', '/api/settings', {
+      models: { logic: { contextWindowTokens: 8192 } },
+    });
+    assert.equal(badChannelRes.status, 400, 'R1: contextWindowTokens 仅限 writer 通道');
+    const badChannelBody = (await badChannelRes.json()) as { error: string };
+    assert.match(badChannelBody.error, /writer/);
+
+    // 6) 畸形 JSON 统一 400
+    const malformedRoutes: Array<[string, string]> = [
+      ['POST', '/api/saves'],
+      ['PATCH', `/api/saves/${saveId}`],
+      ['POST', `/api/saves/${saveId}/preset`],
+      ['PATCH', `/api/saves/${saveId}/memories/mem_probe`],
+      ['POST', `/api/saves/${saveId}/open-loops`],
+      ['PATCH', `/api/saves/${saveId}/open-loops/loop_probe`],
+      ['POST', `/api/saves/${saveId}/promote-entity`],
+      ['PATCH', `/api/saves/${saveId}/turns/turn_probe`],
+      ['POST', `/api/saves/${saveId}/manual-event`],
+      ['PATCH', `/api/saves/${saveId}/events/ev_probe`],
+      ['PATCH', '/api/settings'],
+    ];
+    for (const [method, routePath] of malformedRoutes) {
+      const res = await jsonReq(method, routePath, '{');
+      assert.equal(res.status, 400, `R1: ${method} ${routePath} 畸形 JSON 必须返回 400`);
+      const body = (await res.json()) as { error: string };
+      assert.equal(body.error, '请求体不是合法的 JSON 格式', `R1: ${method} ${routePath} 必须返回统一 JSON 格式错误`);
+    }
+
+    // 6b) 合法 JSON null 与非字符串参数必须 400（不得退化为 TypeError 500）
+    const nullTurnPatch = await jsonReq('PATCH', `/api/saves/${saveId}/turns/turn_probe`, 'null');
+    assert.equal(nullTurnPatch.status, 400, 'R1: PATCH turn 收到 null 必须 400');
+    const nullManualEvent = await jsonReq('POST', `/api/saves/${saveId}/manual-event`, 'null');
+    assert.equal(nullManualEvent.status, 400, 'R1: POST manual-event 收到 null 必须 400');
+    const badManualEvent = await jsonReq('POST', `/api/saves/${saveId}/manual-event`, { instruction: 123 });
+    assert.equal(badManualEvent.status, 400, 'R1: POST manual-event 非字符串 instruction 必须 400');
+    const badCreateSavePreset = await jsonReq('POST', '/api/saves', { worldPackId, presetId: 123 });
+    assert.equal(badCreateSavePreset.status, 400, 'R1: POST /api/saves 非字符串 presetId 必须 400');
+
+    // 7) PATCH events 404 不递增 contentRevision + 空对象 400
+    const beforeEventsDetail = await jsonReq('GET', `/api/saves/${saveId}`);
+    const beforeRevision = ((await beforeEventsDetail.json()) as { meta: { contentRevision: number } }).meta.contentRevision;
+    const missingEventRes = await jsonReq('PATCH', `/api/saves/${saveId}/events/event_r1_missing`, { enabled: false });
+    assert.equal(missingEventRes.status, 404, 'R1: PATCH 不存在事件必须 404');
+    const afterMissingEventDetail = await jsonReq('GET', `/api/saves/${saveId}`);
+    const afterMissingRevision = ((await afterMissingEventDetail.json()) as { meta: { contentRevision: number } }).meta.contentRevision;
+    assert.equal(afterMissingRevision, beforeRevision, 'R1: 事件不存在 404 绝不能递增 contentRevision');
+    await assertStructured400(
+      'PATCH /api/saves/:id/events/:eventId 空对象',
+      jsonReq('PATCH', `/api/saves/${saveId}/events/event_r1_missing`, {}),
+    );
+
+    // 8) 预设模块 reorder / copy-from / delete 语义
+    await assertStructured400(
+      'POST /api/presets/:id/modules/reorder 空数组',
+      jsonReq('POST', `/api/presets/${presetId}/modules/reorder`, { orderedModuleIds: [] }),
+    );
+    const copyMissingTarget = await jsonReq('POST', '/api/presets/r1_missing_target/modules/copy-from', {
+      sourcePresetId: presetId,
+      moduleIds: ['x'],
+    });
+    assert.equal(copyMissingTarget.status, 404, 'R1: copy-from 目标预设不存在必须 404');
+    const copyMissingSource = await jsonReq('POST', `/api/presets/${presetId}/modules/copy-from`, {
+      sourcePresetId: 'r1_missing_source',
+      moduleIds: ['x'],
+    });
+    assert.equal(copyMissingSource.status, 404, 'R1: copy-from 源预设不存在必须 404');
+    const deleteMissingModule = await jsonReq('DELETE', `/api/presets/${presetId}/modules/module_r1_missing`);
+    assert.equal(deleteMissingModule.status, 404, 'R1: DELETE 不存在模块必须 404');
+
+    // 9) 仅剩 1 条开场白时删不存在 ID 必须 404 而非 400
+    const openingsRes = await jsonReq('GET', `/api/worldpacks/${worldPackId}/openings`);
+    const openingsBody = (await openingsRes.json()) as { openings: Array<{ id: string }> };
+    assert.ok(openingsBody.openings.length >= 2);
+    const deleteOneOpening = await jsonReq(
+      'DELETE',
+      `/api/worldpacks/${worldPackId}/openings/${openingsBody.openings[openingsBody.openings.length - 1].id}`,
+    );
+    assert.equal(deleteOneOpening.status, 200);
+    const deleteMissingLastOpening = await jsonReq(
+      'DELETE',
+      `/api/worldpacks/${worldPackId}/openings/opening_r1_missing`,
+    );
+    assert.equal(deleteMissingLastOpening.status, 404, 'R1: 仅剩 1 条开场白时删不存在 ID 必须 404');
+    const deleteMissingLastBody = (await deleteMissingLastOpening.json()) as { error: string };
+    assert.match(deleteMissingLastBody.error, /Opening not found/);
+
+    // 10) 词条创建/编辑/JSON 导入仅认 activationPolicy，输出不得含 constant
+    const createAlwaysRes = await jsonReq('POST', `/api/worldpacks/${worldPackId}/entities`, {
+      id: 'r1_ent_always',
+      comment: 'R1 常驻词条',
+      category: 'item',
+      entityScope: 'single',
+      minPhase: 1,
+      maxPhase: null,
+      mvuNames: [],
+      aliases: [],
+      keywords: [],
+      card: '常驻摘要',
+      content: '常驻正文',
+      activationPolicy: 'always',
+      priority: 50,
+    });
+    assert.equal(createAlwaysRes.status, 201);
+    const createdAlways = ((await createAlwaysRes.json()) as { entity: Record<string, unknown> }).entity;
+    assert.equal(createdAlways.activationPolicy, 'always');
+    assert.equal(Object.hasOwn(createdAlways, 'constant'), false, 'R1: 创建词条输出不得含 constant');
+
+    const createLegacyConstantRes = await jsonReq('POST', `/api/worldpacks/${worldPackId}/entities`, {
+      id: 'r1_ent_legacy_constant',
+      comment: 'R1 旧 constant 字段词条',
+      category: 'item',
+      entityScope: 'single',
+      minPhase: 1,
+      maxPhase: null,
+      mvuNames: [],
+      aliases: [],
+      keywords: [],
+      card: '旧字段摘要',
+      content: '旧字段正文',
+      constant: true,
+      priority: 40,
+    });
+    assert.equal(createLegacyConstantRes.status, 201);
+    const createdLegacy = ((await createLegacyConstantRes.json()) as { entity: Record<string, unknown> }).entity;
+    assert.equal(createdLegacy.activationPolicy, 'semantic', 'R1: 旧 constant 字段不得被识别为常驻');
+    assert.equal(Object.hasOwn(createdLegacy, 'constant'), false);
+
+    const editEntityRes = await jsonReq('PUT', `/api/worldpacks/${worldPackId}/entities/r1_ent_always`, {
+      activationPolicy: 'semantic',
+      content: '更新后的正文',
+    });
+    assert.equal(editEntityRes.status, 200);
+    const editedEntity = ((await editEntityRes.json()) as { entity: Record<string, unknown> }).entity;
+    assert.equal(editedEntity.activationPolicy, 'semantic');
+    assert.equal(Object.hasOwn(editedEntity, 'constant'), false, 'R1: 编辑词条输出不得含 constant');
+
+    const entitiesRes = await jsonReq('GET', `/api/worldpacks/${worldPackId}/entities`);
+    const entitiesBody = (await entitiesRes.json()) as { entities: Array<Record<string, unknown>> };
+    assert.ok(entitiesBody.entities.length >= 2);
+    assert.ok(
+      entitiesBody.entities.every((entity) => !Object.hasOwn(entity, 'constant')),
+      'R1: 词条列表输出不得含 constant',
+    );
+
+    const exportJsonRes = await app.request(`http://localhost/api/worldpacks/${worldPackId}/export-json`, {
+      headers: auth(),
+    });
+    assert.equal(exportJsonRes.status, 200);
+    const exported = (await exportJsonRes.json()) as {
+      meta: Record<string, unknown>;
+      entities: Array<Record<string, unknown>>;
+    };
+    const importedId = `${worldPackId}_r1_import`;
+    const importPayload = {
+      ...exported,
+      meta: {
+        ...exported.meta,
+        id: importedId,
+        title: 'R1 导入测试作品',
+      },
+      entities: [
+        ...exported.entities.filter((entity) => entity.id !== 'r1_ent_always' && entity.id !== 'r1_ent_legacy_constant'),
+        {
+          id: 'r1_import_always',
+          comment: '导入常驻词条',
+          category: 'item',
+          entityScope: 'single',
+          minPhase: 1,
+          maxPhase: null,
+          mvuNames: [],
+          aliases: [],
+          keywords: [],
+          card: '导入常驻摘要',
+          content: '导入常驻正文',
+          activationPolicy: 'always',
+          constant: false,
+          priority: 50,
+        },
+        {
+          id: 'r1_import_legacy',
+          comment: '导入旧字段词条',
+          category: 'item',
+          entityScope: 'single',
+          minPhase: 1,
+          maxPhase: null,
+          mvuNames: [],
+          aliases: [],
+          keywords: [],
+          card: '导入旧字段摘要',
+          content: '导入旧字段正文',
+          constant: true,
+          priority: 40,
+        },
+      ],
+    };
+    const importJsonRes = await jsonReq('POST', '/api/worldpacks/import-json', importPayload);
+    const importJsonText = await importJsonRes.text();
+    assert.equal(importJsonRes.status, 201, `R1: JSON 导入合法作品必须成功：${importJsonText.slice(0, 300)}`);
+    const imported = JSON.parse(importJsonText) as { id: string };
+    assert.equal(imported.id, importedId);
+    const importedEntitiesRes = await jsonReq('GET', `/api/worldpacks/${importedId}/entities`);
+    const importedEntitiesBody = (await importedEntitiesRes.json()) as {
+      entities: Array<Record<string, unknown>>;
+    };
+    assert.ok(
+      importedEntitiesBody.entities.every((entity) => !Object.hasOwn(entity, 'constant')),
+      'R1: JSON 导入后词条输出不得含 constant',
+    );
+    const importedAlways = importedEntitiesBody.entities.find((entity) => entity.id === 'r1_import_always');
+    const importedLegacy = importedEntitiesBody.entities.find((entity) => entity.id === 'r1_import_legacy');
+    assert.equal(importedAlways?.activationPolicy, 'always');
+    assert.equal(importedLegacy?.activationPolicy, 'semantic', 'R1: JSON 导入仅认 activationPolicy，旧 constant 不得生效');
+
+    // 11) 未分类内部异常 500 脱敏 + requestId
+    const originalPresetList = ctx.presetEngine.list;
+    ctx.presetEngine.list = () => {
+      throw new Error('R1_SECRET_INTERNAL_STACK_DETAIL');
+    };
+    let boomRes: Response;
+    try {
+      boomRes = await app.request('http://localhost/api/presets', { headers: auth() });
+    } finally {
+      ctx.presetEngine.list = originalPresetList;
+    }
+    assert.equal(boomRes.status, 500);
+    const boomText = await boomRes.text();
+    const boomBody = JSON.parse(boomText) as { error: string; code: string; requestId: string };
+    assert.equal(boomBody.code, 'INTERNAL_SERVER_ERROR');
+    assert.equal(boomBody.error, '服务器内部错误，请查看系统诊断日志');
+    assert.match(boomBody.requestId, /^req_/);
+    assert.equal(boomText.includes('R1_SECRET_INTERNAL_STACK_DETAIL'), false, 'R1: 500 响应不得泄露内部异常明细');
+
+    // 12) DELETE /api/saves/:id 与 DELETE /api/worldpacks/:id 必须返回真实 deleted 布尔值
+    const tempSaveRes = await jsonReq('POST', '/api/saves', { worldPackId, title: 'R1 删除测试档' });
+    assert.equal(tempSaveRes.status, 200);
+    const tempSaveId = ((await tempSaveRes.json()) as { meta: { id: string } }).meta.id;
+    const delSave1 = await jsonReq('DELETE', `/api/saves/${tempSaveId}`);
+    assert.equal(delSave1.status, 200);
+    assert.deepEqual(await delSave1.json(), { ok: true, deleted: true }, 'R1: 首次删除存档应返回 deleted: true');
+    const delSave2 = await jsonReq('DELETE', `/api/saves/${tempSaveId}`);
+    assert.equal(delSave2.status, 200);
+    assert.deepEqual(await delSave2.json(), { ok: true, deleted: false }, 'R1: 重复删除存档应返回 deleted: false');
+
+    const tempWpRes = await jsonReq('POST', '/api/worldpacks', { title: 'R1 删除测试作品' });
+    assert.equal(tempWpRes.status, 201);
+    const tempWpId = ((await tempWpRes.json()) as { id: string }).id;
+    const delWp1 = await jsonReq('DELETE', `/api/worldpacks/${tempWpId}`);
+    assert.equal(delWp1.status, 200);
+    const delWp1Body = (await delWp1.json()) as { ok: boolean; deleted: boolean };
+    assert.equal(delWp1Body.ok, true);
+    assert.equal(delWp1Body.deleted, true, 'R1: 首次删除作品应返回 deleted: true');
+    const delWp2 = await jsonReq('DELETE', `/api/worldpacks/${tempWpId}`);
+    assert.equal(delWp2.status, 200);
+    const delWp2Body = (await delWp2.json()) as { ok: boolean; deleted: boolean };
+    assert.equal(delWp2Body.ok, true);
+    assert.equal(delWp2Body.deleted, false, 'R1: 重复删除作品应返回 deleted: false');
+
+    console.log('✅ R1-a：鉴权闭环 / 预设回退 / 损坏存档 / 严格 Zod / 畸形 JSON / 500 脱敏 / 词条 single-truth 全部通过！\n');
+  } finally {
+    fixture?.ctx.closeAll();
+    if (previousToken === undefined) delete process.env.DF_ACCESS_TOKEN;
+    else process.env.DF_ACCESS_TOKEN = previousToken;
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 });
+  }
+}
+
 function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
   const out: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -675,6 +1286,7 @@ async function main() {
   console.log('🧪 启动造梦工坊 v0.4 Phase 3 全栈验收套件（P3.1 CRUD + P3.2/P3.3 主题与通用性）...\n');
 
   await verifyM1RouteBaseline();
+  await verifyR1Hardening();
 
   // ==================== 1. 全源码（含前端）零具体作品硬编码审计 ====================
   console.log('--- [1/4] 验证全源码（shared + server + web）零作品专名硬编码 ---');
@@ -829,7 +1441,6 @@ async function main() {
       keywords: ['酒馆', '阿凯'],
       card: '旧港酒馆老板，消息灵通',
       content: '下城九区旧港酒馆的义臂酒保，只认信用点。',
-      constant: false,
       activationPolicy: 'semantic',
       directoryVisibility: 'auto',
       shortHook: '旧港义臂酒保，买卖下城情报',
@@ -876,15 +1487,19 @@ async function main() {
       `${baseUrl}/api/settings`,
       {
         method: 'PATCH',
-        body: JSON.stringify({ retrieval: { windowMinTurns: 6, enableOptions: false } }),
+        body: JSON.stringify({ retrieval: { windowMinTurns: 6 } }),
       },
     );
     assert.equal(patchedSettings.retrieval.windowMinTurns, 6);
-    assert.equal('enableOptions' in patchedSettings.retrieval, false, '旧 enableOptions 必须被忽略');
-    await reqJson(`${baseUrl}/api/settings`, {
+    assert.equal('enableOptions' in patchedSettings.retrieval, false, '旧 enableOptions 不得出现在设置响应中');
+    const legacyRetrievalRes = await fetch(`${baseUrl}/api/settings`, {
       method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ retrieval: { enableOptions: false } }),
     });
+    assert.equal(legacyRetrievalRes.status, 400, '严格 Zod 校验必须拒绝未知 enableOptions 字段');
+    const legacyRetrievalBody = (await legacyRetrievalRes.json()) as { issues?: unknown[] };
+    assert.ok(Array.isArray(legacyRetrievalBody.issues) && legacyRetrievalBody.issues.length > 0);
     const persistedAfterLegacyRetrieval = JSON.parse(fs.readFileSync(ENGINE_SETTINGS_PATH, 'utf8')) as {
       retrieval?: Record<string, unknown>;
     };
@@ -909,14 +1524,18 @@ async function main() {
     };
     assert.equal(persistedWriterEffort.models?.writer?.effort, 'high', 'writer effort 必须持久化');
 
-    const invalidWriterEffort = await reqJson<{ models: { writer: { effort?: string } } }>(
-      `${baseUrl}/api/settings`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ models: { writer: { effort: 'ultra' } } }),
-      },
+    const invalidWriterEffortRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ models: { writer: { effort: 'ultra' } } }),
+    });
+    assert.equal(invalidWriterEffortRes.status, 400, '严格 Zod 校验必须拒绝非法 writer effort 枚举');
+    const invalidWriterEffortBody = (await invalidWriterEffortRes.json()) as { issues?: unknown[] };
+    assert.ok(Array.isArray(invalidWriterEffortBody.issues) && invalidWriterEffortBody.issues.length > 0);
+    const afterInvalidWriterEffortHealth = await reqJson<{ models: { writer: { effort?: string } } }>(
+      `${baseUrl}/api/health`,
     );
-    assert.equal(invalidWriterEffort.models.writer.effort, 'high', '非法 writer effort 不得覆盖旧值');
+    assert.equal(afterInvalidWriterEffortHealth.models.writer.effort, 'high', '非法 writer effort 不得覆盖旧值');
 
     const clearedWriterEffort = await reqJson<{ models: { writer: { effort?: string } } }>(
       `${baseUrl}/api/settings`,
@@ -992,7 +1611,7 @@ async function main() {
     assert.equal(Object.hasOwn(exportedForImport.meta, 'subtitle'), false);
     assert.equal(Object.hasOwn(exportedForImport.meta, 'genre'), false);
     const rejectedThemeRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
-      method: 'PUT',
+      method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ uiConfig: { themePreset: 'parchment_fantasy' } }),
     });
@@ -1316,7 +1935,6 @@ async function main() {
         comment: '重排常驻甲',
         category: 'rule',
         activationPolicy: 'always',
-        constant: true,
         content: '常驻内容甲',
         priority: 120,
       }),
@@ -1327,7 +1945,6 @@ async function main() {
         comment: '重排常驻乙',
         category: 'rule',
         activationPolicy: 'always',
-        constant: true,
         content: '常驻内容乙',
         priority: 150,
       }),

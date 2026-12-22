@@ -473,12 +473,14 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
     const alwaysAndAuto: WorldPackSimulateEntityResult[] = [];
     const semantic: WorldPackSimulateEntityResult[] = [];
     for (const ent of allEntities) {
-      const pol: ActivationPolicy = ent.activationPolicy || (ent.constant ? 'always' : 'semantic');
+      const pol: ActivationPolicy = ent.activationPolicy || 'semantic';
       if (pol === 'always') {
         const access = evaluateEntityAccess(ent, state, currentRegion, {
           purpose: 'constant',
           meta: effectiveMeta,
           allEntities,
+          charCanonicalizer: charCanon,
+          worldEntityCanonicalizer: weCanon,
         });
         alwaysAndAuto.push({
           id: ent.id,
@@ -501,6 +503,8 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
         const autoEval = evaluateAutoEntityActivation(ent, state, currentRegion, {
           meta: effectiveMeta,
           allEntities,
+          charCanonicalizer: charCanon,
+          worldEntityCanonicalizer: weCanon,
         });
         alwaysAndAuto.push({
           id: ent.id,
@@ -516,6 +520,8 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
           purpose: 'semantic_pool',
           meta: effectiveMeta,
           allEntities,
+          charCanonicalizer: charCanon,
+          worldEntityCanonicalizer: weCanon,
         });
         semantic.push({
           id: ent.id,
@@ -577,6 +583,8 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
         ageReport,
         allEntities,
         currentRegion,
+        charCanonicalizer: charCanon,
+        worldEntityCanonicalizer: weCanon,
       }),
       state.protagonist.name.trim() || effectiveMeta.protagonistName,
     );

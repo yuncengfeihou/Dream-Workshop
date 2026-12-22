@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { computeMemoryPartition } from '../../src/shared/memory-partition.js';
-import type { DirectorBeatSheet, TurnInspectSnapshot, TurnRecord } from '../../src/shared/types.js';
+import type { TurnInspectSnapshot, TurnRecord } from '../../src/shared/types.js';
 import { WORLDPACKS_DIR } from '../../src/server/config.js';
 import { ENGINE_VERSION } from '../../src/server/index.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
@@ -227,8 +227,8 @@ async function runLiveTurns(tmpDir: string) {
     });
     assert.equal(forkR3Turn.turnIndex, 3);
     assert.equal(forkStore.assertLinearTimeline().turnCount, 4);
-    assert.equal(forkStore.searchProse({ q: '玄铁驿站', scope: 'all', limit: 10 }).hits.length, 0);
-    assert.equal(mainStore.searchProse({ q: '翠羽镇纸', scope: 'all', limit: 10 }).hits.length, 0);
+    assert.equal(forkStore.searchProse({ q: '玄铁驿站', limit: 10 }).hits.length, 0);
+    assert.equal(mainStore.searchProse({ q: '翠羽镇纸', limit: 10 }).hits.length, 0);
     console.log('✅ [Live B] 分叉平行线真模型推进与主线双向隔离通过');
 
     // -------------------- Live C: 第 2 回真模型覆盖重续 --------------------
@@ -313,7 +313,7 @@ async function runLiveTurns(tmpDir: string) {
 
     for (const token of REGEN_FORBIDDEN_CANARIES) {
       assert.equal(
-        mainStore.searchProse({ q: token, scope: 'all', limit: 10 }).hits.length,
+        mainStore.searchProse({ q: token, limit: 10 }).hits.length,
         0,
         `Live C: 全文检索不得命中旧 T2/T3 Canary「${token}」`,
       );
@@ -341,7 +341,7 @@ async function runLiveTurns(tmpDir: string) {
     assert.equal(countRows(mainPath, 'turn_inspect_snapshots'), t1DbCounts.snaps);
     for (const token of ALL_CANARY_TOKENS) {
       assert.equal(
-        mainStore.searchProse({ q: token, scope: 'all', limit: 10 }).hits.length,
+        mainStore.searchProse({ q: token, limit: 10 }).hits.length,
         0,
         `Live D: 物理删除后 FTS 不得命中「${token}」`,
       );
@@ -469,7 +469,7 @@ async function runLiveTurns(tmpDir: string) {
     const presetDoc = presetEngine.get(presetId) || presetEngine.ensureDefaultPreset();
     const constantEntities5 = wp
       .listEntities({ phase: state5.world.phase, includeConstant: true })
-      .filter((e) => e.constant || e.activationPolicy === 'always');
+      .filter((e) => e.activationPolicy === 'always');
     const p2Built = assemblePass2WriterPrompt({
       meta,
       constantEntities: constantEntities5,

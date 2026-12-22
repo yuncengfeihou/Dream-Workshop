@@ -8,15 +8,9 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
-import { lintWorldPack } from '../shared/worldpack-linter.js';
 import {
-  cleanEntityDisplayName,
   hasAnyCondition,
-  hasVolatileCondition,
-  makeWorldEntityKey,
   resolveWorldCapabilities,
-  STATIC_TO_WORLD_ENTITY_KIND,
-  WORLD_ENTITY_TO_STATIC_CATEGORY,
 } from '../shared/world-capabilities.js';
 import {
   type DomainEventPayload,
@@ -27,13 +21,14 @@ import {
 import {
   ASSETS_DIR,
   getEngineConfig,
+  getEnvValue,
   PERSONAS_PATH,
   PLUGIN_DATA_DIR,
   PLUGINS_DIR,
-  PLUGINS_REGISTRY_PATH,
   PRESETS_DIR,
   PROJECT_ROOT,
   SAVES_DIR,
+  SettingsValidationError,
   TMP_DIR,
   WORLDPACKS_DIR,
 } from './config.js';
@@ -67,10 +62,12 @@ import {
   pruneOldLogs,
   writeLog,
 } from './logger.js';
-import { PresetEngine } from './preset/preset-engine.js';
-import { PersonaStore } from './personas.js';
+import { PresetEngine, PresetImportValidationError } from './preset/preset-engine.js';
+import { PersonaStore, PersonaValidationError } from './personas.js';
 import type { WorldPackEntityInput } from './routes/route-deps.js';
 import { registerLogRoutes } from './routes/logs.js';
+import { isRequestAuthenticated, registerAuthRoutes } from './routes/auth.js';
+import { HttpValidationError } from './routes/http-utils.js';
 import { registerPersonaRoutes } from './routes/personas.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerPresetRoutes } from './routes/presets.js';
@@ -109,6 +106,8 @@ export interface CreateAppOptions {
   aftermathQueue?: AftermathQueueManager;
   coordinator?: SaveMutationCoordinator;
   skipProcessHooks?: boolean;
+  /** 显式注入局域网 Web UI 访问口令（隔离测试用；不传时按 env / .env 规则解析） */
+  accessToken?: string;
 }
 
 export function createAppContext(options: CreateAppOptions = {}) {
@@ -140,7 +139,14 @@ const dfAllowedOrigins = (process.env.DF_CORS_ORIGIN || '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
-const dfAccessToken = (process.env.DF_ACCESS_TOKEN || '').trim();
+const dfAccessToken =
+  options.accessToken !== undefined
+    ? options.accessToken.trim()
+    : process.env.DF_ACCESS_TOKEN !== undefined
+      ? process.env.DF_ACCESS_TOKEN.trim()
+      : hasCustomSavesDir
+        ? ''
+        : getEnvValue('DF_ACCESS_TOKEN');
 
 app.use(
   '/api/*',
@@ -162,14 +168,15 @@ app.use(
 );
 
 if (dfAccessToken) {
-  const expectedBuf = Buffer.from(`Bearer ${dfAccessToken}`, 'utf8');
   app.use('/api/*', async (c, next) => {
-    if (c.req.method === 'OPTIONS' || c.req.path === '/api/health') {
+    if (
+      c.req.method === 'OPTIONS' ||
+      c.req.path === '/api/health' ||
+      c.req.path === '/api/auth/session'
+    ) {
       return next();
     }
-    const authHeader = c.req.header('authorization') || '';
-    const gotBuf = Buffer.from(authHeader, 'utf8');
-    if (gotBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(gotBuf, expectedBuf)) {
+    if (!isRequestAuthenticated(c, dfAccessToken)) {
       return c.json({ error: 'Unauthorized: missing or invalid DF_ACCESS_TOKEN' }, 401);
     }
     return next();
@@ -186,6 +193,7 @@ app.use('/api/*', async (c, next) => {
   let reqBody: string | undefined;
   if (
     !isNoise &&
+    !url.pathname.startsWith('/api/auth/') &&
     s.verbosity === 'verbose' &&
     c.req.method !== 'GET' &&
     (c.req.header('content-type') || '').includes('json')
@@ -241,9 +249,41 @@ app.onError((err, c) => {
   if (err instanceof PluginManagerError) {
     return c.json({ error: message, code: err.code }, err.status);
   }
-  const status = /not found/i.test(message) ? 404 : 400;
-  log.error('http.exception', `${c.req.method} ${new URL(c.req.url).pathname}：${message}`, err);
-  return c.json({ error: message }, status);
+  if (err instanceof HttpValidationError) {
+    return c.json(
+      {
+        error: message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.issues ? { issues: err.issues } : {}),
+      },
+      err.status,
+    );
+  }
+  if (err instanceof SettingsValidationError) {
+    return c.json({ error: message, code: err.code }, 400);
+  }
+  if (err instanceof PersonaValidationError) {
+    return c.json({ error: message }, 400);
+  }
+  if (err instanceof PresetImportValidationError) {
+    return c.json({ error: message }, 400);
+  }
+  if (err instanceof SyntaxError) {
+    return c.json({ error: '请求体 JSON 格式不正确' }, 400);
+  }
+  if (/^(Save|WorldPack|Preset|Source preset|Module|Turn) not found\b/i.test(message)) {
+    return c.json({ error: message }, 404);
+  }
+  const requestId = `req_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+  log.error('http.exception', `${c.req.method} ${new URL(c.req.url).pathname} [${requestId}]：${message}`, err);
+  return c.json(
+    {
+      error: '服务器内部错误，请查看系统诊断日志',
+      code: 'INTERNAL_SERVER_ERROR',
+      requestId,
+    },
+    500,
+  );
 });
 
 app.notFound((c) => {
@@ -253,6 +293,7 @@ app.notFound((c) => {
 });
 
 registerLogRoutes({ app });
+registerAuthRoutes({ app, accessToken: dfAccessToken, formatZodIssues });
 
 const presetEngine = new PresetEngine(presetsDir);
 const personaStore = new PersonaStore(personasPath);
@@ -614,8 +655,21 @@ function buildSaveDetailResponse(
     allEntities,
     currentRegion,
   });
+  const resolvedPreset = presetEngine.resolveForSave(meta.presetId, {
+    worldPackId: meta.worldPackId,
+  });
+  const resolvedPresetId = resolvedPreset?.preset.id ?? null;
+  const presetFallback = resolvedPreset?.fallbackFromPresetId
+    ? {
+        missingPresetId: resolvedPreset.fallbackFromPresetId,
+        resolvedPresetId: resolvedPreset.preset.id,
+        resolvedPresetName: resolvedPreset.preset.name,
+      }
+    : undefined;
   return {
     meta,
+    resolvedPresetId,
+    ...(presetFallback ? { presetFallback } : {}),
     worldPackMeta: wpMeta,
     worldPackOpenings: wp.listOpenings(),
     hasReferenceCanon: openOptionalReferenceCanon(meta.worldPackId) !== null,

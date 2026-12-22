@@ -7,7 +7,6 @@ import type {
   NarrativeSpec,
   WorldEntityKind,
   WorldEntityLiveState,
-  WorldPackCapabilities,
   WorldPackEntity,
   WorldPackMeta,
 } from './types.js';

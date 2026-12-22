@@ -1,12 +1,6 @@
 import {
-  computeMemoryPartition,
-  filterL2VolumesBeforeWindow,
-  findUnarchivedGapTurns,
-} from '../../shared/memory-partition.js';
-import {
   applyTextRules,
   createStreamingControlTagFilter,
-  mergeTextRules,
 } from '../../shared/text-rules.js';
 import type {
   ActionIntent,
@@ -16,7 +10,7 @@ import type {
   CopilotPersona,
   CopilotTopicRecord,
 } from '../../shared/types.js';
-import { getEngineConfig, getGlobalTextRules } from '../config.js';
+import { getEngineConfig } from '../config.js';
 import { RevisionConflictError, type SaveStore } from '../db/save-store.js';
 import type { WorldPackStore } from '../db/worldpack.js';
 import {

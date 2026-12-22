@@ -11,12 +11,9 @@ import { fileURLToPath } from 'node:url';
 import type {
   ActionIntent,
   LiveWorldState,
-  PresetDocument,
   TurnRecord,
-  WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
-  WorldPackRelation,
 } from '../../src/shared/types.js';
 import type { EngineLifecycleEvent, PluginHostMode, TurnAttachmentRecord } from '../../src/shared/plugin-types.js';
 import { createAppContext } from '../../src/server/index.js';
@@ -1598,13 +1595,71 @@ async function main(): Promise<void> {
         assert.equal(full.status, 200, 'PL-10: 已登记媒体必须 200');
         assert.equal(full.headers.get('accept-ranges'), 'bytes');
         assert.equal(full.headers.get('content-type'), 'audio/mpeg');
+        assert.equal(full.headers.get('x-content-type-options'), 'nosniff', 'PL-10: 媒体 200 必须带 nosniff');
         assert.equal(Buffer.from(await full.arrayBuffer()).toString('utf8'), '0123456789ABCDEF');
 
         const partial = await env.ctx.app.request(mediaUrl, { headers: { range: 'bytes=0-9' } });
         assert.equal(partial.status, 206, 'PL-10: Range 必须返回 206 Partial Content');
         assert.equal(partial.headers.get('content-range'), 'bytes 0-9/16');
         assert.equal(partial.headers.get('content-length'), '10');
+        assert.equal(partial.headers.get('x-content-type-options'), 'nosniff', 'PL-10: 媒体 206 必须带 nosniff');
         assert.equal(await partial.text(), '0123456789');
+
+        const htmlAttachRes = (await callAction(env, PLUGIN_ID, 'attachMedia', {
+          saveId,
+          turnId: t1.id,
+          slotKey: 'media_html',
+          kind: 'image',
+          invalidationPolicy: 'turn_bound',
+          title: 'HTML 媒体附件',
+          mimeType: 'text/html',
+          mediaExt: 'html',
+          mediaText: '<script>alert(1)</script>',
+        })) as { ok: boolean; attachment?: TurnAttachmentRecord };
+        assert.equal(htmlAttachRes.ok, true, 'PL-10: HTML 媒体附件必须创建成功');
+        const htmlMediaFile = htmlAttachRes.attachment?.mediaFile;
+        assert.ok(htmlMediaFile, 'PL-10: HTML 媒体附件必须返回 mediaFile');
+        const htmlUrl = `/api/saves/${saveId}/media/${htmlMediaFile}`;
+        const htmlFull = await env.ctx.app.request(htmlUrl);
+        assert.equal(htmlFull.status, 200);
+        assert.equal(htmlFull.headers.get('x-content-type-options'), 'nosniff');
+        assert.ok(
+          (htmlFull.headers.get('content-disposition') || '').startsWith('attachment'),
+          'PL-10: HTML 媒体必须强制 attachment 下载',
+        );
+        assert.equal(htmlFull.headers.get('content-security-policy'), 'sandbox', 'PL-10: HTML 媒体必须带 CSP sandbox');
+        const htmlRange = await env.ctx.app.request(htmlUrl, { headers: { range: 'bytes=0-7' } });
+        assert.equal(htmlRange.status, 206);
+        assert.equal(htmlRange.headers.get('x-content-type-options'), 'nosniff');
+        assert.ok((htmlRange.headers.get('content-disposition') || '').startsWith('attachment'));
+        assert.equal(htmlRange.headers.get('content-security-policy'), 'sandbox');
+
+        const svgAttachRes = (await callAction(env, PLUGIN_ID, 'attachMedia', {
+          saveId,
+          turnId: t1.id,
+          slotKey: 'media_svg',
+          kind: 'image',
+          invalidationPolicy: 'turn_bound',
+          title: 'SVG 媒体附件',
+          mimeType: 'image/svg+xml',
+          mediaExt: 'svg',
+          mediaText: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        })) as { ok: boolean; attachment?: TurnAttachmentRecord };
+        assert.equal(svgAttachRes.ok, true);
+        const svgMediaFile = svgAttachRes.attachment?.mediaFile;
+        assert.ok(svgMediaFile);
+        const svgFull = await env.ctx.app.request(`/api/saves/${saveId}/media/${svgMediaFile}`);
+        assert.equal(svgFull.status, 200);
+        assert.equal(svgFull.headers.get('x-content-type-options'), 'nosniff');
+        assert.ok((svgFull.headers.get('content-disposition') || '').startsWith('attachment'));
+        assert.equal(svgFull.headers.get('content-security-policy'), 'sandbox');
+        const svgRange = await env.ctx.app.request(`/api/saves/${saveId}/media/${svgMediaFile}`, {
+          headers: { range: 'bytes=0-9' },
+        });
+        assert.equal(svgRange.status, 206, 'PL-10: SVG 媒体 Range 必须返回 206');
+        assert.equal(svgRange.headers.get('x-content-type-options'), 'nosniff');
+        assert.ok((svgRange.headers.get('content-disposition') || '').startsWith('attachment'));
+        assert.equal(svgRange.headers.get('content-security-policy'), 'sandbox');
 
         const badRange = await env.ctx.app.request(mediaUrl, { headers: { range: 'bytes=99-100' } });
         assert.equal(badRange.status, 416, 'PL-10: Range 越界必须 416');
@@ -3007,7 +3062,52 @@ async function main(): Promise<void> {
         } finally {
           abortStore.close();
         }
-        console.log('✅ PL-22 激活/停用 RPC 守卫 + 静态资源隔离 + 扫描守卫 + 场记早期中止事件 PASSED');
+
+        // 5) client-asset 安全响应头与未启用插件 409 拒绝
+        const assetEnv = await createEnv({ pluginIds: [PLUGIN_ID] });
+        try {
+          await assetEnv.ctx.pluginManager.ensureSynced();
+          const fixtureAssetsDir = path.join(assetEnv.pluginsDir, PLUGIN_ID, 'assets');
+          fs.writeFileSync(path.join(fixtureAssetsDir, 'secure.html'), '<script>alert(1)</script>', 'utf8');
+          fs.writeFileSync(
+            path.join(fixtureAssetsDir, 'secure.svg'),
+            '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+            'utf8',
+          );
+          const clientJs = await assetEnv.ctx.app.request(`/api/plugins/${PLUGIN_ID}/client`);
+          assert.equal(clientJs.status, 200, 'PL-22: 启用插件 client 入口必须 200');
+          assert.equal(clientJs.headers.get('x-content-type-options'), 'nosniff', 'PL-22: client 入口必须带 nosniff');
+          const cssAsset = await assetEnv.ctx.app.request(
+            `/api/plugins/${PLUGIN_ID}/client-asset?path=assets/panel.css`,
+          );
+          assert.equal(cssAsset.status, 200, 'PL-22: 启用插件 client-asset 必须 200');
+          assert.equal(cssAsset.headers.get('x-content-type-options'), 'nosniff', 'PL-22: client-asset 必须带 nosniff');
+          assert.match(cssAsset.headers.get('content-type') || '', /text\/css/i);
+          const htmlAsset = await assetEnv.ctx.app.request(
+            `/api/plugins/${PLUGIN_ID}/client-asset?path=assets/secure.html`,
+          );
+          assert.equal(htmlAsset.status, 200);
+          assert.equal(htmlAsset.headers.get('x-content-type-options'), 'nosniff');
+          assert.equal(htmlAsset.headers.get('content-security-policy'), 'sandbox', 'PL-22: HTML 客户端资源必须带 CSP sandbox');
+          const svgAsset = await assetEnv.ctx.app.request(
+            `/api/plugins/${PLUGIN_ID}/client-asset?path=assets/secure.svg`,
+          );
+          assert.equal(svgAsset.status, 200);
+          assert.equal(svgAsset.headers.get('x-content-type-options'), 'nosniff');
+          assert.equal(svgAsset.headers.get('content-security-policy'), 'sandbox', 'PL-22: SVG 客户端资源必须带 CSP sandbox');
+
+          assetEnv.ctx.pluginRegistry.setEnabled(PLUGIN_ID, false);
+          const disabledAsset = await assetEnv.ctx.app.request(
+            `/api/plugins/${PLUGIN_ID}/client-asset?path=assets/panel.css`,
+          );
+          assert.equal(disabledAsset.status, 409, 'PL-22: 未启用插件 client-asset 必须 409');
+          const disabledAssetBody = (await disabledAsset.json()) as { error?: string; code?: string };
+          assert.equal(disabledAssetBody.code, 'PLUGIN_DISABLED');
+          assert.equal(disabledAssetBody.error, '插件未启用');
+        } finally {
+          await assetEnv.cleanup();
+        }
+        console.log('✅ PL-22 激活/停用 RPC 守卫 + 静态资源隔离 + 扫描守卫 + 场记早期中止事件 + client-asset 安全头 PASSED');
       } finally {
         await env.cleanup();
       }

@@ -1,69 +1,93 @@
 import crypto from 'node:crypto';
-import type {
-  ActivationPolicy,
-  DirectoryVisibility,
-  DomainEventPayload,
-  LifeStatus,
-  WorldEntityKind,
-  WorldEntityStatus,
-  WorldPackEntity,
+import { z } from 'zod';
+import {
+  LifeStatusSchema,
+  WorldEntityKindSchema,
+  WorldEntityStatusSchema,
+  type ActivationPolicy,
+  type DirectoryVisibility,
+  type DomainEventPayload,
+  type WorldPackEntity,
 } from '../../shared/types.js';
 import {
   cleanEntityDisplayName,
   hasAnyCondition,
   makeWorldEntityKey,
   resolveWorldCapabilities,
-  STATIC_TO_WORLD_ENTITY_KIND,
   WORLD_ENTITY_TO_STATIC_CATEGORY,
 } from '../../shared/world-capabilities.js';
 import { lintWorldPack } from '../../shared/worldpack-linter.js';
 import { normalizeRegionName } from '../engine/context/entity-gate.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../engine/entity-canonicalizer.js';
 import { getSaveRuntimeWorldPackMeta } from '../engine/opening-state.js';
+import { readJsonBody } from './http-utils.js';
 import type { SavePromoteRouteDeps } from './route-deps.js';
+
+const PromoteCommonShape = {
+  name: z.string().trim().min(1, '名称不能为空').max(200),
+  mode: z.enum(['save_only', 'worldpack']).optional(),
+  onConflict: z.enum(['reject', 'merge']).optional(),
+  comment: z.string().max(4000).optional(),
+  aliases: z.array(z.string().max(200)).max(100).optional(),
+  region: z.string().max(200).nullable().optional(),
+  shortHook: z.string().max(1000).optional(),
+  card: z.string().max(4000).optional(),
+  content: z.string().max(40000).optional(),
+  activationPolicy: z.enum(['always', 'auto', 'semantic']).optional(),
+  directoryVisibility: z.enum(['auto', 'hidden', 'always']).optional(),
+  physiologyAnchor: z.string().max(4000).optional(),
+};
+
+const PromoteEntityBodySchema = z.discriminatedUnion('targetType', [
+  z
+    .object({
+      targetType: z.literal('world_entity'),
+      ...PromoteCommonShape,
+      kind: WorldEntityKindSchema,
+      status: WorldEntityStatusSchema.optional(),
+      owner: z.string().max(200).optional(),
+      count: z.number().int().min(0).optional(),
+      tag: z.string().max(200).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      targetType: z.literal('character'),
+      ...PromoteCommonShape,
+      role: z.string().max(200).optional(),
+      tier: z.enum(['core', 'vip', 'promoted', 'minor']).optional(),
+      lifeStatus: LifeStatusSchema.optional(),
+      location: z.string().max(500).optional(),
+      attitude: z.string().max(1000).optional(),
+      cseCore: z.string().max(4000).optional(),
+      cseAdaptive: z.string().max(4000).optional(),
+      cseSituational: z.string().max(4000).optional(),
+    })
+    .strict(),
+]);
 
 export function registerSavePromoteRoutes(deps: SavePromoteRouteDeps): void {
   const { app, openWorldPack, lifecycle, projectCanonicalState } = deps;
 
 app.post('/api/saves/:id/promote-entity', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as {
-    targetType?: 'world_entity' | 'character';
-    mode?: 'save_only' | 'worldpack';
-    onConflict?: 'reject' | 'merge';
-    // 共同基础字段
-    name?: string;
-    comment?: string;
-    aliases?: string[];
-    region?: string | null;
-    shortHook?: string;
-    card?: string;
-    content?: string;
-    activationPolicy?: ActivationPolicy;
-    directoryVisibility?: DirectoryVisibility;
-    // world_entity 专用
-    kind?: WorldEntityKind;
-    status?: WorldEntityStatus;
-    owner?: string;
-    count?: number;
-    tag?: string;
-    // character 专用
-    role?: string;
-    tier?: 'core' | 'vip' | 'promoted' | 'minor';
-    lifeStatus?: LifeStatus;
-    location?: string;
-    attitude?: string;
-    cseCore?: string;
-    cseAdaptive?: string;
-    cseSituational?: string;
-  };
-
+  const parsedBody = PromoteEntityBodySchema.safeParse(await readJsonBody(c));
+  if (!parsedBody.success) {
+    return c.json(
+      {
+        error: parsedBody.error.issues[0]?.message || '固化参数不正确',
+        issues: parsedBody.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      },
+      400,
+    );
+  }
+  const body = parsedBody.data;
   const targetType = body.targetType;
   const mode = body.mode === 'worldpack' ? 'worldpack' : 'save_only';
   const onConflict = body.onConflict === 'merge' ? 'merge' : 'reject';
-  const rawName = String(body.name || '').trim();
-  if ((targetType !== 'world_entity' && targetType !== 'character') || !rawName) {
-    return c.json({ error: '请指定有效的固化目标类型与名称' }, 400);
-  }
+  const rawName = body.name;
 
   return lifecycle.mutateContentInPlace({
     rawSaveId: c.req.param('id'),
@@ -136,7 +160,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
         return preLint;
       };
 
-      if (targetType === 'world_entity') {
+      if (body.targetType === 'world_entity') {
         const kind = body.kind;
         if (!kind || !['place', 'faction', 'item', 'rule'].includes(kind)) {
           return c.json({ error: '动态世界实体必须指定有效 kind（place/faction/item/rule）' }, 400);
@@ -230,7 +254,6 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
             card: cleanCard,
             content: cleanContent,
             canonArcHints: conflictEntity?.canonArcHints || [],
-            constant: activationPolicy === 'always',
             activationPolicy,
             directoryVisibility,
             shortHook: cleanShortHook || cleanCard.slice(0, 26),
@@ -361,7 +384,6 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           card: cleanCard,
           content: cleanContent,
           canonArcHints: conflictEntity?.canonArcHints || [],
-          constant: activationPolicy === 'always',
           activationPolicy,
           directoryVisibility,
           shortHook: cleanShortHook || cleanCard.slice(0, 26),

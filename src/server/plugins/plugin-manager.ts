@@ -6,7 +6,6 @@ import {
   ActionPluginStateOpCoreSchema,
   AttachmentInvalidationPolicySchema,
   AttachmentKindSchema,
-  ExtensionSourceSchema,
   type ActionPluginStateOpCore,
   type AttachmentInvalidationPolicy,
   type AttachmentKind,
@@ -17,7 +16,7 @@ import {
   type ProjectedPluginState,
 } from '../../shared/plugin-types.js';
 import { getEngineConfig } from '../config.js';
-import { AttachmentWriteError, SaveStore, type AttachmentWriteErrorCode } from '../db/save-store.js';
+import { AttachmentWriteError, SaveStore } from '../db/save-store.js';
 import {
   extensionFromMime,
   getSaveMediaDir,

@@ -443,7 +443,6 @@ async function main() {
             keywords: [],
             card: '测试摘要',
             content: '测试正文',
-            constant: true,
             activationPolicy: 'always',
             directoryVisibility: 'auto',
             triggers: { minElapsedDays: 3 },

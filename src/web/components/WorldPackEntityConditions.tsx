@@ -248,7 +248,7 @@ export const WorldPackEntityConditions: FC<WorldPackEntityConditionsProps> = ({
                     className="text-[11px] font-medium"
                     style={{
                       color:
-                        (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
+                        (entityDraft.activationPolicy || 'semantic') ===
                         'auto'
                           ? 'var(--accent-primary)'
                           : 'var(--text-muted)',
@@ -263,7 +263,7 @@ export const WorldPackEntityConditions: FC<WorldPackEntityConditionsProps> = ({
                     }
                     className="df-input w-full px-3 py-1.5 text-xs"
                     style={
-                      (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
+                      (entityDraft.activationPolicy || 'semantic') ===
                       'auto'
                         ? { borderColor: 'var(--accent-primary)' }
                         : undefined
@@ -276,7 +276,7 @@ export const WorldPackEntityConditions: FC<WorldPackEntityConditionsProps> = ({
             <div
               className="space-y-2 rounded-xl transition-colors"
               style={
-                (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
+                (entityDraft.activationPolicy || 'semantic') ===
                 'auto'
                   ? { boxShadow: '0 0 0 1px var(--accent-primary)' }
                   : undefined

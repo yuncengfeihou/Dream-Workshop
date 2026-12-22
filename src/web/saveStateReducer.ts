@@ -68,6 +68,8 @@ export type ActiveSaveMergeAction =
       type: 'PATCH_META_FIELDS';
       saveId: string;
       patch: Partial<SaveMeta>;
+      resolvedPresetId?: string | null;
+      presetFallback?: SaveDetailPayload['presetFallback'] | null;
     }
   | {
       type: 'PATCH_UI_STATE';
@@ -460,6 +462,12 @@ export function reduceActiveSave(
           ...current.meta,
           ...action.patch,
         },
+        ...(action.resolvedPresetId !== undefined ? { resolvedPresetId: action.resolvedPresetId } : {}),
+        ...(action.presetFallback !== undefined
+          ? action.presetFallback === null
+            ? { presetFallback: undefined }
+            : { presetFallback: action.presetFallback }
+          : {}),
       };
     }
 

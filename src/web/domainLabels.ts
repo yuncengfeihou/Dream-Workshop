@@ -396,8 +396,14 @@ export function formatEventLedgerItem(ev: StoredDomainEvent, meta?: WorldPackMet
       const title = meta?.storyDirectives?.find((directive) => directive.id === p.directiveId)?.title || p.directiveId;
       return { tag: '触发器', group: '状态', detail: `${title} [${p.status === 'fired' ? '已触发' : '已完成'}]${p.note ? ` · ${p.note.slice(0, 24)}` : ''}` };
     }
-    case 'OPEN_LOOP_UPSERTED':
-      return { tag: '待办', group: '待办', detail: `${p.title}${p.status !== 'open' ? ` [${OPEN_LOOP_STATUS_META[p.status].label}]` : ''}` };
+    case 'OPEN_LOOP_UPSERTED': {
+      const status = p.status;
+      return {
+        tag: '待办',
+        group: '待办',
+        detail: `${p.title}${status && status !== 'open' ? ` [${OPEN_LOOP_STATUS_META[status].label}]` : ''}`,
+      };
+    }
     case 'FACT_LEARNED':
       return {
         tag: '认知',

@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
 import {
@@ -195,6 +194,15 @@ export function registerSavePluginRoutes(deps: SavePluginRouteDeps): void {
     }
     const size = stat.size;
     const mime = mimeFromMediaFile(file);
+    const lowerFile = file.toLowerCase();
+    const isForeignActiveDoc = lowerFile.endsWith('.html') || lowerFile.endsWith('.htm') || lowerFile.endsWith('.svg');
+    const mediaSecurityHeaders: Record<string, string> = {
+      'x-content-type-options': 'nosniff',
+    };
+    if (isForeignActiveDoc) {
+      mediaSecurityHeaders['content-disposition'] = `attachment; filename="${file}"`;
+      mediaSecurityHeaders['content-security-policy'] = 'sandbox';
+    }
     const rangeHeader = c.req.header('range');
     if (rangeHeader) {
       const parsed = parseRangeHeader(rangeHeader, size);
@@ -217,6 +225,7 @@ export function registerSavePluginRoutes(deps: SavePluginRouteDeps): void {
         'content-range': `bytes ${parsed.start}-${parsed.end}/${size}`,
         'accept-ranges': 'bytes',
         'cache-control': 'no-store',
+        ...mediaSecurityHeaders,
       });
     }
     let buf: Buffer;
@@ -231,6 +240,7 @@ export function registerSavePluginRoutes(deps: SavePluginRouteDeps): void {
       'content-length': String(buf.byteLength),
       'accept-ranges': 'bytes',
       'cache-control': 'no-store',
+      ...mediaSecurityHeaders,
     });
   });
 

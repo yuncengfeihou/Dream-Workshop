@@ -6,6 +6,7 @@ import type {
   UiStatePatch,
 } from '../shared/ui-state.js';
 import { mergeUiStatePatch } from '../shared/ui-state.js';
+import { notifyAuthRequired } from './api.js';
 
 type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
 
@@ -15,7 +16,6 @@ let maxRetries = 3;
 
 let cachedDoc: UiStateDocument | null = null;
 let pending: UiStatePatch = {};
-let inFlightPatch: UiStatePatch | null = null;
 let timer: TimerHandle | null = null;
 let flushing = false;
 let globalRetryCount = 0;
@@ -29,7 +29,6 @@ export interface SaveUiFlushResult {
 
 interface PendingSaveUiEntry {
   patch: SaveUiStatePatch;
-  inFlightPatch: SaveUiStatePatch | null;
   timer: TimerHandle | null;
   flushing: boolean;
   flight: Promise<SaveUiFlushResult> | null;
@@ -60,7 +59,6 @@ export function __resetUiStateForTest(): void {
   }
   cachedDoc = null;
   pending = {};
-  inFlightPatch = null;
   flushing = false;
   globalRetryCount = 0;
   for (const entry of saveUiPending.values()) {
@@ -174,6 +172,7 @@ export function getUiStateCache(): UiStateDocument | null {
 export async function loadUiState(): Promise<UiStateDocument | null> {
   try {
     const res = await fetch('/api/ui-state');
+    if (res.status === 401) notifyAuthRequired();
     if (!res.ok) return cachedDoc;
     const doc = (await res.json()) as UiStateDocument;
     cachedDoc = doc;
@@ -187,7 +186,6 @@ async function flushNow(keepalive: boolean): Promise<void> {
   if (flushing || !hasPending(pending)) return;
   const batch = pending;
   pending = {};
-  inFlightPatch = batch;
   if (timer !== null) {
     globalThis.clearTimeout(timer);
     timer = null;
@@ -206,9 +204,10 @@ async function flushNow(keepalive: boolean): Promise<void> {
       globalRetryCount = 0;
       shouldContinueFlush = true;
     } else {
+      if (res.status === 401) notifyAuthRequired();
       pending = mergePending(batch, pending);
       globalRetryCount += 1;
-      if (!keepalive && globalRetryCount <= maxRetries && timer === null) {
+      if (res.status !== 401 && !keepalive && globalRetryCount <= maxRetries && timer === null) {
         const delay = retryBaseBackoffMs * 2 ** (globalRetryCount - 1);
         timer = globalThis.setTimeout(() => {
           timer = null;
@@ -227,7 +226,6 @@ async function flushNow(keepalive: boolean): Promise<void> {
       }, delay);
     }
   } finally {
-    inFlightPatch = null;
     flushing = false;
     if (shouldContinueFlush && hasPending(pending) && timer === null) {
       await flushNow(false);
@@ -273,7 +271,6 @@ export function cancelSaveUiStatePending(saveId: string): void {
   if (!entry) return;
   entry.cancelled = true;
   entry.patch = {};
-  entry.inFlightPatch = null;
   if (entry.timer !== null) {
     globalThis.clearTimeout(entry.timer);
     entry.timer = null;
@@ -325,9 +322,9 @@ function flushSaveUiNow(
   }
   const patchToSend = { ...entry.patch };
   entry.patch = {};
-  entry.inFlightPatch = patchToSend;
   entry.flushing = true;
 
+  let unauthorized = false;
   let result: SaveUiFlushResult = { ok: false, error: 'UI 状态刷盘未完成' };
   const flight = (async (): Promise<SaveUiFlushResult> => {
     try {
@@ -339,6 +336,10 @@ function flushSaveUiNow(
       });
       if (entry.cancelled) return { ok: false, error: 'UI 状态刷盘已取消' };
 
+      if (res.status === 401) {
+        unauthorized = true;
+        notifyAuthRequired();
+      }
       if (res.ok) {
         const data = (await res.json()) as { uiState: SaveUiStateRecord };
         if (!entry.cancelled && data?.uiState) {
@@ -352,6 +353,10 @@ function flushSaveUiNow(
         entry.retryCount = 0;
         try {
           const freshRes = await fetch(`/api/saves/${encodeURIComponent(saveId)}/ui-state`);
+          if (freshRes.status === 401) {
+            unauthorized = true;
+            notifyAuthRequired();
+          }
           if (!entry.cancelled && freshRes.ok) {
             const freshData = (await freshRes.json()) as { uiState: SaveUiStateRecord };
             if (freshData?.uiState) saveUiCache.set(saveId, freshData.uiState);
@@ -386,7 +391,6 @@ function flushSaveUiNow(
         result = { ok: false, error: 'UI 状态刷盘已取消' };
       }
     } finally {
-      entry.inFlightPatch = null;
       entry.flushing = false;
       const current = saveUiPending.get(saveId);
       if (current === entry) {
@@ -411,6 +415,7 @@ function flushSaveUiNow(
         !strict &&
         !result.ok &&
         !result.conflict &&
+        !unauthorized &&
         !entry.cancelled &&
         entry.retryCount <= maxRetries &&
         entry.timer === null
@@ -461,7 +466,6 @@ export function queueSaveUiStatePatch(saveId: string, patch: SaveUiStatePatch): 
   if (!existing || existing.cancelled) {
     existing = {
       patch: {},
-      inFlightPatch: null,
       timer: null,
       flushing: false,
       flight: null,

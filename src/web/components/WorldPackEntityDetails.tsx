@@ -143,7 +143,7 @@ export const WorldPackEntityDetails: FC<WorldPackEntityDetailsProps> = ({
               {(['always', 'auto', 'semantic'] as ActivationPolicy[]).map((policy) => {
                 const policyMeta = POLICY_LABELS[policy];
                 const active =
-                  (entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
+                  (entityDraft.activationPolicy || 'semantic') ===
                   policy;
                 return (
                   <button
@@ -167,7 +167,7 @@ export const WorldPackEntityDetails: FC<WorldPackEntityDetailsProps> = ({
                 );
               })}
             </div>
-            {(entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
+            {(entityDraft.activationPolicy || 'semantic') ===
               'always' && (
               <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                 作品常驻 {policyCounts.always} 条 · 约 {formatTokens(alwaysTokenEstimate)} 字

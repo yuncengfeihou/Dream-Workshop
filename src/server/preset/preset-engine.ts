@@ -96,27 +96,6 @@ const PresetSlotSchema = z.enum([
   'critic',
 ]);
 
-const ImportedTextRuleSchema = z.object({
-  id: z.string().trim().min(1, '文本规则 id 不能为空'),
-  name: z.string().trim().min(1, '文本规则 name 不能为空'),
-  enabled: z.boolean(),
-  scope: z.enum(['on_store', 'for_prompt', 'for_display']),
-  pattern: z.string().min(1, '文本规则 pattern 不能为空'),
-  flags: z.string().optional(),
-  replacement: z.string().optional(),
-  component: z.enum(['scene_banner', 'system_callout', 'info_card', 'chat_bubble', 'letter', 'collapsible', 'sandbox_html']).optional(),
-  componentConfig: z.object({
-    titleTemplate: z.string().optional(),
-    subtitleTemplate: z.string().optional(),
-    speakerTemplate: z.string().optional(),
-    bodyTemplate: z.string().optional(),
-    htmlTemplate: z.string().optional(),
-    markdownFallback: z.string().optional(),
-  }).optional(),
-  order: z.number().finite().default(100),
-  source: z.enum(['global', 'preset', 'worldpack']).optional(),
-});
-
 const ImportedSpecSchema = z.object({
   targetMinChars: z.number().finite().min(50, 'targetMinChars 至少为 50').max(50000, 'targetMinChars 过高'),
   targetMaxChars: z.number().finite().min(50).max(100000).optional(),
@@ -1527,6 +1506,9 @@ export class PresetEngine {
   public deleteModule(presetId: string, moduleId: string): PresetDocument {
     const doc = this.get(presetId);
     if (!doc) throw new Error(`Preset not found: ${presetId}`);
+    if (!doc.modules.some((item) => item.id === moduleId)) {
+      throw new Error(`Module not found: ${moduleId}`);
+    }
     doc.modules = doc.modules.filter((item) => item.id !== moduleId);
     return this.save(doc);
   }

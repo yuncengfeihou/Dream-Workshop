@@ -7,14 +7,10 @@ import {
   GitBranch,
   Plus,
   RefreshCw,
-  Undo2,
-  X,
 } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type { AftermathWatchPhase } from '../aftermath-watcher.js';
 import type {
-  ActionExtensionBadge,
-  ActionExtensionContextItem,
   ActionIntent,
   BookmarkListEntry,
   DirectorMode,
@@ -155,7 +151,6 @@ interface Props {
     turnIndex: number,
     initialTab?: 'trace' | 'entities' | 'memories' | 'prompt',
   ) => void;
-  onFullInspect: (turnId: string) => void;
   onQuickResolveLoop: (loopId: string) => Promise<void>;
   onJumpWorkspace: (ws: WorkspaceId) => void;
   onNotice?: (notice: PipelineNotice) => void;
@@ -251,7 +246,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
   onRevisionConflict,
   hasUnsentDraft = false,
   onQuickInspect,
-  onFullInspect,
   onQuickResolveLoop,
   onJumpWorkspace,
   onNotice,
@@ -1692,7 +1686,6 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   onWriteDirectorNote={handleCopilotFillNote}
                   onToggleEvent={onToggleEvent}
                   onQuickInspect={onQuickInspect}
-                  onFullInspect={onFullInspect}
                 />
               ))}
 

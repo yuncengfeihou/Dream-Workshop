@@ -1,9 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { DfSelect } from './DfSelect.js';
 import {
-  ChevronDown,
-  ChevronRight,
-  Compass,
   Gauge,
   History,
   Hourglass,
@@ -21,7 +18,6 @@ import { DfSwitch } from './DfSwitch.js';
 import { WorldPackCalendarConfigEditor } from './WorldPackCalendarConfigEditor.js';
 import type {
   CustomMeterDef,
-  SidebarHiddenSection,
   WorldEntityKind,
   WorldPackCapabilities,
   WorldPackMeta,

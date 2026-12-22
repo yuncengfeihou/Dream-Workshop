@@ -357,7 +357,6 @@ export const WorldPackEntitySchema = z.object({
   card: z.string(),
   content: z.string(),
   canonArcHints: z.array(z.object({ minPhase: z.number().int().min(1), note: z.string() })).optional(),
-  constant: z.boolean().optional(),
   activationPolicy: z.enum(['always', 'auto', 'semantic']).optional(),
   directoryVisibility: z.enum(['auto', 'hidden', 'always']).optional(),
   shortHook: z.string().optional(),

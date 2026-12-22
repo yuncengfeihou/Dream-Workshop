@@ -511,10 +511,6 @@ export class PluginClientRuntime {
 
   // ==================== 客户端 SDK ====================
 
-  private findPluginTitle(pluginId: string): string {
-    return this.plugins.find((p) => p.id === pluginId)?.name || pluginId;
-  }
-
   public createClientSdk(pluginId: string, pluginTitle: string): Record<string, unknown> {
     const requireSaveId = (): string => {
       const saveId = this.hooks.snapshot.saveId;

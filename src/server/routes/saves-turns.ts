@@ -8,7 +8,6 @@ import { selectActiveOpenLoops } from '../../shared/open-loops.js';
 import { applyTextRules, mergeTextRules } from '../../shared/text-rules.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import type { SaveStore } from '../db/save-store.js';
-import { RevisionConflictError } from '../db/save-store.js';
 import type { WorldPackStore } from '../db/worldpack.js';
 import { buildSharedContextFrame } from '../engine/context/context-frame.js';
 import { validateUserStateEventsAgainstMeta } from '../engine/context/user-state-validation.js';
@@ -16,12 +15,11 @@ import { computeSaveLiveDiagnostics } from '../engine/context/live-diagnostics.j
 import { resolveEffectiveNarrativeCadence } from '../engine/context/story-director.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../engine/entity-canonicalizer.js';
 import { getSaveRuntimeWorldPackMeta, projectSaveStateWithIdentity } from '../engine/opening-state.js';
-import { SaveBusyError } from '../engine/orchestrator.js';
 import { resolveStickyCurrentRegion } from '../engine/pass0-compiler.js';
 import { parseManualStateInstruction, resyncTurnAftermath } from '../engine/pass3-aftermath.js';
 import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
 import { callTextLlmJson } from '../llm/text-llm.js';
-import { log } from '../logger.js';
+import { readJsonBody, readJsonObject } from './http-utils.js';
 import type { SaveTurnRouteDeps } from './route-deps.js';
 
 export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
@@ -116,7 +114,20 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
   app.patch('/api/saves/:id/turns/:turnId', async (c) => {
     const rawSaveId = c.req.param('id');
     const turnId = c.req.param('turnId');
-    const { proseText } = (await c.req.json()) as { proseText: string };
+    const parsedBody = z.object({ proseText: z.string() }).safeParse(await readJsonObject(c));
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: 'proseText 必须为字符串',
+          issues: parsedBody.error.issues.map((issue) => ({
+            path: issue.path.join('.'),
+            message: issue.message,
+          })),
+        },
+        400,
+      );
+    }
+    const { proseText } = parsedBody.data;
     return lifecycle.mutateContentInPlace({
       rawSaveId,
       label: '编辑回合正文',
@@ -185,114 +196,115 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
       }
       throw err;
     }
-    try {
-      return await lifecycle.mutateContentInPlace({
-        rawSaveId,
-        label: '重同步回合场记',
-        drain: { kind: 'turn', turnId },
-        abortCopilot: true,
-        validate: (store, meta) => {
-          if (!fs.existsSync(path.join(worldPacksDir, `${safeWorldPackKey(meta.worldPackId)}.worldpack.sqlite`))) {
-            throw new SaveLifecycleHttpError(`WorldPack not found: ${meta.worldPackId}`, 404);
-          }
-          const wp = openWorldPack(meta.worldPackId);
-          const preset = presetEngine.resolveForSave(meta.presetId, {
-            worldPackId: meta.worldPackId,
-          })?.preset;
-          if (!preset) {
-            throw new SaveLifecycleHttpError('Preset not found', 404);
-          }
-          const turn = store.getTurn(turnId);
-          if (!turn || !turn.parentId) {
-            throw new SaveLifecycleHttpError('Turn not found or cannot resync prologue', 404);
-          }
-          return { wp, preset, turn };
-        },
-        run: async (store, meta, validated) => {
-          const saveId = meta.id;
-          const { wp, preset, turn } = validated;
-          const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
-          const resyncHolder: { resynced: Awaited<ReturnType<typeof resyncTurnAftermath>> | null } = {
-            resynced: null,
-          };
-          const jobResult = await lifecycle.enqueueAndWaitTurnResync({
-            saveId,
-            turnId,
-            turnIndex: turn.turnIndex,
-            proseVersion: turn.proseVersion,
-            operation: 'resync',
-            task: async (signal) => {
-              resyncHolder.resynced = await resyncTurnAftermath({
-                meta: wpMeta,
-                worldPackEntities: wp.listEntities(),
-                preset,
-                presetEngine,
-                saveStore: store,
-                turnId,
-                forceOverwriteUserMemory: parsedBody.data.forceOverwriteUserMemory === true,
-                onNotice: (n) => lifecycle.addNoticeForTurn(saveId, turnId, n),
-                signal,
-                eventBus,
-              });
-              const resynced = resyncHolder.resynced;
-              return { aborted: resynced.aborted, degraded: resynced.degraded || resynced.notApplied };
-            },
-            onAborted: (reason) => {
-              eventBus?.publish({
-                type: 'aftermath.aborted',
-                saveId,
-                turnId,
-                turnIndex: turn.turnIndex,
-                payload: { operation: 'resync', reason },
-              });
-            },
-          });
+    return lifecycle.mutateContentInPlace({
+      rawSaveId,
+      label: '重同步回合场记',
+      drain: { kind: 'turn', turnId },
+      abortCopilot: true,
+      validate: (store, meta) => {
+        if (!fs.existsSync(path.join(worldPacksDir, `${safeWorldPackKey(meta.worldPackId)}.worldpack.sqlite`))) {
+          throw new SaveLifecycleHttpError(`WorldPack not found: ${meta.worldPackId}`, 404);
+        }
+        const wp = openWorldPack(meta.worldPackId);
+        const preset = presetEngine.resolveForSave(meta.presetId, {
+          worldPackId: meta.worldPackId,
+        })?.preset;
+        if (!preset) {
+          throw new SaveLifecycleHttpError('Preset not found', 404);
+        }
+        const turn = store.getTurn(turnId);
+        if (!turn || !turn.parentId) {
+          throw new SaveLifecycleHttpError('Turn not found or cannot resync prologue', 404);
+        }
+        return { wp, preset, turn };
+      },
+      run: async (store, meta, validated) => {
+        const saveId = meta.id;
+        const { wp, preset, turn } = validated;
+        const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
+        const resyncHolder: { resynced: Awaited<ReturnType<typeof resyncTurnAftermath>> | null } = {
+          resynced: null,
+        };
+        const jobResult = await lifecycle.enqueueAndWaitTurnResync({
+          saveId,
+          turnId,
+          turnIndex: turn.turnIndex,
+          proseVersion: turn.proseVersion,
+          operation: 'resync',
+          task: async (signal) => {
+            resyncHolder.resynced = await resyncTurnAftermath({
+              meta: wpMeta,
+              worldPackEntities: wp.listEntities(),
+              preset,
+              presetEngine,
+              saveStore: store,
+              turnId,
+              forceOverwriteUserMemory: parsedBody.data.forceOverwriteUserMemory === true,
+              onNotice: (n) => lifecycle.addNoticeForTurn(saveId, turnId, n),
+              signal,
+              eventBus,
+            });
+            const resynced = resyncHolder.resynced;
+            return { aborted: resynced.aborted, degraded: resynced.degraded || resynced.notApplied };
+          },
+          onAborted: (reason) => {
+            eventBus?.publish({
+              type: 'aftermath.aborted',
+              saveId,
+              turnId,
+              turnIndex: turn.turnIndex,
+              payload: { operation: 'resync', reason },
+            });
+          },
+        });
 
-          if (jobResult.state === 'failed') {
-            throw jobResult.error;
-          }
-          const finalRes = resyncHolder.resynced;
-          if (jobResult.state === 'aborted' || !finalRes || finalRes.aborted) {
-            return c.json({ error: '重同步期间正文再次发生变动，已自动取消过期写入' }, 409);
-          }
-          if (jobResult.state === 'degraded' || finalRes.degraded || finalRes.notApplied) {
-            throw new SaveLifecycleHttpError(
-              '场记重抽结果不完整，未应用任何变更；原回合结算已完整保留',
-              502,
-              'RESYNC_DEGRADED',
-            );
-          }
-          return c.json({
-            ok: true,
-            turn: finalRes.turn,
-            events: store.getTurnEvents(turnId),
-            state: projectCanonicalState(store, wp, meta.headTurnId),
-            contentRevision: store.getMeta().contentRevision,
-            floorMemorySummary: finalRes.floorMemorySummary,
-            l2VolumeCreated: finalRes.l2VolumeCreated,
-            preservedUserMemory: finalRes.preservedUserMemory,
-            degraded: finalRes.degraded,
-            notices: finalRes.notices,
-          });
-        },
-      });
-    } catch (err) {
-      if (
-        err instanceof SaveLifecycleHttpError ||
-        err instanceof SaveBusyError ||
-        err instanceof RevisionConflictError
-      ) {
-        throw err;
-      }
-      const message = err instanceof Error ? err.message : String(err);
-      log.error('http.exception', `POST /api/saves/:id/turns/:turnId/resync-aftermath：${message}`, err);
-      return c.json({ error: message || '场记重抽执行失败' }, 500);
-    }
+        if (jobResult.state === 'failed') {
+          throw jobResult.error;
+        }
+        const finalRes = resyncHolder.resynced;
+        if (jobResult.state === 'aborted' || !finalRes || finalRes.aborted) {
+          return c.json({ error: '重同步期间正文再次发生变动，已自动取消过期写入' }, 409);
+        }
+        if (jobResult.state === 'degraded' || finalRes.degraded || finalRes.notApplied) {
+          throw new SaveLifecycleHttpError(
+            '场记重抽结果不完整，未应用任何变更；原回合结算已完整保留',
+            502,
+            'RESYNC_DEGRADED',
+          );
+        }
+        return c.json({
+          ok: true,
+          turn: finalRes.turn,
+          events: store.getTurnEvents(turnId),
+          state: projectCanonicalState(store, wp, meta.headTurnId),
+          contentRevision: store.getMeta().contentRevision,
+          floorMemorySummary: finalRes.floorMemorySummary,
+          l2VolumeCreated: finalRes.l2VolumeCreated,
+          preservedUserMemory: finalRes.preservedUserMemory,
+          degraded: finalRes.degraded,
+          notices: finalRes.notices,
+        });
+      },
+    });
   });
 
   app.post('/api/saves/:id/manual-event', async (c) => {
-    const { instruction } = (await c.req.json()) as { instruction: string };
-    if (!instruction?.trim()) return c.json({ error: '请输入修改指令' }, 400);
+    const parsedBody = z
+      .object({ instruction: z.string().trim().min(1, '请输入修改指令') })
+      .safeParse(await readJsonObject(c));
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: parsedBody.error.issues[0]?.message || '请输入修改指令',
+          issues: parsedBody.error.issues.map((issue) => ({
+            path: issue.path.join('.'),
+            message: issue.message,
+          })),
+        },
+        400,
+      );
+    }
+    const { instruction } = parsedBody.data;
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),
       label: '手工修正世界状态',
@@ -573,14 +585,29 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
 
   app.patch('/api/saves/:id/events/:eventId', async (c) => {
     const eventId = c.req.param('eventId');
-    const { enabled } = (await c.req.json()) as { enabled: boolean };
+    const parsedBody = z.object({ enabled: z.boolean() }).strict().safeParse(await readJsonBody(c));
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: 'enabled 必须为布尔值',
+          issues: parsedBody.error.issues.map((issue) => ({
+            path: issue.path.join('.'),
+            message: issue.message,
+          })),
+        },
+        400,
+      );
+    }
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),
       label: '切换事件开关',
       drain: { kind: 'save_idle' },
       abortCopilot: true,
       run: (store, meta) => {
-        store.toggleEventEnabled(eventId, Boolean(enabled));
+        const changed = store.toggleEventEnabled(eventId, parsedBody.data.enabled);
+        if (!changed) {
+          throw new SaveLifecycleHttpError('Event not found', 404);
+        }
         const wp = openWorldPack(meta.worldPackId);
         return c.json({
           ok: true,

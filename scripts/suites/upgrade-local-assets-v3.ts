@@ -123,7 +123,6 @@ function baseEntity(params: {
     keywords: [params.comment],
     card: '',
     content: params.content,
-    constant: true,
     activationPolicy: 'always',
     directoryVisibility: params.category === 'character' ? 'auto' : 'hidden',
     priority: params.priority ?? 80,
@@ -147,7 +146,6 @@ function mergeConstantEntry(
       : undefined);
   if (existing) {
     existing.content = appendUniqueContent(existing.content, params.content);
-    existing.constant = true;
     existing.activationPolicy = 'always';
     if (params.mvuNames?.length) {
       existing.mvuNames = Array.from(new Set([...existing.mvuNames, ...params.mvuNames]));
@@ -158,7 +156,6 @@ function mergeConstantEntry(
 }
 
 function migrateMetaText(entities: WorldPackEntity[], rawMeta: JsonRecord): void {
-  const protagonistName = cleanText(rawMeta.protagonistName);
   const companionName = cleanText(rawMeta.companionName);
   const protagonistProfile = cleanText(rawMeta.protagonistProfile);
   const companionProfile = cleanText(rawMeta.companionProfile);
@@ -234,7 +231,6 @@ function readEntity(row: JsonRecord): WorldPackEntity {
     card,
     content,
     canonArcHints: parseJson(row.canon_arc_hints_json, []),
-    constant: activationPolicy === 'always',
     activationPolicy,
     directoryVisibility,
     shortHook: cleanText(row.short_hook),
