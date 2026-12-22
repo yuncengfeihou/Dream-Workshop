@@ -274,7 +274,7 @@ export const WorldPackConfigPanel: React.FC<Props> = ({
                   <strong className="truncate" style={{ color: 'var(--text-main)' }}>
                     {detail.meta.title}
                   </strong>
-                  <span className="opacity-75">· 导出作品包 JSON 时自动随包打包，不可改名</span>
+                  <span className="opacity-75">· 导出作品文件时自动随文件打包，不可改名</span>
                 </div>
                 {exclusivePreset.spec && (
                   <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>

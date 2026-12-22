@@ -373,7 +373,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
                   </span>
                 </div>
                 <p className="mt-0.5 text-[10.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  满足条件时自动触发事件、切换阶段或进入结局；出稿前可先用规则试演台做 0 模型确定性验证。
+                  满足条件时自动触发事件、切换阶段或进入结局；出稿前可先用规则试演台做零模型确定性验证。
                 </p>
               </div>
             </div>
@@ -404,7 +404,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
           ) : directiveCount > 0 || directiveCleanupOpen ? (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                <span>已关闭（保留配置 · {directiveCount} 条指令）：运行时不会求值，可展开清理旧条目</span>
+                <span>已关闭（保留配置 · {directiveCount} 条触发器）：运行时不会求值，可展开清理旧条目</span>
                 <button
                   type="button"
                   onClick={() => setDirectiveCleanupOpen((value) => !value)}
@@ -442,7 +442,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
           cardKey="modules"
           icon={Database}
           title="自定义数据面板与宏观账本"
-          hint="题材专属小本子（kv_map / metric_map / item_list）与跨回合重大记录。"
+          hint="题材专属小本子（文字记录表 / 多项数值组 / 自由条目清单）与跨回合重大记录。"
         >
           <div className="space-y-3">
             <CustomModulesEditor meta={meta} onChange={onChange} />
@@ -457,8 +457,8 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
         <AdvancedCard
           cardKey="rules"
           icon={ShieldCheck}
-          title="后台规则与事后质检护栏"
-          hint="后台场记补充抽取规则与语义路由/逻辑模型事后质检；不占用正文主笔槽位。"
+          title="后台场记与成文质检"
+          hint="后台场记补充抽取规则与语义路由/逻辑模型成文质检；不占用正文主笔槽位。"
         >
           <div className="space-y-4">
             <section className="df-surface space-y-2.5 p-3.5">
@@ -483,23 +483,23 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
-                    事后质检护栏（{meta.guardrailRules.length} 条）
+                    成文质检规则（{meta.guardrailRules.length} 条）
                   </span>
                   <span className="df-pill h-5 px-2 text-[10px]" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
-                    作用对象：语义路由 Jev 复查 + 逻辑模型定向精修
+                    作用对象：语义路由复查 + 逻辑模型质检精修
                   </span>
                 </div>
                 <DfSwitch
                   checked={guardrailEnabled}
                   onChange={(checked) => onChange({ ...meta, guardrailEnabled: checked })}
-                  ariaLabel="开启事后质检护栏"
+                  ariaLabel="开启成文质检"
                 />
               </div>
 
               {guardrailEnabled && jevConfigured === false && (
                 <div className="flex items-start gap-2 rounded-xl px-3 py-2 text-[11px]" style={{ background: 'rgba(245, 158, 11, 0.1)', color: 'var(--log-warn)' }}>
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  尚未在「系统设置 → 模型与记忆」中配置 Jev 密钥，当前无法执行事后自动复查。
+                  尚未在「系统设置 → 模型与记忆」中配置语义路由模型密钥，当前无法执行自动成文质检。
                 </div>
               )}
 
@@ -514,7 +514,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
                         ...meta.guardrailRules,
                         {
                           key: `rule_${Date.now().toString(36)}`,
-                          label: '新增护栏检测项',
+                          label: '新增成文质检项',
                           severity: 'warn',
                           instructions: '描述需要自动检查的违禁或人物走形行为……',
                         },
@@ -524,7 +524,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
                   className="df-btn h-7 px-2.5 text-[11px]"
                 >
                   <Plus className="h-3 w-3" />
-                  <span>添加护栏</span>
+                  <span>添加质检规则</span>
                 </button>
               </div>
 
@@ -559,7 +559,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
                         })
                       }
                       className="df-btn-ghost df-btn-ghost-danger h-7 w-7 p-0"
-                      aria-label="删除护栏规则"
+                      aria-label="删除成文质检规则"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -592,22 +592,22 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
       <AdvancedCard
         cardKey="widgets"
         icon={Puzzle}
-        title="自定义界面微件与默认沙盘页签"
+        title="作品微件与默认沙盘页签"
         hint="需编写前端代码，普通创作者可直接忽略；可在此隐藏侧边沙盘的内建页签。"
       >
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-              自定义界面微件（{uiExtensions.length}）
+              作品微件（{uiExtensions.length}）
             </div>
             <button type="button" onClick={() => onOpenWidgetEditor()} className="df-btn-primary h-7 px-2.5 text-[11px]">
               <Plus className="h-3 w-3" />
-              新建微件
+              新建作品微件
             </button>
           </div>
           {uiExtensions.length === 0 ? (
             <div className="df-surface flex flex-col items-center gap-2 py-6 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              <div>当前作品尚未添加代码微件。</div>
+              <div>当前作品尚未添加作品微件。</div>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -637,7 +637,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
                       <span>{extension.enabled !== false ? '已启用' : '已停用'}</span>
                       <div className="flex items-center gap-2">
                         <button type="button" onClick={() => onOpenWidgetEditor(extension)} className="font-medium hover:underline" style={{ color: 'var(--accent-primary)' }}>
-                          打开工作台
+                          编辑作品微件
                         </button>
                         <button type="button" onClick={() => onDeleteWidget(extension.id)} className="hover:underline" style={{ color: 'var(--accent-danger)' }}>
                           移除

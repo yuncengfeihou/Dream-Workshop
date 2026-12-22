@@ -36,10 +36,35 @@ export const PersonaManagerModal: React.FC<Props> = ({
   const [uploading, setUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<PlayerPersona | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
 
-  useEscapeKey(onClose, open && !deleteTarget);
+  const hasDraftChanges = (() => {
+    if (!draft.id) {
+      return Boolean(draft.name.trim() || draft.profile.trim() || draft.avatarAsset);
+    }
+    const saved = personas.find((item) => item.id === draft.id);
+    if (!saved) return Boolean(draft.name.trim() || draft.profile.trim() || draft.avatarAsset);
+    return (
+      draft.name !== saved.name ||
+      draft.profile !== saved.profile ||
+      (draft.avatarAsset ?? null) !== (saved.avatarAsset ?? null)
+    );
+  })();
+
+  const requestLeave = (action: () => void) => {
+    if (!hasDraftChanges) {
+      action();
+      return;
+    }
+    setPendingLeave(() => action);
+  };
+
+  useEscapeKey(() => {
+    if (pendingLeave) return;
+    requestLeave(onClose);
+  }, open && !deleteTarget);
 
   const applyList = (list: PlayerPersona[]) => {
     setPersonas(list);
@@ -51,6 +76,7 @@ export const PersonaManagerModal: React.FC<Props> = ({
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMessage('');
+    setPendingLeave(null);
     api
       .listPersonas()
       .then(({ personas: list }) => {
@@ -71,18 +97,32 @@ export const PersonaManagerModal: React.FC<Props> = ({
   if (!open || typeof document === 'undefined') return null;
 
   const selectPersona = (persona: PlayerPersona) => {
-    setErrorMessage('');
-    setDraft({
-      id: persona.id,
-      name: persona.name,
-      profile: persona.profile,
-      avatarAsset: persona.avatarAsset ?? null,
-    });
+    const apply = () => {
+      setErrorMessage('');
+      setDraft({
+        id: persona.id,
+        name: persona.name,
+        profile: persona.profile,
+        avatarAsset: persona.avatarAsset ?? null,
+      });
+    };
+    if (!hasDraftChanges || draft.id === persona.id) {
+      apply();
+      return;
+    }
+    requestLeave(apply);
   };
 
   const startCreate = () => {
-    setErrorMessage('');
-    setDraft(EMPTY_DRAFT);
+    const apply = () => {
+      setErrorMessage('');
+      setDraft(EMPTY_DRAFT);
+    };
+    if (!hasDraftChanges) {
+      apply();
+      return;
+    }
+    requestLeave(apply);
   };
 
   const handlePickFile = async (file: File | null) => {
@@ -181,7 +221,7 @@ export const PersonaManagerModal: React.FC<Props> = ({
         className="fixed inset-0 z-[10050] flex items-center justify-center bg-black/60 p-3 backdrop-blur-xs sm:p-5"
         style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
         onMouseDown={(event) => {
-          if (event.target === event.currentTarget) onClose();
+          if (event.target === event.currentTarget) requestLeave(onClose);
         }}
       >
         <div
@@ -217,7 +257,7 @@ export const PersonaManagerModal: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => requestLeave(onClose)}
                 className="df-btn-ghost h-8 w-8 p-0"
                 title="关闭 (Esc)"
                 aria-label="关闭面具库"
@@ -406,7 +446,7 @@ export const PersonaManagerModal: React.FC<Props> = ({
             className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 py-3 sm:px-5"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            <button type="button" className="df-btn h-9 px-4 text-xs" onClick={onClose}>
+            <button type="button" className="df-btn h-9 px-4 text-xs" onClick={() => requestLeave(onClose)}>
               关闭
             </button>
             <button
@@ -435,6 +475,21 @@ export const PersonaManagerModal: React.FC<Props> = ({
         overlayClassName="z-[10060]"
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void handleConfirmDelete()}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingLeave)}
+        title="放弃未保存修改？"
+        description="当前面具草稿有未保存修改，确认放弃并继续？"
+        confirmText="放弃并继续"
+        cancelText="继续编辑"
+        tone="danger"
+        overlayClassName="z-[10060]"
+        onClose={() => setPendingLeave(null)}
+        onConfirm={() => {
+          const action = pendingLeave;
+          setPendingLeave(null);
+          action?.();
+        }}
       />
     </>,
     document.body,

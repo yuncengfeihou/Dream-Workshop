@@ -66,6 +66,7 @@ import {
   type WorldPackListItem,
 } from './api.js';
 import { reduceActiveSave, type ActiveSaveMergeAction } from './saveStateReducer.js';
+import { formatLintIssueForUi, formatLintIssueMessage } from './domainLabels.js';
 import { selectHeadTurn } from './turn-selection.js';
 import {
   applyPersistentDirectorPrefs,
@@ -731,7 +732,7 @@ export const App: React.FC = () => {
         onBeforeCommit?.();
         dispatchActiveSave({ type: 'MERGE_PAGE_BEFORE', saveId, page });
       } catch (err) {
-        pushErrorNotice('历史分页加载', '加载更早章节失败', err);
+        pushErrorNotice('历史分页加载', '加载更早回合失败', err);
       } finally {
         loadingOlderRef.current = false;
         setLoadingOlderTurns(false);
@@ -753,7 +754,7 @@ export const App: React.FC = () => {
       if (activeSaveIdRef.current !== saveId || saveReqSeqRef.current !== reqSeq) return;
       dispatchActiveSave({ type: 'MERGE_PAGE_AFTER', saveId, page });
     } catch (err) {
-      pushErrorNotice('历史分页加载', '加载更新章节失败', err);
+      pushErrorNotice('历史分页加载', '加载更新回合失败', err);
     } finally {
       loadingNewerRef.current = false;
       setLoadingNewerTurns(false);
@@ -776,7 +777,7 @@ export const App: React.FC = () => {
         dispatchActiveSave({ type: 'REPLACE_PAGE_WINDOW', saveId, page });
         setScrollTarget({ saveId, turnIndex, offset, nonce: Date.now() });
       } catch (err) {
-        pushErrorNotice('章节目录', '跳转到指定章节失败', err);
+        pushErrorNotice('回合目录', '跳转到指定回合失败', err);
       }
     },
     [dispatchActiveSave, pushErrorNotice],
@@ -997,7 +998,7 @@ export const App: React.FC = () => {
           pushNotice({
             id: `ntc_am_fail_${latest.turnId}`,
             level: 'error',
-            stage: 'Pass 3 · 后台场记',
+            stage: '后台场记',
             title: '后台场记同步失败',
             detail: latest.error,
             turnId: latest.turnId,
@@ -1008,7 +1009,7 @@ export const App: React.FC = () => {
           pushNotice({
             id: `ntc_am_degraded_${latest.turnId}`,
             level: 'warn',
-            stage: latest.operation === 'resync' ? '重抽场记' : 'Pass 3 · 后台场记',
+            stage: latest.operation === 'resync' ? '重抽场记' : '后台场记',
             title: latest.operation === 'resync'
               ? '场记重抽未应用，原回合结算已保留'
               : '首次场记已降级保存，请在记忆卡片核对',
@@ -1277,9 +1278,9 @@ export const App: React.FC = () => {
             } else if (ev.event === 'notice') {
               pushNotice(ev.data);
             } else if (ev.event === 'pass0_done') {
-              const loopNote = ev.data.activeOpenLoops ? ` · 未决 ${ev.data.activeOpenLoops}` : '';
+              const loopNote = ev.data.activeOpenLoops ? ` · 待办 ${ev.data.activeOpenLoops}` : '';
               setStageMessage(
-                `已激活 ${ev.data.activatedLore.length} 份档案 · ${ev.data.recalledMemories} 条记忆${loopNote} (${ev.data.latencyMs}ms)`,
+                `已调取 ${ev.data.activatedLore.length} 条设定 · ${ev.data.recalledMemories} 条记忆${loopNote} (${ev.data.latencyMs}ms)`,
               );
             } else if (ev.event === 'context_ready') {
               setLiveContext(ev.data);
@@ -1366,7 +1367,7 @@ export const App: React.FC = () => {
                 }
                 if (needsFullRefresh) {
                   void refreshActiveSave(saveId, { onlyIfCurrent: true }).catch((err) =>
-                    pushErrorNotice('回合落盘', '刷新最新章节状态失败', err),
+                    pushErrorNotice('回合落盘', '刷新最新回合状态失败', err),
                   );
                 } else {
                   dispatchActiveSave({
@@ -1391,7 +1392,7 @@ export const App: React.FC = () => {
                   watchBackgroundAftermath(saveId);
                 } else if (!needsFullRefresh) {
                   void refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true }).catch((err) =>
-                    pushErrorNotice('回合落盘', '刷新最新章节状态失败', err),
+                    pushErrorNotice('回合落盘', '刷新最新回合状态失败', err),
                   );
                 }
                 void api
@@ -1542,7 +1543,7 @@ export const App: React.FC = () => {
           ok: false,
           error: aftermathPhaseRef.current === 'uncertain'
             ? '暂时无法确认后台进度，请先重新检查状态'
-            : '上一轮场记正在结算中，请稍候完成后再提交',
+            : '上一回合场记正在结算中，请稍候完成后再提交',
         });
       }
       submitSeqRef.current += 1;
@@ -1899,7 +1900,7 @@ export const App: React.FC = () => {
         await api.manualStateEvent(saveId, instruction);
         await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
       } catch (err) {
-        pushErrorNotice('自然语言上帝指令', '应用手工状态修正失败', err);
+        pushErrorNotice('状态速改指令', '应用手工状态修正失败', err);
       }
     },
     [refreshActiveSave, pushErrorNotice],
@@ -1964,13 +1965,13 @@ export const App: React.FC = () => {
             pushNotice({
               id: `ntc_promote_lint_${Date.now().toString(36)}`,
               level: res.lintReport.ok ? 'warn' : 'error',
-              stage: '保存设定 · 百科检查',
+              stage: '保存设定 · 设定词条检查',
               title: res.lintReport.ok
-                ? `已收录到作品百科（发现 ${res.lintReport.warnings.length} 条检查提示）`
-                : `已收录到作品百科，但存在 ${res.lintReport.errors.length} 项设定错误`,
+                ? `已收录到作品设定词条（发现 ${res.lintReport.warnings.length} 项检查提示）`
+                : `已收录到作品设定词条，但存在 ${res.lintReport.errors.length} 项设定错误`,
               detail: [...res.lintReport.errors, ...res.lintReport.warnings]
                 .slice(0, 3)
-                .map((x) => x.message)
+                .map((x) => formatLintIssueForUi(x) || formatLintIssueMessage(x.message))
                 .join('；'),
               createdAt: Date.now(),
             });
@@ -1978,10 +1979,10 @@ export const App: React.FC = () => {
         } else {
           await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
         }
-        pushToast(payload.mode === 'worldpack' ? '已收录到作品百科' : '已保存到当前存档');
+        pushToast(payload.mode === 'worldpack' ? '已收录到作品设定词条' : '已保存到当前存档');
       } catch (err) {
         if (!(err instanceof ApiHttpError && err.status === 409 && err.code === 'ENTITY_CONFLICT')) {
-          pushErrorNotice('保存设定到百科', '保存设定失败', err);
+          pushErrorNotice('保存设定到作品', '保存设定失败', err);
         }
         throw err;
       }
@@ -2003,7 +2004,7 @@ export const App: React.FC = () => {
         pushNotice({
           id: `ntc_repair_err_${turnId}_${Date.now().toString(36)}`,
           level: 'error',
-          stage: '护栏精修',
+          stage: '成文质检',
           title: '正文精修失败',
           detail: err instanceof Error ? err.message : String(err),
           turnId,
@@ -2072,7 +2073,7 @@ export const App: React.FC = () => {
   const openNewSaveModal = useCallback(
     (preferredWpId?: string) => {
       if (streamingRef.current) {
-        notifyStreamingBlocked('新建会话', '推演期间暂不可新建会话');
+        notifyStreamingBlocked('新建存档', '推演期间暂不可新建存档');
         return;
       }
       const targetWpId = preferredWpId ?? activeSaveRef.current?.worldPackMeta.id ?? worldpacks[0]?.id ?? null;
@@ -2183,7 +2184,7 @@ export const App: React.FC = () => {
         await api.patchOpenLoop(saveId, loopId, { status: 'resolved' });
         await refreshActiveSave(saveId, { preserveWindow: true, onlyIfCurrent: true });
       } catch (err) {
-        pushErrorNotice('未决事项', '快速收束未决事项失败', err);
+        pushErrorNotice('伏笔待办', '快速收束伏笔待办失败', err);
       }
     },
     [refreshActiveSave, pushErrorNotice],
@@ -2238,6 +2239,10 @@ export const App: React.FC = () => {
   const studioDirtyGuardRef = useRef<(() => string | null) | null>(null);
   const registerStudioDirtyGuard = useCallback((fn: (() => string | null) | null) => {
     studioDirtyGuardRef.current = fn;
+  }, []);
+  const settingsDirtyGuardRef = useRef<(() => string | null) | null>(null);
+  const registerSettingsDirtyGuard = useCallback((fn: (() => string | null) | null) => {
+    settingsDirtyGuardRef.current = fn;
   }, []);
 
   const rememberSidebarOpenPref = useCallback((next: boolean) => {
@@ -2343,7 +2348,7 @@ export const App: React.FC = () => {
         return;
       }
       if (streamingRef.current) {
-        notifyStreamingBlocked('打开作品', '推演期间暂不可切换作品会话');
+        notifyStreamingBlocked('打开作品', '推演期间暂不可切换作品存档');
         return;
       }
       try {
@@ -2354,7 +2359,7 @@ export const App: React.FC = () => {
         }
         openNewSaveModal(worldPackId);
       } catch (err) {
-        pushErrorNotice('打开作品', '进入作品会话失败', err);
+        pushErrorNotice('打开作品', '进入作品存档失败', err);
       }
     },
     [notifyStreamingBlocked, openNewSaveModal, pushErrorNotice, refreshActiveSave, saves],
@@ -2401,7 +2406,7 @@ export const App: React.FC = () => {
           closeMenu();
         }
       } catch (err) {
-        pushErrorNotice('删除会话', '删除聊天会话失败', err);
+        pushErrorNotice('删除存档', '删除存档失败', err);
       } finally {
         setDeletingSaveId(null);
       }
@@ -2429,7 +2434,7 @@ export const App: React.FC = () => {
         setRenamingSaveId(null);
         setRenameSaveDraft('');
       } catch (err) {
-        pushErrorNotice('重命名会话', '重命名聊天会话失败', err);
+        pushErrorNotice('重命名存档', '重命名存档失败', err);
       } finally {
         setRenamingBusy(false);
       }
@@ -2513,10 +2518,12 @@ export const App: React.FC = () => {
         return;
       }
       const studioDirtyLabel = workspace === 'studio' ? studioDirtyGuardRef.current?.() : null;
-      if (studioDirtyLabel) {
+      const settingsDirtyLabel = workspace === 'settings' ? settingsDirtyGuardRef.current?.() : null;
+      const dirtyLabel = studioDirtyLabel || settingsDirtyLabel;
+      if (dirtyLabel) {
         const confirmed = await confirm({
           title: '放弃未保存修改？',
-          description: `当前「${studioDirtyLabel}」有未保存修改，确认放弃并切换工作区？`,
+          description: `当前「${dirtyLabel}」有未保存修改，确认放弃并切换工作区？`,
           confirmText: '放弃并切换',
           tone: 'danger',
         });
@@ -2668,8 +2675,8 @@ export const App: React.FC = () => {
           value: s.id,
           label: s.title,
           badge: s.forkedFromTitle
-            ? `平行线 · ${s.turnCount}章`
-            : `${s.turnCount}章`,
+            ? `平行线 · ${s.turnCount} 回`
+            : `${s.turnCount} 回`,
           description: `${forkOrigin}${s.eraDate} · ${s.location}`,
         };
       }),
@@ -2696,7 +2703,7 @@ export const App: React.FC = () => {
           out.push({
             value: `save:${save.id}`,
             label: save.title,
-            badge: `${save.turnCount}章`,
+            badge: `${save.turnCount} 回`,
             description: `${save.eraDate} · ${save.location}`,
           });
         }
@@ -2917,7 +2924,7 @@ export const App: React.FC = () => {
               selectedLabel={activeSave?.meta.title || ''}
               placeholder="选择存档"
               title="切换存档"
-              emptyText="暂无聊天会话"
+              emptyText="暂无存档"
               variant="subtle"
               size="sm"
               className="w-full min-w-0 font-medium sm:w-60 lg:w-72"
@@ -3103,7 +3110,7 @@ export const App: React.FC = () => {
                             color: 'var(--text-muted)',
                           }}
                         >
-                          {save.turnCount}章
+                          {save.turnCount} 回
                         </span>
                         {selected && (
                           <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
@@ -3138,8 +3145,8 @@ export const App: React.FC = () => {
                       maxLength={60}
                       autoFocus
                       disabled={renamingBusy}
-                      placeholder="输入新会话名称"
-                      aria-label="重命名会话"
+                      placeholder="输入新存档名称"
+                      aria-label="重命名存档"
                       className="df-input h-8 min-w-0 flex-1 px-2 text-xs sm:h-7"
                     />
                     <button
@@ -3147,8 +3154,8 @@ export const App: React.FC = () => {
                       disabled={renamingBusy || !renameSaveDraft.trim()}
                       onClick={() => void handleCommitRenameSaveFromHeader(opt.value)}
                       className="df-btn-primary h-8 w-8 shrink-0 p-0 sm:h-7 sm:w-7"
-                      title="保存会话名称"
-                      aria-label="保存会话名称"
+                      title="保存存档名称"
+                      aria-label="保存存档名称"
                     >
                       <Check className="h-3.5 w-3.5" />
                     </button>
@@ -3184,7 +3191,7 @@ export const App: React.FC = () => {
                           background: 'var(--accent-danger-soft)',
                           color: 'var(--accent-danger)',
                         }}
-                        title="确认永久删除此聊天会话"
+                        title="确认永久删除此存档"
                       >
                         <Check className="h-3 w-3" />
                         <span>{deleting ? '删除中' : '删除'}</span>
@@ -3213,8 +3220,8 @@ export const App: React.FC = () => {
                       }}
                       className="df-btn-ghost h-6 w-6 p-0 opacity-65 hover:opacity-100 disabled:opacity-30"
                       style={{ color: 'var(--text-muted)' }}
-                      title="重命名此聊天会话"
-                      aria-label={`重命名会话 ${opt.label}`}
+                      title="重命名此存档"
+                      aria-label={`重命名存档 ${opt.label}`}
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
@@ -3247,8 +3254,8 @@ export const App: React.FC = () => {
                       }}
                       className="df-btn-ghost h-6 w-6 p-0 opacity-65 hover:opacity-100 disabled:opacity-30"
                       style={{ color: 'var(--text-muted)' }}
-                      title="删除此聊天会话"
-                      aria-label={`删除会话 ${opt.label}`}
+                      title="删除此存档"
+                      aria-label={`删除存档 ${opt.label}`}
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -3270,7 +3277,7 @@ export const App: React.FC = () => {
                     <Plus className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">
                       {activeSave
-                        ? `${activeSave.worldPackMeta.title.split(/[（(]/)[0].trim()} · 新开会话`
+                        ? `${activeSave.worldPackMeta.title.split(/[（(]/)[0].trim()} · 新开存档`
                         : '新建存档'}
                     </span>
                   </button>
@@ -3323,7 +3330,7 @@ export const App: React.FC = () => {
                   background: 'var(--accent-secondary-soft)',
                   color: 'var(--accent-secondary)',
                 }}
-                title="后台正在记录本回变动，完成后即可发送下一轮；当前可先起草内容"
+                title="后台正在记录本回变动，完成后即可发送下一回合；当前可先起草内容"
               >
                 <span
                   className="inline-block h-1.5 w-1.5 animate-pulse rounded-full"
@@ -3344,7 +3351,7 @@ export const App: React.FC = () => {
                     : 'rgba(245, 158, 11, 0.15)',
                   color: hasErrorNotice ? '#ef4444' : '#f59e0b',
                 }}
-                title="点击回看本会话全部异常提醒"
+                title="点击回看本存档全部异常提醒"
                 aria-label={`查看异常提醒记录（${noticeHistory.length} 条）`}
               >
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -3367,7 +3374,7 @@ export const App: React.FC = () => {
                   title={
                     streaming
                       ? '回合推演中暂不可切换目录'
-                      : '目录：全档章节、收藏与全文检索（Ctrl+Shift+F 检索）'
+                      : '目录：全档回合、收藏与全文检索（Ctrl+Shift+F 检索）'
                   }
                   aria-label="目录"
                   aria-pressed={Boolean(playAuxPanel)}
@@ -3397,7 +3404,7 @@ export const App: React.FC = () => {
                   title={
                     streaming
                       ? '回合推演中暂不可切换灵感助手'
-                      : '灵感助手：戏外陪聊搭子与剧情参谋（Ctrl+Shift+B，只读主线）'
+                      : '灵感助手：戏外剧情助手（Ctrl+Shift+B，只读主线）'
                   }
                   aria-label="灵感助手"
                   aria-pressed={copilotOpen}
@@ -3816,7 +3823,7 @@ export const App: React.FC = () => {
             </div>
             <div className="text-sm font-semibold">暂无已加载的存档</div>
             <p className="max-w-xs text-xs" style={{ color: 'var(--text-muted)' }}>
-              返回聊天会话选择或新建一条会话后，即可在此查阅剧情记忆、伏笔、角色变化与时间线。
+              返回存档列表或新建一条存档后，即可在此查阅剧情记忆、伏笔、角色变化与时间线。
             </p>
             <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
               <button
@@ -3825,7 +3832,7 @@ export const App: React.FC = () => {
                 className="df-btn h-8 px-3.5 text-xs"
               >
                 <BookOpen className="h-3.5 w-3.5" />
-                <span>返回聊天会话</span>
+                <span>返回存档列表</span>
               </button>
               <button
                 type="button"
@@ -3858,6 +3865,7 @@ export const App: React.FC = () => {
             }}
             onNotice={pushNotice}
             onToast={pushToast}
+            registerDirtyGuard={registerSettingsDirtyGuard}
           />
         )}
       </div>
@@ -3944,7 +3952,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* 新建存档弹窗（顶部选择作品 + 会话名 + 预设，主体清爽展示当前作品开场白） */}
+      {/* 新建存档弹窗（顶部选择作品 + 存档名 + 预设，主体清爽展示当前作品开场白） */}
       {newSaveModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
@@ -3969,7 +3977,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setNewSaveModalOpen(false)}
-                aria-label="关闭新建会话弹窗"
+                aria-label="关闭新建存档弹窗"
                 className="df-btn-ghost h-8 w-8 p-0"
               >
                 <X className="h-4 w-4" />
@@ -4002,7 +4010,7 @@ export const App: React.FC = () => {
               </label>
               <label className="space-y-1">
                 <span className="block text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                  会话名称（可选）
+                  存档名称（可选）
                 </span>
                 <input
                   value={newSaveTitle}
@@ -4255,7 +4263,7 @@ export const App: React.FC = () => {
                                 </label>
                                 <label className="flex flex-col gap-1">
                                   <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                                    主角设定（预填作品默认档案，可继续修改；支持 {'{{user}}'} 占位符）
+                                    主角设定（预填作品默认设定，可继续修改；支持 {'{{user}}'} 占位符）
                                   </span>
                                   <textarea
                                     data-testid="new-save-persona-profile"
@@ -4279,23 +4287,23 @@ export const App: React.FC = () => {
                                     还没有全局面具，请点击右上角「管理面具」创建。
                                   </div>
                                 ) : (
-                                  <select
-                                    data-testid="new-save-global-persona-select"
-                                    value={selectedGlobalPersona?.id || ''}
-                                    onChange={(e) =>
-                                      setNewSavePersonaDraft((prev) => ({
-                                        ...prev,
-                                        globalPersonaId: e.target.value,
-                                      }))
-                                    }
-                                    className="df-input h-8 w-full px-2.5 text-xs sm:max-w-sm"
-                                  >
-                                    {newSavePersonas.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.name}
-                                      </option>
-                                    ))}
-                                  </select>
+                                  <div data-testid="new-save-global-persona-select" className="w-full sm:max-w-sm">
+                                    <DfSelect
+                                      value={selectedGlobalPersona?.id || ''}
+                                      onChange={(value) =>
+                                        setNewSavePersonaDraft((prev) => ({
+                                          ...prev,
+                                          globalPersonaId: value,
+                                        }))
+                                      }
+                                      options={newSavePersonas.map((p) => ({
+                                        value: p.id,
+                                        label: p.name,
+                                      }))}
+                                      size="sm"
+                                      className="w-full"
+                                    />
+                                  </div>
                                 )}
                                 {selectedGlobalPersona && (
                                   <div

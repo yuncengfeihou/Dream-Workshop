@@ -115,7 +115,7 @@ export const WorldPackBucketsEditor: React.FC<Props> = ({ meta, onChange }) => {
             </label>
             {advancedIndex === index && (
               <label className="flex flex-col gap-1">
-                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>高级标识（key）</span>
+                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>内部标识</span>
                 <input
                   value={bucket.key}
                   onChange={(event) => updateAt(index, { key: event.target.value.replace(/[^a-zA-Z0-9_-]/g, '_') })}

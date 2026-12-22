@@ -54,6 +54,11 @@ export function dropUiStateForWorldPack(worldPackId: string): void {
     }
     return g;
   });
+  const nextPinned = doc.shelf.pinnedWorldPackIds.filter((id) => id !== worldPackId);
+  if (nextPinned.length !== doc.shelf.pinnedWorldPackIds.length) {
+    changed = true;
+    doc.shelf.pinnedWorldPackIds = nextPinned;
+  }
   if (!changed) return;
   doc.shelf.groups = nextGroups;
   doc.updatedAt = Date.now();

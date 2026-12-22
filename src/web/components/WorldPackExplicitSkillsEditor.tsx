@@ -62,7 +62,7 @@ export const WorldPackExplicitSkillsEditor: React.FC<Props> = ({ meta, onChange 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                  {skill.label || skill.id}
+                  {skill.label || '未命名技能'}
                 </span>
                 <span className="rounded px-1.5 py-0.5 text-[10px]" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
                   消耗 {skill.cost} 点{meterLabel}
@@ -75,7 +75,7 @@ export const WorldPackExplicitSkillsEditor: React.FC<Props> = ({ meta, onChange 
                   className="df-btn-ghost h-7 px-2 text-[10.5px]"
                 >
                   {advancedIndex === index ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                  高级标识
+                  高级选项
                 </button>
                 <button
                   type="button"
@@ -126,7 +126,7 @@ export const WorldPackExplicitSkillsEditor: React.FC<Props> = ({ meta, onChange 
                       className="df-input h-8 px-2.5 text-xs"
                     />
                     <span className="text-[11px]" style={{ color: '#f59e0b' }}>
-                      尚未定义主角数值条，请先在上方「玩法功能开关 → 数值条系统 → 主角指标」中添加
+                      尚未定义主角数值条，请先在上方「玩法与规则 → 数值与属性 → 主角数值」中添加
                     </span>
                   </>
                 )}
@@ -194,7 +194,7 @@ export const WorldPackExplicitSkillsEditor: React.FC<Props> = ({ meta, onChange 
             {advancedIndex === index && (
               <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>高级标识（id）</span>
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>内部标识</span>
                   <input
                     value={skill.id}
                     onChange={(event) => updateAt(index, { id: event.target.value.replace(/[^a-zA-Z0-9_-]/g, '_') })}
@@ -222,16 +222,25 @@ export const WorldPackExplicitSkillsEditor: React.FC<Props> = ({ meta, onChange 
                       <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{label}</span>
                       <input
                         value={skill.cardRenderPattern?.[key] || ''}
-                        onChange={(event) =>
-                          updateAt(index, {
-                            cardRenderPattern: {
-                              headerPrefix: skill.cardRenderPattern?.headerPrefix || '',
-                              title: skill.cardRenderPattern?.title || '',
-                              ...(skill.cardRenderPattern || {}),
-                              [key]: event.target.value,
-                            },
-                          })
-                        }
+                        onChange={(event) => {
+                          const base = skill.cardRenderPattern;
+                          const candidate: NonNullable<ExplicitSkillDef['cardRenderPattern']> = {
+                            headerPrefix: base?.headerPrefix || '',
+                            title: base?.title || '',
+                          };
+                          const line1 = key === 'line1Prefix' ? event.target.value : (base?.line1Prefix || '');
+                          const line2 = key === 'line2Prefix' ? event.target.value : (base?.line2Prefix || '');
+                          if (line1) candidate.line1Prefix = line1;
+                          if (line2) candidate.line2Prefix = line2;
+                          if (key === 'headerPrefix') candidate.headerPrefix = event.target.value;
+                          if (key === 'title') candidate.title = event.target.value;
+                          const allEmpty =
+                            !candidate.headerPrefix.trim() &&
+                            !candidate.title.trim() &&
+                            !line1.trim() &&
+                            !line2.trim();
+                          updateAt(index, { cardRenderPattern: allEmpty ? undefined : candidate });
+                        }}
                         className="df-input h-8 px-2.5 text-xs"
                       />
                     </label>

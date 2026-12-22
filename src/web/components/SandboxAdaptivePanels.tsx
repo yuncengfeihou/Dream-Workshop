@@ -37,6 +37,12 @@ import type {
 } from '../../shared/types.js';
 import type { PromoteEntityTarget } from './PromoteEntityModal.js';
 import { DfSelect } from './DfSelect.js';
+import {
+  DIRECTIVE_KIND_LABELS,
+  DIRECTIVE_STATUS_LABELS,
+  WORLD_ENTITY_KIND_LABELS,
+  WORLD_ENTITY_STATUS_LABELS,
+} from '../domainLabels.js';
 
 interface Props {
   worldPackMeta: WorldPackMeta;
@@ -53,19 +59,19 @@ const WORLD_ENTITY_KIND_META: Record<
   WorldEntityKind,
   { label: string; short: string; icon: React.ComponentType<{ className?: string }> }
 > = {
-  place: { label: '据点 / 地点', short: '据点', icon: Compass },
-  faction: { label: '势力 / 组织', short: '势力', icon: Flag },
-  item: { label: '关键道具', short: '道具', icon: Package },
-  rule: { label: '规则 / 守则', short: '规则', icon: Scroll },
+  place: { label: WORLD_ENTITY_KIND_LABELS.place, short: WORLD_ENTITY_KIND_LABELS.place, icon: Compass },
+  faction: { label: WORLD_ENTITY_KIND_LABELS.faction, short: WORLD_ENTITY_KIND_LABELS.faction, icon: Flag },
+  item: { label: WORLD_ENTITY_KIND_LABELS.item, short: WORLD_ENTITY_KIND_LABELS.item, icon: Package },
+  rule: { label: WORLD_ENTITY_KIND_LABELS.rule, short: WORLD_ENTITY_KIND_LABELS.rule, icon: Scroll },
 };
 
 const STATUS_BADGE: Record<WorldEntityStatus, { label: string; color: string; bg: string }> = {
-  active: { label: '生效中', color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
-  sealed: { label: '封印', color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
-  lost: { label: '遗失', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
-  consumed: { label: '已消耗', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
-  archived: { label: '已归档', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
-  destroyed: { label: '已覆灭', color: 'var(--accent-danger)', bg: 'var(--accent-danger-soft)' },
+  active: { label: WORLD_ENTITY_STATUS_LABELS.active, color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
+  sealed: { label: WORLD_ENTITY_STATUS_LABELS.sealed, color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
+  lost: { label: WORLD_ENTITY_STATUS_LABELS.lost, color: 'var(--text-muted)', bg: 'var(--bg-app)' },
+  consumed: { label: WORLD_ENTITY_STATUS_LABELS.consumed, color: 'var(--text-muted)', bg: 'var(--bg-app)' },
+  archived: { label: WORLD_ENTITY_STATUS_LABELS.archived, color: 'var(--text-muted)', bg: 'var(--bg-app)' },
+  destroyed: { label: WORLD_ENTITY_STATUS_LABELS.destroyed, color: 'var(--accent-danger)', bg: 'var(--accent-danger-soft)' },
 };
 
 const WORLD_ENTITY_STATUS_OPTIONS = (Object.keys(STATUS_BADGE) as WorldEntityStatus[]).map((value) => ({
@@ -77,19 +83,11 @@ const DIRECTIVE_STATUS_STYLE: Record<
   DirectiveEvaluationDetail['status'],
   { label: string; color: string; bg: string }
 > = {
-  active: { label: '生效中', color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
-  fired_once: { label: '已触发', color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
-  resolved: { label: '已完成', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
-  blocked_exclusive: { label: '互斥锁定', color: 'var(--text-muted)', bg: 'var(--bg-app)' },
-  unmet: { label: '待满足', color: 'var(--text-secondary)', bg: 'var(--bg-panel)' },
-};
-
-const DIRECTIVE_KIND_LABEL: Record<StoryDirective['kind'], string> = {
-  scheduled_event: '日程',
-  stage_shift: '阶段',
-  condition_rule: '规则',
-  ending: '结局',
-  custom: '指令',
+  active: { label: DIRECTIVE_STATUS_LABELS.active, color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
+  fired_once: { label: DIRECTIVE_STATUS_LABELS.fired_once, color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
+  resolved: { label: DIRECTIVE_STATUS_LABELS.resolved, color: 'var(--text-muted)', bg: 'var(--bg-app)' },
+  blocked_exclusive: { label: DIRECTIVE_STATUS_LABELS.blocked_exclusive, color: 'var(--text-muted)', bg: 'var(--bg-app)' },
+  unmet: { label: DIRECTIVE_STATUS_LABELS.unmet, color: 'var(--text-secondary)', bg: 'var(--bg-panel)' },
 };
 
 function meterColor(color?: CustomMeterDef['color']): string {
@@ -413,7 +411,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                   <input
                     value={modNewKey}
                     onChange={(e) => setModNewKey(e.target.value)}
-                    placeholder={mod.schema === 'item_list' ? '条目名称' : '字段名（key）'}
+                    placeholder={mod.schema === 'item_list' ? '条目名称' : '字段名'}
                     className="df-input h-7 flex-1 px-2 text-[11px]"
                   />
                   {mod.schema === 'item_list' && (
@@ -739,13 +737,13 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
 
   return (
     <>
-      {/* 1. 动态世界实体面板（按 capabilities.worldEntities 自适应分组 + 微调 + 移除 + 收录详卡） */}
+      {/* 1. 动态世界实体面板（按 capabilities.worldEntities 自适应分组 + 微调 + 移除 + 收录设定词条） */}
       {showWorldEntitiesSection && (
         <section data-section="world-entities">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
               <Package className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-              <span>世界实体（{allWorldEntities.length}）</span>
+              <span>动态词条（{allWorldEntities.length}）</span>
             </span>
             {onApplyStateEvents && caps.worldEntitiesEnabled && availableKinds.length > 0 && (
               <button
@@ -798,7 +796,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
             </div>
           )}
 
-          {/* 快捷新增动态实体 */}
+          {/* 快捷新增动态词条 */}
           {addingEntity && onApplyStateEvents && (
             <div className="df-surface mb-2 space-y-2 p-2.5 text-[11px]">
               <div className="flex flex-wrap gap-1">
@@ -864,7 +862,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
 
           {visibleWorldEntities.length === 0 ? (
             <div className="df-surface px-3 py-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              当前暂无已登记的动态实体，随剧情推进或点右上角「登记」添加。
+              当前暂无已登记的动态词条，随剧情推进或点右上角「登记」添加。
             </div>
           ) : (
             <div className="space-y-2">
@@ -897,7 +895,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                             <span
                               className="rounded px-1 py-0.5 text-[10.5px]"
                               style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}
-                              title="已在作品百科中存在对应底卡"
+                              title="已在作品设定词条中存在对应常驻词条"
                             >
                               已入库
                             </span>
@@ -973,10 +971,10 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                             background: alreadyInWp ? 'var(--bg-panel)' : 'var(--accent-primary-soft)',
                             color: alreadyInWp ? 'var(--text-secondary)' : 'var(--accent-primary)',
                           }}
-                          title={alreadyInWp ? '补全详卡或同步更新作品百科底卡' : '收录详卡或升级详卡，并写入作品百科'}
+                          title={alreadyInWp ? '补全词条或同步更新作品常驻设定词条' : '收录设定词条或升级词条，并写入作品'}
                         >
                           <BookPlus className="h-2.5 w-2.5" />
-                          <span>{alreadyInWp ? '升级详卡' : '收录详卡'}</span>
+                          <span>{alreadyInWp ? '升级词条' : '收录词条'}</span>
                         </button>
                       </div>
                     </div>
@@ -1009,10 +1007,11 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                             options={WORLD_ENTITY_STATUS_OPTIONS}
                             size="xs"
                             className="w-full"
-                            title="实体状态"
+                            title="词条状态"
                           />
                           <input
                             type="number"
+                            min={0}
                             value={editEntDraft.count}
                             onChange={(e) => setEditEntDraft({ ...editEntDraft, count: e.target.value })}
                             placeholder="数量（可选）"
@@ -1060,12 +1059,12 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                                   name: ent.name,
                                   kind: ent.kind,
                                   status: editEntDraft.status,
-                                  owner: editEntDraft.owner.trim() || undefined,
-                                  region: editEntDraft.region.trim() || undefined,
+                                  owner: editEntDraft.owner.trim(),
+                                  region: editEntDraft.region.trim(),
                                   count:
                                     editEntDraft.count.trim() !== '' && Number.isFinite(Number(editEntDraft.count))
-                                      ? Math.round(Number(editEntDraft.count))
-                                      : undefined,
+                                      ? Math.max(0, Math.round(Number(editEntDraft.count)))
+                                      : null,
                                   summary: editEntDraft.summary.trim() || ent.summary,
                                 },
                               ]);
@@ -1097,7 +1096,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
             <span className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
               <ShieldAlert className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
               <span>
-                条件指令与进度（{groupedDirectives.primary.length}/{directives.length}）
+                剧情触发器与进度（{groupedDirectives.primary.length}/{directives.length}）
               </span>
             </span>
             {groupedDirectives.secondary.length > 0 && (
@@ -1117,7 +1116,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
           <div className="space-y-1.5">
             {groupedDirectives.primary.length === 0 && !showUnmetDirectives && (
               <div className="df-surface px-3 py-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                暂无已触发或生效中的条件指令（点右上角可查看 {groupedDirectives.secondary.length} 条待满足条件）。
+                暂无已触发或生效中的剧情触发器（点右上角可查看 {groupedDirectives.secondary.length} 条待满足条件）。
               </div>
             )}
 
@@ -1146,7 +1145,7 @@ export const SandboxAdaptivePanels: React.FC<Props> = ({
                           className="rounded px-1 py-0.5 text-[11px]"
                           style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}
                         >
-                          {DIRECTIVE_KIND_LABEL[dir.kind]}
+                          {DIRECTIVE_KIND_LABELS[dir.kind]}
                         </span>
                         {dir.exclusiveGroup && (
                           <span

@@ -827,7 +827,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     [activeSave.meta.headTurnId, onRegenerateTurn, scrollMode, alignStreamingCardTop],
   );
 
-  // v0.16: 暂存载荷按 `${source}:${extensionId}` 分槽（应用插件与同名世界包微件互不干扰）
+  // v0.16: 暂存载荷按 `${source}:${extensionId}` 分槽（应用插件与同名作品微件互不干扰）
   const [stagedPayloads, setStagedPayloads] = useState<Record<string, StagedWidgetTurnPayload>>({});
   const stagedPayloadsRef = useRef<Record<string, StagedWidgetTurnPayload>>({});
   const updateStagedPayloads = useCallback(
@@ -867,7 +867,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     [updateStagedPayloads],
   );
 
-  // 禁用/删除/熔断插件时清掉该插件未发暂存胶囊（绝不影响同名世界包微件）
+  // 禁用/删除/熔断插件时清掉该插件未发暂存胶囊（绝不影响同名作品微件）
   const enabledPluginIdsKey = useMemo(() => {
     if (!pluginRuntime) return '';
     return pluginRuntime
@@ -986,7 +986,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
     ],
   );
 
-  // P4.1 / v0.8 受控沙盒微件反向驱动宿主状态、暂存与行动桥接
+  // P4.1 / v0.8 受控作品微件反向驱动宿主状态、暂存与行动桥接
   const widgetHostActions = useMemo<WidgetHostActions>(
     () => ({
       onFillInput: (text: string) => {
@@ -994,7 +994,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
         setExternalDraft({
           nonce: draftNonceRef.current,
           text,
-          toast: '沙盒微件已填入行动草稿，可直接微调或发送',
+          toast: '作品微件已填入行动草稿，可直接微调或发送',
         });
       },
       onEmitStateEvents: async (events: DomainEventPayload[]) => {
@@ -1121,7 +1121,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           return { ok: false, error: '当前回合正在推演或重同步场记中，请稍候' };
         }
         if (aftermathPending) {
-          return { ok: false, error: aftermathPhase === 'uncertain' ? '暂时无法确认后台进度，请先重新检查状态' : '上一轮场记正在结算中，请稍候完成后再提交' };
+          return { ok: false, error: aftermathPhase === 'uncertain' ? '暂时无法确认后台进度，请先重新检查状态' : '上一回合场记正在结算中，请稍候完成后再提交' };
         }
         if (!intent.text?.trim()) {
           return { ok: false, error: '行动内容不能为空' };
@@ -1153,7 +1153,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
             return { ok: false, error: '当前回合正在推演或重同步场记中' };
           }
           if (aftermathPending) {
-            return { ok: false, error: aftermathPhase === 'uncertain' ? '暂时无法确认后台进度，请先重新检查状态' : '上一轮场记正在结算中，请稍候完成后再提交' };
+            return { ok: false, error: aftermathPhase === 'uncertain' ? '暂时无法确认后台进度，请先重新检查状态' : '上一回合场记正在结算中，请稍候完成后再提交' };
           }
           return handleSubmitAndScroll(
             buildWidgetSkillIntent({
@@ -1395,7 +1395,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           error:
             aftermathPhase === 'uncertain'
               ? '暂时无法确认后台进度，请先重新检查状态'
-              : '上一轮场记正在结算中，请稍候完成后再提交',
+              : '上一回合场记正在结算中，请稍候完成后再提交',
         };
       }
       if (!input || typeof input.text !== 'string' || !input.text.trim()) {
@@ -1574,7 +1574,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                     style={{ color: 'var(--accent-primary)' }}
                   >
                     <Plus className="h-3 w-3" />
-                    <span>新开会话</span>
+                    <span>新开存档</span>
                   </button>
                 </div>
               </div>
@@ -1608,7 +1608,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 >
                   <span>
                     当前窗口：第 {activeSave.oldestLoadedTurnIndex} – {activeSave.newestLoadedTurnIndex}{' '}
-                    章（共 {activeSave.totalTurns} 章）
+                    回（共 {activeSave.totalTurns} 回合）
                   </span>
                   <div className="flex items-center gap-2">
                     {!headTurn && (
@@ -1619,7 +1619,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                         style={{ color: 'var(--accent-primary)' }}
                       >
                         <ArrowDown className="h-3.5 w-3.5" />
-                        <span>回到最新章节</span>
+                        <span>回到最新回合</span>
                       </button>
                     )}
                     {activeSave.hasMoreBefore && (
@@ -1635,7 +1635,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                         ) : (
                           <ChevronUp className="h-3.5 w-3.5" />
                         )}
-                        <span>{loadingOlderTurns ? '正在加载更早章节…' : '加载更早章节'}</span>
+                        <span>{loadingOlderTurns ? '正在加载更早回合…' : '加载更早回合'}</span>
                       </button>
                     )}
                     {activeSave.hasMoreAfter && (
@@ -1651,7 +1651,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                         ) : (
                           <ArrowDown className="h-3.5 w-3.5" />
                         )}
-                        <span>{loadingNewerTurns ? '正在加载更新章节…' : '加载更新章节'}</span>
+                        <span>{loadingNewerTurns ? '正在加载更新回合…' : '加载更新回合'}</span>
                       </button>
                     )}
                   </div>
@@ -1696,7 +1696,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                 />
               ))}
 
-              {/* 流式生成中（独立用户气泡 + 流式 AI 章节卡） */}
+              {/* 流式生成中（独立用户气泡 + 流式 AI 回合卡） */}
               {streaming && (
                 <div ref={streamingCardRef} className="space-y-3.5">
                   {streamingUserInput && (
@@ -1775,7 +1775,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
             </div>
           </main>
 
-          {/* 新回合已生成（等待期间翻旧章时轻提示） + 回到底部圆钮 */}
+          {/* 新回合已生成（等待期间翻看旧回合时轻提示） + 回到底部圆钮 */}
           {(newTurnReadyHint || showScrollToBottom || !headTurn) && (
             <div className="pointer-events-none absolute bottom-3 right-3 z-20 flex items-center gap-2 sm:bottom-4 sm:right-5">
               {newTurnReadyHint && (
@@ -1791,7 +1791,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                     color: 'var(--accent-primary-contrast)',
                   }}
                 >
-                  <span>第 {newTurnReadyHint.turnIndex} 章已就绪 · 跳至开头</span>
+                  <span>第 {newTurnReadyHint.turnIndex} 回已就绪 · 跳至开头</span>
                 </button>
               )}
 
@@ -1803,10 +1803,10 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                     isMobile ? 'h-9 w-9 p-0' : 'h-8 gap-1.5 px-3 text-xs font-medium'
                   }`}
                   style={{ color: 'var(--accent-primary)' }}
-                  title="回到最新章节"
+                  title="回到最新回合"
                 >
                   <ArrowDown className={isMobile ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
-                  {!isMobile && <span>回到最新章节</span>}
+                  {!isMobile && <span>回到最新回合</span>}
                 </button>
               )}
 
@@ -1983,7 +1983,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       {deleteTarget && (
         <ConfirmDialog
           open
-          title={`回退第 ${deleteTarget.turnIndex} 章`}
+          title={`回退第 ${deleteTarget.turnIndex} 回`}
           description={`将移除第 ${deleteTarget.turnIndex} 回及之后全部回合、事件、记忆、卷宗、书签与关联研讨记录，时间线退回至第 ${Math.max(0, deleteTarget.turnIndex - 1)} 回，并恢复该回原输入与导演纸条。${hasUnsentDraft ? '当前未发送草稿将被覆盖。' : ''}`}
           confirmText={deletingTurn ? '回退中…' : '确认回退'}
           tone="danger"

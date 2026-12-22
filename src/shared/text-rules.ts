@@ -159,7 +159,7 @@ export const TEXT_RULE_COMPONENT_TEMPLATES: TextTransformRule[] = [
     name: '回灌前隐藏纯装饰块 (<df-ornament>)',
     enabled: true,
     scope: 'for_prompt',
-    pattern: '<df-ornament>[\\s\\S]*?<\\/df-ornament>',
+    pattern: '<df-ornament(?:\\s[^>]*)?>[\\s\\S]*?<\\/df-ornament>',
     flags: 'gi',
     replacement: '',
     order: 10,
@@ -170,7 +170,7 @@ export const TEXT_RULE_COMPONENT_TEMPLATES: TextTransformRule[] = [
     name: '纯观赏装饰分隔条 (<df-ornament>)',
     enabled: true,
     scope: 'for_display',
-    pattern: '<df-ornament>([\\s\\S]*?)<\\/df-ornament>',
+    pattern: '<df-ornament(?:\\s[^>]*)?>([\\s\\S]*?)<\\/df-ornament>',
     flags: 'gi',
     component: 'scene_banner',
     componentConfig: {
@@ -860,7 +860,10 @@ function buildDisplayBlockFromMatch(
 
   switch (component) {
     case 'scene_banner':
-      return { type: 'scene_banner', text: (match[1] ?? body ?? match[0]).trim() };
+      return {
+        type: 'scene_banner',
+        text: (cfg.bodyTemplate ? body : (match[1] ?? body ?? match[0])).trim(),
+      };
     case 'system_callout':
       return { type: 'system_callout', text: (body || match[0]).trim() };
     case 'info_card':
@@ -1106,6 +1109,6 @@ export function degradeProseToMarkdown(
   }
 
   // 清除任何未被规则覆盖的纯装饰块
-  out = out.replace(/<df-ornament>[\s\S]*?<\/df-ornament>/gi, '');
+  out = out.replace(/<df-ornament(?:\s[^>]*)?>[\s\S]*?<\/df-ornament>/gi, '');
   return out.replace(/\n{3,}/g, '\n\n').trim();
 }

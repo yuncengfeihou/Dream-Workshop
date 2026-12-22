@@ -70,7 +70,7 @@ import {
 } from '../../src/web/components/worldpack-studio-slices.js';
 import { resolveVisibleSandboxTabs } from '../../src/web/components/SandboxDrawer.js';
 import { resolveInitialDrawerOpen } from '../../src/web/App.js';
-import { formatEventBadge, formatEventLedgerItem, UI_DOMAIN_TERMS, UI_TECHNICAL_TERM_LABELS } from '../../src/web/domainLabels.js';
+import { formatEventBadge, formatEventLedgerItem, formatLintIssueMessage, UI_DOMAIN_TERMS, UI_TECHNICAL_TERM_LABELS } from '../../src/web/domainLabels.js';
 import { TurnInspectContent } from '../../src/web/components/TurnInspectContent.js';
 import type { TurnCacheDiffReport, TurnInspectSnapshot } from '../../src/shared/types.js';
 
@@ -1018,7 +1018,7 @@ async function main() {
   const openWorkSource62 = appSource62.slice(appSource62.indexOf('const handleOpenOrStartWorldPack'), appSource62.indexOf('const handleImportSaveFromHeader'));
   assert.equal(openWorkSource62.includes('api.createSave'), false, 'P4-R2: 开始游玩必须进入显式建档弹窗');
   const librarySource62 = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'web', 'components', 'LibraryWorkspace.tsx'), 'utf8');
-  assert.ok(librarySource62.includes('编辑作品') && librarySource62.includes('开始游玩'), 'P4-R2: 书架必须提供编辑作品与开始游玩入口');
+  assert.ok(librarySource62.includes('编辑作品') && librarySource62.includes('新开存档'), 'P4-R2: 书架必须提供编辑作品与新开存档入口');
   console.log('✅ P4-R2 显式建档 / 书架入口 / Unicode 摘要补齐 PASSED');
 
   const quickEntity62: WorldPackEntity = {
@@ -1615,12 +1615,36 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
 
   // v0.13：全站术语统一、正则页去系统内置独立页签与折叠态、拖拽与全量草稿源码防线
   assert.equal(UI_DOMAIN_TERMS.textRules, '正则', 'v0.13: 术语表必须将 textRules 统一为「正则」');
-  const forbiddenUiTerms = ['写作预设', '文本规则', '主笔上下文', '导演上下文', 'Pass 3 后台辅助'];
+  const forbiddenUiTerms = [
+    '写作预设',
+    '文本规则',
+    '主笔上下文',
+    '导演上下文',
+    'Pass 3 后台辅助',
+    '/api/worldpacks/:id/lint',
+    'repairProseWithCritic',
+    '1.5 层上下文',
+    '陪聊搭子回复失败',
+    '自然语言上帝指令',
+    '自动场记',
+    '已覆灭',
+    '封印中',
+    '百科目录',
+    '完整 Prompt',
+    '与 Copilot',
+    '常驻世界书词条',
+    '系统最顶（system_top）',
+    '当前年龄 age',
+  ];
+  const forbiddenUiPatterns: RegExp[] = [/\bFloorMemory\b(?!Record)/];
   const terminologyViolations: string[] = [];
   for (const fp of walkTsFiles(path.join(PROJECT_ROOT, 'src/web'))) {
     const content = fs.readFileSync(fp, 'utf8');
     for (const term of forbiddenUiTerms) {
       if (content.includes(term)) terminologyViolations.push(`${path.relative(PROJECT_ROOT, fp)} → ${term}`);
+    }
+    for (const pattern of forbiddenUiPatterns) {
+      if (pattern.test(content)) terminologyViolations.push(`${path.relative(PROJECT_ROOT, fp)} → ${pattern}`);
     }
   }
   assert.equal(
@@ -1722,7 +1746,7 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
       mechanicsPanelSource14.includes('后台场记状态结算补充规则') &&
       mechanicsPanelSource14.includes('隐藏默认沙盘页签') &&
       capabilitiesPanelSource14.includes('onBlur') &&
-      capabilitiesPanelSource14.includes('清理孤儿背景') &&
+      capabilitiesPanelSource14.includes('清理失效大区背景') &&
       capabilitiesPanelSource14.includes('已关闭（保留配置）') &&
       !capabilitiesPanelSource14.includes('showAgeClock') &&
       !capabilitiesPanelSource14.includes('showMetersInHeader') &&
@@ -2100,6 +2124,72 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   assert.ok(exampleB.includes('stageTurnPayload({ ...basePatch(), overwriteText: false })'), 'R-12: overwriteText 只能传给 stageTurnPayload');
   assert.ok(exampleB.includes('submitAction(basePatch())'), 'R-12: submitAction 必须接收不含 overwriteText 的 basePatch');
   assert.doesNotMatch(exampleB, /submitAction\([^)]*overwriteText/, 'R-12: submitAction 不得接收 overwriteText');
+  const sandboxDrawerGuardSource = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/SandboxDrawer.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    sandboxDrawerGuardSource.includes('onEmitStateEvents={widgetHostActions?.onEmitStateEvents}') &&
+      sandboxDrawerGuardSource.includes('onStageTurnPayload={widgetHostActions?.onStageTurnPayload}'),
+    'v0.16: SandboxDrawer 必须向作品微件透传 onEmitStateEvents 与 onStageTurnPayload',
+  );
+  const entityDetailsGuardSource = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/WorldPackEntityDetails.tsx'),
+    'utf8',
+  );
+  assert.equal(
+    entityDetailsGuardSource.includes('数值越小越靠前'),
+    false,
+    'v0.16: WorldPackEntityDetails 不得残留与 priority DESC 相反的顺序说明',
+  );
+  assert.ok(
+    entityDetailsGuardSource.includes('数值越大越靠前'),
+    'v0.16: WorldPackEntityDetails 必须写明权重越大越靠前',
+  );
+  const memoryDagGuardSource = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/MemoryDagWorkspace.tsx'),
+    'utf8',
+  );
+  assert.equal(memoryDagGuardSource.includes('回退至此回'), false, 'v0.16: MemoryDagWorkspace 不得残留「回退至此回」');
+  assert.equal(memoryDagGuardSource.includes('超过 8 章'), false, 'v0.16: MemoryDagWorkspace 不得写死「超过 8 章」');
+  assert.ok(
+    presetsWsSourceR2.includes('≡') &&
+      !presetsWsSourceR2.includes('· 序 ') &&
+      !/preset-group-move-(?:up|down)/.test(presetsWsSourceR2) &&
+      textRulesWsSourceR2.includes('≡') &&
+      !textRulesWsSourceR2.includes('· 序 ') &&
+      !/rule-move-(?:up|down)/.test(textRulesWsSourceR2) &&
+      wpEntitiesTabSourceR3.includes('≡') &&
+      !wpEntitiesTabSourceR3.includes('· 序 ') &&
+      !/entity-move-(?:up|down)/.test(wpEntitiesTabSourceR3),
+    'v0.16: 预设/正则/词条必须保持 ≡ 拖拽且无 ↑/↓ 排序按钮与正则序号残留',
+  );
+  const dragHookGuardSource = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/web/components/useDragReorder.ts'),
+    'utf8',
+  );
+  assert.ok(
+    dragHookGuardSource.includes('altKey') &&
+      dragHookGuardSource.includes('dataTransfer') &&
+      dragHookGuardSource.includes('data-drag-over') &&
+      dragHookGuardSource.includes('onPointerDown') &&
+      dragHookGuardSource.includes('onTouchStart') &&
+      dragHookGuardSource.includes('elementFromPoint') &&
+      dragHookGuardSource.includes('touchAction') &&
+      dragHookGuardSource.includes('useEffect') &&
+      !dragHookGuardSource.includes('let activeDragCleanup'),
+    'v0.16: useDragReorder 必须含触屏 Pointer/Touch 拖拽、useEffect 卸载清理并保留 HTML5 拖拽与 Alt 键盘排序',
+  );
+  assert.equal(
+    formatLintIssueMessage('角色指标(characterMetrics)存在重复标识').includes('角色数值条(角色数值条)'),
+    false,
+    'v0.16: formatLintIssueMessage 不得产出重复括号叠词',
+  );
+  assert.equal(
+    formatLintIssueMessage('实体大区「东境」未在 meta.regions 中注册').includes('meta.大区'),
+    false,
+    'v0.16: formatLintIssueMessage 不得产出半英半中 meta.大区',
+  );
   console.log('✅ R4 侧边栏切片隔离、隐藏页签、冷启动、术语、折叠定位与 SDK 指南编译通过！\n');
 
   verifyM21DirectSliceBaseline(r4Base, testState);

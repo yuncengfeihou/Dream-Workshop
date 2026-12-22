@@ -170,7 +170,7 @@ export const WorldPackEntityDetails: FC<WorldPackEntityDetailsProps> = ({
             {(entityDraft.activationPolicy || (entityDraft.constant ? 'always' : 'semantic')) ===
               'always' && (
               <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                全包常驻 {policyCounts.always} 条 · 约 {formatTokens(alwaysTokenEstimate)} Token
+                作品常驻 {policyCounts.always} 条 · 约 {formatTokens(alwaysTokenEstimate)} 字
               </span>
             )}
           </div>
@@ -249,7 +249,7 @@ export const WorldPackEntityDetails: FC<WorldPackEntityDetailsProps> = ({
             <div className="px-3.5 pb-3.5 sm:px-4 sm:pb-4">
               {matchedLiveChar.tombstone ? (
                 <div className="text-xs" style={{ color: 'var(--accent-danger)' }}>
-                  已故：{matchedLiveChar.tombstone}（已移出角色与百科目录）
+                  已故：{matchedLiveChar.tombstone}（已移出角色与设定词条目录）
                 </div>
               ) : (
                 matchedLiveChar.data && (
@@ -346,7 +346,7 @@ export const WorldPackEntityDetails: FC<WorldPackEntityDetailsProps> = ({
                 onChange={(event) => onPriorityChange(event.target.value)}
                 className="df-input w-full px-3 py-1.5 font-mono text-xs"
               />
-              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>数值越小越靠前，仅影响固定排序。</span>
+              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>数值越大越靠前（仅影响常驻注入顺序与列表排序）。</span>
             </label>
           </div>
         </details>
@@ -401,7 +401,7 @@ export const WorldPackEntityDetails: FC<WorldPackEntityDetailsProps> = ({
               详细设定正文（高相关或常驻时注入）
             </span>
             <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-              ~{formatTokens(estimateTokens(entityDraft.content))} tok
+              约 {formatTokens(estimateTokens(entityDraft.content))} 字
             </span>
           </div>
           <textarea

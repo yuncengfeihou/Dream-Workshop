@@ -174,7 +174,12 @@ export class EntityCanonicalizer {
       case 'WORLD_ENTITY_UPSERTED':
         return {
           ...ev,
-          owner: ev.owner ? this.canonicalizeName(ev.owner) : undefined,
+          owner:
+            ev.owner === undefined
+              ? undefined
+              : ev.owner.trim()
+                ? this.canonicalizeName(ev.owner)
+                : '',
         };
       case 'OPEN_LOOP_UPSERTED':
         return {

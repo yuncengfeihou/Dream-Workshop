@@ -148,7 +148,7 @@ const SECTION_ORDER: Array<{
     key: 'afterContext',
     title: '热区中段（L2）',
     shortTitle: '中段 L2',
-    shortHint: '置于状态、档案与回忆之后、导演节拍之前（L2 动态，支持每轮随机微调）',
+    shortHint: '置于状态、设定词条与回忆之后、剧情导演节拍之前（L2 动态，支持每回合随机微调）',
     dotColor: 'var(--accent-primary)',
     defaultSlot: 'after_history',
   },
@@ -162,9 +162,9 @@ const SECTION_ORDER: Array<{
   },
   {
     key: 'backendGuidance',
-    title: '独立流水线（Pass 1 / Pass 3）',
+    title: '独立流水线（剧情导演 / 后台场记）',
     shortTitle: '独立流水线',
-    shortHint: '分别交给剧情规划、行动选项或成文校对模型处理，不占正文主笔槽位',
+    shortHint: '分别交给剧情导演、行动选项或成文质检模型处理，不占正文主笔槽位',
     dotColor: 'var(--text-muted)',
     defaultSlot: 'options',
   },
@@ -173,13 +173,13 @@ const SECTION_ORDER: Array<{
 const GROUP_DISPLAY_TITLE_MAP: Record<string, string> = {
   '人物逻辑与世界重力': '人物逻辑与现实边界',
   '戏剧控场工艺': '场景调度与剧情控场',
-  '每轮动态扰动': '每轮随机微调与生活插曲',
+  '每轮动态扰动': '每回合随机微调与生活插曲',
 };
 
 const BACKEND_SLOT_GROUP_TITLE: Record<'director' | 'options' | 'critic', string> = {
-  director: '深谋导演分镜偏好',
+  director: '剧情导演分镜偏好',
   options: '行动选项生成风格',
-  critic: '成文终审校对标准',
+  critic: '成文质检标准',
 };
 
 function deriveBucketDotColor(
@@ -215,22 +215,22 @@ const SLOT_LABELS: Record<PresetSlot, string> = {
   before_history: '冷区规则（常驻设定之后 · L0）',
   after_history: '热区中段（状态记忆之后 · L2）',
   post_action: '临笔尾部（行动之后 · L2 最高权重）',
-  director: '深谋导演专属（Pass 1）',
-  options: '行动选项生成（Pass 3）',
-  critic: '成文校对（Pass 3）',
+  director: '剧情导演专属',
+  options: '行动选项生成',
+  critic: '成文质检',
 };
 
 const MAIN_SLOT_OPTIONS: Array<{ value: PresetSlot; label: string; description: string }> = [
   { value: 'system_top', label: '系统最顶 · 世界设定之前（L0 缓存）', description: '最先进入主笔 System 前缀，可勾选「同步导演」' },
   { value: 'before_history', label: '冷区规则 · 常驻设定之后（L0 缓存）', description: '放在常驻词条与历史对话之间，支持缓存加速' },
-  { value: 'after_history', label: '热区中段 · 状态记忆之后（L2 动态）', description: '放在状态/回忆与导演节拍之间，支持每轮随机变化' },
+  { value: 'after_history', label: '热区中段 · 状态记忆之后（L2 动态）', description: '放在状态/回忆与剧情导演节拍之间，支持每回合随机变化' },
   { value: 'post_action', label: '临笔尾部 · 玩家行动之后（L2 最高权重）', description: '紧贴动笔之前，权重最高且适合篇幅、去套话与收尾约束' },
 ];
 
 const BACKEND_SLOT_OPTIONS: Array<{ value: PresetSlot; label: string; description: string }> = [
-  { value: 'director', label: '深谋导演专属（Pass 1）', description: '仅发给深谋导演模型，不占主笔正文上下文' },
-  { value: 'options', label: '行动选项生成（Pass 3）', description: '仅发给选项建议模型，不占主笔正文上下文' },
-  { value: 'critic', label: '成文校对（Pass 3）', description: '仅发给成文校对模型，不占主笔正文上下文' },
+  { value: 'director', label: '剧情导演专属', description: '仅发给剧情导演模型，不占主笔正文上下文' },
+  { value: 'options', label: '行动选项生成', description: '仅发给行动选项模型，不占主笔正文上下文' },
+  { value: 'critic', label: '成文质检', description: '仅发给成文质检模型，不占主笔正文上下文' },
 ];
 
 const SLOT_OPTIONS = [...MAIN_SLOT_OPTIONS, ...BACKEND_SLOT_OPTIONS];
@@ -240,9 +240,9 @@ const SLOT_SHORT_LABELS: Record<PresetSlot, string> = {
   before_history: '冷区规则',
   after_history: '热区中段',
   post_action: '临笔尾部',
-  director: '导演专属',
+  director: '剧情导演',
   options: '行动选项',
-  critic: '成文校对',
+  critic: '成文质检',
 };
 
 function derivePresetUiSection(m: Pick<PresetModule, 'slot'>): PresetUiSectionKey {
@@ -322,7 +322,7 @@ function escapeRegExp(s: string): string {
 }
 
 function formatRadioGroupLabel(raw: string): string {
-  return raw === '如何承接你的输入' ? '承接User输入' : raw;
+  return raw === '如何承接你的输入' || raw === '承接User输入' ? '承接玩家输入' : raw;
 }
 
 function formatRadioOptionLabel(rawName: string, radioGroup: string): { primary: string; note?: string } {
@@ -371,7 +371,7 @@ function sameStringArray(a: string[] | undefined, b: string[] | undefined): bool
 const PresetContextAnchor: React.FC<{
   title: string;
   detail: string;
-  layerTag?: 'L0 极冷缓存' | 'L0 卷宗缓存' | 'L1 滑窗' | 'L2 热区' | 'Pass 1';
+  layerTag?: 'L0 极冷缓存' | 'L0 卷宗缓存' | 'L1 滑窗' | 'L2 热区' | '独立流水线';
   tokens?: number;
   expandContent?: string;
   testId?: string;
@@ -420,7 +420,7 @@ const PresetContextAnchor: React.FC<{
             </span>
             {tokens !== undefined && (
               <span className="df-tabular font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                ~{formatTokens(tokens)} tok
+                ~{formatTokens(tokens)} 字
               </span>
             )}
           </div>
@@ -965,11 +965,16 @@ export const PresetsWorkspace: React.FC<Props> = ({
     const motifBlacklistDirty =
       editingModule.id === 'native_post_no_motif_loop' &&
       !sameStringArray(motifBlacklistDraft, currentPreset?.spec?.actionRepeatBlacklist || []);
+    const editingRadioGroupRaw = editingModule.radioGroup || '';
+    const editingRadioGroupDisplay = formatRadioGroupLabel(editingRadioGroupRaw);
+    const draftRadioGroup = modDraft.kind === 'radio' ? modDraft.radioGroup.trim() : '';
+    const radioGroupDirty =
+      draftRadioGroup !== editingRadioGroupRaw && draftRadioGroup !== editingRadioGroupDisplay;
     return (
       editingModule.name !== modDraft.name ||
       (editingModule.group || '自定义模块') !== modDraft.group ||
       editingModule.kind !== modDraft.kind ||
-      (editingModule.radioGroup || '') !== (modDraft.kind === 'radio' ? modDraft.radioGroup : '') ||
+      radioGroupDirty ||
       editingModule.slot !== modDraft.slot ||
       (editingModule.syncToDirector === true) !== modDraft.syncToDirector ||
       editingModule.content !== modDraft.content ||
@@ -1239,7 +1244,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
             ? '复制为通用预设'
             : '复制通用预设';
     const resolved = await ensureListDraftsResolved(actionLabel);
-    if (!resolved.ok && mode !== 'create_general') return;
+    if (!resolved.ok) return;
     if (modDirty || newModDirty) {
       const confirmed = await confirm({
         title: '放弃模块修改？',
@@ -1434,6 +1439,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
   const handleExportPreset = async () => {
     if (!currentPreset) return;
+    if (!(await ensureListDraftsResolved('导出预设')).ok) return;
     setExporting(true);
     try {
       const exported = await api.exportPreset(currentPreset.id);
@@ -1568,11 +1574,17 @@ export const PresetsWorkspace: React.FC<Props> = ({
     });
   };
 
+  const isDirectorSyncedModule = useCallback(
+    (m: PresetModule) => m.slot === 'director' || (isMainPresetSlot(m.slot) && getDraftModuleSync(m)),
+    [getDraftModuleSync],
+  );
+
   const reorderGroupInSection = (
     sectionKey: PresetUiSectionKey,
     draggedGroupName: string,
     targetGroupName: string,
     position: 'before' | 'after',
+    slotScope?: PresetSlot,
   ) => {
     if (!currentPreset || draggedGroupName === targetGroupName) return;
     const mods = new Map(currentPreset.modules.map((m) => [m.id, m]));
@@ -1583,6 +1595,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
     baseOrder.forEach((id, idx) => {
       const m = mods.get(id);
       if (!m || derivePresetUiSection(m) !== sectionKey) return;
+      if (slotScope && m.slot !== slotScope) return;
+      if (pipelineView === 'director' && !isDirectorSyncedModule(m)) return;
       sectionIndices.push(idx);
       const g = m.group?.trim() || '自定义模块';
       let bucket = groupByName.get(g);
@@ -1613,6 +1627,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     draggedKey: string,
     targetKey: string,
     position: 'before' | 'after',
+    slotScope?: PresetSlot,
   ) => {
     if (!currentPreset || draggedKey === targetKey) return;
     const mods = new Map(currentPreset.modules.map((m) => [m.id, m]));
@@ -1624,11 +1639,13 @@ export const PresetsWorkspace: React.FC<Props> = ({
       const m = mods.get(id);
       if (!m) return;
       if (derivePresetUiSection(m) !== sectionKey) return;
+      if (slotScope && m.slot !== slotScope) return;
+      if (pipelineView === 'director' && !isDirectorSyncedModule(m)) return;
       if ((m.group?.trim() || '自定义模块') !== groupName) return;
       eligibleIndices.push(idx);
       const unitKey =
         m.kind === 'radio' && m.radioGroup?.trim()
-          ? `rg::${formatRadioGroupLabel(m.radioGroup.trim())}`
+          ? `rg::${m.radioGroup.trim()}`
           : `mod::${m.id}`;
       let unit = unitByKey.get(unitKey);
       if (!unit) {
@@ -1656,6 +1673,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
     sectionKey: PresetUiSectionKey;
     groupName: string;
     label: string;
+    slotFilter?: PresetSlot;
   }
 
   interface GroupUnitItem {
@@ -1663,7 +1681,13 @@ export const PresetsWorkspace: React.FC<Props> = ({
     sectionKey: PresetUiSectionKey;
     groupName: string;
     label: string;
+    slotFilter?: PresetSlot;
   }
+
+  const groupCardDragId = (item: GroupCardItem) =>
+    `${item.sectionKey}::${item.slotFilter || ''}::${item.groupName}`;
+  const groupUnitDragId = (item: GroupUnitItem) =>
+    `${item.sectionKey}::${item.slotFilter || ''}::${item.groupName}::${item.key}`;
 
   const openStitchModal = async () => {
     if (!(await ensureListDraftsResolved('导入其他预设模块')).ok) return;
@@ -1782,6 +1806,38 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
   const groupCardItems = useMemo<GroupCardItem[]>(() => {
     const list: GroupCardItem[] = [];
+    if (pipelineView === 'director' && currentPreset) {
+      const syncedMods = draftOrderedModules.filter(isDirectorSyncedModule);
+      for (const bucket of groupSectionBySemanticGroup(syncedMods)) {
+        const sections = new Set(bucket.modules.map((m) => derivePresetUiSection(m)));
+        const slots = new Set(bucket.modules.map((m) => m.slot));
+        if (sections.size !== 1 || slots.size !== 1) continue;
+        const sectionKey = [...sections][0];
+        const slotFilter = [...slots][0];
+        list.push({
+          sectionKey,
+          slotFilter,
+          groupName: bucket.groupName,
+          label: formatGroupDisplayTitle(bucket, slotFilter),
+        });
+      }
+      return list;
+    }
+    if (pipelineView === 'backend' && currentPreset) {
+      const slotKeys: PresetSlot[] = ['director', 'options', 'critic'];
+      for (const slotKey of slotKeys) {
+        const slotMods = draftOrderedModules.filter((m) => m.slot === slotKey);
+        for (const bucket of groupSectionBySemanticGroup(slotMods)) {
+          list.push({
+            sectionKey: 'backendGuidance',
+            slotFilter: slotKey,
+            groupName: bucket.groupName,
+            label: formatGroupDisplayTitle(bucket, slotKey),
+          });
+        }
+      }
+      return list;
+    }
     for (const s of SECTION_ORDER) {
       for (const bucket of groupsBySection.get(s.key) || []) {
         list.push({
@@ -1792,86 +1848,140 @@ export const PresetsWorkspace: React.FC<Props> = ({
       }
     }
     return list;
-  }, [groupsBySection]);
+  }, [groupsBySection, pipelineView, currentPreset, draftOrderedModules, isDirectorSyncedModule]);
 
   const groupDragReorder = useDragReorder<GroupCardItem>({
     items: groupCardItems,
-    getId: (g) => `${g.sectionKey}::${g.groupName}`,
+    getId: groupCardDragId,
     getLabel: (g) => `拖拽分组：${g.label}`,
     disabled: Boolean(deferredModuleSearch.trim()),
     canReorderPair: (draggedId, targetId, items) => {
-      const a = items.find((item) => `${item.sectionKey}::${item.groupName}` === draggedId);
-      const b = items.find((item) => `${item.sectionKey}::${item.groupName}` === targetId);
-      return Boolean(a && b && a.sectionKey === b.sectionKey);
+      const a = items.find((item) => groupCardDragId(item) === draggedId);
+      const b = items.find((item) => groupCardDragId(item) === targetId);
+      return Boolean(
+        a &&
+          b &&
+          a.sectionKey === b.sectionKey &&
+          (a.slotFilter || '') === (b.slotFilter || '') &&
+          a.groupName !== b.groupName,
+      );
     },
     findNeighbor: (id, direction, items) => {
-      const cur = items.find((item) => `${item.sectionKey}::${item.groupName}` === id);
+      const cur = items.find((item) => groupCardDragId(item) === id);
       if (!cur) return null;
-      const siblings = items.filter((item) => item.sectionKey === cur.sectionKey);
-      const idx = siblings.findIndex((item) => `${item.sectionKey}::${item.groupName}` === id);
+      const siblings = items.filter(
+        (item) =>
+          item.sectionKey === cur.sectionKey &&
+          (item.slotFilter || '') === (cur.slotFilter || ''),
+      );
+      const idx = siblings.findIndex((item) => groupCardDragId(item) === id);
       if (idx < 0) return null;
       const next = siblings[idx + direction];
-      return next ? `${next.sectionKey}::${next.groupName}` : null;
+      return next ? groupCardDragId(next) : null;
     },
     onReorder: (draggedId, targetId, position) => {
-      const a = groupCardItems.find((item) => `${item.sectionKey}::${item.groupName}` === draggedId);
-      const b = groupCardItems.find((item) => `${item.sectionKey}::${item.groupName}` === targetId);
-      if (!a || !b || a.sectionKey !== b.sectionKey) return;
-      reorderGroupInSection(a.sectionKey, a.groupName, b.groupName, position);
+      const a = groupCardItems.find((item) => groupCardDragId(item) === draggedId);
+      const b = groupCardItems.find((item) => groupCardDragId(item) === targetId);
+      if (!a || !b || a.sectionKey !== b.sectionKey || (a.slotFilter || '') !== (b.slotFilter || '')) return;
+      reorderGroupInSection(a.sectionKey, a.groupName, b.groupName, position, a.slotFilter);
     },
   });
 
   const groupUnitItems = useMemo<GroupUnitItem[]>(() => {
     const list: GroupUnitItem[] = [];
-    for (const s of SECTION_ORDER) {
-      for (const bucket of groupsBySection.get(s.key) || []) {
+    const pushUnits = (
+      sectionKey: PresetUiSectionKey,
+      slotFilter: PresetSlot | undefined,
+      buckets: SemanticGroupBucket[],
+    ) => {
+      for (const bucket of buckets) {
         for (const entry of bucket.items) {
           if (entry.kind === 'radio_group') {
             list.push({
               key: `rg::${entry.group}`,
-              sectionKey: s.key,
+              sectionKey,
+              slotFilter,
               groupName: bucket.groupName,
               label: formatRadioGroupLabel(entry.group),
             });
           } else {
             list.push({
               key: `mod::${entry.module.id}`,
-              sectionKey: s.key,
+              sectionKey,
+              slotFilter,
               groupName: bucket.groupName,
               label: entry.module.name,
             });
           }
         }
       }
+    };
+    if (pipelineView === 'director' && currentPreset) {
+      const syncedMods = draftOrderedModules.filter(isDirectorSyncedModule);
+      for (const bucket of groupSectionBySemanticGroup(syncedMods)) {
+        const sections = new Set(bucket.modules.map((m) => derivePresetUiSection(m)));
+        const slots = new Set(bucket.modules.map((m) => m.slot));
+        if (sections.size !== 1 || slots.size !== 1) continue;
+        pushUnits([...sections][0], [...slots][0], [bucket]);
+      }
+      return list;
+    }
+    if (pipelineView === 'backend' && currentPreset) {
+      const slotKeys: PresetSlot[] = ['director', 'options', 'critic'];
+      for (const slotKey of slotKeys) {
+        const slotMods = draftOrderedModules.filter((m) => m.slot === slotKey);
+        pushUnits('backendGuidance', slotKey, groupSectionBySemanticGroup(slotMods));
+      }
+      return list;
+    }
+    for (const s of SECTION_ORDER) {
+      pushUnits(s.key, undefined, groupsBySection.get(s.key) || []);
     }
     return list;
-  }, [groupsBySection]);
+  }, [groupsBySection, pipelineView, currentPreset, draftOrderedModules, isDirectorSyncedModule]);
 
   const dragReorder = useDragReorder<GroupUnitItem>({
     items: groupUnitItems,
-    getId: (u) => `${u.sectionKey}::${u.groupName}::${u.key}`,
+    getId: groupUnitDragId,
     getLabel: (u) => `拖拽排序：${u.label}`,
     canReorderPair: (draggedId, targetId, items) => {
-      const a = items.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === draggedId);
-      const b = items.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === targetId);
-      return Boolean(a && b && a.sectionKey === b.sectionKey && a.groupName === b.groupName);
+      const a = items.find((item) => groupUnitDragId(item) === draggedId);
+      const b = items.find((item) => groupUnitDragId(item) === targetId);
+      return Boolean(
+        a &&
+          b &&
+          a.sectionKey === b.sectionKey &&
+          a.groupName === b.groupName &&
+          (a.slotFilter || '') === (b.slotFilter || ''),
+      );
     },
     findNeighbor: (id, direction, items) => {
-      const cur = items.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === id);
+      const cur = items.find((item) => groupUnitDragId(item) === id);
       if (!cur) return null;
       const siblings = items.filter(
-        (item) => item.sectionKey === cur.sectionKey && item.groupName === cur.groupName,
+        (item) =>
+          item.sectionKey === cur.sectionKey &&
+          item.groupName === cur.groupName &&
+          (item.slotFilter || '') === (cur.slotFilter || ''),
       );
-      const idx = siblings.findIndex((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === id);
+      const idx = siblings.findIndex((item) => groupUnitDragId(item) === id);
       if (idx < 0) return null;
       const next = siblings[idx + direction];
-      return next ? `${next.sectionKey}::${next.groupName}::${next.key}` : null;
+      return next ? groupUnitDragId(next) : null;
     },
     onReorder: (draggedId, targetId, position) => {
-      const a = groupUnitItems.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === draggedId);
-      const b = groupUnitItems.find((item) => `${item.sectionKey}::${item.groupName}::${item.key}` === targetId);
-      if (!a || !b || a.sectionKey !== b.sectionKey || a.groupName !== b.groupName) return;
-      reorderUnitsInGroup(a.sectionKey, a.groupName, a.key, b.key, position);
+      const a = groupUnitItems.find((item) => groupUnitDragId(item) === draggedId);
+      const b = groupUnitItems.find((item) => groupUnitDragId(item) === targetId);
+      if (
+        !a ||
+        !b ||
+        a.sectionKey !== b.sectionKey ||
+        a.groupName !== b.groupName ||
+        (a.slotFilter || '') !== (b.slotFilter || '')
+      ) {
+        return;
+      }
+      reorderUnitsInGroup(a.sectionKey, a.groupName, a.key, b.key, position, a.slotFilter);
     },
   });
 
@@ -1919,7 +2029,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
           enabled: true,
           ...(!hasMacro
             ? {
-                content: `${lengthModule.content.trim()}${lengthModule.content.trim() ? '\n' : ''}本轮正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。`,
+                content: `${lengthModule.content.trim()}${lengthModule.content.trim() ? '\n' : ''}本回合正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。`,
               }
             : {}),
         });
@@ -1933,7 +2043,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
           enabled: true,
           slot: 'post_action',
           order: 900,
-          content: '本轮正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。',
+          content: '本回合正文控制在{{length_range_text}}，以实景细节与人物互动自然成篇，不注水亦不草草收束。',
         });
         updatedPreset = preset;
       }
@@ -1989,41 +2099,104 @@ export const PresetsWorkspace: React.FC<Props> = ({
   }, [groupsBySection, modulesBySection, normalizedQuery, getDraftModuleEnabled]);
 
   const isGroupOpen = useCallback(
-    (sectionKey: PresetUiSectionKey, groupName: string, _bucketIndex: number, mods: PresetModule[]): boolean => {
+    (
+      sectionKey: PresetUiSectionKey,
+      groupName: string,
+      _bucketIndex: number,
+      mods: PresetModule[],
+      keyScope?: string,
+    ): boolean => {
       if (isFocusedFilter) return true;
       if (editingModId && mods.some((m) => m.id === editingModId)) return true;
-      const key = `${sectionKey}::${groupName}`;
+      const key = `${keyScope ? `${keyScope}::` : ''}${sectionKey}::${groupName}`;
       if (subGroupOpenMap[key] !== undefined) return subGroupOpenMap[key];
       return true;
     },
     [isFocusedFilter, editingModId, subGroupOpenMap],
   );
 
-  const toggleGroupOpen = (sectionKey: PresetUiSectionKey, groupName: string, currentOpen: boolean) => {
-    const key = `${sectionKey}::${groupName}`;
+  const toggleGroupOpen = (
+    sectionKey: PresetUiSectionKey,
+    groupName: string,
+    currentOpen: boolean,
+    keyScope?: string,
+  ) => {
+    const key = `${keyScope ? `${keyScope}::` : ''}${sectionKey}::${groupName}`;
     setSubGroupOpenMap((prev) => ({ ...prev, [key]: !currentOpen }));
   };
 
-  const handleExpandCollapseAll = (open: boolean) => {
-    const next: Record<string, boolean> = {};
+  const currentViewCollapsibleGroupKeys = useMemo<string[]>(() => {
+    if (!currentPreset) return [];
+    if (pipelineView === 'director') {
+      const syncedMods = [...currentPreset.modules]
+        .filter((m) => {
+          const matchQ =
+            !normalizedQuery ||
+            m.name.toLowerCase().includes(normalizedQuery) ||
+            (m.group || '').toLowerCase().includes(normalizedQuery) ||
+            m.content.toLowerCase().includes(normalizedQuery);
+          return matchQ && (m.slot === 'director' || (isMainPresetSlot(m.slot) && getDraftModuleSync(m)));
+        })
+        .sort(
+          (a, b) =>
+            effectiveDraftModuleOrder.indexOf(a.id) -
+            effectiveDraftModuleOrder.indexOf(b.id),
+        );
+      return groupSectionBySemanticGroup(syncedMods).map((bucket) => {
+        const sections = new Set(bucket.modules.map((m) => derivePresetUiSection(m)));
+        const slots = new Set(bucket.modules.map((m) => m.slot));
+        const bSectionKey: PresetUiSectionKey =
+          sections.size === 1 && slots.size === 1 ? [...sections][0] : 'backendGuidance';
+        return `directorView::${bSectionKey}::${bucket.groupName}`;
+      });
+    }
+    if (pipelineView === 'backend') {
+      const keys: string[] = [];
+      for (const slotKey of ['director', 'options', 'critic'] as const) {
+        const slotMods = [...currentPreset.modules]
+          .filter((m) => m.slot === slotKey)
+          .sort(
+            (a, b) =>
+              effectiveDraftModuleOrder.indexOf(a.id) -
+              effectiveDraftModuleOrder.indexOf(b.id),
+          );
+        const filteredSlotMods = normalizedQuery
+          ? slotMods.filter(
+              (m) =>
+                m.name.toLowerCase().includes(normalizedQuery) ||
+                (m.group || '').toLowerCase().includes(normalizedQuery) ||
+                m.content.toLowerCase().includes(normalizedQuery),
+            )
+          : slotMods;
+        for (const bucket of groupSectionBySemanticGroup(filteredSlotMods)) {
+          keys.push(`${slotKey}::backendGuidance::${bucket.groupName}`);
+        }
+      }
+      return keys;
+    }
+    const keys: string[] = [];
     for (const s of SECTION_ORDER) {
       for (const b of groupsBySection.get(s.key) || []) {
-        next[`${s.key}::${b.groupName}`] = open;
+        keys.push(`${s.key}::${b.groupName}`);
       }
     }
-    setSubGroupOpenMap(next);
+    return keys;
+  }, [currentPreset, pipelineView, normalizedQuery, getDraftModuleSync, effectiveDraftModuleOrder, groupsBySection]);
+
+  const handleExpandCollapseAll = (open: boolean) => {
+    setSubGroupOpenMap((prev) => {
+      const next = { ...prev };
+      for (const key of currentViewCollapsibleGroupKeys) {
+        next[key] = open;
+      }
+      return next;
+    });
   };
 
   const anyGroupCollapsedInAllView = useMemo(() => {
     if (isFocusedFilter) return false;
-    for (const entry of visibleSections) {
-      for (let i = 0; i < entry.buckets.length; i++) {
-        const b = entry.buckets[i];
-        if (!isGroupOpen(entry.sectionDef.key, b.groupName, i, b.modules)) return true;
-      }
-    }
-    return false;
-  }, [isFocusedFilter, visibleSections, isGroupOpen]);
+    return currentViewCollapsibleGroupKeys.some((key) => subGroupOpenMap[key] === false);
+  }, [isFocusedFilter, currentViewCollapsibleGroupKeys, subGroupOpenMap]);
 
   const isCurrentPresetActive = Boolean(hasActiveSave && currentPreset && currentPreset.id === activePresetId);
 
@@ -2060,12 +2233,21 @@ export const PresetsWorkspace: React.FC<Props> = ({
     }
     setSavingMod(true);
     const allowMain = isMainPresetSlot(modDraft.slot);
+    const rawRadioGroup = (editingModule.radioGroup || '').trim();
+    const draftRadioGroup = modDraft.radioGroup.trim();
+    const submittedRadioGroup =
+      modDraft.kind === 'radio'
+        ? rawRadioGroup && draftRadioGroup === formatRadioGroupLabel(rawRadioGroup)
+          ? rawRadioGroup
+          : draftRadioGroup
+        : '';
     try {
       const { preset: moduleUpdatedPreset } = await api.patchPresetModule(currentPreset.id, editingModule.id, {
         name: modDraft.name.trim(),
         group: modDraft.group.trim() || '自定义模块',
         kind: modDraft.kind,
-        radioGroup: modDraft.kind === 'radio' ? modDraft.radioGroup.trim() : '',
+        radioGroup: submittedRadioGroup,
+        enabled: getDraftModuleEnabled(editingModule),
         slot: modDraft.slot,
         syncToDirector: modDraft.syncToDirector && allowMain,
         content: modDraft.content,
@@ -2121,6 +2303,13 @@ export const PresetsWorkspace: React.FC<Props> = ({
     buckets: SemanticGroupBucket[],
     defaultAddSlot: PresetSlot,
     emptySlotLabel?: string,
+    opts?: {
+      keyScope?: string;
+      slotFilter?: PresetSlot;
+      resolveBucketScope?: (
+        bucket: SemanticGroupBucket,
+      ) => { sectionKey: PresetUiSectionKey; slotFilter?: PresetSlot; dragEnabled: boolean } | null;
+    },
   ) => {
     if (!currentPreset) return null;
     if (buckets.length === 0) {
@@ -2146,20 +2335,46 @@ export const PresetsWorkspace: React.FC<Props> = ({
       );
     }
 
+    const bucketScopes = buckets.map((bucket) => {
+      const resolvedScope = opts?.resolveBucketScope ? opts.resolveBucketScope(bucket) : null;
+      return {
+        sectionKey: resolvedScope ? resolvedScope.sectionKey : sectionKey,
+        slotFilter: resolvedScope ? resolvedScope.slotFilter : opts?.slotFilter,
+        dragEnabled: opts?.resolveBucketScope ? Boolean(resolvedScope?.dragEnabled) : true,
+      };
+    });
+    const scopeGroupCount = new Map<string, number>();
+    for (const sc of bucketScopes) {
+      if (!sc.dragEnabled) continue;
+      const scopeKey = `${sc.sectionKey}::${sc.slotFilter || ''}`;
+      scopeGroupCount.set(scopeKey, (scopeGroupCount.get(scopeKey) ?? 0) + 1);
+    }
+
     return (
       <div className="space-y-3">
         {buckets.map((bucket, bucketIndex) => {
-          const open = isGroupOpen(sectionKey, bucket.groupName, bucketIndex, bucket.modules);
+          const { sectionKey: bucketSectionKey, slotFilter: bucketSlotFilter, dragEnabled } =
+            bucketScopes[bucketIndex];
+          const sameScopeCount =
+            scopeGroupCount.get(`${bucketSectionKey}::${bucketSlotFilter || ''}`) ?? 0;
+          const open = isGroupOpen(
+            bucketSectionKey,
+            bucket.groupName,
+            bucketIndex,
+            bucket.modules,
+            opts?.keyScope,
+          );
           const subEnabled = bucket.modules.filter((m) => getDraftModuleEnabled(m)).length;
           const hasDirector = bucket.modules.some((m) => getDraftModuleSync(m));
           const activeSummary = !open ? buildGroupActiveSummary(bucket, getDraftModuleEnabled) : '';
-          const dotColor = deriveBucketDotColor(sectionKey, bucket.modules, defaultAddSlot);
+          const dotColor = deriveBucketDotColor(bucketSectionKey, bucket.modules, defaultAddSlot);
           const displayTitle = formatGroupDisplayTitle(bucket, defaultAddSlot);
-          const canReorderGroups = !isFocusedFilter && buckets.length > 1;
-          const canReorderUnits = !isFocusedFilter && bucket.items.length > 1;
+          const canReorderGroups = !isFocusedFilter && dragEnabled && sameScopeCount > 1;
+          const canReorderUnits = !isFocusedFilter && bucket.items.length > 1 && dragEnabled;
 
           const groupCardItem: GroupCardItem = {
-            sectionKey,
+            sectionKey: bucketSectionKey,
+            slotFilter: bucketSlotFilter,
             groupName: bucket.groupName,
             label: displayTitle,
           };
@@ -2167,7 +2382,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
           return (
             <div
-              key={`${sectionKey}__${bucket.groupName}`}
+              key={`${bucketSectionKey}__${bucket.groupName}__${bucketIndex}`}
               {...(canReorderGroups ? groupDragReorder.getRowProps(groupCardItem) : {})}
               className="df-preset-group-card df-drag-row"
               data-preset-subgroup={bucket.groupName}
@@ -2180,7 +2395,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     {...groupHandleProps}
                     onClick={(event) => event.stopPropagation()}
                     className="df-btn-ghost ml-2 h-6 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
-                    style={{ color: 'var(--text-muted)' }}
+                    style={{ color: 'var(--text-muted)', touchAction: 'none' }}
                     title="拖拽调整分组顺序（Alt+↑/↓ 微调）"
                   >
                     <span aria-hidden="true">≡</span>
@@ -2188,7 +2403,9 @@ export const PresetsWorkspace: React.FC<Props> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => toggleGroupOpen(sectionKey, bucket.groupName, open)}
+                  onClick={() =>
+                    toggleGroupOpen(bucketSectionKey, bucket.groupName, open, opts?.keyScope)
+                  }
                   aria-expanded={open}
                   className={`df-preset-group-header flex-1 ${canReorderGroups ? 'pl-1' : ''}`}
                 >
@@ -2241,7 +2458,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       const radioUnitKey = `rg::${entry.group}`;
                       const radioUnit: GroupUnitItem = {
                         key: radioUnitKey,
-                        sectionKey,
+                        sectionKey: bucketSectionKey,
+                        slotFilter: bucketSlotFilter,
                         groupName: bucket.groupName,
                         label: formatRadioGroupLabel(entry.group),
                       };
@@ -2264,7 +2482,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                                   radioHandleProps.onDragStart(event);
                                 }}
                                 className="df-btn-ghost inline-flex h-6 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
-                                style={{ color: 'var(--text-muted)' }}
+                                style={{ color: 'var(--text-muted)', touchAction: 'none' }}
                                 title="拖拽排序（≡，Alt+↑/↓ 微调）"
                               >
                                 <span aria-hidden="true">≡</span>
@@ -2289,7 +2507,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                             />
                             {activeRadio && (
                               <span className="df-tabular hidden shrink-0 font-mono text-[10.5px] sm:inline" style={{ color: 'var(--text-muted)' }}>
-                                ~{formatTokens(estimateTokens(activeRadio.content))} tok
+                                ~{formatTokens(estimateTokens(activeRadio.content))} 字
                               </span>
                             )}
                             {defaultEditTarget && (
@@ -2313,7 +2531,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     const modUnitKey = `mod::${m.id}`;
                     const modUnit: GroupUnitItem = {
                       key: modUnitKey,
-                      sectionKey,
+                      sectionKey: bucketSectionKey,
+                      slotFilter: bucketSlotFilter,
                       groupName: bucket.groupName,
                       label: m.name,
                     };
@@ -2340,7 +2559,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                                 modHandleProps.onDragStart(event);
                               }}
                               className="df-btn-ghost inline-flex h-6 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
-                              style={{ color: 'var(--text-muted)' }}
+                              style={{ color: 'var(--text-muted)', touchAction: 'none' }}
                               title="拖拽排序（≡，Alt+↑/↓ 微调）"
                             >
                               <span aria-hidden="true">≡</span>
@@ -2500,7 +2719,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
               value: p.id,
               label: ownerTitle,
               badge: '专属',
-              description: `专属于「${ownerTitle}」 · 名称跟随作品标题${hasActiveSave && p.id === activePresetId ? ' · 当前会话生效中' : ''}`,
+              description: `专属于「${ownerTitle}」 · 名称跟随作品标题${hasActiveSave && p.id === activePresetId ? ' · 当前存档生效中' : ''}`,
             };
           }
           const isDefault = p.id === effectiveDefaultGeneralId;
@@ -2509,9 +2728,9 @@ export const PresetsWorkspace: React.FC<Props> = ({
             label: p.name,
             badge: isDefault ? '默认' : `${p.modules.filter((m) => m.enabled).length}/${p.modules.length}`,
             description: isDefault
-              ? `默认通用预设 · 新建无专属作品自动使用${hasActiveSave && p.id === activePresetId ? ' · 当前会话生效中' : ''}`
+              ? `默认通用预设 · 新建无专属作品自动使用${hasActiveSave && p.id === activePresetId ? ' · 当前存档生效中' : ''}`
               : hasActiveSave && p.id === activePresetId
-                ? '当前会话生效中'
+                ? '当前存档生效中'
                 : undefined,
           };
         })}
@@ -2533,18 +2752,18 @@ export const PresetsWorkspace: React.FC<Props> = ({
         disabled
         data-testid="preset-apply-disabled"
         className="df-btn h-8 shrink-0 px-2.5 text-xs opacity-50"
-        title="暂无活动会话，请先在书架或聊天页加载一个会话后再应用预设"
+        title="暂无活动存档，请先在书架或聊天页加载一个存档后再应用预设"
       >
-        <span>{isMobile ? '无会话' : '无活动会话'}</span>
+        <span>{isMobile ? '无存档' : '无活动存档'}</span>
       </button>
     ) : isCurrentPresetActive ? (
       <span
         data-testid="preset-active-badge"
         className="df-pill h-7 shrink-0 px-2.5 text-[11px] font-medium"
         style={{ background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }}
-        title={activeSaveTitle ? `生效于会话：${activeSaveTitle}` : '当前会话生效中'}
+        title={activeSaveTitle ? `生效于存档：${activeSaveTitle}` : '当前存档生效中'}
       >
-        {isMobile ? '生效中' : '当前会话生效中'}
+        {isMobile ? '生效中' : '当前存档生效中'}
       </span>
     ) : isExclusiveForOtherWork ? (
       <button
@@ -2552,7 +2771,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
         disabled
         data-testid="preset-apply-wrong-work"
         className="df-btn h-8 shrink-0 px-2.5 text-xs opacity-50"
-        title={`此预设专属于「${currentOwnerTitle}」，不可应用于当前会话作品`}
+        title={`此预设专属于「${currentOwnerTitle}」，不可应用于当前存档作品`}
       >
         <span>{isMobile ? '他作专属' : '其他作品专属'}</span>
       </button>
@@ -2562,10 +2781,11 @@ export const PresetsWorkspace: React.FC<Props> = ({
         disabled={applyingPreset}
         data-testid="preset-apply-btn"
         onClick={async () => {
+          if (!(await ensureListDraftsResolved('应用预设')).ok) return;
           setApplyingPreset(true);
           try {
             const ok = await onSelectSavePreset(currentPreset.id);
-            if (ok) showToast(`当前会话已切换至「${currentPreset.name}」`);
+            if (ok) showToast(`当前存档已切换至「${currentPreset.name}」`);
           } finally {
             setApplyingPreset(false);
           }
@@ -2573,7 +2793,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
         className="df-btn-primary h-8 shrink-0 px-2.5 text-xs sm:px-3"
       >
         <Sparkles className="h-3.5 w-3.5" />
-        <span>{applyingPreset ? '应用中…' : isMobile ? '应用' : '应用到当前会话'}</span>
+        <span>{applyingPreset ? '应用中…' : isMobile ? '应用' : '应用到当前存档'}</span>
       </button>
     )
   ) : null;
@@ -2860,8 +3080,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
         {(
           [
             ['writer', '正文主笔'],
-            ['director', '剧情规划'],
-            ['backend', '后台辅助'],
+            ['director', '剧情导演'],
+            ['backend', '导演与后台'],
           ] as const
         ).map(([viewKey, label]) => (
           <button
@@ -2916,7 +3136,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
               启用 <strong className="df-tabular font-mono font-medium" style={{ color: 'var(--text-secondary)' }}>{presetOverview.enabledModules}/{presetOverview.totalModules}</strong>
             </span>
             <span className="opacity-35">·</span>
-            <span className="df-tabular font-mono">~{formatTokens(presetOverview.totalTokens)} tok</span>
+            <span className="df-tabular font-mono">~{formatTokens(presetOverview.totalTokens)} 字</span>
           </div>
         )}
       </div>
@@ -3090,7 +3310,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       单回篇幅与叙事规格（唯一生效来源）
                     </div>
                     <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      统一控制正文主笔与终审精修的字数区间与叙事形态，不再由作品配置重复覆盖
+                      统一控制正文主笔与成文质检的字数区间与叙事形态，不再由作品配置重复覆盖
                     </p>
                   </div>
                   {specDirty && (
@@ -3228,11 +3448,27 @@ export const PresetsWorkspace: React.FC<Props> = ({
                               : '已显式关闭：永不注入形态提示词'}
                         </div>
                       </div>
-                      <DfSwitch
-                        checked={cadenceDecisionDraft.injectPrompt}
-                        onChange={(checked) => setInjectCadencePromptDraft(checked)}
-                        ariaLabel="向正文主笔附加形态提示词"
-                      />
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setInjectCadencePromptDraft(undefined)}
+                          disabled={injectCadencePromptDraft === undefined}
+                          className="df-btn h-6 px-2 text-[10.5px] disabled:opacity-45"
+                          style={
+                            injectCadencePromptDraft === undefined
+                              ? { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
+                              : undefined
+                          }
+                          title="不手动覆盖，跟随叙事模式自动判断是否注入"
+                        >
+                          自动判断
+                        </button>
+                        <DfSwitch
+                          checked={cadenceDecisionDraft.injectPrompt}
+                          onChange={(checked) => setInjectCadencePromptDraft(checked)}
+                          ariaLabel="向正文主笔附加形态提示词"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -3337,7 +3573,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                         style={{ background: 'rgba(245, 158, 11, 0.11)', color: 'var(--log-warn)' }}
                       >
                         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        热区中段与临笔尾部合计超过 2,500 tok，建议将固定规则移至「冷区规则（L0）」以吃前缀缓存
+                        热区中段与临笔尾部合计估算用量超过 2,500 字，建议将固定规则移至「冷区规则（L0）」以吃前缀缓存
                       </span>
                     )}
                     {coldHotTokenStats.hasThoughtchain && (
@@ -3480,10 +3716,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
                     <PresetContextAnchor
                       layerTag="L0 极冷缓存"
-                      title="当前主角档案"
+                      title="当前主角设定"
                       detail={
                         targetWpMeta
-                          ? `作品「${targetWpMeta.title}」的默认主角档案预览（实际游玩按存档面具快照冻结）`
+                          ? `作品「${targetWpMeta.title}」的默认主角设定预览（实际游玩按存档面具快照冻结）`
                           : '选择透视作品后可展开查看 <protagonist_persona> 段落全文'
                       }
                       tokens={worldContextPreview?.protagonistPersonaEstTokens}
@@ -3496,16 +3732,16 @@ export const PresetsWorkspace: React.FC<Props> = ({
 
                     <PresetContextAnchor
                       layerTag="L0 极冷缓存"
-                      title="作品常驻底卡"
+                      title="作品常驻设定词条"
                       detail={
                         targetWpMeta
                           ? `作品「${targetWpMeta.title}」的 ${worldContextPreview?.constantLoreCount ?? targetWpEntities.filter((e) => e.constant || e.activationPolicy === 'always').length} 条常驻词条`
-                          : '选择透视作品后可展开查看实际常驻底卡全文'
+                          : '选择透视作品后可展开查看实际常驻设定词条全文'
                       }
                       tokens={worldContextPreview?.constantLoreEstTokens ?? constantLoreTokens}
                       expandContent={
                         worldContextPreview?.constantLoreText ||
-                        '当前所选作品未配置常驻底卡，或尚无已加载的作品预览。'
+                        '当前所选作品未配置常驻设定词条，或尚无已加载的作品预览。'
                       }
                       testId="preset-anchor-constant-lore"
                     />
@@ -3519,23 +3755,23 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       layerTag="L0 卷宗缓存"
                       title="阶段剧情总卷"
                       detail="由引擎根据前情自动归卷追加（仅尾部追加，不破坏上方 L0 缓存）"
-                      expandContent={'第 1 卷（1–20 回）：已定型阶段剧情摘要...\n注：随章节推进仅在尾部追加，不破坏上方 L0 极冷前缀缓存。'}
+                      expandContent={'第 1 卷（1–20 回）：已定型阶段剧情摘要...\n注：随回合推进仅在尾部追加，不破坏上方 L0 极冷前缀缓存。'}
                       testId="preset-anchor-volumes"
                     />
 
                     <PresetContextAnchor
                       layerTag="L1 滑窗"
                       title="近期对话窗口"
-                      detail="最近 K 轮的玩家行动与纯净正文原稿（末尾附缓存锚点）"
-                      expandContent={'User：第 N-1 回玩家行动输入\nAssistant：经隐藏规则过滤后的上轮纯净正文，末轮带缓存锚点'}
+                      detail="最近 K 回合的玩家行动与纯净正文原稿（末尾附缓存锚点）"
+                      expandContent={'User：第 N-1 回玩家行动输入\nAssistant：经隐藏规则过滤后的上回合纯净正文，末回合带缓存锚点'}
                       testId="preset-anchor-history"
                     />
 
                     <PresetContextAnchor
                       layerTag="L2 热区"
-                      title="态势目录 · 人物档案 · 记忆召回"
-                      detail="含实时状态、信息差防火墙、本轮触发词条、相关回忆与幕后纸条"
-                      expandContent={'实时态势：时间 / 地点 / 天气 / 人物位置姿态\n信息差约束：当前隐秘信息差\n人物与词条画像：本轮命中词条与关系画像\n记忆召回：全文检索 + 向量语义回忆\n到期线索与玩家幕后纸条'}
+                      title="态势目录 · 人物设定 · 记忆召回"
+                      detail="含实时状态、信息差防火墙、本回合触发词条、相关回忆与导演纸条"
+                      expandContent={'实时态势：时间 / 地点 / 天气 / 人物位置姿态\n信息差约束：当前隐秘信息差\n人物与词条画像：本回合命中词条与关系画像\n记忆召回：全文检索 + 向量语义回忆\n到期线索与玩家导演纸条'}
                       testId="preset-anchor-turn-context"
                     />
 
@@ -3547,8 +3783,8 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     <PresetContextAnchor
                       layerTag="L2 热区"
                       title="导演节拍与玩家行动"
-                      detail="Pass 1 分镜策划、安全红线与本轮玩家行动输入"
-                      expandContent={`本轮导演节拍：本轮总纲与递进小幕节拍\n核心红线：以作品常驻设定词条（always 规则词条）为准\n\n本轮玩家行动（${targetWpMeta?.protagonistName || '主角'}）：玩家输入内容...`}
+                      detail="剧情导演分镜策划、安全红线与本回合玩家行动输入"
+                      expandContent={`本回合导演节拍：本回合总纲与递进小幕节拍\n核心红线：以作品常驻设定词条（常驻规则词条）为准\n\n本回合玩家行动（${targetWpMeta?.protagonistName || '主角'}）：玩家输入内容...`}
                       testId="preset-anchor-director"
                     />
 
@@ -3561,10 +3797,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
               ) : pipelineView === 'director' ? (
                 <div className="space-y-4">
                   <PresetContextAnchor
-                    layerTag="Pass 1"
+                    layerTag="独立流水线"
                     title="导演裁决铁律"
                     detail="引擎注入的技能配额裁决规则与核心红线"
-                    expandContent={'当前严格以作品常驻底卡与常驻规则词条中的核心红线为准。'}
+                    expandContent={'当前严格以作品常驻设定词条与常驻规则词条中的核心红线为准。'}
                   />
                   {(() => {
                     const syncedMods = [...currentPreset.modules]
@@ -3584,30 +3820,44 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     const buckets = groupSectionBySemanticGroup(syncedMods);
                     return (
                       <section className="df-preset-stage">
-                        {renderBucketList('backendGuidance', buckets, 'director', 'Pass 1 导演专属')}
+                        {renderBucketList('backendGuidance', buckets, 'director', '剧情导演专属', {
+                          keyScope: 'directorView',
+                          resolveBucketScope: (bucket) => {
+                            const sections = new Set(bucket.modules.map((m) => derivePresetUiSection(m)));
+                            const slots = new Set(bucket.modules.map((m) => m.slot));
+                            if (sections.size !== 1 || slots.size !== 1) {
+                              return { sectionKey: 'backendGuidance', dragEnabled: false };
+                            }
+                            return {
+                              sectionKey: [...sections][0],
+                              slotFilter: [...slots][0],
+                              dragEnabled: true,
+                            };
+                          },
+                        })}
                       </section>
                     );
                   })()}
                   <PresetContextAnchor
                     layerTag="L0 极冷缓存"
-                    title="作品常驻底卡"
-                    detail="Pass 1 同样携带作品常驻设定作为裁决依据"
+                    title="作品常驻设定词条"
+                    detail="剧情导演同样携带作品常驻设定作为裁决依据"
                     tokens={worldContextPreview?.constantLoreEstTokens ?? constantLoreTokens}
-                    expandContent={worldContextPreview?.constantLoreText || '暂无常驻底卡预览。'}
+                    expandContent={worldContextPreview?.constantLoreText || '暂无常驻设定词条预览。'}
                   />
                   <PresetContextAnchor
                     layerTag="L2 热区"
                     title="最近两回尾声 + 态势目录 + 信息差 + 到期线索 + 玩家行动"
-                    detail="与本轮导演同步模块合并后要求导演输出分镜策划"
+                    detail="与本回合剧情导演同步模块合并后要求剧情导演输出分镜策划"
                   />
                 </div>
               ) : (
                 <div className="space-y-4">
                   {(
                     [
-                      ['director', 'Pass 1 导演专属'],
-                      ['options', 'Pass 3 行动选项'],
-                      ['critic', 'Pass 3 成文校对'],
+                      ['director', '剧情导演专属'],
+                      ['options', '行动选项'],
+                      ['critic', '成文质检'],
                     ] as const
                   ).map(([slotKey, emptyLabel]) => {
                     const slotMods = [...currentPreset.modules]
@@ -3628,7 +3878,10 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     const buckets = groupSectionBySemanticGroup(filteredSlotMods);
                     return (
                       <section key={slotKey} className="df-preset-stage" data-preset-slot={slotKey}>
-                        {renderBucketList('backendGuidance', buckets, slotKey, emptyLabel)}
+                        {renderBucketList('backendGuidance', buckets, slotKey, emptyLabel, {
+                          keyScope: slotKey,
+                          slotFilter: slotKey,
+                        })}
                       </section>
                     );
                   })}
@@ -3841,7 +4094,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                             checked={newMod.syncToDirector}
                             onChange={(e) => setNewMod({ ...newMod, syncToDirector: e.target.checked })}
                           />
-                          同步给 Pass 1 深谋导演
+                          同步给剧情导演
                         </label>
                       )}
                     </div>
@@ -3850,7 +4103,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       <span className="flex items-center justify-between text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                         <span>模块提示词正文</span>
                         <span className="df-tabular font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                          ~{formatTokens(estimateTokens(newMod.content))} tok
+                          ~{formatTokens(estimateTokens(newMod.content))} 字
                         </span>
                       </span>
                       <textarea
@@ -3883,27 +4136,36 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-2.5">
                         <DfSwitch
-                          checked={editingModule.enabled}
+                          checked={getDraftModuleEnabled(editingModule)}
                           ariaLabel={`启用模块 ${editingModule.name}`}
-                          onChange={async (checked) => {
-                            try {
-                              const { preset: updatedPreset } = await api.patchPresetModule(
-                                currentPreset.id,
-                                editingModule.id,
-                                { enabled: checked },
+                          onChange={(checked) => {
+                            if (
+                              editingModule.kind === 'radio' &&
+                              editingModule.radioGroup &&
+                              editingRadioSiblings.length > 0
+                            ) {
+                              handleRadioGroupChange(
+                                editingRadioSiblings,
+                                checked ? editingModule.id : '',
                               );
-                              resetAllDraftsFromPreset(updatedPreset);
-                              await onPresetsRefresh();
-                              showToast('已自动保存');
-                            } catch (err) {
-                              pushError('预设模块', '切换模块状态失败', err);
+                              return;
                             }
+                            setDraftModuleStates((prev) => {
+                              const base = prev[editingModule.id] ?? {
+                                enabled: editingModule.enabled,
+                                syncToDirector: editingModule.syncToDirector === true,
+                              };
+                              return {
+                                ...prev,
+                                [editingModule.id]: { ...base, enabled: checked },
+                              };
+                            });
                           }}
                         />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="truncate text-sm font-semibold" style={{ color: 'var(--text-main)' }}>
-                              {isMobile ? (editingModule.enabled ? '模块已启用' : '模块已停用') : editingModule.name}
+                              {isMobile ? (getDraftModuleEnabled(editingModule) ? '模块已启用' : '模块已停用') : editingModule.name}
                             </span>
                             {!isMobile && modDirty && (
                               <span
@@ -3947,7 +4209,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                               className="df-preset-choice-chip !min-h-[26px] !px-2.5 !py-1 !text-[11px]"
                               data-selected={active ? 'true' : 'false'}
                             >
-                              {opt.enabled && (
+                              {getDraftModuleEnabled(opt) && (
                                 <span
                                   className="h-1.5 w-1.5 rounded-full"
                                   style={{ background: 'var(--accent-secondary)' }}
@@ -4065,7 +4327,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                             checked={modDraft.syncToDirector}
                             onChange={(e) => setModDraft({ ...modDraft, syncToDirector: e.target.checked })}
                           />
-                          同步给 Pass 1 深谋导演
+                          同步给剧情导演
                         </label>
                       )}
                     </div>
@@ -4077,7 +4339,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       >
                         <span>提示词正文</span>
                         <span className="df-tabular font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                          ~{formatTokens(estimateTokens(modDraft.content))} tok
+                          ~{formatTokens(estimateTokens(modDraft.content))} 字
                         </span>
                       </span>
                       <textarea
@@ -4201,7 +4463,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       className="underline"
                       style={{ color: 'var(--accent-primary)' }}
                     >
-                      打开 1.5 层上下文总览 ↗
+                      打开上下文总览 ↗
                     </button>
                   )}
                 </div>
@@ -4217,7 +4479,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                         color: previewAgent === ag ? 'var(--accent-primary)' : 'var(--text-muted)',
                       }}
                     >
-                      {ag === 'writer' ? '正文主笔' : ag === 'director' ? '剧情规划' : ag === 'options' ? '行动选项' : '成文校对'}
+                      {ag === 'writer' ? '正文主笔' : ag === 'director' ? '剧情导演' : ag === 'options' ? '行动选项' : '成文质检'}
                     </button>
                   ))}
                 </div>
@@ -4231,7 +4493,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                         <div className="flex items-center justify-between text-[11px] font-semibold">
                           <span>引擎写作规则（{worldContextPreview.worldPackTitle}）</span>
                           <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                            ~{formatTokens(worldContextPreview.writerRulesEstTokens)} tok
+                            ~{formatTokens(worldContextPreview.writerRulesEstTokens)} 字
                           </span>
                         </div>
                         <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -4242,9 +4504,9 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     {previewAgent === 'writer' && (
                       <div ref={previewSystemTopRef} className="df-surface space-y-1.5 p-3">
                         <div className="flex items-center justify-between text-[11px] font-semibold">
-                          <span>系统最顶（system_top）</span>
+                          <span>系统最顶</span>
                           <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                            ~{formatTokens(previewData.writer.systemTopEstTokens)} tok
+                            ~{formatTokens(previewData.writer.systemTopEstTokens)} 字
                           </span>
                         </div>
                         <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -4253,11 +4515,24 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       </div>
                     )}
                     {previewAgent === 'writer' && worldContextPreview && (
+                      <div className="df-surface space-y-1.5 p-3">
+                        <div className="flex items-center justify-between text-[11px] font-semibold">
+                          <span>主角设定</span>
+                          <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                            ~{formatTokens(worldContextPreview.protagonistPersonaEstTokens ?? 0)} 字
+                          </span>
+                        </div>
+                        <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                          {worldContextPreview.protagonistPersonaText || '（未配置主角设定）'}
+                        </pre>
+                      </div>
+                    )}
+                    {previewAgent === 'writer' && worldContextPreview && (
                       <div ref={previewConstantLoreRef} className="df-surface space-y-1.5 p-3">
                         <div className="flex items-center justify-between text-[11px] font-semibold">
-                          <span>作品常驻底卡（{worldContextPreview.constantLoreCount} 条）</span>
+                          <span>作品常驻设定词条（{worldContextPreview.constantLoreCount} 条）</span>
                           <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                            ~{formatTokens(worldContextPreview.constantLoreEstTokens)} tok
+                            ~{formatTokens(worldContextPreview.constantLoreEstTokens)} 字
                           </span>
                         </div>
                         <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -4267,7 +4542,11 @@ export const PresetsWorkspace: React.FC<Props> = ({
                     )}
                     <div ref={previewBeforeRef} className="df-surface space-y-1.5 p-3">
                       <div className="flex items-center justify-between text-[11px] font-semibold">
-                        <span>{previewAgent === 'writer' ? '冷区规则（before_history）' : `${previewAgent} 主提示`}</span>
+                        <span>
+                          {previewAgent === 'writer'
+                            ? '冷区规则'
+                            : `${previewAgent === 'director' ? '剧情导演' : previewAgent === 'options' ? '行动选项' : '成文质检'}主提示`}
+                        </span>
                         <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                           ~{formatTokens(
                             previewData[previewAgent].beforeHistoryEstTokens +
@@ -4275,7 +4554,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                                 ? estimateTokens(`<module name="叙事形态">\n${previewCadencePromptText}\n</module>`)
                                 : 0),
                           )}{' '}
-                          tok
+                          字
                         </span>
                       </div>
                       <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -4288,7 +4567,7 @@ export const PresetsWorkspace: React.FC<Props> = ({
                               <div className="flex items-center justify-between text-[10.5px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                                 <span>叙事形态提示词（L0 极冷 · 已注入）</span>
                                 <span className="font-mono font-normal" style={{ color: 'var(--text-muted)' }}>
-                                  ~{formatTokens(estimateTokens(previewCadencePromptText))} tok
+                                  ~{formatTokens(estimateTokens(previewCadencePromptText))} 字
                                 </span>
                               </div>
                               <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -4309,9 +4588,9 @@ export const PresetsWorkspace: React.FC<Props> = ({
                       <>
                         <div ref={previewAfterRef} className="df-surface space-y-1.5 p-3">
                           <div className="flex items-center justify-between text-[11px] font-semibold">
-                            <span>热区中段（after_history）</span>
+                            <span>热区中段</span>
                             <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                              ~{formatTokens(previewData.writer.afterHistoryEstTokens)} tok
+                              ~{formatTokens(previewData.writer.afterHistoryEstTokens)} 字
                             </span>
                           </div>
                           <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -4320,9 +4599,9 @@ export const PresetsWorkspace: React.FC<Props> = ({
                         </div>
                         <div ref={previewPostRef} className="df-surface space-y-1.5 p-3">
                           <div className="flex items-center justify-between text-[11px] font-semibold">
-                            <span>临笔尾部（post_action）</span>
+                            <span>临笔尾部</span>
                             <span className="font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                              ~{formatTokens(previewData.writer.postActionEstTokens)} tok
+                              ~{formatTokens(previewData.writer.postActionEstTokens)} 字
                             </span>
                           </div>
                           <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>

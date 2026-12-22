@@ -14,7 +14,7 @@ export function stagedPayloadSlotKey(payload: {
 
 /**
  * 禁用/删除/熔断插件时仅清理该插件的未发暂存胶囊；
- * 绝不误删同名世界包微件或其它插件的暂存载荷。
+ * 绝不误删同名作品微件或其它插件的暂存载荷。
  */
 export function filterEnabledPluginStagedPayloads<T extends { source?: ExtensionSource; extensionId: string }>(
   payloads: Record<string, T>,
@@ -183,7 +183,7 @@ export function buildWidgetDirectIntent(
 
 /**
  * 应用插件专用直发入口：仅保留 source === 'application_plugin' 且真实 pluginId 匹配的
- * 上下文/徽章/pluginStateOps，绝不吞并或串入同名世界包微件或其它插件的暂存载荷。
+ * 上下文/徽章/pluginStateOps，绝不吞并或串入同名作品微件或其它插件的暂存载荷。
  */
 export function buildPluginDirectIntent(
   intent: ActionIntent,

@@ -15,6 +15,12 @@ import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { ApiHttpError, type PromoteEntityConflictInfo, type PromoteEntityPayload } from '../api.js';
 import { DfSelect } from './DfSelect.js';
 import { ConfirmDialog, useEscapeKey } from './DialogModal.js';
+import {
+  ACTIVATION_POLICY_LABELS,
+  CHARACTER_TIER_LABELS,
+  WORLD_ENTITY_KIND_LABELS,
+  WORLD_ENTITY_STATUS_LABELS,
+} from '../domainLabels.js';
 
 export type PromoteEntityTarget =
   | {
@@ -38,20 +44,15 @@ interface Props {
 }
 
 const KIND_LABELS: Record<WorldEntityKind, string> = {
-  place: '据点 / 地点',
-  faction: '势力 / 组织',
-  item: '关键道具',
-  rule: '规则 / 守则',
+  place: WORLD_ENTITY_KIND_LABELS.place,
+  faction: WORLD_ENTITY_KIND_LABELS.faction,
+  item: WORLD_ENTITY_KIND_LABELS.item,
+  rule: WORLD_ENTITY_KIND_LABELS.rule,
 };
 
-const WORLD_STATUS_OPTIONS: Array<{ value: WorldEntityStatus; label: string }> = [
-  { value: 'active', label: '活跃 / 生效中' },
-  { value: 'sealed', label: '封印 / 暂闭' },
-  { value: 'lost', label: '遗失' },
-  { value: 'consumed', label: '已消耗' },
-  { value: 'archived', label: '已归档' },
-  { value: 'destroyed', label: '已覆灭 / 损毁' },
-];
+const WORLD_STATUS_OPTIONS: Array<{ value: WorldEntityStatus; label: string }> = (
+  ['active', 'sealed', 'lost', 'consumed', 'archived', 'destroyed'] as WorldEntityStatus[]
+).map((value) => ({ value, label: WORLD_ENTITY_STATUS_LABELS[value] }));
 
 const LIFE_STATUS_OPTIONS: Array<{ value: LifeStatus; label: string }> = [
   { value: '活跃', label: '活跃' },
@@ -216,7 +217,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
       name: name.trim(),
       comment: comment.trim() || name.trim(),
       aliases: splitAliases(aliasesText),
-      region: regionsEnabled ? region.trim() || undefined : undefined,
+      region: regionsEnabled ? region.trim() : undefined,
       shortHook: shortHook.trim() || undefined,
       card: card.trim() || undefined,
       content: content.trim() || undefined,
@@ -252,7 +253,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
       return;
     }
     if (mode === 'worldpack' && (!card.trim() || !content.trim())) {
-      setErrorMsg('保存到作品百科时，请填写「摘要」与「详卡正文」');
+      setErrorMsg('保存到作品设定词条时，请填写「摘要」与「词条正文」');
       return;
     }
     setSubmitting(true);
@@ -294,14 +295,14 @@ export const PromoteEntityModal: React.FC<Props> = ({
               <Sparkles className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-primary)' }} />
               <span className="truncate">
                 {isWorldEntity
-                  ? `保存设定到百科 · ${KIND_LABELS[target.entity.kind]}「${target.entity.name}」`
-                  : `保存设定到百科 · 角色「${target.name}」`}
+                  ? `保存设定到作品 · ${KIND_LABELS[target.entity.kind]}「${target.entity.name}」`
+                  : `保存设定到作品 · 角色「${target.name}」`}
               </span>
             </div>
             <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
               {target.alreadyInWorldPack
-                ? '该条目已存在静态底卡，可继续强化本档实态或合并更新百科词条'
-                : '补全详卡以在本档深度生效，或直接沉淀进作品百科供后续新档复用'}
+                ? '该条目已存在常驻设定词条，可继续强化本档实态或合并更新设定词条'
+                : '补全词条以在本档深度生效，或直接沉淀进作品设定词条供后续新存档复用'}
             </p>
           </div>
           <button
@@ -337,7 +338,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
                 {mode === 'save_only' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />}
               </div>
               <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                仅修改当前存档，可随回滚复原，不改动作品百科
+                仅修改当前存档，可随回滚复原，不改动作品设定词条
               </div>
             </button>
             <button
@@ -359,7 +360,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
                   style={{ color: mode === 'worldpack' ? 'var(--accent-secondary)' : 'var(--text-main)' }}
                 >
                   <BookPlus className="h-3.5 w-3.5" />
-                  <span>收录到作品百科</span>
+                  <span>收录到作品设定词条</span>
                 </span>
                 {mode === 'worldpack' && (
                   <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent-secondary)' }} />
@@ -485,10 +486,10 @@ export const PromoteEntityModal: React.FC<Props> = ({
                     onChange={(v) => setTier(v as 'core' | 'vip' | 'promoted' | 'minor')}
                     size="sm"
                     options={[
-                      { value: 'promoted', label: '晋升帮手' },
-                      { value: 'vip', label: '重要角色' },
-                      { value: 'core', label: '常驻核心' },
-                      { value: 'minor', label: '龙套' },
+                      { value: 'promoted', label: CHARACTER_TIER_LABELS.promoted },
+                      { value: 'vip', label: CHARACTER_TIER_LABELS.vip },
+                      { value: 'core', label: CHARACTER_TIER_LABELS.core },
+                      { value: 'minor', label: CHARACTER_TIER_LABELS.minor },
                     ]}
                   />
                 </div>
@@ -549,7 +550,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
             </>
           )}
 
-          {/* 作品百科配置字段 */}
+          {/* 作品设定词条配置字段 */}
           {mode === 'worldpack' && (
             <div className="df-surface space-y-2.5 p-3">
               <label className="flex flex-col gap-1">
@@ -569,9 +570,9 @@ export const PromoteEntityModal: React.FC<Props> = ({
                     <div className="flex flex-col gap-1">
                       <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>触发策略</span>
                       <DfSelect value={activationPolicy} onChange={(value) => setActivationPolicy(value as ActivationPolicy)} size="sm" options={[
-                        { value: 'semantic', label: '按剧情按需触发' },
-                        { value: 'auto', label: '自动触发（规则/地点）' },
-                        { value: 'always', label: '每回必带' },
+                        { value: 'semantic', label: ACTIVATION_POLICY_LABELS.semantic },
+                        { value: 'auto', label: ACTIVATION_POLICY_LABELS.auto },
+                        { value: 'always', label: ACTIVATION_POLICY_LABELS.always },
                       ]} />
                     </div>
                     <div className="flex flex-col gap-1">
@@ -638,7 +639,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
             className="df-btn-primary h-8 gap-1.5 px-4 text-xs disabled:opacity-50"
           >
             {submitting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-            <span>{mode === 'worldpack' ? '保存到作品百科' : '保存本档强化'}</span>
+            <span>{mode === 'worldpack' ? '保存到作品设定词条' : '保存本档强化'}</span>
           </button>
         </div>
       </div>

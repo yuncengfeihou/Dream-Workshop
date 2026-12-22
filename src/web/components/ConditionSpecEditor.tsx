@@ -3,7 +3,7 @@ import { DfSelect } from './DfSelect.js';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { hasAnyCondition, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { CsvTextInput } from './CsvTextInput.js';
-import { WORLD_ENTITY_STATUS_LABELS } from '../domainLabels.js';
+import { WORLD_ENTITY_KIND_LABELS, WORLD_ENTITY_STATUS_LABELS } from '../domainLabels.js';
 import type {
   CharacterConditionCheck,
   ConditionSpec,
@@ -62,20 +62,15 @@ const COMPARE_OPS: Array<{ value: MetricCompareOp; label: string }> = [
 const LIFE_STATUSES: LifeStatus[] = ['活跃', '未登场', '外放退场', '已故'];
 
 const WORLD_ENTITY_KINDS: Array<{ value: WorldEntityKind; label: string }> = [
-  { value: 'place', label: '据点' },
-  { value: 'faction', label: '势力' },
-  { value: 'item', label: '道具' },
-  { value: 'rule', label: '规则' },
+  { value: 'place', label: WORLD_ENTITY_KIND_LABELS.place },
+  { value: 'faction', label: WORLD_ENTITY_KIND_LABELS.faction },
+  { value: 'item', label: WORLD_ENTITY_KIND_LABELS.item },
+  { value: 'rule', label: WORLD_ENTITY_KIND_LABELS.rule },
 ];
 
-const WORLD_ENTITY_STATUSES: Array<{ value: WorldEntityStatus; label: string }> = [
-  { value: 'active', label: '生效中' },
-  { value: 'destroyed', label: '已覆灭' },
-  { value: 'consumed', label: '已消耗' },
-  { value: 'lost', label: '已遗失' },
-  { value: 'sealed', label: '封印中' },
-  { value: 'archived', label: '已归档' },
-];
+const WORLD_ENTITY_STATUSES: Array<{ value: WorldEntityStatus; label: string }> = (
+  ['active', 'destroyed', 'consumed', 'lost', 'sealed', 'archived'] as WorldEntityStatus[]
+).map((value) => ({ value, label: WORLD_ENTITY_STATUS_LABELS[value] }));
 
 function cleanAtomic(atom: AtomicCondition): AtomicCondition {
   const out: AtomicCondition = {};
@@ -491,7 +486,7 @@ const AtomicConditionFields: React.FC<{
       </div>
       )}
 
-      {/* 4. 角色与动态世界实体条件 */}
+      {/* 4. 角色与动态世界词条条件 */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         {/* 角色状态检查 */}
         <div className="space-y-1.5">
@@ -554,7 +549,7 @@ const AtomicConditionFields: React.FC<{
           ))}
         </div>
 
-        {/* 世界实体检查 */}
+        {/* 世界词条检查 */}
         {showWorldEntities && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
@@ -596,7 +591,7 @@ const AtomicConditionFields: React.FC<{
                   <input
                     value={wc.name}
                     onChange={(e) => updateRow({ name: e.target.value })}
-                    placeholder="实体规范名"
+                    placeholder="词条名称"
                     className="df-input h-7 min-w-0 flex-1 px-2 text-[11px]"
                   />
                   <button
@@ -612,7 +607,7 @@ const AtomicConditionFields: React.FC<{
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
-                  <DfSelect value={wc.status || ''} onChange={(next) => updateRow({ status: (next || undefined) as WorldEntityStatus | undefined })} options={[{ value: "", label: "状态不限(默认非覆灭)" }, ...WORLD_ENTITY_STATUSES.map((s) => ({ value: s.value, label: s.label }))]} size="sm" />
+                  <DfSelect value={wc.status || ''} onChange={(next) => updateRow({ status: (next || undefined) as WorldEntityStatus | undefined })} options={[{ value: "", label: "状态不限（默认非已毁灭）" }, ...WORLD_ENTITY_STATUSES.map((s) => ({ value: s.value, label: s.label }))]} size="sm" />
                   <DfSelect
                     value={ownerMode}
                     onChange={setOwnerMode}
@@ -935,6 +930,78 @@ const AtomicConditionFields: React.FC<{
                 onClick={() => {
                   const next = (value.requiredBucketMatches || []).filter((_, i) => i !== idx);
                   patch({ requiredBucketMatches: next.length ? next : undefined });
+                }}
+                className="df-btn-ghost h-6 w-6 p-0"
+                style={{ color: 'var(--accent-danger)' }}
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
+
+          <div className="flex items-center justify-between pt-1">
+            <span className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>排除的账本记录</span>
+            <button
+              type="button"
+              onClick={() => {
+                const next: EntityTriggerBucketMatch = {
+                  bucketKey: meta.buckets[0]?.key || '',
+                  includes: '',
+                };
+                patch({ excludedBucketMatches: [...(value.excludedBucketMatches || []), next] });
+              }}
+              className="df-btn-ghost h-6 gap-0.5 px-1.5 text-[10px]"
+              style={{ color: 'var(--accent-primary)' }}
+            >
+              <Plus className="h-3 w-3" />
+              <span>添加排除账本</span>
+            </button>
+          </div>
+          {(value.excludedBucketMatches || []).map((bm, idx) => (
+            <div key={idx} className="flex items-center gap-1 rounded-lg p-1.5" style={{ background: 'var(--bg-panel)' }}>
+              {(meta.buckets?.length ?? 0) > 0 ? (
+                <DfSelect value={bm.bucketKey} onChange={(next) => {
+                    const list = [...(value.excludedBucketMatches || [])];
+                    list[idx] = { ...bm, bucketKey: next };
+                    patch({ excludedBucketMatches: list });
+                  }} options={[{ value: "", label: "选择账本" }, ...(meta.buckets || []).map((bucket) => ({ value: bucket.key, label: bucket.label })), ...(bm.bucketKey && !(meta.buckets || []).some((bucket) => bucket.key === bm.bucketKey) ? [{ value: bm.bucketKey, label: `${bm.bucketKey}（未定义）` }] : [])]} size="sm" className="w-28" />
+              ) : (
+                <input
+                  value={bm.bucketKey}
+                  onChange={(event) => {
+                    const list = [...(value.excludedBucketMatches || [])];
+                    list[idx] = { ...bm, bucketKey: event.target.value };
+                    patch({ excludedBucketMatches: list });
+                  }}
+                  placeholder="账本标识"
+                  className="df-input h-7 w-28 px-2 text-[10.5px]"
+                />
+              )}
+              <input
+                value={bm.entryKey || ''}
+                onChange={(e) => {
+                  const list = [...(value.excludedBucketMatches || [])];
+                  list[idx] = { ...bm, entryKey: e.target.value || undefined };
+                  patch({ excludedBucketMatches: list });
+                }}
+                placeholder="条目名(可选)"
+                className="df-input h-7 w-28 px-2 text-[10.5px]"
+              />
+              <input
+                value={bm.includes}
+                onChange={(e) => {
+                  const list = [...(value.excludedBucketMatches || [])];
+                  list[idx] = { ...bm, includes: e.target.value };
+                  patch({ excludedBucketMatches: list });
+                }}
+                placeholder="包含关键词"
+                className="df-input h-7 flex-1 px-2 text-[10.5px]"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const next = (value.excludedBucketMatches || []).filter((_, i) => i !== idx);
+                  patch({ excludedBucketMatches: next.length ? next : undefined });
                 }}
                 className="df-btn-ghost h-6 w-6 p-0"
                 style={{ color: 'var(--accent-danger)' }}

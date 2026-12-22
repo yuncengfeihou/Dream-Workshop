@@ -57,9 +57,9 @@ export const WorldPackRelationsTab: FC<WorldPackRelationsTabProps> = ({
   onEditRelation,
   onDeleteRelation,
 }) => {
-  const getShortHook = (name: string) =>
-    entities.find((entity) => entity.category === 'character' && entity.mvuNames.includes(name))
-      ?.shortHook || '';
+  const findCharacterEntity = (name: string) =>
+    entities.find((entity) => entity.category === 'character' && entity.mvuNames.includes(name));
+  const getShortHook = (name: string) => findCharacterEntity(name)?.shortHook || '';
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -184,13 +184,15 @@ export const WorldPackRelationsTab: FC<WorldPackRelationsTabProps> = ({
                   {relFocusName ? `${relFocusName} 的关系` : '全部人物关系'}
                 </h2>
                 <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  关系说明会在检索时两端互认；开启自动拉起后，一方出场会带上另一方档案。
+                  关系说明会在检索时两端互认；开启自动拉起后，一方出场会带上另一方词条。
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <div className="df-segmented text-[11px]">
                   <button
                     type="button"
+                    data-active={relViewMode === 'cards' ? 'true' : 'false'}
+                    aria-pressed={relViewMode === 'cards'}
                     onClick={() => onViewModeChange('cards')}
                     className="df-segmented-item h-7 px-2.5 font-medium"
                     style={{ color: relViewMode === 'cards' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
@@ -199,6 +201,8 @@ export const WorldPackRelationsTab: FC<WorldPackRelationsTabProps> = ({
                   </button>
                   <button
                     type="button"
+                    data-active={relViewMode === 'graph' ? 'true' : 'false'}
+                    aria-pressed={relViewMode === 'graph'}
                     onClick={onShowGraph}
                     className="df-segmented-item h-7 px-2.5 font-medium"
                     style={{ color: relViewMode === 'graph' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
@@ -228,8 +232,12 @@ export const WorldPackRelationsTab: FC<WorldPackRelationsTabProps> = ({
                     </span>
                   </div>
                   <div className="mt-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    {getShortHook(relFocusName) ||
-                      '该人物尚未建立词条，关系仍可正常保存和参与检索。'}
+                    {(() => {
+                      const entity = findCharacterEntity(relFocusName);
+                      if (!entity) return '该人物尚未建立设定词条，关系仍可正常保存和参与检索。';
+                      if (!entity.shortHook?.trim()) return '该人物设定词条尚未填写简短简介，可前往词条补充。';
+                      return entity.shortHook;
+                    })()}
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -296,7 +304,7 @@ export const WorldPackRelationsTab: FC<WorldPackRelationsTabProps> = ({
                             className="rounded px-1.5 py-0.5 font-medium"
                             style={{ background: 'rgba(139, 92, 246, 0.14)', color: 'var(--accent-primary)' }}
                           >
-                            出场时自动拉起对方档案
+                            出场时自动拉起对方词条
                           </span>
                         )}
                         {showStoryPhases && (

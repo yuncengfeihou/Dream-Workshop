@@ -43,6 +43,7 @@ import {
   type CopilotSSEEvent,
 } from '../api.js';
 import { CopilotMarkdown, markdownToPlainText } from './CopilotMarkdown.js';
+import { useEscapeKey } from './DialogModal.js';
 import { ThinkingBlock } from './ThinkingBlock.js';
 import type { CopilotUiPrefsPatch } from '../../shared/ui-state.js';
 import { getUiStateCache, setUiStateCache } from '../uiState.js';
@@ -68,8 +69,8 @@ const STATUS_LABEL: Record<'waiting_aftermath' | 'building_context' | 'deep_prob
   waiting_aftermath: '等待本回场记落库…',
   building_context: '正在检索旧案与装配只读上下文…',
   deep_probing: '正在多跳翻检旧卷与核对原稿…',
-  thinking: '参谋正在深度推演…',
-  streaming: '参谋正在撰写回复…',
+  thinking: '灵感助手正在深度推演…',
+  streaming: '灵感助手正在撰写回复…',
 };
 
 interface CopilotActionDraft {
@@ -249,6 +250,10 @@ export const CopilotDrawer: React.FC<Props> = ({
   const [writtenArcId, setWrittenArcId] = useState<string | null>(null);
   const [writingArc, setWritingArc] = useState(false);
   const [expandedMetaId, setExpandedMetaId] = useState<string | null>(null);
+
+  useEscapeKey(() => setTopicPopoverOpen(false), topicPopoverOpen);
+  useEscapeKey(() => setSettingsOpen(false), settingsOpen);
+  useEscapeKey(() => setRolePromptOpen(false), settingsOpen && rolePromptOpen);
 
   const abortRef = useRef<AbortController | null>(null);
   const saveIdRef = useRef(saveId);
@@ -511,11 +516,11 @@ export const CopilotDrawer: React.FC<Props> = ({
           if (ev.data.code === 'REVISION_CONFLICT') {
             onRevisionConflict?.();
           }
-          pushErrorNotice('陪聊搭子回复失败', ev.data.message);
+          pushErrorNotice(`${getCopilotPersonaProfile(persona).displayName}回复失败`, ev.data.message);
           break;
       }
     },
-    [saveId, pushErrorNotice, onRevisionConflict],
+    [saveId, persona, pushErrorNotice, onRevisionConflict],
   );
 
   const runRequest = useCallback(
@@ -849,13 +854,12 @@ export const CopilotDrawer: React.FC<Props> = ({
         <div>
           模式：{meta.unlockHiddenLore ? '考据天眼已开' : '默认防剧透'}
           {meta.deepPass0 === false ? ' · 浅检索' : ' · 深度考据'}
-          {meta.persona === 'archivist' ? ' · 考据审校' : meta.persona === 'playful' ? ' · 戏精搭子' : ' · 陪聊搭子'}
-          {meta.persona ? `（${getCopilotPersonaProfile(meta.persona).displayName}）` : ''}
+          {meta.persona ? ` · ${getCopilotPersonaProfile(meta.persona).displayName}` : ''}
         </div>
         {meta.context && (
           <div>
-            Pass 0：激活 {meta.context.activatedEntities} 份档案 · 召回{' '}
-            {meta.context.recalledMemories} 条记忆 · 未决 {meta.context.openLoops} 项 ·{' '}
+            检索阶段：已调取 {meta.context.activatedEntities} 条设定 · 召回{' '}
+            {meta.context.recalledMemories} 条记忆 · 伏笔待办 {meta.context.openLoops} 项 ·{' '}
             {meta.context.pass0Ms}ms · {meta.context.memoryMethod}
           </div>
         )}
@@ -869,16 +873,16 @@ export const CopilotDrawer: React.FC<Props> = ({
         )}
         {meta.layerSummary && (
           <div>
-            上下文：L0 ~{formatTokens(meta.layerSummary.l0EstTokens)} / 卷宗 ~
-            {formatTokens(meta.layerSummary.volumesEstTokens)} / 滑窗{' '}
-            {meta.layerSummary.windowTurns} 回 ~{formatTokens(meta.layerSummary.windowEstTokens)} /
-            证据 ~{formatTokens(meta.layerSummary.evidenceEstTokens)} · 总 ~
-            {formatTokens(meta.layerSummary.totalEstTokens)} tok
+            上下文：常驻前缀 ~{formatTokens(meta.layerSummary.l0EstTokens)} / 卷宗 ~
+            {formatTokens(meta.layerSummary.volumesEstTokens)} / 近期窗口{' '}
+            {meta.layerSummary.windowTurns} 回合 ~{formatTokens(meta.layerSummary.windowEstTokens)} /
+            证据 ~{formatTokens(meta.layerSummary.evidenceEstTokens)} · 总估算用量 ~
+            {formatTokens(meta.layerSummary.totalEstTokens)}
           </div>
         )}
         {meta.usage && (
           <div>
-            tokens：输入 {meta.usage.inputTokens.toLocaleString()} · 输出{' '}
+            用量明细：输入 {meta.usage.inputTokens.toLocaleString()} · 输出{' '}
             {meta.usage.outputTokens.toLocaleString()} · 缓存命中{' '}
             {meta.usage.cacheReadTokens.toLocaleString()} · 缓存写入{' '}
             {meta.usage.cacheCreateTokens.toLocaleString()}
@@ -1158,7 +1162,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                   <div className="max-w-[86%]">
                     {outOfWindowIds.has(msg.id) && (
                       <div className="mb-1 text-right text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        未随本轮发送
+                        未随本回合发送
                       </div>
                     )}
                     <div
@@ -1192,7 +1196,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                         </button>
                       </div>
                     ) : (
-                      <div className="mt-1 flex justify-end gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+                      <div className="mt-1 flex justify-end gap-1 transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
                         <button
                           type="button"
                           disabled={sending}
@@ -1253,7 +1257,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                     }}
                   >
                     <div className="mb-1 font-semibold" style={{ color: 'var(--accent-danger)' }}>
-                      本轮回复失败
+                      本回合回复失败
                     </div>
                     <div className="whitespace-pre-wrap">{msg.meta?.error || '未知错误'}</div>
                     <div className="mt-2 flex gap-1.5">
@@ -1289,7 +1293,7 @@ export const CopilotDrawer: React.FC<Props> = ({
               <div key={msg.id} className="group w-full">
                 {outOfWindowIds.has(msg.id) && (
                   <div className="mb-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    未随本轮发送
+                    未随本回合发送
                   </div>
                 )}
 
@@ -1356,7 +1360,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                         className="df-btn h-6 px-2 text-[10.5px]"
                         style={{ color: 'var(--accent-secondary)' }}
                       >
-                        {filledId === msg.id ? '已写入' : '写入下轮纠偏'}
+                        {filledId === msg.id ? '已写入' : '写入下回合纠偏'}
                       </button>
                     </div>
                     <CopilotMarkdown text={parsed.note} />
@@ -1665,7 +1669,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                               </button>
                             </div>
                             <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                              留空保存即恢复默认；自定义只替换人格口吻，核心事实与标签护栏始终生效。
+                              留空保存即恢复默认；自定义只替换人格口吻，核心事实与设定边界始终生效。
                             </div>
                           </div>
                         )}
@@ -1695,7 +1699,7 @@ export const CopilotDrawer: React.FC<Props> = ({
                         type="button"
                         onClick={() => setDeepPass0((v) => !v)}
                         className="flex w-full items-center justify-between gap-2 rounded-lg px-0.5 py-1 text-left"
-                        title="深度考据（Pass 0）：强制完整召回链路；关闭后可走快速检索闸门"
+                        title="深度考据：强制完整召回链路；关闭后可走快速检索闸门"
                       >
                         <span className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                           <Sparkles className="h-3.5 w-3.5" />

@@ -173,7 +173,7 @@ export const NoticePopupStack: React.FC<PopupStackProps> = ({
             )}
 
             <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
-              {n.turnId && onResyncTurn && n.stage.includes('Pass 3') && (
+              {n.turnId && onResyncTurn && n.stage.includes('后台场记') && (
                 <button
                   type="button"
                   onClick={() => {
@@ -232,7 +232,7 @@ export const NoticeHistoryModal: React.FC<HistoryModalProps> = ({
         >
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4" style={{ color: '#f59e0b' }} />
-            <h2 className="text-sm font-semibold">本会话步骤报错与降级记录（{notices.length}）</h2>
+            <h2 className="text-sm font-semibold">本存档步骤报错与降级记录（{notices.length}）</h2>
           </div>
           <div className="flex items-center gap-1.5">
             {notices.length > 0 && (
@@ -295,7 +295,7 @@ export const NoticeHistoryModal: React.FC<HistoryModalProps> = ({
                       {n.detail}
                     </pre>
                   )}
-                  {n.turnId && onResyncTurn && n.stage.includes('Pass 3') && (
+                  {n.turnId && onResyncTurn && n.stage.includes('后台场记') && (
                     <div className="mt-2 flex justify-end">
                       <button
                         type="button"

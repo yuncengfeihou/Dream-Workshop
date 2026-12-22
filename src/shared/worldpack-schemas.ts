@@ -102,8 +102,6 @@ export const TextTransformRuleSchema = z.object({
     subtitleTemplate: z.string().optional(),
     speakerTemplate: z.string().optional(),
     bodyTemplate: z.string().optional(),
-    line1Template: z.string().optional(),
-    line2Template: z.string().optional(),
     htmlTemplate: z.string().optional(),
     markdownFallback: z.string().optional(),
   }).optional(),
@@ -381,8 +379,8 @@ const OpeningCharacterOverrideSchema = z.object({
 }).strict();
 
 const OpeningProtagonistOverrideSchema = z.object({
-  baseAge: nonNegativeNumber.nullable().optional(),
-  age: nonNegativeNumber.nullable().optional(),
+  baseAge: nonNegativeNumber.max(10000).nullable().optional(),
+  age: nonNegativeNumber.max(10000).nullable().optional(),
   rankTitle: z.string().max(200).nullable().optional(),
   health: z.string().max(2000).nullable().optional(),
   currentFocus: z.string().max(2000).nullable().optional(),
@@ -660,7 +658,10 @@ export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
     manualInstructionPlaceholder: z.string().nullable().optional(),
     systemNoteLabel: z.string().nullable().optional(),
   }).optional(),
-  uiConfig: WorldPackUiConfigSchema.partial().nullable().optional(),
+  uiConfig: WorldPackUiConfigSchema.partial().extend({
+    coverAsset: z.string().nullable().optional(),
+    ambientAsset: z.string().nullable().optional(),
+  }).nullable().optional(),
 });
 
 export const WorldPackEntityInputSchema = WorldPackEntitySchema.omit({ id: true }).partial().extend({

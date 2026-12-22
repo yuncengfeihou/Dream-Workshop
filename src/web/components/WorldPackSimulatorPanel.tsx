@@ -21,6 +21,7 @@ import type {
 } from '../../shared/types.js';
 import { api, type SaveListItem } from '../api.js';
 import { DfSelect } from './DfSelect.js';
+import { DIRECTIVE_LIFECYCLE_LABELS, DIRECTIVE_STATUS_LABELS } from '../domainLabels.js';
 
 interface Props {
   worldPackId: string;
@@ -37,18 +38,18 @@ const DIRECTIVE_STATUS_META: Record<
   string,
   { label: string; color: string; bg: string }
 > = {
-  active: { label: '本回激活', color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
-  fired_once: { label: '已触发', color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
-  resolved: { label: '已结束', color: 'var(--text-muted)', bg: 'var(--bg-elevated)' },
-  blocked_exclusive: { label: '互斥封锁', color: '#d97706', bg: 'rgba(245, 158, 11, 0.14)' },
-  unmet: { label: '条件未满', color: 'var(--text-muted)', bg: 'var(--bg-elevated)' },
+  active: { label: DIRECTIVE_STATUS_LABELS.active, color: 'var(--accent-secondary)', bg: 'var(--accent-secondary-soft)' },
+  fired_once: { label: DIRECTIVE_STATUS_LABELS.fired_once, color: 'var(--accent-primary)', bg: 'var(--accent-primary-soft)' },
+  resolved: { label: DIRECTIVE_STATUS_LABELS.resolved, color: 'var(--text-muted)', bg: 'var(--bg-elevated)' },
+  blocked_exclusive: { label: DIRECTIVE_STATUS_LABELS.blocked_exclusive, color: '#d97706', bg: 'rgba(245, 158, 11, 0.14)' },
+  unmet: { label: DIRECTIVE_STATUS_LABELS.unmet, color: 'var(--text-muted)', bg: 'var(--bg-elevated)' },
 };
 
 const ENTITY_STATUS_META: Record<
   string,
   { label: string; color: string; bg: string }
 > = {
-  always: { label: '常驻底卡', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.14)' },
+  always: { label: '常驻设定词条', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.14)' },
   demoted_always: { label: '转入本回动态区', color: '#d97706', bg: 'rgba(245, 158, 11, 0.14)' },
   auto_active: { label: '自动触发', color: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.14)' },
   eligible: { label: '可按需召回', color: '#10b981', bg: 'rgba(16, 185, 129, 0.14)' },
@@ -104,7 +105,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
     setAdvancedError(null);
   }, []);
 
-  // 仅在切换世界包时重置底板与全部手工覆盖；saves 引用刷新时仅在已选底板被删除时回退
+  // 仅在切换作品时重置初始状态与全部手工覆盖；saves 引用刷新时仅在已选初始状态被删除时回退
   useEffect(() => {
     const nextDefault =
       activeSaveId &&
@@ -146,7 +147,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
       try {
         const raw = JSON.parse(advancedJson);
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-          setAdvancedError('高级覆写必须为合法 JSON 对象（支持 characters / worldEntities / modules / directiveStates）');
+          setAdvancedError('高级覆写必须为合法 JSON 对象（支持人物 / 动态词条 / 模块 / 触发器状态）');
           return;
         }
         parsedAdvanced = raw as Partial<WorldPackSimulateOverrides>;
@@ -275,7 +276,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                     background: 'var(--accent-secondary-soft)',
                     color: 'var(--accent-secondary)',
                   }}
-                  title="当前在百科工坊修改但尚未保存的能力、指标、模块与指令草稿已实时带入试演"
+                  title="当前在作品工坊修改但尚未保存的能力、数值条、模块与剧情触发器草稿已实时带入试演"
                 >
                   已实时带入未保存草稿
                 </span>
@@ -390,11 +391,11 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
             )}
           </div>
 
-          {/* 主角指标快捷覆写 */}
+          {/* 主角数值条快捷覆写 */}
           {caps.protagonistMetrics && (effectiveMeta.meters || []).length > 0 && (
             <div className="space-y-1.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <div className="text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                主角指标快捷调试（留空即跟随底板）
+                主角数值条快捷调试（留空即跟随初始状态）
               </div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {effectiveMeta.meters.map((m) => {
@@ -506,7 +507,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
             </div>
           )}
 
-          {/* 剧情指令状态快捷切换 */}
+          {/* 剧情触发器状态快捷切换 */}
           {caps.directives && (effectiveMeta.storyDirectives || []).length > 0 && (
             <div className="space-y-1.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <div className="text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -549,7 +550,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                           background: hasOv ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
                           color: hasOv ? 'var(--accent-primary)' : 'var(--text-secondary)',
                         }}
-                        title={`指令 ${d.id}（${d.lifecycle}）`}
+                        title={`触发器 ${d.id}（${DIRECTIVE_LIFECYCLE_LABELS[d.lifecycle] || d.lifecycle}）`}
                       >
                         <span className="max-w-[140px] truncate">{d.title}</span>
                         <span className="font-mono text-[10px] opacity-80">[{badge}]</span>
@@ -606,7 +607,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
         {result && (
           <>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {/* 剧情指令逐条判定明细 */}
+              {/* 剧情触发器逐条判定明细 */}
               <div className="df-card space-y-2.5 p-3.5 sm:p-4">
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 font-bold" style={{ color: 'var(--accent-primary)' }}>
@@ -625,12 +626,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                   <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
                     {result.storyDirectives.map((d) => {
                       const st = DIRECTIVE_STATUS_META[d.status] || DIRECTIVE_STATUS_META.unmet;
-                      const lifecycleLabel =
-                        d.lifecycle === 'once'
-                          ? '只触发一次'
-                          : d.lifecycle === 'until_resolved'
-                            ? '持续至结束'
-                            : '持续生效';
+                      const lifecycleLabel = DIRECTIVE_LIFECYCLE_LABELS[d.lifecycle];
                       return (
                         <div key={d.id} className="df-surface space-y-1 p-2.5">
                           <div className="flex items-center justify-between gap-2">

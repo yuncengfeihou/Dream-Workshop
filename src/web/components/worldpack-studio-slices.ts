@@ -84,7 +84,7 @@ export function replaceConfigMetaSlice(meta: WorldPackMeta, savedMeta: WorldPack
 }
 
 /**
- * 切片 2：Tab 2「主角与开局」专属切片（主角模式 / 主角名 / 默认主角档案）
+ * 切片 2：Tab 2「主角与开局」专属切片（主角模式 / 主角名 / 默认主角设定）
  */
 export function extractOpeningMetaSlice(meta: WorldPackMeta) {
   return {
@@ -110,7 +110,7 @@ export function replaceOpeningMetaSlice(meta: WorldPackMeta, savedMeta: WorldPac
 
 /**
  * 切片 3：Tab 5「玩法与规则」专属切片
- * 7 项能力 + 三作用域指标 + 账本桶 + 技能 + 大区 + 阶段 + 模块 + 剧情指令 + 场记规则 + 质检护栏 + 隐藏沙盘页签。
+ * 7 项能力 + 三作用域数值条 + 数据账本 + 技能 + 大区 + 阶段 + 模块 + 剧情触发器 + 场记规则 + 成文质检 + 隐藏沙盘页签。
  * 绝不触碰 uiExtensions / textRules / coverAsset / ambientAsset / regionAssets / paletteOverrides。
  */
 export function extractMechanicsMetaSlice(meta: WorldPackMeta) {

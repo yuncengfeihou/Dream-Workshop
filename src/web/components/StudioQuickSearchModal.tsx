@@ -4,6 +4,14 @@ import { ArrowRight, BookOpen, Code2, Compass, FileText, Search, Sliders, X } fr
 import { inspectMergedTextRules } from '../../shared/text-rules.js';
 import type { PresetDocument, TextTransformRule } from '../../shared/types.js';
 import { api, type WorldPackDetailPayload } from '../api.js';
+import {
+  DIRECTIVE_KIND_LABELS,
+  DIRECTIVE_LIFECYCLE_LABELS,
+  MODULE_SCHEMA_LABELS,
+  PRESET_SLOT_LABELS,
+} from '../domainLabels.js';
+import { CATEGORY_LABELS } from './worldpack-studio-constants.js';
+import { useEscapeKey } from './DialogModal.js';
 import type { StudioJumpRequest } from './StudioWorkspace.js';
 
 interface Props {
@@ -78,17 +86,9 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
     };
   }, [open, worldPackId]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  useEscapeKey(() => {
+    onClose();
+  }, open);
 
   const allEntries = useMemo((): QuickSearchEntry[] => {
     const items: QuickSearchEntry[] = [];
@@ -100,7 +100,7 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           key: `entity:${entity.id}`,
           group: 'entities',
           title: entity.comment,
-          subtitle: `${entity.category} · ${entity.content.slice(0, 72)}`,
+          subtitle: `${CATEGORY_LABELS[entity.category] || entity.category} · ${entity.content.slice(0, 72)}`,
           badge: entity.constant || entity.activationPolicy === 'always' ? '常驻' : entity.region || '条件',
           searchText: `${entity.comment} ${entity.id} ${entity.category} ${entity.keywords.join(' ')} ${entity.aliases.join(' ')} ${entity.content}`.toLowerCase(),
           jump: { section: 'world', worldPackId: wpId, worldTab: 'entities', entityId: entity.id },
@@ -113,7 +113,7 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           group: 'openings',
           title: opening.title,
           subtitle: opening.description || opening.content.slice(0, 72),
-          badge: opening.initialLocation || opening.id,
+          badge: opening.initialLocation || '默认地点',
           searchText: `${opening.title} ${opening.id} ${opening.description || ''} ${opening.initialLocation || ''} ${opening.content}`.toLowerCase(),
           jump: { section: 'world', worldPackId: wpId, worldTab: 'opening', openingId: opening.id },
         });
@@ -124,8 +124,8 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           key: `dir:${dir.id}`,
           group: 'mechanics',
           title: dir.title,
-          subtitle: `剧情触发器 · ${dir.instruction.slice(0, 68)}`,
-          badge: dir.lifecycle,
+          subtitle: `剧情触发器 · ${DIRECTIVE_KIND_LABELS[dir.kind] || dir.kind} · ${dir.instruction.slice(0, 68)}`,
+          badge: DIRECTIVE_LIFECYCLE_LABELS[dir.lifecycle] || dir.lifecycle,
           searchText: `${dir.title} ${dir.id} ${dir.kind} ${dir.instruction}`.toLowerCase(),
           jump: { section: 'world', worldPackId: wpId, worldTab: 'mechanics', mechanicsSub: 'directives' },
         });
@@ -136,8 +136,8 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           key: `wpmod:${mod.id}`,
           group: 'mechanics',
           title: mod.label,
-          subtitle: `自定义面板/账本 · ${mod.id} (${mod.schema})`,
-          badge: mod.schema,
+          subtitle: `自定义面板/账本 · ${MODULE_SCHEMA_LABELS[mod.schema] || mod.schema}`,
+          badge: MODULE_SCHEMA_LABELS[mod.schema] || mod.schema,
           searchText: `${mod.label} ${mod.id} ${mod.chroniclerRule} ${mod.writerRule || ''}`.toLowerCase(),
           jump: { section: 'world', worldPackId: wpId, worldTab: 'mechanics', mechanicsSub: 'modules' },
         });
@@ -148,7 +148,10 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           key: `skill:${skill.id}`,
           group: 'mechanics',
           title: skill.label,
-          subtitle: `主动技能 · 消耗 ${skill.cost} ${skill.costMeterKey} · ${skill.writerInstruction.slice(0, 48)}`,
+          subtitle: `主动技能 · 消耗 ${skill.cost} ${
+            (wpDetail.meta.meters || []).find((meter) => meter.key === skill.costMeterKey)?.label ||
+            skill.costMeterKey
+          } · ${skill.writerInstruction.slice(0, 48)}`,
           badge: '技能',
           searchText: `${skill.label} ${skill.id} ${skill.costMeterKey} ${skill.writerInstruction}`.toLowerCase(),
           jump: { section: 'world', worldPackId: wpId, worldTab: 'mechanics', mechanicsSub: 'skills' },
@@ -160,7 +163,7 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           key: `guardrail:${rule.key}`,
           group: 'mechanics',
           title: rule.label || rule.key,
-          subtitle: `事后质检规则 · ${rule.instructions.slice(0, 68)}`,
+          subtitle: `成文质检规则 · ${rule.instructions.slice(0, 68)}`,
           badge: rule.severity === 'error' ? '强质检' : '质检提示',
           searchText: `${rule.label || ''} ${rule.key} ${rule.instructions}`.toLowerCase(),
           jump: { section: 'world', worldPackId: wpId, worldTab: 'mechanics', mechanicsSub: 'rules' },
@@ -186,7 +189,7 @@ export const StudioQuickSearchModal: React.FC<Props> = ({
           key: `preset:${preset.id}:${mod.id}`,
           group: 'preset_modules',
           title: mod.name,
-          subtitle: `${preset.name} · ${mod.slot} · ${mod.content.slice(0, 64)}`,
+          subtitle: `${PRESET_SLOT_LABELS[mod.slot] || mod.slot} · ${mod.content.slice(0, 64)}`,
           badge: mod.enabled ? '启用' : '关闭',
           searchText: `${mod.name} ${mod.id} ${mod.group} ${mod.slot} ${mod.content}`.toLowerCase(),
           jump: { section: 'presets', presetId: preset.id, moduleId: mod.id },

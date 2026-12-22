@@ -306,10 +306,10 @@ export class LlmFastRouterProvider implements RouterProvider {
         const terms = [...e.mvuNames, ...e.aliases, ...e.keywords].filter((t) => t && t.length >= 2);
         if (terms.some((t) => surface.includes(t))) s += 50;
         if (e.directoryVisibility !== 'hidden') s += 20;
-        s += Math.max(0, 10 - Math.floor((e.priority ?? 100) / 20));
+        s += Math.min(10, Math.max(0, Math.floor((e.priority ?? 100) / 20)));
         return s;
       };
-      return scoreRank(b) - scoreRank(a) || a.priority - b.priority;
+      return scoreRank(b) - scoreRank(a) || (b.priority ?? 100) - (a.priority ?? 100);
     });
     const candidates = rankedCandidates.slice(0, 60);
     if (candidates.length === 0) {

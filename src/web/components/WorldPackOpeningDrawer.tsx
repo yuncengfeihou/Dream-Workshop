@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -29,6 +29,7 @@ import type {
   WorldPackMeta,
   WorldPackOpening,
 } from '../../shared/types.js';
+import { DfSelect } from './DfSelect.js';
 import { ProseRenderer } from './ProseRenderer.js';
 
 interface Props {
@@ -36,6 +37,7 @@ interface Props {
   openingDraft: WorldPackOpening | null;
   isNew: boolean;
   resetNonce?: number;
+  saveNonce?: number;
   dirty: boolean;
   saving: boolean;
   canDelete: boolean;
@@ -126,6 +128,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
   openingDraft,
   isNew,
   resetNonce = 0,
+  saveNonce = 0,
   dirty,
   saving,
   canDelete,
@@ -159,6 +162,36 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
     setOverrideExpanded(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, openingIdentity, resetNonce]);
+
+  const prevDirtyRef = useRef(dirty);
+  useEffect(() => {
+    const wasDirty = prevDirtyRef.current;
+    prevDirtyRef.current = dirty;
+    if (!open || !openingDraft || !wasDirty || dirty) return;
+    const chars = openingDraft.initialStateOverrides?.characters || {};
+    setCharRows(
+      Object.entries(chars).map(([name, override]) => ({
+        ...structuredClone(override || {}),
+        rowId: makeRowId(),
+        name,
+      })),
+    );
+  }, [open, openingDraft, dirty]);
+
+  const prevSaveNonceRef = useRef(saveNonce);
+  useEffect(() => {
+    if (prevSaveNonceRef.current === saveNonce) return;
+    prevSaveNonceRef.current = saveNonce;
+    if (!open || !openingDraft) return;
+    const chars = openingDraft.initialStateOverrides?.characters || {};
+    setCharRows(
+      Object.entries(chars).map(([name, override]) => ({
+        ...structuredClone(override || {}),
+        rowId: makeRowId(),
+        name,
+      })),
+    );
+  }, [open, openingDraft, saveNonce]);
 
   if (!open || !openingDraft) return null;
 
@@ -198,6 +231,16 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
       else delete draft.protagonist;
     });
   };
+
+  const charNameCounts = new Map<string, number>();
+  for (const row of charRows) {
+    const name = row.name.trim();
+    if (!name) continue;
+    charNameCounts.set(name, (charNameCounts.get(name) || 0) + 1);
+  }
+  const duplicateCharNames = Array.from(charNameCounts.entries())
+    .filter(([, count]) => count > 1)
+    .map(([name]) => name);
 
   const buildCharactersFromRows = (rows: CharOverrideRow[]): Record<string, OpeningCharacterOverride> | undefined => {
     const out: Record<string, OpeningCharacterOverride> = {};
@@ -606,7 +649,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         <div className="space-y-1 rounded-lg p-2.5" style={{ background: 'var(--bg-panel)' }}>
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-medium">开局时间（eraDate）</span>
+                            <span className="text-[11px] font-medium">开局时间</span>
                             {renderRestoreButton(Boolean(overrides.eraDate), () =>
                               patchOverrides((draft) => {
                                 delete draft.eraDate;
@@ -627,35 +670,37 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                         </div>
                         <div className="space-y-1 rounded-lg p-2.5" style={{ background: 'var(--bg-panel)' }}>
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-medium">开局阶段（phase）</span>
+                            <span className="text-[11px] font-medium">开局阶段</span>
                             {renderRestoreButton(overrides.phase !== undefined, () =>
                               patchOverrides((draft) => {
                                 delete draft.phase;
                               }),
                             )}
                           </div>
-                          <select
+                          <DfSelect
                             value={overrides.phase !== undefined ? String(overrides.phase) : ''}
-                            onChange={(e) =>
+                            onChange={(value) =>
                               patchOverrides((draft) => {
-                                if (e.target.value === '') delete draft.phase;
+                                if (value === '') delete draft.phase;
                                 else {
-                                  const num = Number(e.target.value);
+                                  const num = Number(value);
                                   if (Number.isInteger(num) && num >= 1 && num <= 20) draft.phase = num;
                                 }
                               })
                             }
-                            className="df-input h-8 w-full px-2 text-xs"
-                          >
-                            <option value="">
-                              继承：第 {initialState.world.phase} 阶段{initialState.world.phaseName ? ` · ${initialState.world.phaseName}` : ''}
-                            </option>
-                            {phaseOptions.map((item) => (
-                              <option key={item.num} value={String(item.num)}>
-                                第 {item.num} 阶段 · {item.label}
-                              </option>
-                            ))}
-                          </select>
+                            size="sm"
+                            className="w-full"
+                            options={[
+                              {
+                                value: '',
+                                label: `继承：第 ${initialState.world.phase} 阶段${initialState.world.phaseName ? ` · ${initialState.world.phaseName}` : ''}`,
+                              },
+                              ...phaseOptions.map((item) => ({
+                                value: String(item.num),
+                                label: `第 ${item.num} 阶段 · ${item.label}`,
+                              })),
+                            ]}
+                          />
                         </div>
                       </div>
 
@@ -667,7 +712,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                           <div className="flex flex-col gap-1">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>基准年龄 baseAge</span>
+                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>基准年龄</span>
                               {renderRestoreButton(protagonistOverride.baseAge !== undefined, () =>
                                 patchProtagonist((p) => {
                                   delete p.baseAge;
@@ -691,7 +736,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                           </div>
                           <div className="flex flex-col gap-1">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>当前年龄 age</span>
+                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>当前年龄</span>
                               {renderRestoreButton(protagonistOverride.age !== undefined, () =>
                                 patchProtagonist((p) => {
                                   delete p.age;
@@ -715,7 +760,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                           </div>
                           <div className="flex flex-col gap-1">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>头衔 rankTitle</span>
+                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>头衔</span>
                               {renderRestoreButton(protagonistOverride.rankTitle !== undefined, () =>
                                 patchProtagonist((p) => {
                                   delete p.rankTitle;
@@ -737,7 +782,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                           </div>
                           <div className="flex flex-col gap-1">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>健康 health</span>
+                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>身体 / 精神状态</span>
                               {renderRestoreButton(protagonistOverride.health !== undefined, () =>
                                 patchProtagonist((p) => {
                                   delete p.health;
@@ -759,7 +804,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                           </div>
                           <div className="col-span-2 flex flex-col gap-1">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>当前重心 currentFocus</span>
+                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>当前重心</span>
                               {renderRestoreButton(protagonistOverride.currentFocus !== undefined, () =>
                                 patchProtagonist((p) => {
                                   delete p.currentFocus;
@@ -847,7 +892,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                         </div>
                         {charRows.length === 0 ? (
                           <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                            尚未覆盖任何人物；已有角色按所选字段浅合并，未知角色将以默认人物骨架初始化。
+                            尚未覆盖任何人物；已有角色只覆盖你填写的字段，其余沿用默认；未建立词条的角色会按默认人物状态初始化。
                           </div>
                         ) : (
                           <div className="space-y-2">
@@ -864,20 +909,22 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                                     placeholder="角色名（如：林知夏）"
                                     className="df-input h-7 min-w-[120px] flex-1 px-2 text-[11px]"
                                   />
-                                  <select
-                                    value={row.status || ''}
-                                    onChange={(e) => {
-                                      const val = e.target.value as '' | LifeStatus;
-                                      updateCharRow(row.rowId, { status: val ? val : undefined });
-                                    }}
-                                    className="df-input h-7 w-36 px-2 text-[11px]"
-                                  >
-                                    {LIFE_STATUS_OPTIONS.map((opt) => (
-                                      <option key={opt.value || 'inherit'} value={opt.value}>
-                                        {opt.label}
-                                      </option>
-                                    ))}
-                                  </select>
+                                  <div className="w-36">
+                                    <DfSelect
+                                      value={row.status || ''}
+                                      onChange={(value) => {
+                                        updateCharRow(row.rowId, {
+                                          status: value ? (value as LifeStatus) : undefined,
+                                        });
+                                      }}
+                                      size="xs"
+                                      className="w-full"
+                                      options={LIFE_STATUS_OPTIONS.map((opt) => ({
+                                        value: opt.value,
+                                        label: opt.label,
+                                      }))}
+                                    />
+                                  </div>
                                   <button
                                     type="button"
                                     onClick={() => removeCharRow(row.rowId)}
@@ -957,6 +1004,11 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                             ))}
                           </div>
                         )}
+                        {duplicateCharNames.length > 0 && (
+                          <div className="text-[10.5px]" style={{ color: 'var(--accent-danger)' }}>
+                            人物覆盖中存在重复角色名：{duplicateCharNames.join('、')}（同名行以最后填写的一行为准，请改为不同名称）。
+                          </div>
+                        )}
                       </div>
 
                       <p className="text-[10px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
@@ -972,7 +1024,7 @@ export const WorldPackOpeningDrawer: React.FC<Props> = ({
                     rows={15}
                     value={openingDraft.content}
                     onChange={(e) => onPatch({ content: e.target.value })}
-                    placeholder="书写第一回正式开篇正文……"
+                    placeholder="书写开篇序幕正文……"
                     className="df-input min-h-[260px] w-full resize-y p-3 font-sans text-xs leading-relaxed"
                   />
                 </label>

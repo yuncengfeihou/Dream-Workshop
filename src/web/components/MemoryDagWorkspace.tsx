@@ -80,7 +80,7 @@ interface Props {
 type ArchiveTab = 'memories' | 'loops' | 'cse' | 'volumes' | 'dag';
 
 const EVENT_SOURCE_LABEL: Record<string, string> = {
-  chronicler: '自动场记',
+  chronicler: '后台场记',
   user_edit: '手动修改',
   system_rule: '系统规则',
   system: '系统',
@@ -94,11 +94,14 @@ const EVENT_TYPE_LABELS: Record<string, string> = {
   ENTITY_DIED: '人物死亡',
   NPC_CREATED: '人物登场',
   BUCKET_UPDATED: '宏观状态',
-  WORLD_ENTITY_UPSERTED: '百科实体',
+  WORLD_ENTITY_UPSERTED: '动态词条',
   MODULE_UPDATED: '自定义模块',
-  DIRECTIVE_STATE_CHANGED: '剧情指令',
+  DIRECTIVE_STATE_CHANGED: '剧情触发器',
   OPEN_LOOP_UPSERTED: '伏笔与待办',
   FACT_LEARNED: '秘密与认知',
+  DIRECTOR_PACING_STEPPED: '导演节奏推进',
+  DIRECTOR_CUE_RECORDED: '导演提示记录',
+  STORY_ARC_UPDATED: '故事篇章更新',
 };
 
 export const MemoryDagWorkspace: React.FC<Props> = ({
@@ -129,7 +132,23 @@ export const MemoryDagWorkspace: React.FC<Props> = ({
     setMobileCharView('list');
   }, [tab, activeSave.meta.id]);
 
-  // FloorMemory state
+  useEffect(() => {
+    setCreatingLoop(false);
+    setEditingLoop(null);
+    setEditingMem(null);
+    setEditingFact(null);
+    setEditingVolume(null);
+    setNewLoopDraft({
+      kind: 'task',
+      title: '',
+      detail: '',
+      owner: activeSave.state.protagonist.name,
+      counterparty: '',
+      dueHint: '',
+    });
+  }, [activeSave.meta.id]);
+
+  // 本回记忆 state
   const [memQuery, setMemQuery] = useState('');
   const [memArcTag, setMemArcTag] = useState('');
   const [memories, setMemories] = useState<FloorMemoryRecord[]>([]);
@@ -366,11 +385,11 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
       if (mode === 'suppress') {
         showToast(
           archivedVol
-            ? `已抹除第 ${fm.turnIndex} 章记忆（如需同步移除第 ${archivedVol.volumeIndex} 卷描述，请点击「重新总结」）`
-            : `已永久隐藏第 ${fm.turnIndex} 章记忆`,
+            ? `已抹除第 ${fm.turnIndex} 回记忆（如需同步移除第 ${archivedVol.volumeIndex} 卷描述，请点击「重新总结」）`
+            : `已永久隐藏第 ${fm.turnIndex} 回记忆`,
         );
       } else {
-        showToast(`已清除第 ${fm.turnIndex} 章记忆，可前往该回合点击「重抽场记」重新提取`);
+        showToast(`已清除第 ${fm.turnIndex} 回记忆，可前往该回合点击「重抽场记」重新提取`);
       }
     } catch (err) {
       pushError('记忆删除', '删除记忆卡失败', err);
@@ -383,7 +402,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
       await onSaveMutated();
       showToast(`已标记为「${OPEN_LOOP_STATUS_META[status].label}」`);
     } catch (err) {
-      pushError('未决事项', '更新未决事项状态失败', err);
+      pushError('伏笔待办', '更新伏笔待办状态失败', err);
     }
   };
 
@@ -401,12 +420,13 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
         resolutionNote: editingLoop.resolutionNote || null,
         triggerAfterDay: editingLoop.triggerAfterDay ?? null,
         tensionStage: editingLoop.tensionStage ?? null,
+        exactQuote: editingLoop.exactQuote?.trim() ? editingLoop.exactQuote.trim() : null,
       });
       setEditingLoop(null);
       await onSaveMutated();
-      showToast('已更新未决事项');
+      showToast('已更新伏笔待办');
     } catch (err) {
-      pushError('未决事项', '保存未决事项失败', err);
+      pushError('伏笔待办', '保存伏笔待办失败', err);
     }
   };
 
@@ -468,9 +488,9 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
         dueHint: '',
       });
       await onSaveMutated();
-      showToast('已添加新的未决事项');
+      showToast('已添加新的伏笔待办');
     } catch (err) {
-      pushError('未决事项', '新增未决事项失败', err);
+      pushError('伏笔待办', '新增伏笔待办失败', err);
     }
   };
 
@@ -548,7 +568,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
         return {
           value: s.id,
           label: s.title,
-          badge: `${s.turnCount}章`,
+          badge: `${s.turnCount} 回`,
           description: `${workPrefix}${s.eraDate} · ${s.location}`,
         };
       }),
@@ -772,7 +792,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
 
             {memories.length === 0 ? (
               <div className="df-card flex flex-col items-center gap-3 py-12 text-center" style={{ color: 'var(--text-muted)' }}>
-                <div>暂无匹配的剧情记忆（推进至少 1 章后自动生成）。</div>
+                <div>暂无匹配的剧情记忆（推进至少 1 回合后自动生成）。</div>
                 {onJumpToPlay && !memQuery.trim() && !memArcTag && (
                   <button
                     type="button"
@@ -781,7 +801,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                     style={{ color: 'var(--accent-primary)' }}
                   >
                     <BookOpen className="h-3.5 w-3.5" />
-                    <span>返回聊天会话</span>
+                    <span>返回存档列表</span>
                   </button>
                 )}
               </div>
@@ -798,7 +818,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                         <div className="space-y-3">
                           <div className="flex items-center justify-between">
                             <span className="font-bold" style={{ color: 'var(--accent-primary)' }}>
-                              纠错编辑 · 第 {fm.turnIndex} 章记忆
+                              纠错编辑 · 第 {fm.turnIndex} 回记忆
                             </span>
                             <div className="flex gap-2">
                               <button onClick={() => setEditingMem(null)} className="df-btn px-3 py-1">
@@ -847,11 +867,11 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                           </label>
                           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                             <label className="flex flex-col gap-1">
-                              <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>在场实体</span>
+                              <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>在场对象</span>
                               <CsvTextInput values={editingMem.presentEntities} onCommit={(values) => setEditingMem({ ...editingMem, presentEntities: values || [] })} placeholder="逗号分隔" className="df-input px-2.5 py-1.5 text-xs" />
                             </label>
                             <label className="flex flex-col gap-1">
-                              <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>提及实体</span>
+                              <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>提及对象</span>
                               <CsvTextInput values={editingMem.mentionedEntities} onCommit={(values) => setEditingMem({ ...editingMem, mentionedEntities: values || [] })} placeholder="逗号分隔" className="df-input px-2.5 py-1.5 text-xs" />
                             </label>
                           </div>
@@ -869,7 +889,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-bold" style={{ color: 'var(--accent-primary)' }}>
-                                第 {fm.turnIndex} 章
+                                第 {fm.turnIndex} 回
                               </span>
                               <span style={{ color: 'var(--text-muted)' }}>
                                 {fm.eraDate}
@@ -1068,7 +1088,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
       {tab === 'loops' && (
         <div className="flex-1 overflow-y-auto p-3 sm:p-6">
           <div className="mx-auto grid max-w-6xl grid-cols-1 gap-5 text-xs lg:grid-cols-12 lg:gap-6">
-            {/* 左 7 列：未决事项管理 */}
+            {/* 左 7 列：伏笔待办管理 */}
             <div className="space-y-4 lg:col-span-7">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex gap-1">
@@ -1126,7 +1146,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                     placeholder="具体内容、条件或后果…"
                     className="df-input w-full p-2.5 text-xs"
                   />
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <input
                       value={newLoopDraft.owner || ''}
                       onChange={(e) => setNewLoopDraft({ ...newLoopDraft, owner: e.target.value })}
@@ -1142,6 +1162,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                     <input
                       type="number"
                       min={0}
+                      max={36500}
                       value={newLoopDraft.triggerAfterDay ?? ''}
                       onChange={(e) =>
                         setNewLoopDraft({
@@ -1167,7 +1188,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
               <div className="space-y-2.5">
                 {filteredLoops.length === 0 ? (
                   <div className="df-card py-10 text-center" style={{ color: 'var(--text-muted)' }}>
-                    当前筛选下无未决事项。
+                    当前筛选下无伏笔待办。
                   </div>
                 ) : (
                   filteredLoops.map((l) => {
@@ -1214,7 +1235,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                               </label>
                               <label className="flex flex-col gap-1">
                                 <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>触发日（留空清除）</span>
-                                <input type="number" min={0} value={editingLoop.triggerAfterDay ?? ''} onChange={(event) => setEditingLoop({ ...editingLoop, triggerAfterDay: event.target.value ? Number(event.target.value) : undefined })} className="df-input h-8 px-2.5 text-xs" />
+                                <input type="number" min={0} max={36500} value={editingLoop.triggerAfterDay ?? ''} onChange={(event) => setEditingLoop({ ...editingLoop, triggerAfterDay: event.target.value ? Number(event.target.value) : undefined })} className="df-input h-8 px-2.5 text-xs" />
                               </label>
                             </div>
                             <div className="grid grid-cols-2 gap-2">
@@ -1227,7 +1248,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                                 <input value={editingLoop.counterparty || ''} onChange={(event) => setEditingLoop({ ...editingLoop, counterparty: event.target.value })} className="df-input h-8 px-2.5 text-xs" />
                               </label>
                             </div>
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                               <input
                                 value={editingLoop.dueHint || ''}
                                 onChange={(e) => setEditingLoop({ ...editingLoop, dueHint: e.target.value })}
@@ -1238,6 +1259,12 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                                 value={editingLoop.resolutionNote || ''}
                                 onChange={(e) => setEditingLoop({ ...editingLoop, resolutionNote: e.target.value })}
                                 placeholder="结案备注"
+                                className="df-input px-2.5 py-1 text-xs"
+                              />
+                              <input
+                                value={editingLoop.exactQuote || ''}
+                                onChange={(e) => setEditingLoop({ ...editingLoop, exactQuote: e.target.value })}
+                                placeholder="原话引用（留空清除）"
                                 className="df-input px-2.5 py-1 text-xs"
                               />
                             </div>
@@ -1481,10 +1508,10 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                 className="w-full"
                 options={[
                   { value: 'all', label: '全部角色' },
-                  { value: 'core', label: '核心' },
-                  { value: 'vip', label: '重要' },
-                  { value: 'promoted', label: '帮手' },
-                  { value: 'minor', label: '龙套' },
+                  { value: 'core', label: CHARACTER_TIER_LABELS.core },
+                  { value: 'vip', label: CHARACTER_TIER_LABELS.vip },
+                  { value: 'promoted', label: CHARACTER_TIER_LABELS.promoted },
+                  { value: 'minor', label: CHARACTER_TIER_LABELS.minor },
                   { value: 'deceased', label: '已故' },
                 ]}
               />
@@ -1759,7 +1786,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                   {onJumpToTurnInPlay && activeSave.l2Volumes[0] && (
                     <button type="button" onClick={() => jumpToTurn(activeSave.l2Volumes[0].fromTurnIndex)} className="df-btn h-8 px-3 text-[11px]">
                       <BookOpen className="h-3.5 w-3.5" />
-                      跳转对应章节区间
+                      跳转对应回合区间
                     </button>
                   )}
                   <button type="button" onClick={handleExportVolumes} className="df-btn h-8 px-3 text-[11px]">
@@ -1772,7 +1799,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
 
             {activeSave.l2Volumes.length === 0 ? (
               <div className="df-card py-14 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                当前尚无已归档的阶段卷宗（推进超过 8 章后将自动归纳早期章节生成卷宗）。
+                当前尚无已归档的阶段卷宗（推进达到归档步长后，将自动归纳早期回合生成卷宗）。
               </div>
             ) : (
               activeSave.l2Volumes.map((v) => (
@@ -1796,7 +1823,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                         className="rounded-full px-2.5 py-0.5 font-mono text-[11px]"
                         style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
                       >
-                        第 {v.fromTurnIndex} – {v.toTurnIndex} 章
+                        第 {v.fromTurnIndex} – {v.toTurnIndex} 回
                       </span>
                       <button
                         type="button"
@@ -1873,7 +1900,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
               <span className="hidden text-[11px] md:inline" style={{ color: 'var(--text-muted)' }}>
                 {activeSave.meta.forkedFromTitle
                   ? `分叉自《${activeSave.meta.forkedFromTitle}》第 ${activeSave.meta.forkedFromTurnIndex ?? 0} 回`
-                  : '时间线 · 支持从任意节点分叉为独立存档或回退至此回'}
+                  : '时间线 · 支持从任意节点分叉为独立存档或删除此回并回退'}
               </span>
             </div>
 
@@ -1904,7 +1931,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                       ...Array.from(new Set(auditEvents.map(({ ev }) => ev.payload.type))).map((type) => ({ value: type, label: EVENT_TYPE_LABELS[type] || type })),
                     ]}
                   />
-                  <DfSelect value={eventSourceFilter} onChange={setEventSourceFilter} size="sm" variant="subtle" className="w-36" title="按来源筛选" options={[{ value: 'all', label: '全部来源' }, { value: 'chronicler', label: '自动场记' }, { value: 'user_edit', label: '手动修改' }, { value: 'system_rule', label: '系统规则' }]} />
+                  <DfSelect value={eventSourceFilter} onChange={setEventSourceFilter} size="sm" variant="subtle" className="w-36" title="按来源筛选" options={[{ value: 'all', label: '全部来源' }, { value: 'chronicler', label: EVENT_SOURCE_LABEL.chronicler }, { value: 'user_edit', label: '手动修改' }, { value: 'system_rule', label: '系统规则' }]} />
                 </>
               )}
             </div>
@@ -1934,7 +1961,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                                 <span className="font-bold" style={{ color: 'var(--accent-primary)' }}>
                                   {node.turnIndex === 0
                                     ? '序幕'
-                                    : `第 ${node.turnIndex} 章`}
+                                    : `第 ${node.turnIndex} 回`}
                                 </span>
                                 {node.aftermathStatus === 'failed' && (
                                   <span
@@ -2035,7 +2062,7 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-mono font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                                第{turnIndex}章
+                                第{turnIndex}回
                               </span>
                               <span
                                 className="rounded px-1.5 py-0.5 text-[10px]"
@@ -2114,11 +2141,11 @@ const performRebuildVolume = async (volumeId: string, volumeIndex: number) => {
       />
       <ConfirmDialog
         open={Boolean(deleteTurnDialog)}
-        title="回退至此回"
+        title={deleteTurnDialog ? `删除第 ${deleteTurnDialog.turnIndex} 回并回退至上一回` : '删除此回并回退'}
         description={deleteTurnDialog
           ? `将移除第 ${deleteTurnDialog.turnIndex} 回及之后全部回合，时间线退回至上一回。此操作不可撤销。`
           : ''}
-        confirmText="确认回退"
+        confirmText="确认删除并回退"
         tone="danger"
         onClose={() => setDeleteTurnDialog(null)}
         onConfirm={() => {

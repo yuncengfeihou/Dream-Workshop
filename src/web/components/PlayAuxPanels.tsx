@@ -388,7 +388,7 @@ export const DirectoryDrawerPanel: React.FC<DirectoryDrawerPanelProps> = ({
         onNotice?.({
           id: `ntc_toc_${Date.now().toString(36)}`,
           level: 'error',
-          stage: '章节目录',
+          stage: '回合目录',
           title: '加载全档目录失败',
           detail,
           createdAt: Date.now(),
@@ -636,7 +636,7 @@ export const DirectoryDrawerPanel: React.FC<DirectoryDrawerPanelProps> = ({
             fontWeight: tab === 'toc' ? 600 : 400,
           }}
         >
-          章节目录
+          回合目录
         </button>
         <button
           type="button"

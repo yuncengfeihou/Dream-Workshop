@@ -585,7 +585,15 @@ export function registerPresetRoutes(deps: PresetRouteDeps): void {
   });
 
   app.delete('/api/presets/:id/modules/:moduleId', (c) => {
-    const updated = presetEngine.deleteModule(c.req.param('id'), c.req.param('moduleId'));
+    const moduleId = c.req.param('moduleId');
+    const preset = presetEngine.get(c.req.param('id'));
+    if (preset && preset.modules.length <= 1 && preset.modules.some((m) => m.id === moduleId)) {
+      return c.json(
+        { code: 'LAST_MODULE_PROTECTED', error: '至少保留 1 条预设模块，不可删除最后一条' },
+        400,
+      );
+    }
+    const updated = presetEngine.deleteModule(c.req.param('id'), moduleId);
     return c.json({ preset: updated });
   });
 

@@ -1,6 +1,6 @@
 /**
  * DreamForge 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T87：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13/v0.14/v0.15 交互契约回归。
+ * 覆盖 T1–T88：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13–v0.16 交互/缺陷修复契约回归。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -47,6 +47,7 @@ import type {
   StoryArcCompass,
   StoryDirective,
   StorySpark,
+  TextTransformRule,
   TurnInspectPromptSegment,
   TurnInspectSnapshot,
   TurnRecord,
@@ -122,6 +123,7 @@ import {
   buildWorldExtensionContextText,
   formatLayer0SettledReceipt,
   sanitizeInheritedActionIntent,
+  summarizeStagedStateEventsDiff,
   validateAndNormalizeActionIntent,
   validateUserStateEventsAgainstMeta,
 } from '../../src/server/engine/context/user-state-validation.js';
@@ -220,7 +222,7 @@ import {
   rerankMemories,
   wrapXmlSection,
 } from '../../src/server/llm/retrieval.js';
-import { LocalGraphFtsRouterProvider } from '../../src/server/llm/router-provider.js';
+import { LlmFastRouterProvider, LocalGraphFtsRouterProvider } from '../../src/server/llm/router-provider.js';
 import {
   buildDefaultNativePreset,
   DEFAULT_NATIVE_PRESET_ID,
@@ -620,10 +622,329 @@ function moduleItemsOf(state: LiveWorldState, moduleId: string): Array<{ name: s
   return m && m.kind === 'item_list' ? m.items : [];
 }
 
+async function runV016RegressionTests(
+  meta: WorldPackMeta,
+  initState: LiveWorldState,
+  baseEntities: WorldPackEntity[],
+): Promise<void> {
+    // ==================== T88: v0.16 缺陷修复回归断言（装饰块/模板优先/快路由截断与分层封顶/初始态与投影器清空/伏笔引用清空/角色清空大区/收据序列化） ====================
+    {
+      const defaultRules88 = mergeTextRules(TEXT_RULE_COMPONENT_TEMPLATES);
+      const promptOrnament88 = applyTextRules(
+        '<df-ornament type="status">测试</df-ornament>正文',
+        defaultRules88,
+        'for_prompt',
+      );
+      assert.equal(promptOrnament88.includes('测试'), false, 'T88: for_prompt 必须彻底剥离带属性 df-ornament 内文本');
+      assert.equal(promptOrnament88.includes('df-ornament'), false, 'T88: for_prompt 不得残留带属性 df-ornament 标签');
+      assert.ok(promptOrnament88.includes('正文'), 'T88: for_prompt 剥离装饰块不得误删正文');
+      const displayOrnament88 = parseDisplayBlocks(
+        '<df-ornament type="status">测试</df-ornament>',
+        defaultRules88,
+      );
+      assert.ok(
+        displayOrnament88.some((block) => block.type === 'scene_banner' && block.text === '测试'),
+        'T88: for_display 必须正确渲染带属性 df-ornament 为 scene_banner',
+      );
+      const sceneBannerRule88: TextTransformRule = {
+        id: 't88_scene_banner_body',
+        name: '测试定场横幅',
+        enabled: true,
+        scope: 'for_display',
+        pattern: '<stage>([^<]+)</stage>',
+        flags: 'gi',
+        component: 'scene_banner',
+        componentConfig: { bodyTemplate: '【$1】' },
+        order: 5,
+      };
+      const bannerBlocks88 = parseDisplayBlocks('<stage>雪夜</stage>', [...defaultRules88, sceneBannerRule88]);
+      assert.ok(
+        bannerBlocks88.some((block) => block.type === 'scene_banner' && block.text === '【雪夜】'),
+        'T88: scene_banner 正则含捕获组时必须优先采用 bodyTemplate',
+      );
+
+      const meterState88 = makeGenericState('北境·雪原驿');
+      meterState88.protagonist.meters = { hp: 80, mp: 40 };
+      const meterMerged88 = mergeInitialStatePatch(meterState88, {
+        protagonist: { meters: { hp: null } },
+      });
+      assert.equal(Object.hasOwn(meterMerged88.protagonist.meters, 'hp'), false, 'T88: meters null 必须删除 hp 键');
+      assert.equal(meterMerged88.protagonist.meters.mp, 40, 'T88: meters null 删除 hp 时必须保留其余键');
+
+      // 经 EntityCanonicalizer 完整链路验证 owner: "" 不会被抹为 undefined
+      const projectionState88 = makeGenericState('北境·雪原驿');
+      projectionState88.characters['沈砚'] = {
+        status: '活跃',
+        role: '同伴',
+        attitude: '信任',
+        delta: '同行',
+        location: '北境·雪原驿',
+        region: '北境',
+        tier: 'core',
+        cse: { core: '', adaptive: '', situational: '' },
+        directedStances: {},
+        cseHistory: [],
+      };
+      const multiRegionMeta88: WorldPackMeta = {
+        ...meta,
+        capabilities: { ...(meta.capabilities || {}), regions: true },
+        regions: [
+          { id: 'reg_north', name: '北境', aliases: [] },
+          { id: 'reg_capital', name: '都城', aliases: [] },
+        ],
+      };
+      const charCanon88 = new EntityCanonicalizer({ entities: baseEntities, state: projectionState88 });
+      const weCanon88 = new WorldEntityCanonicalizer({ entities: baseEntities, state: projectionState88 });
+      const canonicalizedClearEv88 = weCanon88.canonicalizeEvent(
+        charCanon88.canonicalizeEvent({
+          type: 'WORLD_ENTITY_UPSERTED',
+          kind: 'item',
+          name: '测试罗盘',
+          count: null,
+          owner: '',
+          region: '',
+          summary: '清空数量物主与大区',
+        }),
+      );
+      assert.equal(
+        canonicalizedClearEv88.type === 'WORLD_ENTITY_UPSERTED' && canonicalizedClearEv88.owner,
+        '',
+        'T88: EntityCanonicalizer.canonicalizeEvent 必须保留 owner:"" 语义而非转换为 undefined',
+      );
+      const projectionEvents88: StoredDomainEvent[] = [
+        makeStoredEvent('t88_ent_1', 't88_t1', 'user_edit', {
+          type: 'WORLD_ENTITY_UPSERTED',
+          kind: 'item',
+          name: '测试罗盘',
+          status: 'active',
+          region: '北境',
+          owner: '沈砚',
+          count: 2,
+          summary: '初始数量',
+        }),
+        makeStoredEvent('t88_ent_2', 't88_t2', 'user_edit', canonicalizedClearEv88),
+        makeStoredEvent('t88_loop_1', 't88_t1', 'chronicler', {
+          type: 'OPEN_LOOP_UPSERTED',
+          loopId: 't88_loop',
+          kind: 'promise',
+          title: '旧约',
+          detail: '测试伏笔引用',
+          exactQuote: '你欠我一顿酒',
+          status: 'open',
+        }),
+        makeStoredEvent('t88_loop_neg', 't88_t2', 'chronicler', {
+          type: 'OPEN_LOOP_UPSERTED',
+          loopId: 't88_loop',
+          kind: 'promise',
+          title: '旧约',
+          detail: '测试非人工清空被忽略',
+          status: 'open',
+          clearFields: ['exactQuote'],
+        }),
+      ];
+      const projectedNeg88 = projectWorldState(projectionState88, projectionEvents88, multiRegionMeta88);
+      const loopNeg88 = projectedNeg88.openLoops.find((loop) => loop.loopId === 't88_loop');
+      assert.equal(
+        loopNeg88?.exactQuote,
+        '你欠我一顿酒',
+        'T88: 非 user_edit（chronicler）携带 clearFields exactQuote 必须被忽略并保留原话',
+      );
+      const projectionEventsClear88: StoredDomainEvent[] = [
+        ...projectionEvents88,
+        makeStoredEvent('t88_loop_2', 't88_t3', 'user_edit', {
+          type: 'OPEN_LOOP_UPSERTED',
+          loopId: 't88_loop',
+          kind: 'promise',
+          title: '旧约',
+          detail: '测试伏笔引用',
+          status: 'open',
+          clearFields: ['exactQuote'],
+        }),
+        // 非人工清空角色 region 不生效；人工清空角色 region 生效且不从 location 反推
+        makeStoredEvent('t88_char_neg', 't88_t3', 'chronicler', {
+          type: 'ENTITY_UPDATED',
+          name: '沈砚',
+          location: '北境·雪原驿',
+          region: '',
+        }),
+      ];
+      const projectedCharNeg88 = projectWorldState(projectionState88, projectionEventsClear88, multiRegionMeta88);
+      assert.equal(
+        projectedCharNeg88.characters['沈砚']?.region,
+        '北境',
+        'T88: chronicler 传 region:"" 不得清空运行态角色 region',
+      );
+      const projected88 = projectWorldState(
+        projectionState88,
+        [
+          ...projectionEventsClear88,
+          makeStoredEvent('t88_char_clear', 't88_t4', 'user_edit', {
+            type: 'ENTITY_UPDATED',
+            name: '沈砚',
+            location: '北境·雪原驿',
+            region: '',
+          }),
+        ],
+        multiRegionMeta88,
+      );
+      const ent88 = Object.values(projected88.worldEntities || {}).find((ent) => ent.name.includes('测试罗盘'));
+      assert.ok(ent88, 'T88: 投影后应能定位测试罗盘');
+      assert.equal(Object.hasOwn(ent88!, 'count'), false, 'T88: count:null 投影必须删除数量键');
+      assert.equal(Object.hasOwn(ent88!, 'owner'), false, 'T88: owner:"" 投影必须删除物主键');
+      assert.equal(Object.hasOwn(ent88!, 'region'), false, 'T88: region:"" 投影必须删除大区键');
+      assert.equal(
+        Object.hasOwn(projected88.characters['沈砚']!, 'region'),
+        false,
+        'T88: user_edit 传 region:"" 必须清空运行态角色 region 且不得被 location 反推',
+      );
+      const loop88 = projected88.openLoops.find((loop) => loop.loopId === 't88_loop');
+      assert.ok(loop88, 'T88: 投影后应保留伏笔待办');
+      assert.equal(loop88!.exactQuote, undefined, 'T88: user_edit clearFields exactQuote 必须清空原话引用');
+
+      // Pass 3 收据与 Pass 2 diff 不得把 count: null 序列化为 ×null 或 → 0
+      const receipt88 = formatLayer0SettledReceipt(
+        [
+          makeStoredEvent('t88_rec', 't88_t2', 'user_edit', {
+            type: 'WORLD_ENTITY_UPSERTED',
+            kind: 'item',
+            name: '测试罗盘',
+            count: null,
+          }),
+        ],
+        multiRegionMeta88,
+      );
+      assert.equal(receipt88.includes('×null'), false, 'T88: Pass 3 layer0 收据不得出现 ×null');
+      assert.ok(receipt88.includes('清除数量'), 'T88: Pass 3 layer0 收据应对 count:null 注明清除数量');
+      const stateWithCount88 = projectWorldState(
+        projectionState88,
+        [projectionEvents88[0]],
+        multiRegionMeta88,
+      );
+      const diffLines88 = summarizeStagedStateEventsDiff({
+        stateBeforeStage4: stateWithCount88,
+        stagedEvents: [canonicalizedClearEv88],
+        wpMeta: multiRegionMeta88,
+        allEntities: baseEntities,
+        charCanonicalizer: charCanon88,
+        weCanonicalizer: weCanon88,
+      });
+      assert.ok(
+        diffLines88.some((line) => line.includes('不限') && !line.includes('→ 0')),
+        `T88: Pass 2 diff 清空数量应输出「不限」而非「→ 0」，实际：${diffLines88.join(' | ')}`,
+      );
+
+      const settingsExisted88 = fs.existsSync(ENGINE_SETTINGS_PATH);
+      const previousSettings88 = settingsExisted88 ? fs.readFileSync(ENGINE_SETTINGS_PATH) : null;
+      const previousFetch88 = globalThis.fetch;
+      let capturedRouterPrompt88 = '';
+      try {
+        updateEngineSettings(
+          {
+            models: {
+              logic: {
+                apiKey: 't88-test-key',
+                baseUrl: 'https://logic.invalid/v1/chat/completions',
+                model: 't88-router-model',
+                protocol: 'openai_chat',
+              },
+            },
+          },
+          true,
+        );
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('logic.invalid')) {
+            const body = JSON.parse(String(init?.body || '{}')) as {
+              messages?: Array<{ content?: unknown }>;
+            };
+            capturedRouterPrompt88 = JSON.stringify(body.messages || []);
+            return new Response(
+              JSON.stringify({
+                id: 'chatcmpl_t88',
+                choices: [{ message: { role: 'assistant', content: JSON.stringify({ scores: {} }) }, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 10, completion_tokens: 5 },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          return new Response('{}', { status: 200 });
+        }) as typeof fetch;
+        // 60 个同区低权重词条 + 1 个跨区超高权重词条（2500）：priority 加分已封顶 [0,10]，不得挤出同区词条
+        const routerEntities88: WorldPackEntity[] = Array.from({ length: 60 }, (_, i) => ({
+          ...baseEntities[0],
+          id: `ent_same_low_${i}`,
+          comment: `同区低权词条${i}`,
+          category: 'rule',
+          mvuNames: [],
+          aliases: [],
+          keywords: [],
+          region: '北境',
+          directoryVisibility: 'auto',
+          priority: 1,
+        }));
+        routerEntities88.push({
+          ...routerEntities88[0],
+          id: 'ent_cross_huge_priority',
+          comment: '跨区超高权词条',
+          region: '都城',
+          priority: 2500,
+        });
+        const fastRouter88 = new LlmFastRouterProvider();
+        const routeRes88 = await fastRouter88.routeEntities({
+          querySurface: '日常巡视',
+          userInputText: '继续沿路前行',
+          sceneMap: {},
+          entities: routerEntities88,
+          state: { ...initState, world: { ...initState.world, region: '北境' } },
+          currentRegion: '北境',
+          worldPack: { getMeta: () => multiRegionMeta88 } as unknown as WorldPackStore,
+        });
+        assert.equal(routeRes88.usedFallback, false, 'T88: llm_fast 路由不得异常降级');
+        assert.equal(
+          capturedRouterPrompt88.includes('ent_cross_huge_priority'),
+          false,
+          'T88: priority 加分封顶 [0,10]，跨区超高权词条不得挤出 60 个同区词条',
+        );
+        // 同层内高 priority 优先保留
+        const sameLayerEntities88: WorldPackEntity[] = Array.from({ length: 70 }, (_, i) => ({
+          ...routerEntities88[0],
+          id: `ent_low_${i}`,
+          comment: `低优先级词条${i}`,
+          region: '通用',
+          priority: 1,
+        }));
+        sameLayerEntities88.push({
+          ...sameLayerEntities88[0],
+          id: 'ent_high_priority',
+          comment: '高优先级词条',
+          priority: 1000,
+        });
+        capturedRouterPrompt88 = '';
+        await fastRouter88.routeEntities({
+          querySurface: '日常巡视',
+          userInputText: '继续沿路前行',
+          sceneMap: {},
+          entities: sameLayerEntities88,
+          state: initState,
+          worldPack: { getMeta: () => meta } as unknown as WorldPackStore,
+        });
+        assert.ok(capturedRouterPrompt88.includes('ent_high_priority'), 'T88: 同层超 60 候选截断时必须优先保留高 priority 词条');
+        assert.equal(capturedRouterPrompt88.includes('ent_low_69'), false, 'T88: 低优先级词条应被 60 候选窗口截断');
+      } finally {
+        globalThis.fetch = previousFetch88;
+        if (previousSettings88) fs.writeFileSync(ENGINE_SETTINGS_PATH, previousSettings88);
+        else fs.rmSync(ENGINE_SETTINGS_PATH, { force: true });
+        invalidateEngineConfigCache();
+      }
+
+      console.log('✅ T88 装饰块剥离/bodyTemplate 优先/快路由封顶与排序/全链路清空与收据序列化回归 PASSED');
+    }
+}
+
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.16.0 不变量与资产契约对抗测试（T1–T87）...\n');
+    console.log('🛡️ 启动 DreamForge v0.16.0 不变量与资产契约对抗测试（T1–T88）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -8708,19 +9029,27 @@ async function runTests() {
         const failPath61 = path.join(dirs61[1], `${failMeta61.id}.worldpack.sqlite`);
         const failWp61 = seedWorldPack(failPath61, failMeta61, state61, [impactEntity61], [], [{ id: 'op61', title: '序幕', description: 'd', content: '开场' }]);
         failWp61.close();
-        const failRes61 = await request61(`/api/worldpacks/${failMeta61.id}/initial-state`, 'PATCH', { protagonist: { name: '新主角' }, world: { location: '未知地点' } });
-        assert.equal(failRes61.status, 400, 'T61: 对齐候选未通过体检必须 400');
+        const failRes61 = await request61(`/api/worldpacks/${failMeta61.id}/initial-state`, 'PATCH', { world: { phase: 99 } });
+        assert.equal(failRes61.status, 400, 'T61: 初始状态格式非法必须 400');
         const failWpAfter61 = new WorldPackStore(failPath61);
-        assert.equal(failWpAfter61.getMeta().protagonistName, '旧主角', 'T61: 体检失败不得写 meta');
-        assert.equal(failWpAfter61.getInitialState().protagonist.name, '旧主角', 'T61: 体检失败不得写 initial state');
+        assert.equal(failWpAfter61.getMeta().protagonistName, '旧主角', 'T61: 格式失败不得写 meta');
+        assert.equal(failWpAfter61.getInitialState().protagonist.name, '旧主角', 'T61: 格式失败不得写 initial state');
         failWpAfter61.close();
 
+        // v0.16 差量体检：已有无关基线 error 不得阻塞对初始状态的合法修改
+        const deltaBaselineRes61 = await request61(`/api/worldpacks/${failMeta61.id}/initial-state`, 'PATCH', { protagonist: { name: '新主角' } });
+        assert.equal(deltaBaselineRes61.status, 200, 'T61: 无关基线 error 不得阻塞 initial-state 合法修改');
+        const failWpAfterDelta61 = new WorldPackStore(failPath61);
+        assert.equal(failWpAfterDelta61.getMeta().protagonistName, '新主角', 'T61: 差量通过后必须写 meta');
+        assert.equal(failWpAfterDelta61.getInitialState().protagonist.name, '新主角', 'T61: 差量通过后必须写 initial state');
+        failWpAfterDelta61.close();
+
         assert.equal((await request61(`/api/worldpacks/${failMeta61.id}/lint`, 'POST', [])).status, 400, 'T61: POST /lint 非对象请求体必须 400');
-        const lintRenameRes61 = await request61(`/api/worldpacks/${failMeta61.id}/lint`, 'POST', { meta: { protagonistName: '新主角' } });
+        const lintRenameRes61 = await request61(`/api/worldpacks/${failMeta61.id}/lint`, 'POST', { meta: { protagonistName: '只读候选' } });
         assert.equal(lintRenameRes61.status, 200, 'T61: POST /lint 改名候选必须只读体检');
         const failWpAfterLint61 = new WorldPackStore(failPath61);
-        assert.equal(failWpAfterLint61.getMeta().protagonistName, '旧主角', 'T61: POST /lint 不得写 meta');
-        assert.equal(failWpAfterLint61.getInitialState().protagonist.name, '旧主角', 'T61: POST /lint 不得写 initial state');
+        assert.equal(failWpAfterLint61.getMeta().protagonistName, '新主角', 'T61: POST /lint 不得写 meta');
+        assert.equal(failWpAfterLint61.getInitialState().protagonist.name, '新主角', 'T61: POST /lint 不得写 initial state');
         failWpAfterLint61.close();
         console.log('✅ T61 开场继承 / 动态持有条件 / 改名精确对齐与只读预检 PASSED');
       } finally {
@@ -13485,7 +13814,9 @@ async function runTests() {
       console.log('✅ T83 fixed 作品拦截非默认面具 + initialBaseAge 落盘与 switchOpening 保留 PASSED');
     }
 
-    console.log('\n🎉 DreamForge v0.16.0 应用插件系统契约对抗套件（T1–T87）全部通过！');
+    await runV016RegressionTests(meta, initState, baseEntities);
+
+    console.log('\n🎉 DreamForge v0.16.0 应用插件系统与全站缺陷修复契约对抗套件（T1–T88）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }

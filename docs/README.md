@@ -1,8 +1,8 @@
 # 造梦工坊（DreamForge）文档与测试索引
 
 > **引擎版本**：`DreamForge v0.16.0`（`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，静态业务路由 `144` 条，服务端口 `127.0.0.1:3789`）
-> **当前状态**　v0.16.0 应用插件系统已完成 Batch 1–6 施工、两轮独立复核（R-01 ~ R-38）、插件系统工程化补完（`PL-01 ~ PL-25` 全绿）以及首个全栈应用插件 `plugins/hypno-link/` 主审验收归档（`test:hypno-link` R1-A~R1-F 与 V2 双端实机目检通过）；已完成 2026-12-20 预设分离 / 定场格式移除 / 排序统一改造与全仓只读深度审计，待第三方 Agent 按活跃施工方案收口。
-> **活跃方案**　[[未开工]全站缺陷修复、交互打磨与术语统一施工方案](./design/%5B未开工%5D全站缺陷修复、交互打磨与术语统一施工方案.md) ｜ [常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[已完成]HYPNO-LINK 应用插件移植施工方案](./design/archive/%5B已完成%5DHYPNO-LINK应用插件移植施工方案.md)（已归档） ｜ [[已完成]应用界面与阅读体验调整施工方案](./design/archive/%5B已完成%5D应用界面与阅读体验调整施工方案.md)（已归档） ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
+> **当前状态**　v0.16.0 应用插件系统已完成 Batch 1–6 施工、两轮独立复核（R-01 ~ R-38）、插件系统工程化补完（`PL-01 ~ PL-25` 全绿）以及首个全栈应用插件 `plugins/hypno-link/` 主审验收归档（`test:hypno-link` R1-A~R1-F 与 V2 双端实机目检通过）；已完成 2026-12-20 预设分离 / 定场格式移除 / 排序统一改造与全仓只读深度审计；第三方已完成《全站缺陷修复、交互打磨与术语统一施工方案》Batch 1–6 的 V1 / V2，主审已完成 V3 独立复核并顺手修正 5 处 Batch 5 术语残留；当前处于用户复审阶段，暂未归档。
+> **活跃方案**　[[正在进行]全站缺陷修复、交互打磨与术语统一施工方案](./design/%5B正在进行%5D全站缺陷修复、交互打磨与术语统一施工方案.md) ｜ [常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[已完成]HYPNO-LINK 应用插件移植施工方案](./design/archive/%5B已完成%5DHYPNO-LINK应用插件移植施工方案.md)（已归档） ｜ [[已完成]应用界面与阅读体验调整施工方案](./design/archive/%5B已完成%5D应用界面与阅读体验调整施工方案.md)（已归档） ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
 
 ---
@@ -21,7 +21,7 @@
     │   └── 应用插件开发指南.md                     # v0.16 应用插件开发指南：manifest、Server/Client SDK、生命周期与安全模式
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
-    │   ├── [未开工]全站缺陷修复、交互打磨与术语统一施工方案.md # 【待第三方施工】Batch 1–6：P1 实锤 Bug、清空语义、未保存拦截、触屏 ≡ 拖拽/窄屏布局、全站术语大一统与去黑话（零 Schema / 144 路由）
+    │   ├── [正在进行]全站缺陷修复、交互打磨与术语统一施工方案.md # 【用户复审中】Batch 1–6：P1 实锤 Bug、清空语义、未保存拦截、触屏 ≡ 拖拽/窄屏布局、全站术语大一统与去黑话（零 Schema / 144 路由）
     │   └── archive/                           # 【已完成方案历史归档（24 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
     │       ├── [已完成]HYPNO-LINK应用插件移植施工方案.md # 【2026-12-19 已验收归档】独立全栈应用插件 plugins/hypno-link/（零 Schema 变更 / 三层存储 / 异步心声附件 / R1-A~F & V2 双端实机通过）
     │       ├── [已完成]造梦工坊v0.16应用插件系统架构与施工方案.md # 【v0.16.0 已验收归档】全栈应用插件体系：共享宿主子进程、方案B硬链接降级、18条路由、Termux跨平台与P1–P10铁律（SAVE=10 / 142路由）
@@ -82,7 +82,7 @@
 | `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
 | `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
 | `pnpm run test:text-llm` | [verify-text-llm.ts](../scripts/suites/verify-text-llm.ts) | ~1s / 无模型费 | **v0.11 三协议文本 LLM 离线回归**：本机 Mock Server 验证 `anthropic_messages` / `openai_chat` / `openai_responses` 非流式与缓存 Usage、严格 JSON、SSE Thinking 隔离、`response.failed`、4xx 不重试、`AbortSignal` 与 `draftModels` 无副作用探测 |
-| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~15s / 无主笔费 | **核心契约对抗测试 T1–T87**（覆盖生命周期/WorldPack v6/Save v10/Preset v5 单一真源契约、PMI+PPR/逃生舱 T46–T49、剧情推进与双形态呼吸导演 T50–T55、场记严审重抽/动态主角持有/身份隔离/长档窗口外重抽 T56–T63、缓存诊断/卷宗锚点/多跳取证与畸形环境变量安全降级 T64–T68、v0.13 交互契约 T69–T73、v0.14 创作工坊重组/叙事模式真值表 T74–T77、v0.15 `{{user}}` 全链路/全状态对齐/L0 同源与面具冻结隔离 T78–T83，以及 v0.16 插件 L2 隔离/确定性重放/附件版本解耦/分叉媒体隔离 T84–T87） |
+| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~15s / 无主笔费 | **核心契约对抗测试 T1–T88**（覆盖生命周期/WorldPack v6/Save v10/Preset v5 单一真源契约、PMI+PPR/逃生舱 T46–T49、剧情推进与双形态呼吸导演 T50–T55、场记严审重抽/动态主角持有/身份隔离/长档窗口外重抽 T56–T63、缓存诊断/卷宗锚点/多跳取证与畸形环境变量安全降级 T64–T68、v0.13 交互契约 T69–T73、v0.14 创作工坊重组/叙事模式真值表 T74–T77、v0.15 `{{user}}` 全链路/全状态对齐/L0 同源与面具冻结隔离 T78–T83、v0.16 插件 L2 隔离/确定性重放/附件版本解耦/分叉媒体隔离 T84–T87，以及全站缺陷修复与清空/封顶/收据序列化回归 T88） |
 | `pnpm run test:batch-d` | [verify-batch-d.ts](../scripts/suites/verify-batch-d.ts) | ~4s / 无模型费 | **v0.7 Batch D 全栈体验闭环验收**：5 套开局模板创建与 0 error/warn 体检、确定性 `state-events` 微调与模块休眠/指令核销、实体/NPC 固化升格与 409 重名防线/显式 `merge`、`POST /api/worldpacks/:id/lint` 无副作用草稿预检 |
 | `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **23 项**静态契约体检门禁（原有 22 项 + `INVALID_METER_TURN_LIMIT`；`error=0` 方可通过） |
 | `pnpm run upgrade:assets` | [upgrade-local-assets-v4.ts](../scripts/suites/upgrade-local-assets-v4.ts) | ~2s / 无 API | 本地资产 v3/v4→WP v4 / Preset v5 离线升级：先 `VACUUM INTO` 热备至 `data/backups/pre-v011-*`，迁移特殊篇幅/词表至专属预设并清理 `ui-state.json` 已淘汰主题；不读写真实存档 |
@@ -93,7 +93,7 @@
 | :--- | :--- | :--- |
 | `pnpm run test:phase1` | [verify-phase1.ts](../scripts/suites/verify-phase1.ts) | P1.0–P1.5（`4→8`/`6→12` 分区、别名归一化、乐观锁、L2 归档、21 轮实跑 + 润色重场记；可加 `-- --skip-live-writer` 跳过主笔） |
 | `pnpm run test:phase2` | [verify-phase2.ts](../scripts/suites/verify-phase2.ts) | WorldPack v6、核心文件 0 硬编码、Preset v5 五槽编译器、三作用域规则、RouterProvider、纯原创科幻卡实跑 |
-| `pnpm run test:phase3` | [verify-phase3.ts](../scripts/suites/verify-phase3.ts) | 全源码 0 硬编码、M1-0 142 条独立静态路由清单与双实例隔离、3 套核心主题皮肤切换、全套 REST CRUD、`defaultPresetId` / `409 PRESET_IN_USE` / JSON v5 `bundledPreset` 导入导出、Preset v5 CRUD/Preview、`tree?toc=1`/`search?matchIn`/收藏过滤、PATCH 批量草稿/开场白稀疏覆盖/`sidebarDefaultOpen`/模型连通体检端点 |
+| `pnpm run test:phase3` | [verify-phase3.ts](../scripts/suites/verify-phase3.ts) | 全源码 0 硬编码、M1-0 144 条独立静态路由清单与双实例隔离、3 套核心主题皮肤切换、全套 REST CRUD、`PUT /presets/:id/default` / `409 PRESET_IN_USE` / `LAST_MODULE_PROTECTED` / JSON v5 `bundledPreset` 导入导出、Preset v5 CRUD/Preview、`tree?toc=1`/`search?matchIn`/收藏过滤、PATCH 批量草稿/开场白稀疏覆盖/`sidebarDefaultOpen`/模型连通体检端点，以及 v0.16 `[3.6]` 缺陷修复全链路 HTTP 回归 |
 | `pnpm run test:phase4` | [verify-phase4.ts](../scripts/suites/verify-phase4.ts) | 全源码 0 硬编码、iframe 沙盒审计、SDK 编译、7 种组件 React 渲染与 Markdown 降级、P4-R2/R4 三切片隔离与折叠、M2-0/M2-1 三切片/开场白同源预览/玩法开关合卡/叙事模式源码防线、DAG 投影、ST 原有资产零污染 |
 | `pnpm run test:phase5` | [verify-phase5.ts](../scripts/suites/verify-phase5.ts) | 105 文件 0 硬编码 + `tiered_auto/adaptive` + 1000 轮三线高潮/隐喻/10 负例 + 千轮真主笔校准（可加 `-- --skip-live-writer`） |
 | `pnpm run playtest` | [smoke-playtest.ts](../scripts/suites/smoke-playtest.ts) | 单轮隔离实机冒烟：真实存档只读 `VACUUM INTO` + 临时 `data/`，验证主笔流式与真实场记闭合，源存档零修改 |

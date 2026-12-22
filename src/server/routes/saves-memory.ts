@@ -8,6 +8,24 @@ import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
 import { embedSingle, getLastEmbeddingError } from '../llm/embedding.js';
 import type { SaveMemoryRouteDeps } from './route-deps.js';
 
+const MAX_TRIGGER_AFTER_DAY = 36500;
+
+function parseTriggerAfterDay(
+  raw: unknown,
+  allowNull: boolean,
+): { ok: true; value: number | null | undefined } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (raw === null) return { ok: true, value: allowNull ? null : undefined };
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return { ok: false, error: 'triggerAfterDay 必须为 0–36500 之间的有限数字' };
+  }
+  const rounded = Math.round(raw);
+  if (rounded < 0 || rounded > MAX_TRIGGER_AFTER_DAY) {
+    return { ok: false, error: 'triggerAfterDay 必须在 0–36500 之间' };
+  }
+  return { ok: true, value: rounded };
+}
+
 export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
   const { app, openSave, openWorldPack, lifecycle, presetEngine, projectCanonicalState } = deps;
 
@@ -110,6 +128,9 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
   app.post('/api/saves/:id/open-loops', async (c) => {
     const body = (await c.req.json()) as Partial<OpenLoopItem>;
     if (!body.title?.trim()) return c.json({ error: '事项标题不能为空' }, 400);
+    const triggerParsed = parseTriggerAfterDay(body.triggerAfterDay, false);
+    if (!triggerParsed.ok) return c.json({ error: triggerParsed.error }, 400);
+    const triggerAfterDay = triggerParsed.value === null ? undefined : triggerParsed.value;
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),
       label: '新增伏笔事项',
@@ -130,10 +151,7 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
               owner: body.owner?.trim() || undefined,
               counterparty: body.counterparty?.trim() || undefined,
               dueHint: body.dueHint?.trim() || undefined,
-              triggerAfterDay:
-                typeof body.triggerAfterDay === 'number' && Number.isFinite(body.triggerAfterDay)
-                  ? Math.max(0, Math.round(body.triggerAfterDay))
-                  : undefined,
+              triggerAfterDay,
               exactQuote: body.exactQuote?.trim() || undefined,
               status: body.status || 'open',
               tensionStage: body.tensionStage,
@@ -149,14 +167,17 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
 
   app.patch('/api/saves/:id/open-loops/:loopId', async (c) => {
     const loopId = c.req.param('loopId');
-    const body = (await c.req.json()) as Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage'>> & {
+    const body = (await c.req.json()) as Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage' | 'exactQuote'>> & {
       owner?: string | null;
       counterparty?: string | null;
       dueHint?: string | null;
       resolutionNote?: string | null;
       triggerAfterDay?: number | null;
       tensionStage?: OpenLoopItem['tensionStage'] | null;
+      exactQuote?: string | null;
     };
+    const triggerParsed = parseTriggerAfterDay(body.triggerAfterDay, true);
+    if (!triggerParsed.ok) return c.json({ error: triggerParsed.error }, 400);
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),
       label: '更新伏笔事项',
@@ -168,13 +189,16 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
         const existing = curState.openLoops.find((l) => l.loopId === loopId);
         if (!existing) return c.json({ error: `OpenLoop not found: ${loopId}` }, 404);
 
-        const clearFields: Array<'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage'> = [];
+        const clearFields: Array<'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage' | 'exactQuote'> = [];
         if (body.owner === null || body.owner?.trim() === '') clearFields.push('owner');
         if (body.counterparty === null || body.counterparty?.trim() === '') clearFields.push('counterparty');
         if (body.dueHint === null || body.dueHint?.trim() === '') clearFields.push('dueHint');
         if (body.resolutionNote === null || body.resolutionNote?.trim() === '') clearFields.push('resolutionNote');
         if (body.triggerAfterDay === null) clearFields.push('triggerAfterDay');
         if (body.tensionStage === null) clearFields.push('tensionStage');
+        if (body.exactQuote === null || (typeof body.exactQuote === 'string' && body.exactQuote.trim() === '')) {
+          clearFields.push('exactQuote');
+        }
 
         const inserted = store.appendDomainEvents(meta.headTurnId, [
           {
@@ -190,12 +214,17 @@ export function registerSaveMemoryRoutes(deps: SaveMemoryRouteDeps): void {
                 body.counterparty !== undefined ? body.counterparty?.trim() || undefined : existing.counterparty,
               dueHint: body.dueHint !== undefined ? body.dueHint?.trim() || undefined : existing.dueHint,
               triggerAfterDay:
-                body.triggerAfterDay !== undefined
-                  ? typeof body.triggerAfterDay === 'number' && Number.isFinite(body.triggerAfterDay)
-                    ? Math.max(0, Math.round(body.triggerAfterDay))
-                    : undefined
-                  : existing.triggerAfterDay,
-              exactQuote: body.exactQuote !== undefined ? body.exactQuote.trim() || undefined : existing.exactQuote,
+                triggerParsed.value === null
+                  ? undefined
+                  : triggerParsed.value !== undefined
+                    ? triggerParsed.value
+                    : existing.triggerAfterDay,
+              exactQuote:
+                body.exactQuote === null
+                  ? undefined
+                  : body.exactQuote !== undefined
+                    ? body.exactQuote.trim() || undefined
+                    : existing.exactQuote,
               status: body.status ?? existing.status,
               tensionStage: body.tensionStage === null ? undefined : body.tensionStage ?? existing.tensionStage,
               resolutionNote:

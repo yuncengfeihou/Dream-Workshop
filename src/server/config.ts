@@ -277,6 +277,32 @@ function clampTimeout(raw: unknown, fallback: number, min = 3000, max = 600_000)
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+const MODEL_TIMEOUT_BOUNDS: Record<ModelEndpointKey, { min: number; max: number; label: string }> = {
+  writer: { min: 15_000, max: 600_000, label: '主笔通道' },
+  logic: { min: 15_000, max: 600_000, label: '逻辑通道' },
+  fastRewrite: { min: 5_000, max: 120_000, label: '快改写通道' },
+  embedding: { min: 5_000, max: 120_000, label: '向量通道' },
+  rerank: { min: 5_000, max: 120_000, label: '重排通道' },
+  jev: { min: 3_000, max: 120_000, label: 'Jev 通道' },
+};
+
+function validateModelTimeoutMs(key: ModelEndpointKey, raw: unknown): number {
+  const bounds = MODEL_TIMEOUT_BOUNDS[key];
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    throw new SettingsValidationError(
+      `${bounds.label}超时时间必须为 ${bounds.min / 1000}–${bounds.max / 1000} 秒之间的有限数字`,
+      'INVALID_TIMEOUT_MS',
+    );
+  }
+  if (raw < bounds.min || raw > bounds.max) {
+    throw new SettingsValidationError(
+      `${bounds.label}超时时间必须在 ${bounds.min / 1000}–${bounds.max / 1000} 秒之间，收到 ${raw} ms`,
+      'INVALID_TIMEOUT_MS',
+    );
+  }
+  return Math.round(raw);
+}
+
 function normalizeEmbeddingUrl(raw: string): string {
   let u = raw.trim().replace(/\/v1\/+\/v1\//g, '/v1/').replace(/\/v1\/\/v1\//g, '/v1/');
   if (u.endsWith('/v1/embedding')) u = `${u}s`;
@@ -355,7 +381,12 @@ export function getEngineConfig(): EngineConfig {
   const writerBaseUrl = pm.writer?.baseUrl?.trim() || pick('WRITER_BASE_URL', 'https://maas-api.cn-huabei-1.xf-yun.com/anthropic/v1/messages');
   const writerApiKey = pickPersistedOrEnvKey(pm.writer, 'WRITER_API_KEY', '');
   const writerModel = pm.writer?.model?.trim() || pick('WRITER_MODEL', 'spark-x2.6');
-  const writerTimeoutMs = clampTimeout(pm.writer?.timeoutMs ?? pick('WRITER_TIMEOUT_MS', '300000'), 300_000, 15_000, 600_000);
+  const writerTimeoutMs = clampTimeout(
+    pm.writer?.timeoutMs ?? pick('WRITER_TIMEOUT_MS', '300000'),
+    300_000,
+    MODEL_TIMEOUT_BOUNDS.writer.min,
+    MODEL_TIMEOUT_BOUNDS.writer.max,
+  );
   const writerProtocol = normalizeTextLlmProtocol(
     pm.writer?.protocol ?? pick('WRITER_PROTOCOL', ''),
     'anthropic_messages',
@@ -372,7 +403,12 @@ export function getEngineConfig(): EngineConfig {
   const logicBaseUrl = pm.logic?.baseUrl?.trim() || pick('LOGIC_BASE_URL', 'https://api.stepfun.com/step_plan/v1/messages');
   const logicApiKey = pickPersistedOrEnvKey(pm.logic, 'LOGIC_API_KEY', '');
   const logicModel = pm.logic?.model?.trim() || pick('LOGIC_MODEL', 'step-5');
-  const logicTimeoutMs = clampTimeout(pm.logic?.timeoutMs ?? pick('LOGIC_TIMEOUT_MS', '180000'), 180_000, 15_000, 600_000);
+  const logicTimeoutMs = clampTimeout(
+    pm.logic?.timeoutMs ?? pick('LOGIC_TIMEOUT_MS', '180000'),
+    180_000,
+    MODEL_TIMEOUT_BOUNDS.logic.min,
+    MODEL_TIMEOUT_BOUNDS.logic.max,
+  );
   const logicProtocol = normalizeTextLlmProtocol(
     pm.logic?.protocol ?? pick('LOGIC_PROTOCOL', ''),
     'anthropic_messages',
@@ -385,12 +421,22 @@ export function getEngineConfig(): EngineConfig {
   );
   const embApiKey = pickPersistedOrEnvKey(pm.embedding, 'EMBEDDING_API_KEY', '');
   const embModel = pm.embedding?.model?.trim() || pick('EMBEDDING_MODEL', 'Qwen/Qwen3-Embedding-8B');
-  const embTimeoutMs = clampTimeout(pm.embedding?.timeoutMs ?? pick('EMBEDDING_TIMEOUT_MS', '30000'), 30_000, 5_000, 120_000);
+  const embTimeoutMs = clampTimeout(
+    pm.embedding?.timeoutMs ?? pick('EMBEDDING_TIMEOUT_MS', '30000'),
+    30_000,
+    MODEL_TIMEOUT_BOUNDS.embedding.min,
+    MODEL_TIMEOUT_BOUNDS.embedding.max,
+  );
 
   const rerankBaseUrl = pm.rerank?.baseUrl?.trim() || pick('RERANK_BASE_URL', 'https://api.siliconflow.cn/v1/rerank');
   const rerankApiKey = pickPersistedOrEnvKey(pm.rerank, 'RERANK_API_KEY', embApiKey);
   const rerankModel = pm.rerank?.model?.trim() || pick('RERANK_MODEL', 'Qwen/Qwen3-Reranker-8B');
-  const rerankTimeoutMs = clampTimeout(pm.rerank?.timeoutMs ?? pick('RERANK_TIMEOUT_MS', '35000'), 35_000, 5_000, 120_000);
+  const rerankTimeoutMs = clampTimeout(
+    pm.rerank?.timeoutMs ?? pick('RERANK_TIMEOUT_MS', '35000'),
+    35_000,
+    MODEL_TIMEOUT_BOUNDS.rerank.min,
+    MODEL_TIMEOUT_BOUNDS.rerank.max,
+  );
 
   const fastRewriteUrl = pm.fastRewrite?.baseUrl?.trim() || pick('FAST_REWRITE_BASE_URL', 'https://api.siliconflow.cn/v1/chat/completions');
   const fastRewriteModel = pm.fastRewrite?.model?.trim() || pick('FAST_REWRITE_MODEL', 'Qwen/Qwen3-14B');
@@ -408,12 +454,22 @@ export function getEngineConfig(): EngineConfig {
       ? Boolean(pm.fastRewrite.disableThinking)
       : pick('FAST_REWRITE_DISABLE_THINKING', '').toLowerCase() === 'true' ||
         (/Qwen3-(?:8B|14B|32B)\b/i.test(fastRewriteModel) && !/Instruct/i.test(fastRewriteModel));
-  const fastRewriteTimeoutMs = clampTimeout(pm.fastRewrite?.timeoutMs ?? pick('FAST_REWRITE_TIMEOUT_MS', '25000'), 25_000, 5_000, 120_000);
+  const fastRewriteTimeoutMs = clampTimeout(
+    pm.fastRewrite?.timeoutMs ?? pick('FAST_REWRITE_TIMEOUT_MS', '25000'),
+    25_000,
+    MODEL_TIMEOUT_BOUNDS.fastRewrite.min,
+    MODEL_TIMEOUT_BOUNDS.fastRewrite.max,
+  );
 
   const jevBaseUrl = pm.jev?.baseUrl?.trim() || pick('JEV_BASE_URL', 'https://api.typesafe.ai/v1/systemone');
   const jevApiKey = pickPersistedOrEnvKey(pm.jev, 'JEV_API_KEY', '');
   const jevModel = pm.jev?.model?.trim() || pick('JEV_MODEL', 'jev-1.14.0');
-  const jevTimeoutMs = clampTimeout(pm.jev?.timeoutMs ?? pick('JEV_TIMEOUT_MS', '20000'), 20_000, 3_000, 120_000);
+  const jevTimeoutMs = clampTimeout(
+    pm.jev?.timeoutMs ?? pick('JEV_TIMEOUT_MS', '20000'),
+    20_000,
+    MODEL_TIMEOUT_BOUNDS.jev.min,
+    MODEL_TIMEOUT_BOUNDS.jev.max,
+  );
   const persistedRetrieval = persisted.retrieval || {};
 
   cachedConfig = {
@@ -702,8 +758,8 @@ export function updateEngineSettings(
       if (typeof mp.model === 'string' && mp.model.trim()) {
         existing.model = mp.model.trim();
       }
-      if (typeof mp.timeoutMs === 'number' && Number.isFinite(mp.timeoutMs) && mp.timeoutMs >= 3000) {
-        existing.timeoutMs = clampTimeout(mp.timeoutMs, beforeCfg[k].timeoutMs);
+      if (mp.timeoutMs !== undefined) {
+        existing.timeoutMs = validateModelTimeoutMs(k, mp.timeoutMs);
       }
       if (mp.clearApiKey) {
         delete existing.apiKey;
@@ -909,8 +965,8 @@ function resolveEffectiveModelsWithDrafts(
     if (typeof dp.model === 'string' && dp.model.trim()) {
       effective[k].model = dp.model.trim();
     }
-    if (typeof dp.timeoutMs === 'number' && Number.isFinite(dp.timeoutMs) && dp.timeoutMs >= 3000) {
-      effective[k].timeoutMs = clampTimeout(dp.timeoutMs, effective[k].timeoutMs);
+    if (dp.timeoutMs !== undefined) {
+      effective[k].timeoutMs = validateModelTimeoutMs(k, dp.timeoutMs);
     }
     if (dp.clearApiKey) {
       effective[k].apiKey = '';

@@ -361,7 +361,7 @@ export const NavRail: React.FC<Props> = ({
           <button
             type="button"
             onClick={onOpenNoticeHistory}
-            title="点击回看本会话全部异常提醒"
+            title="点击回看本存档全部异常提醒"
             aria-label={`查看异常提醒记录（${noticeCount} 条）`}
             className={`flex h-8 w-full items-center rounded-lg text-xs font-medium transition-opacity hover:opacity-90 ${
               collapsed ? 'justify-center px-0' : 'justify-between px-2.5'

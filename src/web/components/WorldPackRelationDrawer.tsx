@@ -33,6 +33,15 @@ export const WorldPackRelationDrawer: FC<WorldPackRelationDrawerProps> = ({
 }) => {
   if (typeof document === 'undefined') return null;
 
+  const requiredOk =
+    relation.fromName.trim().length > 0 &&
+    relation.toName.trim().length > 0 &&
+    relation.relationType.trim().length > 0;
+  const phaseOk =
+    !showStoryPhases ||
+    (Number.isInteger(relation.minPhase) && relation.minPhase >= 1);
+  const canSave = requiredOk && phaseOk;
+
   return createPortal(
     <div
       className="fixed inset-0 z-[90] flex justify-end bg-black/55 backdrop-blur-[1px]"
@@ -63,7 +72,7 @@ export const WorldPackRelationDrawer: FC<WorldPackRelationDrawerProps> = ({
             </span>
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || !canSave}
               onClick={() => void onSave()}
               className="df-btn-primary h-8 min-w-[64px] px-3 text-xs disabled:opacity-45"
             >
@@ -157,8 +166,12 @@ export const WorldPackRelationDrawer: FC<WorldPackRelationDrawerProps> = ({
                 <input
                   type="number"
                   min={1}
+                  step={1}
                   value={relation.minPhase}
-                  onChange={(event) => onPatch({ minPhase: Number(event.target.value) || 1 })}
+                  onChange={(event) => {
+                    const parsed = Number(event.target.value);
+                    onPatch({ minPhase: Number.isInteger(parsed) && parsed >= 1 ? parsed : 1 });
+                  }}
                   className="df-input w-full px-3 py-2 text-xs"
                 />
               </label>
@@ -171,9 +184,9 @@ export const WorldPackRelationDrawer: FC<WorldPackRelationDrawerProps> = ({
                 className="mt-0.5"
               />
               <span>
-                <span className="font-medium">出场时自动拉起对方档案</span>
+                <span className="font-medium">出场时自动拉起对方词条</span>
                 <span className="mt-0.5 block text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                  开启后，一端人物在场或高相关激活时，另一端人物档案会自动进入上下文。
+                  开启后，一端人物在场或高相关激活时，另一端人物词条会自动进入上下文。
                 </span>
               </span>
             </label>
@@ -193,6 +206,13 @@ export const WorldPackRelationDrawer: FC<WorldPackRelationDrawerProps> = ({
             className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
+            {!canSave && (
+              <div className="w-full text-[10.5px]" style={{ color: 'var(--accent-danger)' }}>
+                {!requiredOk
+                  ? '请填写角色 A、角色 B 与关系类型后再保存。'
+                  : '生效阶段必须为不小于 1 的整数。'}
+              </div>
+            )}
             <div>
               {!isNew && (
                 <button
@@ -214,9 +234,9 @@ export const WorldPackRelationDrawer: FC<WorldPackRelationDrawerProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || !canSave}
                   onClick={() => void onSave()}
-                  className="df-btn-primary h-8 px-4 text-xs"
+                  className="df-btn-primary h-8 px-4 text-xs disabled:opacity-45"
                 >
                   <Save className="h-3.5 w-3.5" />
                   {saving ? '保存中…' : '保存关系'}

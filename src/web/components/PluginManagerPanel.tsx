@@ -16,6 +16,7 @@ import type {
   PluginSummary,
 } from '../../shared/plugin-types.js';
 import { usePluginRuntime } from '../plugins/plugin-runtime.js';
+import { DfSelect } from './DfSelect.js';
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -186,20 +187,17 @@ const PluginSettingsForm: React.FC<PluginSettingsFormProps> = ({ plugin, onToast
       );
     } else if (field.type === 'select') {
       control = (
-        <select
+        <DfSelect
           id={id}
           value={draft[field.key] ?? ''}
-          onChange={(e) => updateDraft(field.key, e.target.value)}
-          className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
-          style={commonStyle}
-        >
-          <option value="">（使用默认值）</option>
-          {(field.options || []).map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+          onChange={(value) => updateDraft(field.key, value)}
+          size="sm"
+          className="w-full"
+          options={[
+            { value: '', label: '（使用默认值）' },
+            ...(field.options || []).map((opt) => ({ value: opt.value, label: opt.label })),
+          ]}
+        />
       );
     } else if (field.type === 'number') {
       control = (

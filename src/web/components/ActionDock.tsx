@@ -22,7 +22,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { formatTokens } from '../../shared/tokens.js';
-import { DEFAULT_DIRECTOR_QUICK_CHIPS, type DirectorQuickChip } from '../../shared/ui-state.js';
+import {
+  DEFAULT_DIRECTOR_QUICK_CHIPS,
+  MAX_DIRECTOR_NOTE_CHARS,
+  MAX_TURN_ACTION_TEXT_CHARS,
+  type DirectorQuickChip,
+} from '../../shared/ui-state.js';
 import { getUiStateCache, queueUiStatePatch } from '../uiState.js';
 import { api } from '../api.js';
 import type { AftermathWatchPhase } from '../aftermath-watcher.js';
@@ -53,6 +58,11 @@ import type { ActionPluginStateOp, ExtensionSource } from '../../shared/plugin-t
 import { PluginMountSlot, useOptionalPluginRuntime } from '../plugins/plugin-runtime.js';
 import { stagedPayloadSlotKey } from '../draft-submit.js';
 
+const ACTION_TEXT_MAX_CHARS = MAX_TURN_ACTION_TEXT_CHARS;
+const DIRECTOR_NOTE_MAX_CHARS = MAX_DIRECTOR_NOTE_CHARS;
+const QUICK_CHIP_LABEL_MAX_CHARS = 24;
+const QUICK_CHIP_SNIPPET_MAX_CHARS = 240;
+
 export interface StagedWidgetTurnPayload {
   extensionId: string;
   extensionTitle: string;
@@ -80,7 +90,7 @@ export interface ExternalActionDraft {
   appendDirectorNote?: boolean;
   /** true 时强制完整替换 text 与 directorNote（含清空空纸条），用于撤销/回滚恢复与 prose_done 清空 */
   forceReplace?: boolean;
-  /** prose_done 确认消费后清空本轮火花与导演暂态。 */
+  /** prose_done 确认消费后清空本回合火花与导演暂态。 */
   clearTransient?: boolean;
   /** 是否自动展开导演纸条栏（默认 true） */
   openNote?: boolean;
@@ -153,8 +163,8 @@ const DIRECTOR_MODES: Array<{
   },
   {
     key: 'deep',
-    label: '深谋导演',
-    shortLabel: '深谋',
+    label: '剧情导演',
+    shortLabel: '剧情导演',
     icon: Compass,
     tip: '高潮一键开关：启用独立逻辑模型深度推演三幕分镜与各方博弈，适合重大冲突与关键谈判',
   },
@@ -302,7 +312,7 @@ export const ActionDock: React.FC<Props> = ({
         setSparkCandidates(result.sparks.slice(0, 3));
         if (result.presetFallback) {
           setBridgeToast(
-            `原绑定预设已删除，本次灵感临时按「${result.presetFallback.resolvedPresetName}」生成（原存档记录未改）`,
+            `原绑定预设已删除，本次变故临时按「${result.presetFallback.resolvedPresetName}」生成（原存档记录未改）`,
           );
         }
       }
@@ -356,6 +366,19 @@ export const ActionDock: React.FC<Props> = ({
     }
     return list;
   }, [pluginRuntime, pluginRuntimeVersion]);
+
+  const directPopoverCount = !isMobile
+    ? Math.min(2, popoverExtensions.length)
+    : popoverExtensions.length === 1
+      ? 1
+      : 0;
+  const morePopoverCount = popoverExtensions.length - directPopoverCount;
+  const directPluginPopoverCount = !isMobile
+    ? Math.min(2, pluginPopoverEntries.length)
+    : pluginPopoverEntries.length === 1
+      ? 1
+      : 0;
+  const morePluginPopoverCount = pluginPopoverEntries.length - directPluginPopoverCount;
 
   const closePluginPopoverState = useCallback(() => {
     setActivePluginPopoverKey(null);
@@ -777,9 +800,9 @@ export const ActionDock: React.FC<Props> = ({
   });
   const telemetryTooltip = [
     telemetry.layerSummary && telemetry.layerSummary.totalEstTokens > 0
-      ? `上下文 ~${formatTokens(telemetry.layerSummary.totalEstTokens)} tok`
+      ? `上下文估算用量 ${formatTokens(telemetry.layerSummary.totalEstTokens)}`
       : '',
-    telemetry.totalTokens > 0 ? `真实 ${formatTokens(telemetry.totalTokens)} tok` : '',
+    telemetry.totalTokens > 0 ? `实际用量 ${formatTokens(telemetry.totalTokens)}` : '',
     telemetry.cacheHitPct !== null && telemetry.cacheHitPct > 0
       ? `缓存 ${telemetry.cacheHitPct}%`
       : '',
@@ -820,7 +843,7 @@ export const ActionDock: React.FC<Props> = ({
               <span className="df-tabular shrink-0 font-mono text-[10.5px] opacity-80">
                 {formatTelemetryMs(elapsedMs)}
                 {telemetry.layerSummary && telemetry.layerSummary.totalEstTokens > 0
-                  ? ` · ~${formatTokens(telemetry.layerSummary.totalEstTokens)} tok`
+                  ? ` · 估算 ${formatTokens(telemetry.layerSummary.totalEstTokens)}`
                   : ''}
                 {streamingChars > 0 ? ` · 落墨 ${streamingChars.toLocaleString()} 字` : ''}
               </span>
@@ -832,7 +855,7 @@ export const ActionDock: React.FC<Props> = ({
                   onClick={onInspectLive}
                   className="df-btn h-6 gap-1 px-2 text-[11px]"
                   style={{ color: 'var(--accent-primary)' }}
-                  title="查看实时处理流程、改写与组装后 Prompt"
+                  title="查看实时处理流程、改写与组装后提示词"
                 >
                   <Eye className="h-3 w-3" />
                   <span>实时详情</span>
@@ -844,7 +867,7 @@ export const ActionDock: React.FC<Props> = ({
                   onClick={onAbort}
                   className="df-btn h-6 gap-1 px-2 text-[11px]"
                   style={{ color: 'var(--accent-danger)' }}
-                  title="中止本轮推演"
+                  title="中止本回合推演"
                 >
                   <Square className="h-2.5 w-2.5 fill-current" />
                   <span>中止</span>
@@ -872,7 +895,7 @@ export const ActionDock: React.FC<Props> = ({
               <span className="truncate font-medium">
                 {aftermathUncertain
                   ? '暂时无法确认进度'
-                  : `正在整理本轮状态（${aftermathStage || '处理中'} · ${aftermathElapsedSec}s）`}
+                  : `正在整理本回合状态（${aftermathStage || '处理中'} · ${aftermathElapsedSec}s）`}
               </span>
             </span>
             {aftermathUncertain ? (
@@ -880,7 +903,7 @@ export const ActionDock: React.FC<Props> = ({
                 重新检查
               </button>
             ) : (
-              <span className="hidden shrink-0 text-[10.5px] opacity-80 sm:inline">可先起草下轮行动</span>
+              <span className="hidden shrink-0 text-[10.5px] opacity-80 sm:inline">可先起草下回合行动</span>
             )}
           </div>
         )}
@@ -966,7 +989,7 @@ export const ActionDock: React.FC<Props> = ({
           </div>
         )}
 
-        {/* 扩展面板本回合暂存胶囊（按微件分槽可见可删，推演期间冻结，prose_done 统一清空） */}
+        {/* 作品微件本回合暂存胶囊（按微件分槽可见可删，推演期间冻结，prose_done 统一清空） */}
         {stagedPayloads.length > 0 && (
           <div
             className="df-fade-in flex flex-wrap items-center gap-1.5 px-0.5"
@@ -1010,7 +1033,7 @@ export const ActionDock: React.FC<Props> = ({
               }
               if (slot.extensionContext) detailParts.push('附上下文');
               if (evCount > 0) detailParts.push(`${evCount} 项状态`);
-              if (pluginOpCount > 0) detailParts.push(`${pluginOpCount} 项插件态`);
+              if (pluginOpCount > 0) detailParts.push(`${pluginOpCount} 项插件操作`);
               return (
                 <span
                   key={slotKey}
@@ -1159,10 +1182,17 @@ export const ActionDock: React.FC<Props> = ({
                     <StickyNote className="h-3.5 w-3.5 shrink-0" />
                     <span className="shrink-0">导演纸条</span>
                     <span className="truncate text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                      · 悄悄递给导演的幕后要求，不直接进正文对话
+                      · 悄悄递给剧情导演的要求，不直接进正文对话
                     </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1">
+                    <span
+                      className="df-tabular px-1 text-[10.5px]"
+                      style={{ color: activeNote.length > DIRECTOR_NOTE_MAX_CHARS ? 'var(--accent-danger)' : 'var(--text-muted)' }}
+                      title={`单回合纸条最多 ${DIRECTOR_NOTE_MAX_CHARS} 字`}
+                    >
+                      {activeNote.length}/{DIRECTOR_NOTE_MAX_CHARS}
+                    </span>
                     {hasActiveNoteDraft && (
                       <button
                         type="button"
@@ -1203,9 +1233,9 @@ export const ActionDock: React.FC<Props> = ({
                           boxShadow: !notePinned ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined,
                         }}
                       >
-                        <span>仅本轮生效</span>
+                        <span>仅本回合生效</span>
                         {notePinned && Boolean(directorNote.trim()) && (
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} title="当前有单轮草稿" />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} title="当前有单回合草稿" />
                         )}
                       </button>
                       <button
@@ -1219,7 +1249,7 @@ export const ActionDock: React.FC<Props> = ({
                         }}
                       >
                         <Pin className="h-3 w-3 shrink-0" />
-                        <span>常驻每轮生效</span>
+                        <span>常驻每回合生效</span>
                         {!notePinned && Boolean(pinnedNote.trim()) && (
                           <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent-primary)' }} title="已保存常驻纸条" />
                         )}
@@ -1233,7 +1263,7 @@ export const ActionDock: React.FC<Props> = ({
                       style={{ color: editingChips ? 'var(--accent-primary)' : 'var(--text-muted)' }}
                     >
                       <Pencil className="h-3 w-3 shrink-0" />
-                      <span>{editingChips ? '完成编辑' : '自定义词条'}</span>
+                      <span>{editingChips ? '完成编辑' : '自定义短语'}</span>
                     </button>
                   </div>
 
@@ -1250,11 +1280,12 @@ export const ActionDock: React.FC<Props> = ({
                       onFocus={() => setNoteFocused(true)}
                       onBlur={() => setNoteFocused(false)}
                       onChange={(e) => updateActiveNote(e.target.value)}
+                      maxLength={DIRECTOR_NOTE_MAX_CHARS}
                       rows={2}
                       placeholder={
                         notePinned
-                          ? '输入常驻每轮生效的导演纸条（与单轮纸条独立保存，发出后每轮自动生效）……'
-                          : (worldPackMeta.narrativeGuidance.oocPlaceholder || '（可选）输入仅本轮生效的节奏、伏笔或互动指引……')
+                          ? '输入常驻每回合生效的导演纸条（与单回合纸条独立保存，发出后每回合自动生效）……'
+                          : (worldPackMeta.narrativeGuidance.oocPlaceholder || '（可选）输入仅本回合生效的节奏、伏笔或互动指引……')
                       }
                       className="w-full resize-none bg-transparent text-[12.5px] leading-relaxed outline-none"
                       style={{ color: 'var(--text-main)', minHeight: 46 }}
@@ -1263,7 +1294,7 @@ export const ActionDock: React.FC<Props> = ({
 
                   <div className="flex flex-wrap items-center gap-1.5" data-director-note-chips="true">
                     <span className="mr-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                      常用词条
+                      常用短语
                     </span>
                     {quickChips.map((chip) => {
                       const active = activeNote.includes(chip.snippet);
@@ -1288,7 +1319,7 @@ export const ActionDock: React.FC<Props> = ({
                             borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
                             color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
                           }}
-                          title={`追加${notePinned ? '常驻' : '单轮'}纸条：${chip.snippet}`}
+                          title={`追加${notePinned ? '常驻' : '单回合'}纸条：${chip.snippet}`}
                         >
                           + {chip.label}
                         </button>
@@ -1307,20 +1338,22 @@ export const ActionDock: React.FC<Props> = ({
                           <input
                             value={chip.label}
                             onChange={(e) => updateQuickChips(quickChips.map((item) => item.id === chip.id ? { ...item, label: e.target.value } : item))}
+                            maxLength={QUICK_CHIP_LABEL_MAX_CHARS}
                             className="df-input h-7 w-24 px-2 text-[11px] sm:w-28"
-                            placeholder="词条名"
+                            placeholder="短语名"
                           />
                           <input
                             value={chip.snippet}
                             onChange={(e) => updateQuickChips(quickChips.map((item) => item.id === chip.id ? { ...item, snippet: e.target.value } : item))}
+                            maxLength={QUICK_CHIP_SNIPPET_MAX_CHARS}
                             className="df-input h-7 min-w-0 flex-1 px-2 text-[11px]"
-                            placeholder="点击词条后填入的导演纸条文本"
+                            placeholder="点击短语后填入的导演纸条文本"
                           />
                           <button
                             type="button"
                             onClick={() => updateQuickChips(quickChips.filter((item) => item.id !== chip.id))}
                             className="df-btn-ghost h-7 w-7 shrink-0 p-0"
-                            title="删除词条"
+                            title="删除短语"
                           >
                             <X className="h-3.5 w-3.5" />
                           </button>
@@ -1331,10 +1364,10 @@ export const ActionDock: React.FC<Props> = ({
                           <button
                             type="button"
                             disabled={quickChips.length >= 16}
-                            onClick={() => updateQuickChips([...quickChips, { id: `chip_${Date.now().toString(36)}`, label: '新词条', snippet: '新的导演纸条指引' }])}
+                            onClick={() => updateQuickChips([...quickChips, { id: `chip_${Date.now().toString(36)}`, label: '新短语', snippet: '新的导演纸条指引' }])}
                             className="df-btn h-6 px-2.5 text-[11px] disabled:opacity-40"
                           >
-                            + 添加词条
+                            + 添加短语
                           </button>
                           <button
                             type="button"
@@ -1347,6 +1380,14 @@ export const ActionDock: React.FC<Props> = ({
                         <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           {quickChips.length}/16
                         </span>
+                      </div>
+                      {quickChips.some((chip) => !chip.label.trim() || !chip.snippet.trim()) && (
+                        <div className="text-[10.5px]" style={{ color: 'var(--accent-danger)' }}>
+                          短语名称与内容不能为空；空内容不会生效，请补全或删除空行。
+                        </div>
+                      )}
+                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                        短语名最多 {QUICK_CHIP_LABEL_MAX_CHARS} 字，内容最多 {QUICK_CHIP_SNIPPET_MAX_CHARS} 字。
                       </div>
                     </div>
                   )}
@@ -1372,7 +1413,7 @@ export const ActionDock: React.FC<Props> = ({
                           className="df-badge h-5 px-1.5 text-[10px]"
                           style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
                         >
-                          {manualSpark.blind ? '已设隐藏变故' : '已设本轮变故'}
+                          {manualSpark.blind ? '已设盲盒变故' : '已设本回合变故'}
                         </span>
                       )}
                       {directorPacing?.phase === 'occupied' && (
@@ -1466,10 +1507,10 @@ export const ActionDock: React.FC<Props> = ({
                           borderColor: suppressSpark ? 'var(--accent-primary)' : 'var(--border-subtle)',
                           color: suppressSpark ? 'var(--accent-primary)' : 'var(--text-secondary)',
                         }}
-                        title="本轮不让后台自动插入新事件，把舞台全留给你的动作"
+                        title="本回合不让后台自动插入新事件，把舞台全留给你的动作"
                       >
                         {suppressSpark && <Check className="h-3 w-3 shrink-0" />}
-                        <span>本轮不插入意外</span>
+                        <span>本回合不插入意外</span>
                       </button>
                       <button
                         type="button"
@@ -1481,7 +1522,7 @@ export const ActionDock: React.FC<Props> = ({
                           borderColor: 'color-mix(in srgb, var(--accent-primary) 35%, transparent)',
                           color: 'var(--accent-primary)',
                         }}
-                        title="临时想加个变故？根据当前局势即时构思 3 条可选转折或隐藏剧透"
+                        title="临时想加个变故？根据当前局势即时构思 3 条可选转折或盲盒变故"
                       >
                         {generatingSparks ? (
                           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
@@ -1505,7 +1546,7 @@ export const ActionDock: React.FC<Props> = ({
                         >
                           <span className="min-w-0 truncate font-medium">
                             {directorPacing.phase === 'breathe'
-                              ? '消化余波中（本轮不塞新意外）'
+                              ? '消化余波中（本回合不塞新意外）'
                               : `正在推进剧情线「${directorPacing.activeSpark?.title || '当前剧情线'}」（还剩 ${directorPacing.activeSpark?.turnsLeft ?? 0} 回）`}
                           </span>
                           <button
@@ -1513,7 +1554,7 @@ export const ActionDock: React.FC<Props> = ({
                             onClick={() => setEndActiveSpark((value) => !value)}
                             className="shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-opacity hover:opacity-80"
                             style={{ background: 'var(--bg-page)', color: endActiveSpark ? 'var(--accent-danger)' : 'var(--accent-secondary)' }}
-                            title="点击切换是否在本轮提前结束当前节奏"
+                            title="点击切换是否在本回合提前结束当前节奏"
                           >
                             {endActiveSpark ? '已标定提前结束' : '提前结束'}
                           </button>
@@ -1528,7 +1569,7 @@ export const ActionDock: React.FC<Props> = ({
                           <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
                             {manualSpark.blind ? <Dices className="h-3.5 w-3.5 shrink-0" /> : <Sparkles className="h-3.5 w-3.5 shrink-0" />}
                             <span className="truncate">
-                              {manualSpark.blind ? '隐藏剧透已设为本轮 · 出字时揭晓' : `已设本轮变故：${manualSpark.title}`}
+                              {manualSpark.blind ? '盲盒变故已设为本回合 · 出字时揭晓' : `已设本回合变故：${manualSpark.title}`}
                             </span>
                           </span>
                           <button
@@ -1545,7 +1586,7 @@ export const ActionDock: React.FC<Props> = ({
                       {sparkCandidates.length > 0 && (
                         <div className="space-y-1.5" data-director-spark-candidates="true">
                           <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            <span>选一条设为本轮（也可隐藏剧透）</span>
+                            <span>选一条设为本回合（也可盲盒启用）</span>
                             <button
                               type="button"
                               onClick={() => setSparkCandidates([])}
@@ -1576,16 +1617,17 @@ export const ActionDock: React.FC<Props> = ({
                                     onClick={() => stageSpark(spark, false)}
                                     className="df-btn h-6 flex-1 px-2 text-[10.5px] font-medium"
                                   >
-                                    设为本轮
+                                    设为本回合
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => stageSpark(spark, true)}
+                                    title="不显示标题，正文生成时揭晓"
                                     className="df-btn h-6 flex-1 gap-1 px-2 text-[10.5px] font-medium"
                                     style={{ color: 'var(--accent-primary)' }}
                                   >
                                     <Dices className="h-3 w-3 shrink-0" />
-                                    <span>隐藏剧透</span>
+                                    <span>盲盒启用</span>
                                   </button>
                                 </div>
                               </div>
@@ -1629,12 +1671,20 @@ export const ActionDock: React.FC<Props> = ({
                 }
               }}
               disabled={streaming || resyncing}
+              maxLength={ACTION_TEXT_MAX_CHARS}
               rows={1}
               placeholder={placeholderText}
               title={enterToSend ? 'Enter 发送 · Shift+Enter 换行' : 'Ctrl/Cmd+Enter 发送'}
               className="w-full resize-none bg-transparent py-1 text-[13.5px] leading-relaxed outline-none"
               style={{ color: 'var(--text-main)' }}
             />
+            <div
+              className="df-tabular flex justify-end text-[10px]"
+              style={{ color: text.length >= ACTION_TEXT_MAX_CHARS ? 'var(--accent-danger)' : 'var(--text-muted)' }}
+              title={`单回合行动输入最多 ${ACTION_TEXT_MAX_CHARS} 字`}
+            >
+              {text.length}/{ACTION_TEXT_MAX_CHARS} 字
+            </div>
           </div>
 
           {/* 底部工具行 */}
@@ -1649,6 +1699,7 @@ export const ActionDock: React.FC<Props> = ({
                     setDirectorMenuOpen(false);
                     setActivePopoverExtId(null);
                     setPopoverMenuOpen(false);
+                    closePluginPopoverState();
                     setSkillOpen((v) => !v);
                   }}
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-0 text-[11.5px] font-medium transition-colors sm:w-auto sm:px-2.5"
@@ -1703,7 +1754,7 @@ export const ActionDock: React.FC<Props> = ({
                                 ? 'var(--accent-secondary)'
                                 : 'var(--text-secondary)',
                           }}
-                          title={ext.description || `打开扩展面板：${ext.title}`}
+                          title={ext.description || `打开作品微件：${ext.title}`}
                         >
                           <Puzzle className="h-3.5 w-3.5 shrink-0" />
                           <span className="hidden max-w-[96px] truncate leading-none sm:inline">
@@ -1713,7 +1764,7 @@ export const ActionDock: React.FC<Props> = ({
                       );
                     },
                   )}
-                  {((!isMobile && popoverExtensions.length > 2) || (isMobile && popoverExtensions.length > 1)) && (
+                  {morePopoverCount > 0 && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1721,6 +1772,7 @@ export const ActionDock: React.FC<Props> = ({
                         setTelemetryOpen(false);
                         setDirectorMenuOpen(false);
                         setActivePopoverExtId(null);
+                        closePluginPopoverState();
                         setPopoverMenuOpen((v) => !v);
                       }}
                       aria-expanded={popoverMenuOpen}
@@ -1729,11 +1781,11 @@ export const ActionDock: React.FC<Props> = ({
                         background: popoverMenuOpen ? 'var(--bg-elevated)' : 'transparent',
                         color: popoverMenuOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
                       }}
-                      title="更多扩展面板"
+                      title="更多作品微件"
                     >
                       <Puzzle className="h-3.5 w-3.5 shrink-0" />
                       <span className="hidden leading-none sm:inline">
-                        更多({popoverExtensions.length - 2})
+                        更多({morePopoverCount})
                       </span>
                       <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
                     </button>
@@ -1741,7 +1793,7 @@ export const ActionDock: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* 应用插件 action_popover 入口（按插件作用域隔离，不与同名世界包微件串槽） */}
+              {/* 应用插件 action_popover 入口（按插件作用域隔离，不与同名作品微件串槽） */}
               {pluginPopoverEntries.length > 0 && (
                 <div ref={pluginPopoverBtnsRef} className="flex shrink-0 items-center gap-0.5 sm:gap-1">
                   {(!isMobile
@@ -1778,7 +1830,7 @@ export const ActionDock: React.FC<Props> = ({
                               ? 'var(--accent-secondary)'
                               : 'var(--text-secondary)',
                         }}
-                        title={entry.description || `打开插件面板：${entry.title}（${entry.pluginName}）`}
+                        title={entry.description || `打开应用插件面板：${entry.title}（${entry.pluginName}）`}
                       >
                         {entry.icon ? (
                           <span aria-hidden="true" className="text-[13px] leading-none">{entry.icon}</span>
@@ -1791,8 +1843,7 @@ export const ActionDock: React.FC<Props> = ({
                       </button>
                     );
                   })}
-                  {((!isMobile && pluginPopoverEntries.length > 2) ||
-                    (isMobile && pluginPopoverEntries.length > 1)) && (
+                  {morePluginPopoverCount > 0 && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1811,11 +1862,11 @@ export const ActionDock: React.FC<Props> = ({
                         background: pluginPopoverMenuOpen ? 'var(--bg-elevated)' : 'transparent',
                         color: pluginPopoverMenuOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
                       }}
-                      title="更多插件面板"
+                      title="更多应用插件面板"
                     >
                       <Puzzle className="h-3.5 w-3.5 shrink-0" />
                       <span className="hidden leading-none sm:inline">
-                        插件({isMobile ? pluginPopoverEntries.length : pluginPopoverEntries.length - 2})
+                        插件({morePluginPopoverCount})
                       </span>
                       <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
                     </button>
@@ -1825,7 +1876,15 @@ export const ActionDock: React.FC<Props> = ({
 
               <button
                 type="button"
-                onClick={() => setNoteOpen((v) => !v)}
+                onClick={() => {
+                  setSkillOpen(false);
+                  setTelemetryOpen(false);
+                  setDirectorMenuOpen(false);
+                  setActivePopoverExtId(null);
+                  setPopoverMenuOpen(false);
+                  closePluginPopoverState();
+                  setNoteOpen((v) => !v);
+                }}
                 className="inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-0 text-[11.5px] transition-colors sm:w-auto sm:px-2.5"
                 style={{
                   background: hasNoteDraft
@@ -1835,7 +1894,7 @@ export const ActionDock: React.FC<Props> = ({
                       : 'transparent',
                   color: hasNoteDraft ? 'var(--accent-primary)' : 'var(--text-muted)',
                 }}
-                title="给幕后导演递一张不进正文对话流的提示纸条"
+                title="给剧情导演递一张不进正文对话流的提示纸条"
               >
                 <StickyNote className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden max-w-[140px] truncate leading-none sm:inline">
@@ -1855,7 +1914,7 @@ export const ActionDock: React.FC<Props> = ({
                   title={showActionOptions ? '收起上方建议行动选项' : `展开建议行动选项（${options.length} 条）`}
                 >
                   <Lightbulb className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden leading-none sm:inline">灵感</span>
+                  <span className="hidden leading-none sm:inline">行动建议</span>
                 </button>
               )}
 
@@ -1868,6 +1927,7 @@ export const ActionDock: React.FC<Props> = ({
                     setDirectorMenuOpen(false);
                     setActivePopoverExtId(null);
                     setPopoverMenuOpen(false);
+                    closePluginPopoverState();
                     setTelemetryOpen((v) => !v);
                   }}
                   className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 font-mono text-[10.5px] transition-colors hover:bg-[var(--bg-elevated)] sm:px-2"
@@ -1881,7 +1941,7 @@ export const ActionDock: React.FC<Props> = ({
                   <span className="df-tabular leading-none">
                     {telemetry.compactLabel.replace(/\s*tok$/i, '')}
                     <span className="hidden sm:inline">
-                      {/tok$/i.test(telemetry.compactLabel) ? ' tok' : ''}
+                      {/tok$/i.test(telemetry.compactLabel) ? ' 估算用量' : ''}
                     </span>
                     {telemetry.cacheHitPct !== null && (
                       <>
@@ -1904,6 +1964,7 @@ export const ActionDock: React.FC<Props> = ({
                   setTelemetryOpen(false);
                   setActivePopoverExtId(null);
                   setPopoverMenuOpen(false);
+                  closePluginPopoverState();
                   setDirectorMenuOpen((v) => !v);
                 }}
                 aria-haspopup="listbox"
@@ -1933,12 +1994,12 @@ export const ActionDock: React.FC<Props> = ({
                 type="button"
                 onClick={() => handleSend()}
                 disabled={streaming || resyncing || aftermathPending || !text.trim()}
-                aria-label={aftermathUncertain ? '暂时无法确认后台进度，请重新检查' : aftermathPending ? '上一轮场记结算中，完成后自动解锁发送' : '发送'}
+                aria-label={aftermathUncertain ? '暂时无法确认后台进度，请重新检查' : aftermathPending ? '上一回合场记结算中，完成后自动解锁发送' : '发送'}
                 title={
                   aftermathUncertain
                     ? '暂时无法确认进度 · 重新检查'
                     : aftermathPending
-                    ? `上一轮场记结算中（${aftermathStage || '整理状态与记忆'}），完成后自动解锁发送`
+                    ? `上一回合场记结算中（${aftermathStage || '整理状态与记忆'}），完成后自动解锁发送`
                     : `发送（${enterToSend ? 'Enter' : 'Ctrl/Cmd+Enter'}）`
                 }
                 data-aftermath-locked={aftermathPending ? 'true' : undefined}
@@ -2019,7 +2080,7 @@ export const ActionDock: React.FC<Props> = ({
                         onClick={() => setActivePopoverExtId(null)}
                         className="df-btn-ghost h-6 w-6 p-0"
                         title="关闭面板（ESC）"
-                        aria-label="关闭扩展浮层"
+                        aria-label="关闭作品微件"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>

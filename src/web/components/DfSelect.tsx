@@ -15,6 +15,8 @@ export interface DfSelectProps {
   value: string;
   onChange: (value: string) => void;
   options: DfSelectOption[];
+  /** 可选触发按钮 id（供外部 label htmlFor 关联） */
+  id?: string;
   placeholder?: string;
   title?: string;
   disabled?: boolean;
@@ -62,6 +64,7 @@ export const DfSelect: React.FC<DfSelectProps> = ({
   value,
   onChange,
   options,
+  id,
   placeholder = '请选择',
   title,
   disabled = false,
@@ -255,6 +258,7 @@ export const DfSelect: React.FC<DfSelectProps> = ({
     <>
       <button
         ref={triggerRef}
+        id={id}
         type="button"
         disabled={disabled}
         title={title || selectedOption?.label || selectedLabel || placeholder}

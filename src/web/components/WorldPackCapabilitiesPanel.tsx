@@ -16,6 +16,7 @@ import {
 import { api, assetUrl } from '../api.js';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { CsvTextInput } from './CsvTextInput.js';
+import { WORLD_ENTITY_KIND_LABELS } from '../domainLabels.js';
 import { DfSwitch } from './DfSwitch.js';
 import { WorldPackCalendarConfigEditor } from './WorldPackCalendarConfigEditor.js';
 import type {
@@ -44,10 +45,10 @@ interface Props {
 }
 
 const WORLD_ENTITY_KIND_OPTIONS: Array<{ kind: WorldEntityKind; label: string; hint: string }> = [
-  { kind: 'place', label: '据点 / 地点', hint: '可随剧情新增/损毁的关键场所，自动纳入大区反查' },
-  { kind: 'faction', label: '势力 / 组织', hint: '门派、帮会、机构兴衰与势力指标承载体' },
-  { kind: 'item', label: '关键道具', hint: '钥匙、信物、装备，主角持有时跨大区随行' },
-  { kind: 'rule', label: '规则 / 守则', hint: '当前大区生效的动态守则免提及常驻展开原文' },
+  { kind: 'place', label: WORLD_ENTITY_KIND_LABELS.place, hint: '可随剧情新增/损毁的关键场所，自动纳入大区反查' },
+  { kind: 'faction', label: WORLD_ENTITY_KIND_LABELS.faction, hint: '门派、帮会、机构兴衰与势力数值承载体' },
+  { kind: 'item', label: WORLD_ENTITY_KIND_LABELS.item, hint: '钥匙、信物、装备，主角持有时跨大区随行' },
+  { kind: 'rule', label: WORLD_ENTITY_KIND_LABELS.rule, hint: '当前大区生效的动态守则免提及常驻展开原文' },
 ];
 
 const COLOR_OPTIONS: Array<{ value: NonNullable<CustomMeterDef['color']>; label: string }> = [
@@ -91,7 +92,7 @@ function MeterListEditor(props: {
               ...meters,
               {
                 key: `meter_${meters.length + 1}`,
-                label: '新指标',
+                label: '新数值条',
                 min: 0,
                 max: 100,
                 defaultValue: 50,
@@ -104,13 +105,13 @@ function MeterListEditor(props: {
           className="df-btn h-7 px-2.5 text-[11px]"
         >
           <Plus className="h-3 w-3" />
-          <span>添加指标</span>
+          <span>添加数值条</span>
         </button>
       </div>
 
       {meters.length === 0 ? (
         <div className="rounded-lg px-2.5 py-2 text-[11px]" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
-          尚未定义指标项，点击右上角「添加指标」配置。
+          尚未定义数值条，点击右上角「添加数值条」配置。
         </div>
       ) : (
         <div className="space-y-2">
@@ -180,7 +181,7 @@ function MeterListEditor(props: {
                   }}
                   className="df-btn-ghost h-7 w-7 shrink-0 p-0"
                   style={{ color: 'var(--accent-danger)' }}
-                  title="删除此指标"
+                  title="删除此数值条"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -209,7 +210,7 @@ function MeterListEditor(props: {
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="flex flex-col gap-0.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>单轮增幅上限</span>
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>单回合增幅上限</span>
                       <input
                         type="number"
                         min="0"
@@ -220,7 +221,7 @@ function MeterListEditor(props: {
                       />
                     </label>
                     <label className="flex flex-col gap-0.5">
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>单轮减幅上限</span>
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>单回合减幅上限</span>
                       <input
                         type="number"
                         min="0"
@@ -455,7 +456,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
 
   const handleCleanupOrphanBackdrops = async () => {
     if (orphanAssetKeys.length === 0) {
-      onToast?.('没有可清理的孤儿大区背景');
+      onToast?.('没有可清理的失效大区背景');
       return;
     }
     setRegionBusyKey('cleanup:orphans');
@@ -480,14 +481,14 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
       if (serverOrphanCount > 0) {
         await persistAssetsImmediate(
           nextPersisted,
-          `已清理 ${orphanAssetKeys.length} 张孤儿大区背景`,
+          `已清理 ${orphanAssetKeys.length} 张失效大区背景`,
           { replaceAll: cleanedDraft },
         );
       } else {
-        onToast?.(`已清理 ${orphanAssetKeys.length} 张孤儿大区背景`);
+        onToast?.(`已清理 ${orphanAssetKeys.length} 张失效大区背景`);
       }
     } catch (err) {
-      onError?.('地理大区', '清理孤儿大区背景失败', err);
+      onError?.('地理大区', '清理失效大区背景失败', err);
     } finally {
       setRegionBusyKey(null);
     }
@@ -590,7 +591,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
         description="主角、角色与势力的数值条；开启对应开关才展开配置，关闭保留历史草稿。"
         enabled={caps.protagonistMetrics || caps.characterMetrics || caps.factionMetrics}
       >
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 2xl:grid-cols-3">
           {(
             [
               {
@@ -793,7 +794,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
                     style={{ color: 'var(--log-warn)' }}
                     title={orphanAssetKeys.join('、')}
                   >
-                    {regionBusyKey === 'cleanup:orphans' ? '清理中…' : `清理孤儿背景 (${orphanAssetKeys.length})`}
+                    {regionBusyKey === 'cleanup:orphans' ? '清理中…' : `清理失效大区背景 (${orphanAssetKeys.length})`}
                   </button>
                 )}
                 <DfSwitch
@@ -822,7 +823,7 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
                 {(caps.regions || offRetainedOpen.regions || regions.length === 0) && (
                   <>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>大区 / 副本清单（名称失焦提交）</span>
+                      <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>大区 / 副本清单（名称输入完成后自动生效）</span>
                       <button
                         type="button"
                         onClick={() =>

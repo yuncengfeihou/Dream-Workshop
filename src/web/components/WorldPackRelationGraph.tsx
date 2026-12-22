@@ -51,7 +51,7 @@ export const WorldPackRelationGraph: React.FC<Props> = ({
             {focusName} 的关联关系图
           </div>
           <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-            实线表示出场时自动拉起对方档案；虚线表示仅提供关系说明。点击外圈人物可切换圆心。
+            实线表示出场时自动拉起对方词条；虚线表示仅提供关系说明。点击外圈人物可切换圆心。
           </div>
         </div>
         <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>

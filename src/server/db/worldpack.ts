@@ -138,12 +138,23 @@ export function mergeWorldPackMetaPatch(
       : cur.tags;
 
   let nextUiConfig = cur.uiConfig;
-  const rawUiPatch = patch.uiConfig as Record<string, unknown> | undefined;
-  if (patch.uiConfig !== undefined) {
+  const rawUiPatch = patch.uiConfig as Record<string, unknown> | null | undefined;
+  if (patch.uiConfig === null) {
+    nextUiConfig = undefined;
+  } else if (patch.uiConfig !== undefined) {
     const mergedUi: NonNullable<WorldPackMeta['uiConfig']> = {
       ...(cur.uiConfig || {}),
       ...patch.uiConfig,
     };
+
+    for (const mediaKey of ['coverAsset', 'ambientAsset'] as const) {
+      if (rawUiPatch && mediaKey in rawUiPatch) {
+        const rawValue = rawUiPatch[mediaKey];
+        const cleanValue = typeof rawValue === 'string' ? rawValue.trim() : '';
+        if (cleanValue) mergedUi[mediaKey] = cleanValue;
+        else delete mergedUi[mediaKey];
+      }
+    }
 
     const nextPalette = cleanNullableRecord(
       cur.uiConfig?.paletteOverrides as Record<string, unknown> | undefined,
@@ -311,6 +322,9 @@ export function mergeWorldPackMetaPatch(
       rawProfile === null || rawProfile === undefined ? '' : String(rawProfile).trim().slice(0, 8000);
     if (cleanProfile) merged.defaultProtagonistProfile = cleanProfile;
     else delete merged.defaultProtagonistProfile;
+  }
+  if (nextUiConfig === undefined) {
+    delete merged.uiConfig;
   }
   const legacyCarrier = merged as unknown as Record<string, unknown>;
   delete legacyCarrier.subtitle;

@@ -129,7 +129,7 @@ const TurnProseEditor = React.memo(React.forwardRef<TurnProseEditorHandle, TurnP
             disabled={saving || disabled || resyncDisabled}
             onClick={() => void handleSave(true)}
             className="df-btn-primary h-8 px-4"
-            title="保存润色后的正文，并立即按新正文重同步本回场记与 FloorMemory"
+            title="保存润色后的正文，并立即按新正文重同步本回场记与本回记忆"
           >
             {saving ? '保存中…' : '保存并重抽场记'}
           </button>
@@ -327,7 +327,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
     .join(' · ');
 
   const inspectTitleParts = [
-    `档案 ${turn.metrics.activatedLoreCount ?? turn.activatedLoreIds.length}`,
+    `设定 ${turn.metrics.activatedLoreCount ?? turn.activatedLoreIds.length}`,
     `记忆 ${turn.metrics.recalledMemoryCount ?? 0}`,
     turn.metrics.pass2FirstTokenMs ? `首字 ${(turn.metrics.pass2FirstTokenMs / 1000).toFixed(1)}s` : '',
     turn.metrics.pass0JevMs ? `路由 ${turn.metrics.pass0JevMs}ms` : '',
@@ -358,7 +358,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
       <article
         className={`df-chapter-card ${flash ? 'df-turn-flash' : ''} df-fade-in group px-7 py-8 sm:px-12 sm:py-11`}
       >
-        {/* 章节抬头：无厚重分割线，操作按钮静默隐退、悬停显现 */}
+        {/* 回合抬头：无厚重分割线，操作按钮静默隐退、悬停显现 */}
       <div
         className="mb-7 flex flex-wrap items-center justify-between gap-2 text-xs"
         style={{ color: 'var(--text-muted)' }}
@@ -370,7 +370,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           >
             {turn.turnIndex === 0
               ? '序幕'
-              : `第 ${turn.turnIndex} 章`}
+              : `第 ${turn.turnIndex} 回`}
           </span>
 
           {canSwitchOpening && worldPackOpenings && currentOpening && (
@@ -456,7 +456,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                             <div className="mt-0.5 line-clamp-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                               {interpolateProtagonistPlaceholders(
                                 op.description,
-                                worldPackMeta.protagonistName || '主角',
+                                widgetSnapshot.state.protagonist.name || worldPackMeta.protagonistName || '主角',
                               )}
                             </div>
                           )}
@@ -601,7 +601,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                       style={{ color: directorExpanded ? 'var(--accent-primary)' : 'var(--text-main)' }}
                     >
                       <Compass className="h-3.5 w-3.5 shrink-0" />
-                      <span>{directorExpanded ? '收起深谋分镜' : '查看深谋分镜'}</span>
+                      <span>{directorExpanded ? '收起剧情导演分镜' : '查看剧情导演分镜'}</span>
                     </button>
                   )}
                   {turn.turnIndex > 0 && (
@@ -666,7 +666,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
         </div>
       </div>
 
-      {/* 扩展面板只读轻徽章条（不混入 proseText、FTS、L1 与导出） */}
+      {/* 作品微件只读轻徽章条（不混入 proseText、FTS、L1 与导出） */}
       {turn.actionIntent?.extensionBadges && turn.actionIntent.extensionBadges.length > 0 && (
         <div
           className="mb-5 flex flex-wrap items-center gap-1.5"
@@ -688,7 +688,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                 key={`${b.extensionId}_${idx}`}
                 className="df-pill h-6 max-w-full px-2.5 text-[11px] font-medium"
                 style={toneStyle}
-                title={hiddenBadge ? '点击揭晓盲盒附注' : `来自扩展面板：${b.extensionId}`}
+                title={hiddenBadge ? '点击揭晓盲盒附注' : b.source === 'application_plugin' ? '来自应用插件' : '来自作品微件'}
               >
                 <button
                   type="button"
@@ -707,14 +707,14 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
         </div>
       )}
 
-      {/* 可展开的深谋导演分镜 */}
+      {/* 可展开的剧情导演分镜 */}
       {directorExpanded && turn.directorSheet && (
         <div
           className="df-surface mb-7 p-4 text-xs leading-relaxed"
           style={{ color: 'var(--text-secondary)' }}
         >
           <div className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
-            深谋分镜 · {turn.directorSheet.sceneSummary}
+            剧情导演分镜 · {turn.directorSheet.sceneSummary}
           </div>
           <ul className="mt-2 list-disc space-y-1 pl-4">
             {turn.directorSheet.beats.map((b) => (
@@ -757,7 +757,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
         </div>
       )}
 
-      {/* 护栏告警与一键精修 */}
+      {/* 成文质检告警与一键精修 */}
       {turn.guardrailAlerts.length > 0 && (
         <div
           className="mb-6 flex items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-xs"
@@ -769,7 +769,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>
-              护栏质检提示：
+              成文质检提示：
               {turn.guardrailAlerts
                 .map((a) => `${a.label}(${Math.round(a.score * 100)}%)`)
                 .join('、')}
@@ -777,8 +777,8 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {onWriteDirectorNote && (
-              <button type="button" onClick={() => onWriteDirectorNote(`下轮纠偏：${turn.guardrailAlerts.map((a) => a.label).join('、')}不得复发；保持信息差与人物动机一致。`)} className="df-btn h-7 px-2.5 text-[11px]">
-                写入下轮纠偏
+              <button type="button" onClick={() => onWriteDirectorNote(`下回合纠偏：${turn.guardrailAlerts.map((a) => a.label).join('、')}不得复发；保持信息差与人物动机一致。`)} className="df-btn h-7 px-2.5 text-[11px]">
+                写入下回合纠偏
               </button>
             )}
             <button
@@ -831,7 +831,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
         />
       )}
 
-      {/* 章节尾注：极简书页行 + 默认折叠的轻账簿状态变更 */}
+      {/* 回合尾注：极简书页行 + 默认折叠的轻账簿状态变更 */}
       {turn.turnIndex > 0 && (
         <div
           className="mt-8 border-t pt-3.5 text-[11px]"
@@ -844,7 +844,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                   <>
                     <Compass className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-primary)' }} />
                     <button type="button" onClick={() => setDirectorExpanded((value) => !value)} className="inline-flex items-center gap-1 hover:underline" style={{ color: 'var(--accent-primary)' }}>
-                      <span>深谋 ·</span>
+                      <span>剧情导演 ·</span>
                     </button>
                   </>
                 )}
@@ -887,7 +887,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
               onClick={() => onQuickInspect(turn.id, turn.turnIndex)}
               className="df-btn-ghost h-6 shrink-0 gap-1 px-2 text-[11px] opacity-75 transition-opacity hover:opacity-100"
               style={{ color: 'var(--text-muted)' }}
-              title={`查看本回 Prompt 与路由透视（${inspectTitleParts.join(' · ')}）`}
+              title={`查看本回提示词与路由透视（${inspectTitleParts.join(' · ')}）`}
             >
               <Activity className="h-3 w-3 shrink-0" />
               <span>透视</span>

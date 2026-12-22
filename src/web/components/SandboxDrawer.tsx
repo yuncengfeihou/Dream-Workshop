@@ -121,6 +121,13 @@ function getMeterColorVar(color?: 'gold' | 'jade' | 'crimson' | 'neutral'): stri
   }
 }
 
+function clampMeterValue(value: number, min?: number, max?: number): number {
+  let out = value;
+  if (min !== undefined) out = Math.max(min, out);
+  if (max !== undefined) out = Math.min(max, out);
+  return out;
+}
+
 export const SandboxDrawer: React.FC<Props> = ({
   worldPackMeta,
   hasReferenceCanon,
@@ -152,6 +159,7 @@ export const SandboxDrawer: React.FC<Props> = ({
   const [volumesOpen, setVolumesOpen] = useState(false);
   const [resolvingLoopId, setResolvingLoopId] = useState<string | null>(null);
   const [resolveLoopTarget, setResolveLoopTarget] = useState<OpenLoopItem | null>(null);
+  const [arcClearConfirmOpen, setArcClearConfirmOpen] = useState(false);
   const [meterBusyKey, setMeterBusyKey] = useState<string | null>(null);
   const [editingMeterKey, setEditingMeterKey] = useState<string | null>(null);
   const [editingMeterVal, setEditingMeterVal] = useState<string>('');
@@ -279,9 +287,8 @@ export const SandboxDrawer: React.FC<Props> = ({
     max?: number;
   }) => {
     if (!onApplyStateEvents || meterBusyKey) return;
-    let clamped = params.nextVal;
-    if (params.min !== undefined) clamped = Math.max(params.min, clamped);
-    if (params.max !== undefined) clamped = Math.min(params.max, clamped);
+    if (!Number.isFinite(params.nextVal)) return;
+    const clamped = clampMeterValue(params.nextVal, params.min, params.max);
     setMeterBusyKey(params.opKey);
     try {
       await onApplyStateEvents([
@@ -471,7 +478,7 @@ export const SandboxDrawer: React.FC<Props> = ({
       await onManualInstruction(manualText.trim());
       setManualText('');
     } catch (err) {
-      pushError('沙盘上帝指令', '手工状态变更失败', err);
+      pushError('状态速改指令', '手工状态变更失败', err);
     } finally {
       setManualBusy(false);
     }
@@ -517,7 +524,7 @@ export const SandboxDrawer: React.FC<Props> = ({
       className="df-sandbox-drawer relative z-10 flex h-full w-[min(372px,92vw)] shrink-0 flex-col border-l text-sm"
       style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
     >
-      {/* 顶部按 capabilities 自适应的时空与指标概览 */}
+      {/* 顶部按 capabilities 自适应的时空与数值条概览 */}
       <div className="px-4 pb-3.5 pt-4">
         <div className="mb-1.5 flex items-center justify-between gap-2">
           <span className="truncate text-[11.5px] font-semibold tracking-wide" style={{ color: 'var(--accent-primary)' }}>
@@ -634,6 +641,9 @@ export const SandboxDrawer: React.FC<Props> = ({
           const cur = typeof rawVal === 'number' ? rawVal : resolveMeterDefault(m);
           const step = m.max !== undefined && m.max - (m.min ?? 0) >= 50 ? 5 : 1;
           const opKey = `pm:${m.key}`;
+          const isValidMeterInput =
+            editingMeterVal.trim() !== '' && Number.isFinite(Number(editingMeterVal));
+          const parsedMeterVal = isValidMeterInput ? Number(editingMeterVal) : NaN;
           return (
             <div className="df-surface mt-2 flex items-center gap-1.5 px-2.5 py-2 text-[11px]">
               <span className="shrink-0 font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -643,7 +653,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                 type="button"
                 disabled={meterBusyKey === opKey}
                 onClick={() => {
-                  const next = cur - step;
+                  const next = clampMeterValue(cur - step, m.min, m.max);
                   setEditingMeterVal(String(next));
                   void applyMeterAdjustment({ opKey, scope: 'protagonist', meterKey: m.key, nextVal: next, min: m.min, max: m.max });
                 }}
@@ -653,15 +663,17 @@ export const SandboxDrawer: React.FC<Props> = ({
               </button>
               <input
                 type="number"
+                min={m.min}
+                max={m.max}
                 value={editingMeterVal}
                 onChange={(e) => setEditingMeterVal(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && Number.isFinite(Number(editingMeterVal))) {
+                  if (e.key === 'Enter' && isValidMeterInput) {
                     void applyMeterAdjustment({
                       opKey,
                       scope: 'protagonist',
                       meterKey: m.key,
-                      nextVal: Number(editingMeterVal),
+                      nextVal: clampMeterValue(parsedMeterVal, m.min, m.max),
                       min: m.min,
                       max: m.max,
                     }).then(() => setEditingMeterKey(null));
@@ -673,7 +685,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                 type="button"
                 disabled={meterBusyKey === opKey}
                 onClick={() => {
-                  const next = cur + step;
+                  const next = clampMeterValue(cur + step, m.min, m.max);
                   setEditingMeterVal(String(next));
                   void applyMeterAdjustment({ opKey, scope: 'protagonist', meterKey: m.key, nextVal: next, min: m.min, max: m.max });
                 }}
@@ -683,13 +695,13 @@ export const SandboxDrawer: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                disabled={meterBusyKey === opKey || !Number.isFinite(Number(editingMeterVal))}
+                disabled={meterBusyKey === opKey || !isValidMeterInput}
                 onClick={() =>
                   void applyMeterAdjustment({
                     opKey,
                     scope: 'protagonist',
                     meterKey: m.key,
-                    nextVal: Number(editingMeterVal),
+                    nextVal: clampMeterValue(parsedMeterVal, m.min, m.max),
                     min: m.min,
                     max: m.max,
                   }).then(() => setEditingMeterKey(null))
@@ -740,7 +752,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                 String(k).startsWith('plugin:')
                   ? `应用插件面板：${label}`
                   : isExt
-                    ? `作品专属沙盒微件：${label}`
+                    ? `作品微件：${label}`
                     : label
               }
             >
@@ -756,7 +768,7 @@ export const SandboxDrawer: React.FC<Props> = ({
         {visibleTabs.length === 0 && pluginSidebarTabs.length === 0 && (
           <div className="df-surface space-y-2 p-4 text-center text-[11.5px]" role="status">
             <div className="font-medium" style={{ color: 'var(--text-main)' }}>侧边沙盘的内建页签已全部隐藏</div>
-            <div style={{ color: 'var(--text-muted)' }}>可在「玩法与规则 → 进阶扩展 → 自定义界面微件」重新勾选需要显示的页签或区块。</div>
+            <div style={{ color: 'var(--text-muted)' }}>可在「玩法与规则 → 进阶扩展 → 微件与沙盘页签」取消勾选「隐藏默认沙盘页签」中已隐藏的项目以恢复显示。</div>
           </div>
         )}
 
@@ -768,6 +780,8 @@ export const SandboxDrawer: React.FC<Props> = ({
             onFillInput={widgetHostActions?.onFillInput}
             onSubmitAction={widgetHostActions?.onSubmitAction}
             onTriggerSkill={widgetHostActions?.onTriggerSkill}
+            onEmitStateEvents={widgetHostActions?.onEmitStateEvents}
+            onStageTurnPayload={widgetHostActions?.onStageTurnPayload}
           />
         )}
 
@@ -972,7 +986,7 @@ export const SandboxDrawer: React.FC<Props> = ({
               </section>
             )}
 
-            {/* 按能力自适应：世界实体（据点/势力/道具/规则）+ 自定义模块 + 生效指令进度 */}
+            {/* 按能力自适应：动态词条（据点/势力/道具/规则）+ 自定义模块 + 生效触发器进度 */}
             <SandboxAdaptivePanels
               worldPackMeta={worldPackMeta}
               state={state}
@@ -1018,7 +1032,7 @@ export const SandboxDrawer: React.FC<Props> = ({
               );
             })}
 
-            {/* 本轮场记事件：默认折叠为单行带计数摘要（TurnCard 尾注已有明细） */}
+            {/* 本回合场记事件：默认折叠为单行带计数摘要（TurnCard 尾注已有明细） */}
             {latestEvents.length > 0 && (
               <section>
                 <button
@@ -1033,7 +1047,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                     ) : (
                       <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                     )}
-                    <span>本轮场记事件</span>
+                    <span>本回合场记事件</span>
                   </span>
                   <span
                     className="df-pill df-tabular h-4.5 px-1.5 font-mono text-[10px]"
@@ -1103,7 +1117,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                     {l2Volumes.slice(-3).map((v) => (
                       <div key={v.id} className="df-surface p-3">
                         <div className="font-medium" style={{ color: 'var(--accent-primary)' }}>
-                          第{v.volumeIndex}卷 · {v.title}（{v.fromTurnIndex}–{v.toTurnIndex}章）
+                          第{v.volumeIndex}卷 · {v.title}（{v.fromTurnIndex}–{v.toTurnIndex} 回）
                         </div>
                         <div className="mt-1 line-clamp-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           {v.summaryText}
@@ -1161,10 +1175,10 @@ export const SandboxDrawer: React.FC<Props> = ({
                               background: alreadyInWp ? 'var(--bg-panel)' : 'var(--accent-primary-soft)',
                               color: alreadyInWp ? 'var(--text-secondary)' : 'var(--accent-primary)',
                             }}
-                            title={alreadyInWp ? '补全或同步更新作品百科详卡' : '一键收录详卡并写入作品百科'}
+                            title={alreadyInWp ? '补全或同步更新作品设定词条' : '一键收录设定词条并写入作品'}
                           >
                             <BookPlus className="h-2.5 w-2.5" />
-                            <span>{alreadyInWp ? '升级详卡' : '收录详卡'}</span>
+                            <span>{alreadyInWp ? '升级词条' : '收录词条'}</span>
                           </button>
                         )}
                         <span
@@ -1263,10 +1277,10 @@ export const SandboxDrawer: React.FC<Props> = ({
                               background: alreadyInWp ? 'var(--bg-panel)' : 'var(--accent-primary-soft)',
                               color: alreadyInWp ? 'var(--text-secondary)' : 'var(--accent-primary)',
                             }}
-                            title={alreadyInWp ? '补全或同步更新作品百科详卡' : '一键收录 NPC 详卡并写入作品百科'}
+                            title={alreadyInWp ? '补全或同步更新作品设定词条' : '一键收录 NPC 设定词条并写入作品'}
                           >
                             <BookPlus className="h-2.5 w-2.5" />
-                            <span>{alreadyInWp ? '升级详卡' : '收录详卡'}</span>
+                            <span>{alreadyInWp ? '升级词条' : '收录词条'}</span>
                           </button>
                         )}
                         <span
@@ -1303,7 +1317,7 @@ export const SandboxDrawer: React.FC<Props> = ({
             {minorChars.length > 0 && (
               <section>
                 <div className="mb-2 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                  龙套档案（{minorChars.length}）
+                  龙套角色（{minorChars.length}）
                 </div>
                 <div className="space-y-1.5">
                   {minorChars.map(([name, c]) => {
@@ -1326,10 +1340,10 @@ export const SandboxDrawer: React.FC<Props> = ({
                             }
                             className="df-badge h-5 shrink-0 gap-0.5 px-1.5 text-[11px] font-medium hover:opacity-85"
                             style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                            title="一键收录为角色详卡并写入作品百科"
+                            title="一键收录为角色设定词条并写入作品"
                           >
                             <BookPlus className="h-2.5 w-2.5" />
-                            <span>收录详卡</span>
+                            <span>收录词条</span>
                           </button>
                         )}
                       </div>
@@ -1369,7 +1383,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                   <span className="text-[11px] font-semibold" style={{ color: 'var(--accent-primary)' }}>篇章指南针 · {arcCompass.title}</span>
                   <div className="flex items-center gap-1">
                     <button type="button" onClick={startArcEdit} disabled={!onApplyStateEvents || arcBusy} className="df-btn h-6 px-2 text-[10px] disabled:opacity-40">编辑</button>
-                    <button type="button" onClick={() => void clearArcCompass()} disabled={!onApplyStateEvents || arcBusy} className="df-btn-ghost h-6 px-2 text-[10px]" style={{ color: 'var(--accent-danger)' }}>归档清空</button>
+                    <button type="button" onClick={() => setArcClearConfirmOpen(true)} disabled={!onApplyStateEvents || arcBusy} className="df-btn-ghost h-6 px-2 text-[10px]" style={{ color: 'var(--accent-danger)' }}>归档清空</button>
                   </div>
                 </div>
                 {arcDraft ? (
@@ -1410,7 +1424,7 @@ export const SandboxDrawer: React.FC<Props> = ({
             <section>
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                  未决伏笔与约定（{activeLoops.length}）
+                  伏笔待办（{activeLoops.length}）
                 </span>
                 {onJumpWorkspace && (
                   <button
@@ -1426,7 +1440,7 @@ export const SandboxDrawer: React.FC<Props> = ({
               </div>
               {activeLoops.length === 0 ? (
                 <div className="df-surface p-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  当前无未闭环事项。
+                  当前无待办伏笔。
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -1551,7 +1565,7 @@ export const SandboxDrawer: React.FC<Props> = ({
                     <div key={fm.id} className="df-surface p-3 text-[11px]">
                       <div className="flex flex-wrap items-center justify-between gap-1">
                         <span className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
-                          第 {fm.turnIndex} 章 · {fm.eraDate}
+                          第 {fm.turnIndex} 回 · {fm.eraDate}
                         </span>
                         {fm.arcTag && (
                           <span
@@ -1671,6 +1685,18 @@ export const SandboxDrawer: React.FC<Props> = ({
           setResolveLoopTarget(null);
           setResolvingLoopId(loopId);
           void onQuickResolveLoop(loopId).finally(() => setResolvingLoopId(null));
+        }}
+      />
+      <ConfirmDialog
+        open={arcClearConfirmOpen}
+        title="归档清空篇章指南针"
+        description="将清空当前篇章指南针的篇名、目标、瓶颈、里程碑与因果代价，并记入状态变更记录。此操作不可撤销。"
+        confirmText="确认清空"
+        tone="danger"
+        onClose={() => setArcClearConfirmOpen(false)}
+        onConfirm={() => {
+          setArcClearConfirmOpen(false);
+          void clearArcCompass();
         }}
       />
 

@@ -35,6 +35,7 @@ import {
   type WorldPackDetailPayload,
   type WorldPackListItem,
 } from '../api.js';
+import { DIRECTIVE_STATUS_LABELS } from '../domainLabels.js';
 import { DfSelect } from './DfSelect.js';
 import { TurnInspectContent } from './TurnInspectContent.js';
 import type { StudioJumpRequest } from './StudioWorkspace.js';
@@ -98,23 +99,23 @@ const LAYER_META: Record<
   },
   L1_window: {
     badge: 'L1 近期窗口',
-    title: '近期完整对话回合与本轮前情边界',
+    title: '近期完整对话回合与本回合前情边界',
     color: '#d49d5b',
     bg: 'rgba(212, 157, 91, 0.14)',
   },
   L2_hot: {
     badge: 'L2 实时热注入',
-    title: '本轮激活设定、条件指令、实时状态与记忆',
+    title: '本回合激活设定、条件指令、实时状态与记忆',
     color: 'var(--accent-danger)',
     bg: 'var(--accent-danger-soft)',
   },
 };
 
 const PERSPECTIVE_TABS: Array<{ id: ContextPerspective; label: string; desc: string }> = [
-  { id: 'writer', label: '正文主笔', desc: 'Pass 2 主笔实际看到的 1.5 层上下文编排' },
-  { id: 'director', label: '深谋导演', desc: 'Pass 1 深谋导演的规划前缀与触发态视图' },
-  { id: 'chronicler', label: '后台场记', desc: 'Pass 3 后台场记、选项策划与护栏精修注入视图' },
-  { id: 'copilot', label: '灵感助手', desc: 'Copilot 创作顾问读取的作品设定与状态视角' },
+  { id: 'writer', label: '正文主笔', desc: '正文主笔实际看到的上下文编排' },
+  { id: 'director', label: '剧情导演', desc: '剧情导演的规划前缀与触发态视图' },
+  { id: 'chronicler', label: '后台场记', desc: '后台场记、行动选项与成文质检注入视图' },
+  { id: 'copilot', label: '灵感助手', desc: '灵感助手读取的作品设定与状态视角' },
 ];
 
 const MODE_TABS: Array<{ id: ContextInspectMode; label: string }> = [
@@ -122,6 +123,20 @@ const MODE_TABS: Array<{ id: ContextInspectMode; label: string }> = [
   { id: 'simulate', label: '条件试演' },
   { id: 'turn', label: '真实回合' },
 ];
+
+function describeEnabledCapabilities(caps: ReturnType<typeof resolveWorldCapabilities>): string {
+  const labels: string[] = [];
+  if (caps.referenceTimeline) labels.push('原著参考轨');
+  if (caps.storyPhases) labels.push('多幕阶段');
+  if (caps.calendarAging) labels.push('年龄标尺');
+  if (caps.regions) labels.push('多地图大区');
+  if (caps.worldEntitiesEnabled) labels.push('动态物品与场所');
+  if (caps.protagonistMetrics) labels.push('主角数值');
+  if (caps.characterMetrics) labels.push('角色数值');
+  if (caps.factionMetrics) labels.push('势力数值');
+  if (caps.directives) labels.push('剧情触发器');
+  return labels.join('、') || '纯叙事基础';
+}
 
 function estimateCharsTokens(text: string): number {
   const trimmed = text.trim();
@@ -231,6 +246,13 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
   const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({});
   const [showAllTurnSaves, setShowAllTurnSaves] = useState(false);
   const lastConsumedJumpNonceRef = useRef(0);
+  const staticSimSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      staticSimSeqRef.current += 1;
+    };
+  }, []);
 
   // 外部跳转同步作品与预设（每次外部跳入仅消费一次，不覆盖用户在页面内的后续选择）
   useEffect(() => {
@@ -335,6 +357,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
   // 加载静态预览 + 作品详情（用于静态 / 条件试演）
   const loadStaticAndSimulate = useCallback(async () => {
     if (!selectedWpId || !selectedPresetId || mode === 'turn') return;
+    const seq = ++staticSimSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -342,6 +365,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         api.getWorldPack(selectedWpId),
         api.previewPresetCompile(selectedPresetId, { worldPackId: selectedWpId }),
       ]);
+      if (seq !== staticSimSeqRef.current) return;
       setWpDetail(detailRes);
       setPreviewData(previewRes);
 
@@ -356,20 +380,25 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
             ...(parsedDays !== undefined ? { elapsedDays: parsedDays } : {}),
           },
         });
+        if (seq !== staticSimSeqRef.current) return;
         setSimulateData(simRes);
       } else {
         setSimulateData(null);
       }
     } catch (err) {
+      if (seq !== staticSimSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === staticSimSeqRef.current) setLoading(false);
     }
   }, [mode, selectedPresetId, selectedWpId, simBaseSaveId, simDays, simPhase, simRegion]);
 
   useEffect(() => {
     if (mode === 'static' || mode === 'simulate') {
       void loadStaticAndSimulate();
+    } else {
+      staticSimSeqRef.current += 1;
+      setLoading(false);
     }
   }, [loadStaticAndSimulate, mode]);
 
@@ -460,7 +489,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     [currentPreset?.textRules, globalTextRules, wpDetail?.meta.textRules],
   );
 
-  // 将静态 / 试演返回拼装为严格的 1.5 层有序管线列表
+  // 将静态 / 试演返回拼装为有序上下文管线列表
   const pipelineBlocks = useMemo((): PipelineBlockItem[] => {
     if (!previewData || !wpDetail) return [];
     const meta = wpDetail.meta;
@@ -478,8 +507,8 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: 'copilot-l0-persona',
         layer: 'L0_cold',
-        title: '灵感助手身份与创作护栏（System Prompt）',
-        sourceLabel: '引擎内建 + 作品基础档案',
+        title: '灵感助手身份与创作边界',
+        sourceLabel: '引擎内建 + 作品基础信息',
         status: 'configured',
         estTokens: estimateCharsTokens(meta.title + meta.protagonistName + (meta.description || '')),
         summary: `当前聚焦作品《${meta.title}》（主角：${meta.protagonistName}${meta.description ? `，简介：${meta.description}` : ''}），保持「只给灵感建议与文本草稿，不越权修改后台状态」边界。`,
@@ -487,7 +516,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
           `作品名称：${meta.title}`,
           meta.description ? `作品简介：${meta.description}` : '',
           `主角：${meta.protagonistName}`,
-          `已启用世界能力：${Object.entries(caps).filter(([, v]) => v).map(([k]) => k).join('、') || '纯叙事基础模式'}`,
+          `已启用世界能力：${describeEnabledCapabilities(caps)}`,
           `当前绑定预设：${currentPreset?.name || selectedPresetId}（目标字数 ${previewData.lengthVars.targetMinChars}${previewData.lengthVars.targetMaxChars ? `–${previewData.lengthVars.targetMaxChars}` : '+'}）`,
         ]
           .filter(Boolean)
@@ -498,20 +527,20 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: 'copilot-l0-protagonist-persona',
         layer: 'L0_cold',
-        title: '当前主角档案',
-        sourceLabel: '作品默认主角档案（静态预览）',
+        title: '当前主角设定',
+        sourceLabel: '作品默认主角设定（静态预览）',
         status: worldCtx?.protagonistPersonaText ? 'configured' : 'runtime',
         estTokens: worldCtx?.protagonistPersonaEstTokens || 0,
         summary: summarizeLines(worldCtx?.protagonistPersonaText || ''),
-        fullText: worldCtx?.protagonistPersonaText || '（未配置主角档案）',
+        fullText: worldCtx?.protagonistPersonaText || '（未配置主角设定）',
         jump: { section: 'world', worldPackId: meta.id, worldTab: 'opening' },
       });
 
       blocks.push({
         id: 'copilot-l0-lore',
         layer: 'L0_cold',
-        title: `作品常驻设定书（${constantEntities.length} 条）`,
-        sourceLabel: `作品词条 · always/constant`,
+        title: `作品常驻设定词条（${constantEntities.length} 条）`,
+        sourceLabel: `作品设定词条 · 常驻`,
         status: constantEntities.length > 0 ? 'active' : 'runtime',
         estTokens: worldCtx?.constantLoreEstTokens || 0,
         summary:
@@ -541,8 +570,8 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: 'copilot-l1-window',
         layer: 'L1_window',
-        title: '近期剧情与灵感会话窗口',
-        sourceLabel: 'L1 近期正文 + Copilot 对话流',
+        title: '近期剧情与灵感助手窗口',
+        sourceLabel: 'L1 近期正文 + 灵感助手对话',
         status: 'runtime',
         estTokens: 0,
         summary: '携带当前存档最近数回合正文摘要与创作者同助手的多轮追问记录。',
@@ -568,7 +597,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       return blocks;
     }
 
-    // 后台场记视角：真实对应 Pass 3（options 槽 + 场记抽取规则 + 选项维度 + critic 终审精修槽 + 净化后正文 + 动态状态/自定义模块）
+    // 后台场记视角（行动选项槽 + 场记抽取规则 + 选项维度 + 成文质检槽 + 净化后正文 + 动态状态/自定义模块）
     if (perspective === 'chronicler') {
       const bg = worldCtx?.backgroundRules;
       const effectiveDims = ['积极破局', '情感互动', '暗中探查', '借势应对', '稳健蓄力'];
@@ -576,16 +605,16 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         ? `【场记补充抽取规则】\n${bg.chroniclerExtraRules}`
         : '（未配置额外抽取规则，按引擎内置规范抽取记忆与事件）';
       const guardrailLine = bg
-        ? `【正文事后质检护栏】${bg.guardrailEnabled ? `已开启（${bg.guardrailRulesCount} 条自定义规则）` : '已关闭'}`
+        ? `【成文质检】${bg.guardrailEnabled ? `已开启（${bg.guardrailRulesCount} 条自定义规则）` : '已关闭'}`
         : '';
-      const dimsLine = `【行动选项维度（nextOptions · 引擎默认）】\n${effectiveDims.join(' / ')}`;
+      const dimsLine = `【行动选项维度（引擎默认）】\n${effectiveDims.join(' / ')}`;
       const bgText = [dimsLine, chroniclerRuleLine, guardrailLine].filter(Boolean).join('\n\n');
 
       blocks.push({
         id: 'chronicler-l0-background-rules',
         layer: 'L0_cold',
-        title: `场记抽取规则、选项维度（${effectiveDims.length} 项）与质检开关`,
-        sourceLabel: '作品玩法 · 后台规则与事后质检护栏（Pass 3 实际注入）',
+        title: `场记抽取规则、选项维度（${effectiveDims.length} 项）与成文质检开关`,
+        sourceLabel: '作品玩法 · 后台场记与成文质检（后台场记实际注入）',
         status: 'configured',
         estTokens: estimateCharsTokens(bgText),
         summary: summarizeLines(bgText),
@@ -604,7 +633,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         status: optionsText ? 'configured' : 'runtime',
         estTokens: optionsPreview.beforeHistoryEstTokens,
         summary: summarizeLines(optionsText),
-        fullText: optionsText || '（options 槽位未启用自定义模块，使用引擎默认选项策划指引）',
+        fullText: optionsText || '（行动选项槽位未启用自定义模块，使用引擎默认选项策划指引）',
         jump: {
           section: 'presets',
           presetId: selectedPresetId,
@@ -615,19 +644,19 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       const criticPreview = previewData.agents.critic;
       const criticMod = findModuleBySlot('critic');
       const criticCombined = criticPreview.beforeHistoryText.trim()
-        ? `【成文校对预设（critic 槽）】\n${criticPreview.beforeHistoryText.trim()}`
+        ? `【成文质检预设（成文质检槽）】\n${criticPreview.beforeHistoryText.trim()}`
         : '';
       blocks.push({
         id: 'chronicler-l0-critic-repair',
         layer: 'L0_cold',
-        title: '护栏外科精修标准（critic 槽 · 仅触发精修时调用）',
-        sourceLabel: `预设 + 常驻规则词条（常规场记不注入，仅 repairProseWithCritic 使用）`,
+        title: '质检精修标准（成文质检槽 · 仅触发精修时调用）',
+        sourceLabel: `预设 + 常驻规则词条（常规场记不注入，仅质检精修时使用）`,
         status: criticCombined ? 'configured' : 'runtime',
         estTokens: estimateCharsTokens(criticCombined),
         summary: criticCombined
           ? summarizeLines(criticCombined)
-          : '仅在质检护栏命中瑕疵并点击精修时启用（红线参考自动读取 always 规则词条）。',
-        fullText: criticCombined || '（critic 槽未额外填写，精修时沿用常驻规则词条红线与默认纠偏规范）',
+          : '仅在成文质检命中瑕疵并点击精修时启用（红线参考自动读取常驻规则词条）。',
+        fullText: criticCombined || '（成文质检槽未额外填写，精修时沿用常驻规则词条红线与默认纠偏规范）',
         jump: {
           section: 'presets',
           presetId: selectedPresetId,
@@ -641,16 +670,16 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: 'chronicler-l1-clean-prose',
         layer: 'L1_window',
-        title: '本轮待结算正文（经发给 AI 前规则净化）',
+        title: '本回合待结算正文（经发给 AI 前规则净化）',
         sourceLabel: `刚落盘正文 + 合并正则（${promptRulesCount} 条作用于发给 AI 前）`,
         status: 'configured',
         estTokens: 0,
-        summary: `Pass 3 先按 ${promptRulesCount} 条「发给 AI 前」规则净化本轮成文，再提取记忆卡片、状态事件与 5 条行动建议。`,
+        summary: `后台场记先按 ${promptRulesCount} 条「发给 AI 前」规则净化本回合成文，再提取记忆卡片、状态事件与 5 条行动建议。`,
         fullText:
           mergedTextRulesStats.effectiveRules
             .filter((r) => r.enabled && r.scope === 'for_prompt')
             .map((r) => `• [${r.name}] /${r.pattern}/${r.flags || ''} → "${r.replacement || ''}"`)
-            .join('\n') || '（当前生效正则中未开启作用于 for_prompt 的替换条目）',
+            .join('\n') || '（当前生效正则中未开启作用于「发给 AI 前」的替换条目）',
         jump: {
           section: 'rules',
           tier: 'all',
@@ -676,12 +705,12 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         blocks.push({
           id: 'chronicler-l2-runtime-state',
           layer: 'L2_hot',
-          title: '指标定义、活跃自定义模块与待核销指令',
-          sourceLabel: 'Pass 3 user 消息动态状态快照',
+          title: '数值条定义、活跃自定义模块与待核销指令',
+          sourceLabel: '后台场记动态状态快照',
           status: 'runtime',
           estTokens: 0,
-          summary: `运行期注入本轮前态快照、已启用自定义模块写规则（${meta.customModules?.length ?? 0} 个）与活跃指令（${meta.storyDirectives?.length ?? 0} 条）。`,
-          fullText: `已启用能力：${Object.entries(caps).filter(([, v]) => v).map(([k]) => k).join('、') || '纯叙事基础'}\n切换到顶部「条件试演」可预览当前条件下的活跃模块与指令状态。`,
+          summary: `运行期注入本回合前态快照、已启用自定义模块写规则（${meta.customModules?.length ?? 0} 个）与活跃指令（${meta.storyDirectives?.length ?? 0} 条）。`,
+          fullText: `已启用能力：${describeEnabledCapabilities(caps)}\n切换到顶部「条件试演」可预览当前条件下的活跃模块与指令状态。`,
           jump: { section: 'world', worldPackId: meta.id, worldTab: 'mechanics', mechanicsSub: 'modules' },
         });
       }
@@ -697,12 +726,12 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     blocks.push({
       id: `${perspective}-l0-system-top`,
       layer: 'L0_cold',
-      title: perspective === 'director' ? '同步给导演的顶层预设（system_top · 仅勾选同步）' : '系统顶层指令（system_top）',
+      title: perspective === 'director' ? '同步给剧情导演的顶层预设（系统最顶 · 仅勾选同步）' : '系统顶层指令（系统最顶）',
       sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
       status: agentPreview.systemTopText.trim() ? 'configured' : 'runtime',
       estTokens: agentPreview.systemTopEstTokens,
       summary: summarizeLines(agentPreview.systemTopText),
-      fullText: agentPreview.systemTopText || '（本视角在 system_top 槽位未编排启用模块）',
+      fullText: agentPreview.systemTopText || '（本视角在系统最顶槽位未编排启用模块）',
       jump: {
         section: 'presets',
         presetId: selectedPresetId,
@@ -730,7 +759,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: 'director-l0-background-rules',
         layer: 'L0_cold',
-        title: '导演常驻设定红线与写作规范',
+        title: '剧情导演常驻设定红线与写作规范',
         sourceLabel: '引擎内置基线 + 作品常驻词条 <constant_lore>',
         status: text ? 'configured' : 'runtime',
         estTokens: estimateCharsTokens(text),
@@ -744,12 +773,12 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     blocks.push({
       id: `${perspective}-l0-protagonist-persona`,
       layer: 'L0_cold',
-      title: '当前主角档案',
-      sourceLabel: '作品默认主角档案（静态预览）',
+      title: '当前主角设定',
+      sourceLabel: '作品默认主角设定（静态预览）',
       status: worldCtx?.protagonistPersonaText ? 'configured' : 'runtime',
       estTokens: worldCtx?.protagonistPersonaEstTokens || 0,
       summary: summarizeLines(worldCtx?.protagonistPersonaText || ''),
-      fullText: worldCtx?.protagonistPersonaText || '（未配置主角档案）',
+      fullText: worldCtx?.protagonistPersonaText || '（未配置主角设定）',
       jump: { section: 'world', worldPackId: meta.id, worldTab: 'opening' },
     });
 
@@ -758,8 +787,8 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     blocks.push({
       id: `${perspective}-l0-constant-lore`,
       layer: 'L0_cold',
-      title: `常驻世界书词条（${constantEntities.length} 条）`,
-      sourceLabel: '作品设定词条 · always/constant',
+      title: `常驻设定词条（${constantEntities.length} 条）`,
+      sourceLabel: '作品设定词条 · 常驻',
       status: constantEntities.length > 0 ? 'active' : 'runtime',
       estTokens: worldCtx?.constantLoreEstTokens || 0,
       summary:
@@ -796,8 +825,8 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         layer: 'L0_cold',
         title:
           perspective === 'director'
-            ? '导演前导与专属分镜指令（before_history + director 槽）'
-            : '历史前导模块（before_history）',
+            ? '剧情导演前导与专属分镜指令（历史前导 + 剧情导演专属槽）'
+            : '历史前导模块',
         sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
         status: beforeHistoryText.trim() ? 'configured' : 'runtime',
         estTokens: beforeHistoryTokens,
@@ -815,11 +844,11 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     blocks.push({
       id: `${perspective}-l0-volumes`,
       layer: 'L0_l2_volumes',
-      title: '远期卷宗压缩记忆（L0_l2_volumes）',
+      title: '远期卷宗压缩记忆',
       sourceLabel: '运行时自动压缩 + 稳定前缀缓存',
       status: 'runtime',
       estTokens: 0,
-      summary: '长对话进入后期后由后台场记按卷归档，保持稳定只增不改以复用 Prompt Cache。',
+      summary: '长对话进入后期后由后台场记按卷归档，保持稳定只增不改以复用前缀缓存。',
       fullText: '静态编排阶段无固定文本；可在「真实回合」下核验每回合实际命中的卷宗数与缓存命中率。',
     });
 
@@ -854,7 +883,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: `${perspective}-l2-after-history`,
         layer: 'L2_hot',
-        title: '近端上下文锚点（after_history）',
+        title: '近端上下文锚点（后置设定）',
         sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
         status: 'configured',
         estTokens: agentPreview.afterHistoryEstTokens,
@@ -882,7 +911,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
         sourceLabel: `试演结果（来源：${simulateData.source === 'save_live' ? '存档快照' : '作品开局'}）`,
         status: 'active',
         estTokens: simulateData.estTokens,
-        summary: `当前大区「${simulateData.currentRegion || '默认'}」· 第 ${simulateData.elapsedDays} 天 · 激活剧情指令 ${simActiveDirectives.length}/${simulateData.storyDirectives.length} · 门槛拦截词条 ${simBlockedEntities.length}`,
+        summary: `当前大区「${simulateData.currentRegion || '默认'}」· 第 ${simulateData.elapsedDays} 天 · 激活剧情触发器 ${simActiveDirectives.length}/${simulateData.storyDirectives.length} · 门槛拦截词条 ${simBlockedEntities.length}`,
         fullText: simulateData.directoryText || '（当前条件下目录为空）',
         reason:
           simBlockedEntities.length > 0
@@ -894,12 +923,12 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
       blocks.push({
         id: `${perspective}-l2-runtime-hot`,
         layer: 'L2_hot',
-        title: '动态状态、条件设定召回与触发式剧情指令',
-        sourceLabel: 'Pass 0 混合检索 + 条件引擎',
+        title: '动态状态、条件设定召回与触发式剧情触发器',
+        sourceLabel: '混合检索 + 条件引擎',
         status: 'runtime',
         estTokens: 0,
-        summary: `作品配置了 ${meta.storyDirectives?.length ?? 0} 条剧情指令与 ${meta.customModules?.length ?? 0} 个自定义模块；切换至「条件试演」可立即验证命中情况。`,
-        fullText: `已启用能力：${Object.entries(caps).filter(([, v]) => v).map(([k]) => k).join('、') || '纯叙事基础'}\n切换到顶部「条件试演」模式即可模拟指定阶段/大区/天数下的真实召回过滤与指令激活结果。`,
+        summary: `作品配置了 ${meta.storyDirectives?.length ?? 0} 条剧情触发器与 ${meta.customModules?.length ?? 0} 个自定义模块；切换至「条件试演」可立即验证命中情况。`,
+        fullText: `已启用能力：${describeEnabledCapabilities(caps)}\n切换到顶部「条件试演」模式即可模拟指定阶段/大区/天数下的真实召回过滤与触发器激活结果。`,
         jump: { section: 'world', worldPackId: meta.id, worldTab: 'mechanics', mechanicsSub: 'directives' },
       });
     }
@@ -909,12 +938,12 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
     blocks.push({
       id: `${perspective}-l2-post-action`,
       layer: 'L2_hot',
-      title: `玩家行动后强约束（post_action · ${agentPreview.targetMinChars}${agentPreview.targetMaxChars ? `–${agentPreview.targetMaxChars}` : '+'} 字）`,
+      title: `玩家行动后强约束（临笔尾部 · ${agentPreview.targetMinChars}${agentPreview.targetMaxChars ? `–${agentPreview.targetMaxChars}` : '+'} 字）`,
       sourceLabel: `预设 · ${currentPreset?.name || selectedPresetId}`,
       status: 'configured',
       estTokens: agentPreview.postActionEstTokens,
       summary: summarizeLines(agentPreview.postActionText),
-      fullText: agentPreview.postActionText || '（未在 post_action 槽位编排内容）',
+      fullText: agentPreview.postActionText || '（未在临笔尾部槽位编排内容）',
       jump: {
         section: 'presets',
         presetId: selectedPresetId,
@@ -1234,13 +1263,13 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                           ? '主笔实发'
                           : perspective === 'director'
                             ? turnSnapshot.directorMode === 'deep'
-                              ? '深谋已运行 · 未记录独立提示'
-                              : '本轮未运行（极速模式）'
+                              ? '剧情导演已运行 · 未记录独立提示'
+                              : '本回合未运行（极速模式）'
                             : perspective === 'chronicler'
                               ? turnSnapshot.timings?.pass3Ms !== undefined
                                 ? '后台结算 · 未记录独立提示'
                                 : '未记录'
-                              : '独立会话 · 未记录'}
+                              : '独立调用 · 未记录'}
                       </span>
                       <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
                         存档「{selectedTurnSave?.title || selectedSaveId}」 · 作品《{snapshotWorldTitle}》 · 预设「{snapshotPresetName}」
@@ -1313,26 +1342,26 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                           <div className="font-semibold" style={{ color: 'var(--text-main)' }}>
                             {perspective === 'director' &&
                               (turnSnapshot.directorMode === 'deep'
-                                ? '深谋导演：本轮已运行，但回合快照仅保存主笔实发提示词（未单独记录导演提示文本）'
-                                : '深谋导演：本轮为极速直通模式，未运行独立导演模型调用')}
+                                ? '剧情导演：本回合已运行，但回合快照仅保存主笔实发提示词（未单独记录导演提示文本）'
+                                : '剧情导演：本回合为极速直通模式，未运行独立导演模型调用')}
                             {perspective === 'chronicler' &&
-                              '后台场记：回合快照仅保存主笔实发提示词，未单独保存 Pass 3 场记提示原文'}
+                              '后台场记：回合快照仅保存主笔实发提示词，未单独保存后台场记提示原文'}
                             {perspective === 'copilot' &&
-                              '灵感助手：为独立对话会话，不绑定主线回合快照'}
+                              '灵感助手：为独立对话，不绑定主线回合快照'}
                           </div>
                           <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                             {perspective === 'director' &&
                               (turnSnapshot.directorMode === 'deep'
-                                ? `Pass 1 耗时 ${turnSnapshot.timings.pass1Ms}ms${directorTrace?.summary ? `（${directorTrace.summary}）` : ''}。如需检查导演实际收到的前置规则与模块拼装，可切换至「静态预览 / 条件试演」。`
-                                : '本轮 Pass 1 使用零成本极速分镜直通（0ms），仅记录主笔实发提示。如需检查开启深谋模式时的提示词结构，可查看「静态预览」。')}
+                                ? `剧情导演耗时 ${turnSnapshot.timings.pass1Ms}ms${directorTrace?.summary ? `（${directorTrace.summary}）` : ''}。如需检查剧情导演实际收到的前置规则与模块拼装，可切换至「静态预览 / 条件试演」。`
+                                : '本回合剧情导演使用零成本极速分镜直通（0ms），仅记录主笔实发提示。如需检查开启剧情导演模式时的提示词结构，可查看「静态预览」。')}
                             {perspective === 'chronicler' &&
                               `${
                                 turnSnapshot.timings.pass3Ms !== undefined
-                                  ? `本轮 Pass 3 场记结算总耗时 ${(turnSnapshot.timings.pass3Ms / 1000).toFixed(2)}s。`
-                                  : '当前回合尚未记录 Pass 3 完成耗时（可能仍在后台结算或旧快照未记录）。'
-                              }如需检查 Pass 3 的选项维度、场记抽取规则与质检槽位，可切至「静态预览 / 条件试演」；本轮主笔实发片段请切回「正文主笔」视角查看。`}
+                                  ? `本回合后台场记结算总耗时 ${(turnSnapshot.timings.pass3Ms / 1000).toFixed(2)}s。`
+                                  : '当前回合尚未记录后台场记完成耗时（可能仍在后台结算或旧快照未记录）。'
+                              }如需检查后台场记的行动选项维度、场记抽取规则与质检槽位，可切至「静态预览 / 条件试演」；本回合主笔实发片段请切回「正文主笔」视角查看。`}
                             {perspective === 'copilot' &&
-                              '灵感助手（Copilot）按用户在侧栏发起的问题独立组装上下文，不会随主线回合快照落盘。如需预览灵感助手读取的常驻设定与实时状态，请切至「静态预览 / 条件试演」。'}
+                              '灵感助手按用户在侧栏发起的问题独立组装上下文，不会随主线回合快照落盘。如需预览灵感助手读取的常驻设定与实时状态，请切至「静态预览 / 条件试演」。'}
                           </p>
                           <div className="flex flex-wrap items-center gap-2 pt-1">
                             <button
@@ -1383,7 +1412,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                 </span>
                 <span style={{ color: 'var(--text-muted)' }}>·</span>
                 <span style={{ color: 'var(--text-secondary)' }}>
-                  可见配置估算 <strong className="font-mono">~{totalStaticTokens}</strong> tok
+                  可见配置估算 <strong className="font-mono">约 {totalStaticTokens}</strong> 字
                 </span>
                 {previewData && (
                   <>
@@ -1415,7 +1444,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* 1.5 层纵向管线卡片 */}
+            {/* 上下文纵向管线卡片 */}
             <div className="space-y-2.5">
               {pipelineBlocks.map((block) => {
                 const layerInfo = LAYER_META[block.layer];
@@ -1460,7 +1489,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                             <span>来源：{block.sourceLabel}</span>
                             <span>·</span>
                             <span className="font-mono">
-                              {block.estTokens > 0 ? `~${block.estTokens} tok` : '动态计量'}
+                              {block.estTokens > 0 ? `约 ${block.estTokens} 字` : '动态计量'}
                             </span>
                           </div>
                           {block.reason && (
@@ -1572,7 +1601,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--accent-secondary)' }}>
                       <Sparkles className="h-4 w-4" />
-                      剧情指令与自定义模块判定
+                      剧情触发器与自定义模块判定
                     </span>
                     <button
                       type="button"
@@ -1609,15 +1638,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
                                 color: active ? 'var(--accent-secondary)' : 'var(--text-muted)',
                               }}
                             >
-                              {dir.status === 'active'
-                                ? '本轮激活'
-                                : dir.status === 'fired_once'
-                                  ? '已触发一次'
-                                  : dir.status === 'resolved'
-                                    ? '已完结'
-                                    : dir.status === 'blocked_exclusive'
-                                      ? '互斥锁定'
-                                      : '条件未命中'}
+                              {DIRECTIVE_STATUS_LABELS[dir.status] || '条件未满足'}
                             </span>
                           </div>
                           {dir.failedChecks && dir.failedChecks.length > 0 && (

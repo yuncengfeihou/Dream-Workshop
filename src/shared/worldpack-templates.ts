@@ -427,7 +427,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         directoryVisibility: 'always',
         shortHook: '慢热克制的核心互动对象，重视边界与真诚',
         attachedLocations: ['临街书咖靠窗位'],
-        priority: 10,
+        priority: 90,
       },
     ];
     const openings: WorldPackOpening[] = [
@@ -594,7 +594,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         directoryVisibility: 'auto',
         shortHook: '执掌监察弹劾的要害机构，派系博弈激烈',
         region: '都城',
-        priority: 30,
+        priority: 60,
       },
       {
         id: 'ent_place_teahouse',
@@ -614,7 +614,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         shortHook: '都城消息最杂也最快的市井茶肆',
         region: '都城',
         attachedLocations: ['都城·朱雀街茶肆'],
-        priority: 40,
+        priority: 30,
       },
     ];
     const openings: WorldPackOpening[] = [
@@ -797,7 +797,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         shortHook: '干练务实的同行游侠，精于追踪与野外应变',
         region: '灰石镇',
         attachedLocations: ['灰石镇·橡木酒馆'],
-        priority: 15,
+        priority: 85,
       },
       {
         id: 'ent_item_star_lantern',
@@ -816,7 +816,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         directoryVisibility: 'auto',
         shortHook: '可驱散林地浓雾的古铜提灯，当前委托目标',
         region: '沉雾林地',
-        priority: 30,
+        priority: 25,
       },
     ];
     const openings: WorldPackOpening[] = [
@@ -1006,7 +1006,7 @@ export function buildWorldPackBundleFromTemplate(params: {
       region: '零号病房',
       attachedLocations: ['零号病房', '护士台', '值班室'],
       triggers: { requiredRegions: ['零号病房'] },
-      priority: 10,
+      priority: 90,
     },
     {
       id: 'ent_item_dawn_card',
@@ -1025,7 +1025,7 @@ export function buildWorldPackBundleFromTemplate(params: {
       directoryVisibility: 'hidden',
       shortHook: '零号病房通关关键门禁卡',
       region: '零号病房',
-      priority: 25,
+      priority: 20,
     },
   ];
   const openings: WorldPackOpening[] = [

@@ -61,7 +61,7 @@ import type {
   ProjectedPluginState,
   TurnAttachmentRecord,
 } from '../shared/plugin-types.js';
-import type { WorldPackLintReport } from '../shared/worldpack-linter.js';
+import type { WorldPackLintIssue, WorldPackLintReport } from '../shared/worldpack-linter.js';
 import type { WorldPackTemplateDescriptor, WorldPackTemplateId } from '../shared/worldpack-templates.js';
 import type { SaveUiStatePatch, SaveUiStateRecord, UiStateDocument, UiStatePatch } from '../shared/ui-state.js';
 
@@ -540,10 +540,13 @@ export const api = {
     },
   ) =>
     draft
-      ? req<{ report: WorldPackLintReport }>(`/api/worldpacks/${encodeURIComponent(id)}/lint`, {
-          method: 'POST',
-          body: JSON.stringify(draft),
-        })
+      ? req<{ report: WorldPackLintReport; blockingErrors: WorldPackLintIssue[] }>(
+          `/api/worldpacks/${encodeURIComponent(id)}/lint`,
+          {
+            method: 'POST',
+            body: JSON.stringify(draft),
+          },
+        )
       : req<{ report: WorldPackLintReport }>(`/api/worldpacks/${encodeURIComponent(id)}/lint`),
   updateWorldPackMeta: (
     id: string,
@@ -1081,13 +1084,14 @@ export const api = {
   patchOpenLoop: (
     saveId: string,
     loopId: string,
-    patch: Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage'>> & {
+    patch: Partial<Omit<OpenLoopItem, 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage' | 'exactQuote'>> & {
       owner?: string | null;
       counterparty?: string | null;
       dueHint?: string | null;
       resolutionNote?: string | null;
       triggerAfterDay?: number | null;
       tensionStage?: OpenLoopItem['tensionStage'] | null;
+      exactQuote?: string | null;
     },
   ) =>
     req<{ event: StoredDomainEvent; openLoops: OpenLoopItem[]; state: LiveWorldState }>(

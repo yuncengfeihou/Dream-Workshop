@@ -23,12 +23,17 @@ import {
   type WorldPackMeta,
 } from '../../../shared/types.js';
 import {
+  MAX_DIRECTOR_NOTE_CHARS,
+  MAX_TURN_ACTION_TEXT_CHARS,
+} from '../../../shared/ui-state.js';
+import {
   EntityCanonicalizer,
   WorldEntityCanonicalizer,
 } from '../entity-canonicalizer.js';
 import { projectWorldState } from '../state-projector.js';
 
 export const MAX_USER_STATE_EVENTS = 20;
+export { MAX_TURN_ACTION_TEXT_CHARS, MAX_DIRECTOR_NOTE_CHARS };
 export const MAX_EXTENSION_CONTEXT_ITEM_CHARS = 2000;
 export const MAX_EXTENSION_CONTEXT_TOTAL_CHARS = 6000;
 export const MAX_EXTENSION_BADGES = 6;
@@ -440,12 +445,12 @@ export function validateAndNormalizeActionIntent(
   }
 
   const intent: ActionIntent = {
-    text: data.text.trim().slice(0, 4000),
+    text: data.text.trim().slice(0, MAX_TURN_ACTION_TEXT_CHARS),
     ...(data.directorMode ? { directorMode: data.directorMode } : {}),
     ...(data.directorNote && data.directorNote.trim()
-      ? { directorNote: data.directorNote.trim().slice(0, 800) }
+      ? { directorNote: data.directorNote.trim().slice(0, MAX_DIRECTOR_NOTE_CHARS) }
       : {}),
-    ...(data.pinnedDirectorNote?.trim() ? { pinnedDirectorNote: data.pinnedDirectorNote.trim().slice(0, 800) } : {}),
+    ...(data.pinnedDirectorNote?.trim() ? { pinnedDirectorNote: data.pinnedDirectorNote.trim().slice(0, MAX_DIRECTOR_NOTE_CHARS) } : {}),
     ...(data.directorIntensity ? { directorIntensity: data.directorIntensity } : {}),
     ...(data.suppressSpark !== undefined ? { suppressSpark: data.suppressSpark } : {}),
     ...(data.manualSpark ? { manualSpark: data.manualSpark } : {}),
@@ -531,8 +536,8 @@ export function sanitizeInheritedActionIntent(params: {
   return {
     text: intent.text,
     ...(intent.directorMode ? { directorMode: intent.directorMode } : {}),
-    ...(intent.directorNote?.trim() ? { directorNote: intent.directorNote.trim().slice(0, 800) } : {}),
-    ...(intent.pinnedDirectorNote?.trim() ? { pinnedDirectorNote: intent.pinnedDirectorNote.trim().slice(0, 800) } : {}),
+    ...(intent.directorNote?.trim() ? { directorNote: intent.directorNote.trim().slice(0, MAX_DIRECTOR_NOTE_CHARS) } : {}),
+    ...(intent.pinnedDirectorNote?.trim() ? { pinnedDirectorNote: intent.pinnedDirectorNote.trim().slice(0, MAX_DIRECTOR_NOTE_CHARS) } : {}),
     ...(intent.directorIntensity === 'off' || intent.directorIntensity === 'balanced' || intent.directorIntensity === 'dramatic' ? { directorIntensity: intent.directorIntensity } : {}),
     ...(typeof intent.suppressSpark === 'boolean' ? { suppressSpark: intent.suppressSpark } : {}),
     ...(intent.manualSpark && StorySparkSchema.safeParse(intent.manualSpark).success ? { manualSpark: intent.manualSpark } : {}),
@@ -639,7 +644,7 @@ function describeSingleEventDiff(params: {
       }
       const changes: string[] = [];
       if (before.count !== after.count) {
-        changes.push(`数量 ${before.count ?? 1} → ${after.count ?? 0}`);
+        changes.push(`数量 ${before.count ?? '不限'} → ${after.count ?? '不限'}`);
       }
       if (before.status !== after.status) {
         changes.push(`状态 ${before.status} → ${after.status}`);
@@ -928,11 +933,13 @@ export function formatLayer0SettledReceipt(
       case 'WORLD_ENTITY_UPSERTED': {
         const kindLabel = WORLD_ENTITY_KIND_LABEL[p.kind] || p.kind;
         const qtyPart =
-          p.count !== undefined
-            ? ` ×${p.count}`
-            : p.countDelta !== undefined
-              ? ` ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
-              : '';
+          p.count === null
+            ? '（清除数量）'
+            : p.count !== undefined
+              ? ` ×${p.count}`
+              : p.countDelta !== undefined
+                ? ` ${p.countDelta >= 0 ? '+' : ''}${p.countDelta}`
+                : '';
         lines.push(
           `- [${kindLabel}] ${p.name}${qtyPart}${p.status && p.status !== 'active' ? ` [${p.status}]` : ''}`,
         );

@@ -20,9 +20,9 @@ interface Props {
 }
 
 const GROUP_META: Record<TurnTraceGroup, { label: string; color: string }> = {
-  pass0: { label: 'Pass 0', color: '#4bb896' },
-  pass1: { label: 'Pass 1', color: '#60a5fa' },
-  pass2: { label: 'Pass 2', color: '#d49d5b' },
+  pass0: { label: '上下文装配', color: '#4bb896' },
+  pass1: { label: '剧情导演', color: '#60a5fa' },
+  pass2: { label: '正文主笔', color: '#d49d5b' },
 };
 
 function formatStepDuration(ms?: number): string {
@@ -91,7 +91,7 @@ export const TurnTracePanel: React.FC<Props> = ({
             style={{ color: 'var(--accent-primary)' }}
           >
             <Eye className="h-3 w-3" />
-            <span>{liveReady ? '查看 Prompt 与召回详情' : '查看实时步骤'}</span>
+            <span>{liveReady ? '查看提示词与召回详情' : '查看实时步骤'}</span>
           </button>
         )}
       </div>
@@ -116,7 +116,7 @@ export const TurnTracePanel: React.FC<Props> = ({
             </button>
           )}
           <span className="font-semibold" style={{ color: 'var(--text-main)' }}>
-            {streaming ? '本轮实时推演管线' : '本轮推演完整步骤'}
+            {streaming ? '本回合实时推演管线' : '本回合推演完整步骤'}
           </span>
           <span className="df-tabular font-mono text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
             {doneCount}/{steps.length} 步
@@ -152,7 +152,7 @@ export const TurnTracePanel: React.FC<Props> = ({
               }}
             >
               <Eye className="h-3 w-3" />
-              <span>{liveReady ? '完整 Prompt 与详情' : '弹窗查看'}</span>
+              <span>{liveReady ? '完整提示词与详情' : '弹窗查看'}</span>
             </button>
           )}
         </div>

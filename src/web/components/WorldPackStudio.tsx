@@ -56,7 +56,13 @@ import { estimateTokens } from '../../shared/tokens.js';
 import { api, type SaveListItem, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
 import { DfSelect } from './DfSelect.js';
 import { DialogModal, useConfirmDialog, useEscapeKey } from './DialogModal.js';
-import { formatEventBadge, UI_DOMAIN_TERMS } from '../domainLabels.js';
+import {
+  formatEventBadge,
+  formatLintIssueCode,
+  formatLintIssueForUi,
+  formatLintIssueMessage,
+  UI_DOMAIN_TERMS,
+} from '../domainLabels.js';
 import { SandboxWidgetFrame } from './SandboxWidgetFrame.js';
 import { WorldPackConfigPanel } from './WorldPackConfigPanel.js';
 import { WorldPackMechanicsPanel, type MechanicsPanelKey } from './WorldPackMechanicsPanel.js';
@@ -152,12 +158,12 @@ function createFreshWidget(): WorldPackUiExtension {
   return {
     id: `widget_${Date.now().toString(36)}`,
     slot: 'sidebar_tab',
-    title: '新建微件',
+    title: '新建作品微件',
     enabled: true,
     description: '使用内置扩展接口与主引擎交互的专属面板',
     minHeight: 360,
     htmlBundle: `<div style="padding:14px;font-family:var(--font-sans);">
-  <h3 style="margin:0 0 8px;color:var(--accent-primary);">自定义扩展微件</h3>
+  <h3 style="margin:0 0 8px;color:var(--accent-primary);">作品微件</h3>
   <div id="info" style="font-size:12px;color:var(--text-secondary);"></div>
   <button id="btn" style="margin-top:10px;padding:6px 12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--accent-primary-soft);color:var(--accent-primary);cursor:pointer;">填入测试行动</button>
 </div>
@@ -245,6 +251,7 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [mechanicsActivePanel, setMechanicsActivePanel] = useState<MechanicsPanelKey>('metrics');
   const [mechanicsFocusNonce, setMechanicsFocusNonce] = useState(0);
   const [openingDrawerResetNonce, setOpeningDrawerResetNonce] = useState(0);
+  const [openingDrawerSaveNonce, setOpeningDrawerSaveNonce] = useState(0);
   const [configExpandTarget, setConfigExpandTarget] = useState<{
     section: 'appearance';
     nonce: number;
@@ -574,15 +581,20 @@ export const WorldPackStudio: React.FC<Props> = ({
     async (
       wpId: string,
       draft?: Parameters<typeof api.lintWorldPack>[1],
-    ): Promise<WorldPackLintReport | null> => {
+    ): Promise<{ report: WorldPackLintReport; blockingErrors: WorldPackLintIssue[] } | null> => {
       if (!wpId) return null;
       const seq = wpLoadSeqRef.current;
       setLintLoading(true);
       try {
-        const { report } = await api.lintWorldPack(wpId, draft);
+        const res = await api.lintWorldPack(wpId, draft);
         if (seq !== wpLoadSeqRef.current) return null;
-        setLintReport(report);
-        return report;
+        setLintReport(res.report);
+        const blockingErrors =
+          (res as { blockingErrors?: WorldPackLintIssue[] }).blockingErrors ?? res.report.errors;
+        return {
+          report: res.report,
+          blockingErrors,
+        };
       } catch (err) {
         if (seq !== wpLoadSeqRef.current) return null;
         pushError('设定完整度检查', '执行设定完整度检查失败', err);
@@ -700,7 +712,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           setLintReport(null);
           setLintPanelOpen(false);
         }
-        pushError('创作工坊', '读取世界包失败', err);
+        pushError('创作工坊', '读取作品失败', err);
       } finally {
         if (seq === wpLoadSeqRef.current) setLoading(false);
       }
@@ -953,7 +965,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         : relDirty
         ? '人物关系'
         : widgetDirty
-          ? '自定义微件'
+          ? '作品微件'
           : configMetaDirty
             ? '作品档案'
             : openingMetaDirty
@@ -1154,9 +1166,11 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const handleReorderAlwaysEntities = async (orderedIds: string[]) => {
     if (!selectedWpId || !detail || reorderingEntities || orderedIds.length < 2) return;
+    const seq = wpLoadSeqRef.current;
     setReorderingEntities(true);
     try {
       const res = await api.reorderWorldPackEntities(selectedWpId, orderedIds);
+      if (seq !== wpLoadSeqRef.current) return;
       const priorityById = new Map(res.entities.map((item) => [item.id, item.priority]));
       setDetail((prev) => (prev && prev.meta.id === selectedWpId ? { ...prev, entities: res.entities } : prev));
       setEntityDraft((prev) => {
@@ -1167,11 +1181,13 @@ export const WorldPackStudio: React.FC<Props> = ({
           : prev;
       });
       await onWorldPackChanged();
+      if (seq !== wpLoadSeqRef.current) return;
       showToast('已更新词条排序');
     } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
       pushError('词条排序', '调整词条顺序失败', err);
     } finally {
-      setReorderingEntities(false);
+      if (seq === wpLoadSeqRef.current) setReorderingEntities(false);
     }
   };
 
@@ -1212,7 +1228,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       });
       if (seq !== wpLoadSeqRef.current) return;
       if (!preLint) return;
-      if (preLint && !preLint.ok) {
+      if (preLint.blockingErrors.length > 0) {
         setLintPanelOpen(true);
         return;
       }
@@ -1224,21 +1240,27 @@ export const WorldPackStudio: React.FC<Props> = ({
       setIsNewEntity(false);
       setSelectedEntityId(savedEntity.id);
       setEntityDraft(structuredClone(savedEntity));
-      // 仅更新 detail.entities 切片，绝不覆写 metaDraft / openingDraft / widgetDraft
+      // 仅更新 detail.entities 切片，绝不覆写 metaDraft / openingDraft / widgetDraft；保存后按 priority DESC, id ASC 重排
       setDetail((prev) => {
         if (!prev || prev.meta.id !== targetWpId) return prev;
         const exists = prev.entities.some((e) => e.id === savedEntity.id);
+        const nextEntities = exists
+          ? prev.entities.map((e) => (e.id === savedEntity.id ? savedEntity : e))
+          : [...prev.entities, savedEntity];
+        nextEntities.sort((a, b) => {
+          const priorityDiff = (b.priority ?? 0) - (a.priority ?? 0);
+          if (priorityDiff !== 0) return priorityDiff;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        });
         return {
           ...prev,
-          entities: exists
-            ? prev.entities.map((e) => (e.id === savedEntity.id ? savedEntity : e))
-            : [...prev.entities, savedEntity],
+          entities: nextEntities,
         };
       });
       await onWorldPackChanged();
       if (seq !== wpLoadSeqRef.current) return;
       const warnSuffix =
-        preLint && preLint.warnings.length > 0 ? `（另有 ${preLint.warnings.length} 条体检建议）` : '';
+        preLint.report.warnings.length > 0 ? `（另有 ${preLint.report.warnings.length} 条体检建议）` : '';
       showToast(`已保存词条「${savedEntity.comment}」${warnSuffix}`);
     } catch (err) {
       if (seq !== wpLoadSeqRef.current) return;
@@ -1435,12 +1457,12 @@ export const WorldPackStudio: React.FC<Props> = ({
       });
       if (seq !== wpLoadSeqRef.current) return;
       if (!preLint) return;
-      if (preLint && !preLint.ok) {
+      if (preLint.blockingErrors.length > 0) {
         setLintPanelOpen(true);
         pushError(
           '保存前体检拦截',
-          `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
-          preLint.errors.map((issue) => issue.message).join('；'),
+          `发现 ${preLint.blockingErrors.length} 项契约错误，请修正后再保存`,
+          preLint.blockingErrors.map((issue) => formatLintIssueForUi(issue)).join('；'),
         );
         return;
       }
@@ -1535,12 +1557,12 @@ export const WorldPackStudio: React.FC<Props> = ({
       });
       if (seq !== wpLoadSeqRef.current) return;
       if (!preLint) return;
-      if (preLint && !preLint.ok) {
+      if (preLint.blockingErrors.length > 0) {
         setLintPanelOpen(true);
         pushError(
           '保存前体检拦截',
-          `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
-          preLint.errors.map((issue) => issue.message).join('；'),
+          `发现 ${preLint.blockingErrors.length} 项契约错误，请修正后再保存`,
+          preLint.blockingErrors.map((issue) => formatLintIssueForUi(issue)).join('；'),
         );
         return;
       }
@@ -1552,6 +1574,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       setOpeningIsNew(false);
       setSelectedOpeningId(savedOp.id);
       setOpeningDraft(structuredClone(savedOp));
+      setOpeningDrawerSaveNonce((n) => n + 1);
       // 仅更新 detail.openings 切片
       setDetail((prev) => {
         if (!prev || prev.meta.id !== targetWpId) return prev;
@@ -1589,7 +1612,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       id: `opening_${Date.now().toString(36)}`,
       title: '新开场白',
       description: '开局简介',
-      content: '〔时空 · 地点 · 天气〕\n在这里书写开篇正文……',
+      content: '〔时空 · 地点 · 天气〕\n在这里书写开篇序幕正文……',
     };
     setOpeningIsNew(true);
     setSelectedOpeningId(fresh.id);
@@ -1742,16 +1765,16 @@ export const WorldPackStudio: React.FC<Props> = ({
         const preLint = await runLintCheck(targetWpId, { meta: slicePatch });
         if (seq !== wpLoadSeqRef.current) return false;
         if (!preLint) return false;
-        if (!preLint.ok) {
+        if (preLint.blockingErrors.length > 0) {
           setLintPanelOpen(true);
           pushError(
             '保存前体检拦截',
-            `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
-            preLint.errors.map((issue) => issue.message).join('；'),
+            `发现 ${preLint.blockingErrors.length} 项契约错误，请修正后再保存`,
+            preLint.blockingErrors.map((issue) => formatLintIssueForUi(issue)).join('；'),
           );
           return false;
         }
-        warningCount = preLint.warnings.length || 0;
+        warningCount = preLint.report.warnings.length || 0;
         const { meta: savedMeta } = await api.updateWorldPackMeta(targetWpId, slicePatch);
         if (seq !== wpLoadSeqRef.current) return false;
         metaSaved = true;
@@ -1796,7 +1819,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               '以下位置仍含旧名，请逐项核对（不会自动改写）：',
               ...(impact.literal.length > 0 ? impact.literal.map((item) => `• ${item}`) : ['• 未发现结构化字面引用']),
               '',
-              '作者正文、字面条件、触发效果、人物档案和已建存档均保持原样。新增触发效果的默认物主将使用新主角名。',
+              '作者正文、字面条件、触发效果、人物设定和已建存档均保持原样。新增触发效果的默认物主将使用新主角名。',
             ].join('\n'),
             confirmText: '确认改名并保存',
             cancelText: '取消',
@@ -1822,16 +1845,16 @@ export const WorldPackStudio: React.FC<Props> = ({
           const preLint = await runLintCheck(targetWpId, { meta: slicePatch });
           if (seq !== wpLoadSeqRef.current) return false;
           if (!preLint) return false;
-          if (!preLint.ok) {
+          if (preLint.blockingErrors.length > 0) {
             setLintPanelOpen(true);
             pushError(
               '保存前体检拦截',
-              `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
-              preLint.errors.map((issue) => issue.message).join('；'),
+              `发现 ${preLint.blockingErrors.length} 项契约错误，请修正后再保存`,
+              preLint.blockingErrors.map((issue) => formatLintIssueForUi(issue)).join('；'),
             );
             return false;
           }
-          warningCount = preLint.warnings.length || 0;
+          warningCount = preLint.report.warnings.length || 0;
           const { meta: savedMeta } = await api.updateWorldPackMeta(targetWpId, slicePatch);
           if (seq !== wpLoadSeqRef.current) return false;
           metaSaved = true;
@@ -1899,16 +1922,16 @@ export const WorldPackStudio: React.FC<Props> = ({
         const preLint = await runLintCheck(targetWpId, { meta: slicePatch as Partial<WorldPackMeta> });
         if (seq !== wpLoadSeqRef.current) return false;
         if (!preLint) return false;
-        if (!preLint.ok) {
+        if (preLint.blockingErrors.length > 0) {
           setLintPanelOpen(true);
           pushError(
             '保存前体检拦截',
-            `发现 ${preLint.errors.length} 项契约错误，请修正后再保存`,
-            preLint.errors.map((issue) => issue.message).join('；'),
+            `发现 ${preLint.blockingErrors.length} 项契约错误，请修正后再保存`,
+            preLint.blockingErrors.map((issue) => formatLintIssueForUi(issue)).join('；'),
           );
           return false;
         }
-        warningCount = preLint.warnings.length || 0;
+        warningCount = preLint.report.warnings.length || 0;
         const { meta: savedMeta } = await api.updateWorldPackMeta(targetWpId, slicePatch);
         if (seq !== wpLoadSeqRef.current) return false;
         metaSaved = true;
@@ -2000,7 +2023,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       showToast(toastMsg);
     } catch (err) {
       if (seq !== wpLoadSeqRef.current) return;
-      pushError('沙盒微件槽', '保存微件失败', err);
+      pushError('作品微件', '保存作品微件失败', err);
     } finally {
       setSavingWidget(false);
     }
@@ -2010,13 +2033,13 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (!widgetDraft || !detail) return;
     const cleanId = widgetDraft.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
     if (!cleanId || !widgetDraft.title.trim()) {
-      pushError('沙盒微件槽', '微件校验未通过', '微件 ID 与标题不能为空');
+      pushError('作品微件', '作品微件校验未通过', '微件 ID 与标题不能为空');
       return;
     }
     if (widgetDraft.slot === 'inline_widget' && !widgetDraft.matchTag?.trim()) {
       pushError(
-        '沙盒微件槽',
-        '微件校验未通过',
+        '作品微件',
+        '作品微件校验未通过',
         '正文内嵌微件（inline_widget）必须填写匹配标签 matchTag，例如 intel_phone',
       );
       return;
@@ -2024,8 +2047,8 @@ export const WorldPackStudio: React.FC<Props> = ({
     const existing = detail.meta.uiExtensions || [];
     if (widgetIsNew && existing.some((w) => w.id === cleanId)) {
       pushError(
-        '沙盒微件槽',
-        '微件 ID 已存在',
+        '作品微件',
+        '作品微件 ID 已存在',
         `已存在 ID 为「${cleanId}」的微件，请更换唯一 ID 后再保存`,
       );
       return;
@@ -2041,14 +2064,14 @@ export const WorldPackStudio: React.FC<Props> = ({
     const nextList = [...existing];
     if (idx >= 0) nextList[idx] = normalized;
     else nextList.push(normalized);
-    await persistUiExtensions(nextList, `已保存沙盒微件「${normalized.title}」`, normalized.id);
+    await persistUiExtensions(nextList, `已保存作品微件「${normalized.title}」`, normalized.id);
   };
 
   const handleDeleteWidget = async (extId: string) => {
     if (!detail) return;
     const confirmed = await confirm({
-      title: '移除扩展微件？',
-      description: '确认移除此扩展微件？此操作不可撤销。',
+      title: '移除作品微件？',
+      description: '确认移除此作品微件？此操作不可撤销。',
       confirmText: '确认移除',
       tone: 'danger',
     });
@@ -2057,7 +2080,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     if (selectedWidgetId === extId) {
       setWidgetDrawerOpen(false);
     }
-    await persistUiExtensions(nextList, '已移除扩展微件', nextList[0]?.id || null);
+    await persistUiExtensions(nextList, '已移除作品微件', nextList[0]?.id || null);
   };
 
   const openWidgetEditor = async (ext?: WorldPackUiExtension): Promise<boolean> => {
@@ -2193,7 +2216,7 @@ export const WorldPackStudio: React.FC<Props> = ({
         : tab === 'config' && configMetaDirty
           ? '作品档案'
           : tab === 'opening' && openingMetaDirty
-            ? '主角名'
+            ? '主角设定'
             : tab === 'opening' && initialStateDirty
               ? '开局初始状态'
               : tab === 'opening' && openingOrderDirty
@@ -2201,7 +2224,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                 : tab === 'mechanics' && mechanicsCombinedDirty
                   ? '玩法与规则'
                   : tab === 'mechanics' && widgetDirty
-                    ? '自定义微件'
+                    ? '作品微件'
                     : null;
 
   const handleSwitchTab = async (next: WorldPackStudioTab) => {
@@ -2421,7 +2444,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       return;
     }
 
-    showToast(`暂时无法自动定位「${issue.code}」，请按报告提示手动检查。`);
+    showToast(`暂时无法自动定位「${formatLintIssueCode(issue.code)}」，请按报告提示手动检查。`);
   };
 
   const renderLintJumpButton = (issue: WorldPackLintIssue) => (
@@ -2527,7 +2550,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               : { background: 'var(--accent-secondary-soft)', color: 'var(--accent-secondary)' }
           : undefined
       }
-      title={`调用 /api/worldpacks/:id/lint 实时检查 ${WORLDPACK_LINT_RULE_COUNT} 项契约完整性`}
+      title={`实时检查 ${WORLDPACK_LINT_RULE_COUNT} 项设定完整性`}
       aria-label="设定完整度检查"
     >
       {lintReport && !lintReport.ok ? (
@@ -2618,7 +2641,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               style={{ color: 'var(--text-main)' }}
             >
               <Download className="h-3.5 w-3.5" />
-              <span>导出作品包（JSON）</span>
+              <span>导出作品文件（JSON）</span>
             </button>
           </div>
         </>
@@ -3114,6 +3137,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           openingDraft={openingDraft}
           isNew={openingIsNew}
           resetNonce={openingDrawerResetNonce}
+          saveNonce={openingDrawerSaveNonce}
           dirty={openingDirty}
           saving={savingOpening}
           canDelete={detail.openings.length > 1}
@@ -3204,7 +3228,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           document.body,
         )}
 
-      {/* 右侧宽幅抽屉：扩展微件代码与实时沙盒预览工作台 */}
+      {/* 右侧宽幅抽屉：作品微件代码与实时安全沙盒预览工作台 */}
       {widgetDrawerOpen &&
         detail &&
         widgetDraft &&
@@ -3225,7 +3249,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                 <div className="flex items-center gap-2">
                   <Code2 className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
                   <h3 className="text-sm font-bold">
-                    {widgetIsNew ? '新建扩展微件' : `微件工作台 · ${widgetDraft.title}`}
+                    {widgetIsNew ? '新建作品微件' : `作品微件 · ${widgetDraft.title}`}
                   </h3>
                   {widgetDirty && (
                     <span
@@ -3481,7 +3505,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                                 ...prev,
                               ].slice(0, 8),
                             );
-                            return { ok: false, error: '百科工坊预览态禁止写入真实存档状态' };
+                            return { ok: false, error: '作品工坊预览态禁止写入真实存档状态' };
                           }}
                           onStageTurnPayload={(extId, _title, patch) => {
                             setWidgetPreviewLogs((prev) =>
@@ -3594,8 +3618,8 @@ export const WorldPackStudio: React.FC<Props> = ({
                     </div>
                     <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                       错误 {lintReport.errors.length} · 建议 {lintReport.warnings.length} · 提示{' '}
-                      {lintReport.infos.length} ｜ 词条 {lintReport.stats.entities} · 模块{' '}
-                      {lintReport.stats.customModules} · 指令 {lintReport.stats.storyDirectives}
+                      {lintReport.infos.length} ｜ 词条 {lintReport.stats.entities} · 数据面板{' '}
+                      {lintReport.stats.customModules} · 触发器 {lintReport.stats.storyDirectives}
                     </div>
                   </div>
                 </div>
@@ -3637,13 +3661,13 @@ export const WorldPackStudio: React.FC<Props> = ({
                       >
                         <div className="flex flex-wrap items-center gap-1.5 font-semibold" style={{ color: 'var(--accent-danger)' }}>
                           <span className="rounded px-1.5 py-0.5 font-mono text-[11px]" style={{ background: 'var(--bg-page)' }}>
-                            {iss.code}
+                            {formatLintIssueCode(iss.code)}
                           </span>
-                          <span>{iss.targetLabel}</span>
+                          <span>{formatLintIssueMessage(iss.targetLabel)}</span>
                           {renderLintJumpButton(iss)}
                         </div>
                         <div className="mt-1" style={{ color: 'var(--text-main)' }}>
-                          {iss.message}
+                          {formatLintIssueMessage(iss.message)}
                         </div>
                       </div>
                     ))}
@@ -3666,13 +3690,13 @@ export const WorldPackStudio: React.FC<Props> = ({
                       >
                         <div className="flex flex-wrap items-center gap-1.5 font-semibold" style={{ color: 'var(--log-warn)' }}>
                           <span className="rounded px-1.5 py-0.5 font-mono text-[11px]" style={{ background: 'var(--bg-page)' }}>
-                            {iss.code}
+                            {formatLintIssueCode(iss.code)}
                           </span>
-                          <span>{iss.targetLabel}</span>
+                          <span>{formatLintIssueMessage(iss.targetLabel)}</span>
                           {renderLintJumpButton(iss)}
                         </div>
                         <div className="mt-1" style={{ color: 'var(--text-secondary)' }}>
-                          {iss.message}
+                          {formatLintIssueMessage(iss.message)}
                         </div>
                       </div>
                     ))}
@@ -3688,13 +3712,13 @@ export const WorldPackStudio: React.FC<Props> = ({
                       <div key={`info_${idx}`} className="df-surface p-2.5 text-[11px]">
                         <div className="flex flex-wrap items-center gap-1.5 font-semibold">
                           <span className="rounded px-1.5 py-0.5 font-mono text-[11px]" style={{ background: 'var(--bg-panel)', color: 'var(--text-muted)' }}>
-                            {iss.code}
+                            {formatLintIssueCode(iss.code)}
                           </span>
-                          <span>{iss.targetLabel}</span>
+                          <span>{formatLintIssueMessage(iss.targetLabel)}</span>
                           {renderLintJumpButton(iss)}
                         </div>
                         <div className="mt-1" style={{ color: 'var(--text-muted)' }}>
-                          {iss.message}
+                          {formatLintIssueMessage(iss.message)}
                         </div>
                       </div>
                     ))}

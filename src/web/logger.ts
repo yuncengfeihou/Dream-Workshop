@@ -142,7 +142,7 @@ async function flush(): Promise<void> {
   }
 }
 
-/** 记录当前所处位置（工作区/存档/世界包等），后续所有日志自动附带 */
+/** 记录当前所处位置（工作区/存档/作品等），后续所有日志自动附带 */
 export function setLogContext(patch: Record<string, unknown>): void {
   const workspaceChanged = 'workspace' in patch && patch.workspace !== context.workspace;
   const changed = Object.keys(patch).some((k) => context[k] !== patch[k]);

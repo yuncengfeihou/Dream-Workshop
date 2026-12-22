@@ -188,7 +188,7 @@ export const TurnInspectContent: React.FC<Props> = ({
   traceSteps,
   isLive = false,
   initialTab = 'entities',
-  turnUnit = '章',
+  turnUnit = '回',
   className = '',
   cacheDiff = null,
   writerContextWindowTokens = null,
@@ -267,7 +267,7 @@ export const TurnInspectContent: React.FC<Props> = ({
         : '状态与指令',
       icon: Filter,
     },
-    { id: 'prompt' as const, label: `完整 Prompt (${snapshot.promptSegments.length} 段)`, icon: FileText },
+    { id: 'prompt' as const, label: `完整提示词 (${snapshot.promptSegments.length} 段)`, icon: FileText },
     { id: 'cache' as const, label: '缓存诊断', icon: Activity },
   ];
 
@@ -294,7 +294,7 @@ export const TurnInspectContent: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
           <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--accent-primary)' }}>
             {snapshot.directorMode === 'deep' ? <Compass className="h-3 w-3" /> : <Zap className="h-3 w-3" />}
-            {snapshot.directorMode === 'deep' ? '深谋导演' : '极速两段式'}
+            {snapshot.directorMode === 'deep' ? '剧情导演' : '极速两段式'}
           </span>
           <span>· 路由：{snapshot.routingMode}</span>
           {snapshot.currentRegion && <span>· 大区：{snapshot.currentRegion}</span>}
@@ -335,7 +335,7 @@ export const TurnInspectContent: React.FC<Props> = ({
           <div className="df-surface px-3 py-2.5">
             <div style={{ color: 'var(--text-muted)' }}>召回概览</div>
             <div className="df-tabular mt-1 font-mono font-medium">
-              实体 {snapshot.activatedEntities.length} · 记忆 {memorySummary} · 未决 {snapshot.activeOpenLoopsCount}
+              词条 {snapshot.activatedEntities.length} · 记忆 {memorySummary} · 待办 {snapshot.activeOpenLoopsCount}
             </div>
           </div>
           <div className="df-surface px-3 py-2.5">
@@ -453,7 +453,7 @@ export const TurnInspectContent: React.FC<Props> = ({
               style={{ color: 'var(--accent-primary)' }}
             >
               {copiedKey === 'all_prompt' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-              <span>{copiedKey === 'all_prompt' ? '已复制全文' : '复制完整 Prompt'}</span>
+              <span>{copiedKey === 'all_prompt' ? '已复制全文' : '复制完整提示词'}</span>
             </button>
           </div>
         )}
@@ -491,10 +491,10 @@ export const TurnInspectContent: React.FC<Props> = ({
           <div className="space-y-5">
             <div>
               <div className="mb-2.5 text-[11.5px] font-semibold" style={{ color: 'var(--accent-secondary)' }}>
-                已激活实体（{snapshot.activatedEntities.length}）· 在场提示：{snapshot.presentCharacterHints.join('、') || '无'}
+                已激活词条（{snapshot.activatedEntities.length}）· 在场提示：{snapshot.presentCharacterHints.join('、') || '无'}
               </div>
               {snapshot.activatedEntities.length === 0 ? (
-                <div style={{ color: 'var(--text-muted)' }}>本轮无额外动态实体激活。</div>
+                <div style={{ color: 'var(--text-muted)' }}>本回合无额外动态词条激活。</div>
               ) : (
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {snapshot.activatedEntities.map((entity) => (
@@ -509,7 +509,7 @@ export const TurnInspectContent: React.FC<Props> = ({
                         </span>
                       </div>
                       <div className="mt-1.5 text-[10.5px]" style={{ color: 'var(--accent-primary)' }}>
-                        {entity.detailLevel ? `[${entity.detailLevel === 'full' ? '详卡+CSE' : entity.detailLevel === 'summary' ? '摘要+1行态' : '常驻L0'}] ` : ''}
+                        {entity.detailLevel ? `[${entity.detailLevel === 'full' ? '完整词条+CSE' : entity.detailLevel === 'summary' ? '摘要+1行态' : '常驻L0'}] ` : ''}
                         {entity.reason}{entity.threshold !== undefined ? ` · 阈值 ${entity.threshold}` : ''}
                       </div>
                       {entity.cardPreview && <div className="mt-1 line-clamp-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>{entity.cardPreview}</div>}
@@ -558,7 +558,7 @@ export const TurnInspectContent: React.FC<Props> = ({
         {tab === 'memories' && (
           <div className="space-y-5">
             {memoryPartition.injected.length === 0 && !historicalMemoryUnknown && (
-              <div style={{ color: 'var(--text-muted)' }}>本轮未注入远期剧情记忆（方式：{snapshot.memoryMethod}）。</div>
+              <div style={{ color: 'var(--text-muted)' }}>本回合未注入远期剧情记忆（方式：{snapshot.memoryMethod}）。</div>
             )}
             <InspectMemoryGroup title="已注入" memories={memoryPartition.injected} turnUnit={turnUnit} />
             <InspectMemoryGroup title="选中未送" memories={memoryPartition.selectedNotInjected} turnUnit={turnUnit} />
@@ -606,9 +606,9 @@ export const TurnInspectContent: React.FC<Props> = ({
         {tab === 'prompt' && (
           <div className="space-y-2.5">
             {snapshot.promptSegments.length === 0 ? (
-              <div style={{ color: 'var(--text-muted)' }}>该历史回合未保存完整组装 Prompt 快照。</div>
+              <div style={{ color: 'var(--text-muted)' }}>该历史回合未保存完整组装提示词快照。</div>
             ) : filteredSegments.length === 0 ? (
-              <div className="df-surface py-8 text-center" style={{ color: 'var(--text-muted)' }}>没有匹配「{promptFilter}」的 Prompt 片段。</div>
+              <div className="df-surface py-8 text-center" style={{ color: 'var(--text-muted)' }}>没有匹配「{promptFilter}」的提示词片段。</div>
             ) : (
               filteredSegments.map(({ segment, index }) => {
                 const open = Boolean(expandedSegments[index]);

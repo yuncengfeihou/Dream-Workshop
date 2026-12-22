@@ -69,6 +69,7 @@ interface Props {
   onSettingsUpdated: (next: EngineSettingsPayload) => void;
   onNotice?: (notice: PipelineNotice) => void;
   onToast?: (msg: string) => void;
+  registerDirtyGuard?: (fn: (() => string | null) | null) => void;
 }
 
 interface ModelDraftItem {
@@ -92,6 +93,55 @@ const TEXT_PROTOCOL_OPTIONS: Array<{ value: TextLlmProtocol; label: string; desc
   { value: 'openai_responses', label: 'OpenAI Responses', description: '/v1/responses' },
 ];
 
+const MODEL_TIMEOUT_BOUNDS: Record<ModelEndpointKey, { minSeconds: number; maxSeconds: number }> = {
+  writer: { minSeconds: 15, maxSeconds: 600 },
+  logic: { minSeconds: 15, maxSeconds: 600 },
+  fastRewrite: { minSeconds: 5, maxSeconds: 120 },
+  embedding: { minSeconds: 5, maxSeconds: 120 },
+  rerank: { minSeconds: 5, maxSeconds: 120 },
+  jev: { minSeconds: 3, maxSeconds: 120 },
+};
+
+const EFFORT_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'low', label: '低' },
+  { value: 'medium', label: '中' },
+  { value: 'high', label: '高' },
+  { value: 'max', label: '最高' },
+];
+
+const RETRIEVAL_VALUE_LABELS: Partial<Record<keyof EngineSettingsPayload['retrieval'], Record<string, string>>> = {
+  routerProvider: {
+    jev: '语义路由',
+    llm_fast: '轻量模型直判路由',
+    local_graph_fts: '纯本地离线检索',
+  },
+  memoryRerankMode: {
+    tiered_auto: '大记忆库自适应精排',
+    direct_jev_small_pool: '极速免重排',
+    hybrid_rerank_jev: '始终深度精排',
+    rrf_jev: '始终四路融合初筛',
+  },
+  queryRewriteMode: {
+    adaptive: '自适应快改写',
+    rule_0ms: '本地规则补全',
+    fast_llm: '始终调用改写模型',
+    off: '原始输入直接检索',
+  },
+  proseDrillMode: {
+    rich_900: '丰满上下文',
+    compact_320: '紧凑单段',
+  },
+};
+
+function formatRetrievalFieldValue(key: keyof EngineSettingsPayload['retrieval'], value: unknown): string {
+  if (typeof value === 'boolean') return value ? '开启' : '关闭';
+  if (typeof value === 'string') {
+    const label = RETRIEVAL_VALUE_LABELS[key]?.[value];
+    if (label) return label;
+  }
+  return String(value);
+}
+
 const RETRIEVAL_FIELD_LABELS: Array<{ key: keyof EngineSettingsPayload['retrieval']; label: string }> = [
   { key: 'routerProvider', label: '设定路由方式' },
   { key: 'memoryRerankMode', label: '记忆精排方式' },
@@ -102,8 +152,8 @@ const RETRIEVAL_FIELD_LABELS: Array<{ key: keyof EngineSettingsPayload['retrieva
   { key: 'wideRerankPoolThreshold', label: '深度精排开启阈值' },
   { key: 'wideRerankCandidates', label: '粗筛候选池上限' },
   { key: 'wideRerankTopN', label: '重排输出条数' },
-  { key: 'rerankDocMaxChars', label: 'Reranker 档案上限' },
-  { key: 'jevCardMaxChars', label: '终审单卡上限' },
+  { key: 'rerankDocMaxChars', label: 'Reranker 单条设定上限' },
+  { key: 'jevCardMaxChars', label: '语义路由单卡上限' },
   { key: 'fullProseTopK', label: '无损原稿直出篇数' },
   { key: 'proseDrillMode', label: '次相关原文粒度' },
   { key: 'enableProseDrill', label: '远期原文补全' },
@@ -346,6 +396,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   onSettingsUpdated,
   onNotice,
   onToast,
+  registerDirtyGuard,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('engine');
   const [diagSubTab, setDiagSubTab] = useState<'inspect' | 'logs'>('inspect');
@@ -532,11 +583,12 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   const buildPatchForModel = (k: ModelEndpointKey): ModelEndpointPatchPayload => {
     const d = modelDrafts[k];
     const timeoutSeconds = Number(d.timeoutSeconds);
+    const bounds = MODEL_TIMEOUT_BOUNDS[k];
     const patch: ModelEndpointPatchPayload = {
       baseUrl: d.baseUrl.trim(),
       model: d.model.trim(),
       timeoutMs: Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
-        ? Math.max(3000, Math.min(600000, Math.round(timeoutSeconds * 1000)))
+        ? Math.round(Math.max(bounds.minSeconds, Math.min(bounds.maxSeconds, timeoutSeconds)) * 1000)
         : undefined,
     };
     if (d.clearApiKey) patch.clearApiKey = true;
@@ -640,8 +692,8 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
         diffs.push({
           key: item.key,
           label: item.label,
-          current: String(curVal),
-          recommended: String(recVal),
+          current: formatRetrievalFieldValue(item.key, curVal),
+          recommended: formatRetrievalFieldValue(item.key, recVal),
         });
       }
     }
@@ -654,6 +706,12 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
   );
 
   const hasEngineDirty = modelsDirty || retrievalDirty;
+
+  useEffect(() => {
+    if (!registerDirtyGuard) return;
+    registerDirtyGuard(hasEngineDirty ? () => '系统设置' : null);
+    return () => registerDirtyGuard(null);
+  }, [hasEngineDirty, registerDirtyGuard]);
 
   const handleSaveAllEngineSettings = async () => {
     if (
@@ -756,7 +814,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
       return {
         value: s.id,
         label: s.title,
-        badge: `${s.turnCount}章`,
+        badge: `${s.turnCount} 回`,
         description: `${workPrefix}${s.eraDate} · ${s.location}`,
       };
     });
@@ -879,7 +937,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             color: 'var(--text-muted)',
                           }
                     }
-                    title="查看本会话全部步骤异常与回退详情"
+                    title="查看本存档全部步骤异常与回退详情"
                   >
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     <span>异常 ({noticeCount})</span>
@@ -965,7 +1023,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             color: 'var(--text-muted)',
                           }
                     }
-                    title="查看本会话全部步骤异常与回退详情"
+                    title="查看本存档全部步骤异常与回退详情"
                   >
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     <span>异常与回退记录 ({noticeCount})</span>
@@ -1018,7 +1076,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                           >
                             <div className="flex items-center justify-between">
                               <span className="font-bold" style={{ color: active ? 'var(--accent-primary)' : 'var(--text-main)' }}>
-                                第 {t.turnIndex} 章
+                                第 {t.turnIndex} 回
                               </span>
                               <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
                                 {t.proseChars}字
@@ -1062,7 +1120,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       </button>
                       {snapshot && (
                         <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                          第 {snapshot.turnIndex} 章
+                          第 {snapshot.turnIndex} 回
                         </span>
                       )}
                     </div>
@@ -1447,17 +1505,26 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                               />
                             </label>
                             <label className="flex flex-col gap-1">
-                              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>超时（秒）</span>
+                              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                超时（秒，{MODEL_TIMEOUT_BOUNDS[k].minSeconds}–{MODEL_TIMEOUT_BOUNDS[k].maxSeconds}）
+                              </span>
                               <input
                                 type="number"
-                                min={3}
-                                max={600}
+                                min={MODEL_TIMEOUT_BOUNDS[k].minSeconds}
+                                max={MODEL_TIMEOUT_BOUNDS[k].maxSeconds}
                                 step={1}
                                 value={draft.timeoutSeconds}
                                 onChange={(e) => updateDraft({ timeoutSeconds: e.target.value })}
                                 onBlur={() => {
                                   const seconds = Number(draft.timeoutSeconds);
-                                  updateDraft({ timeoutSeconds: String(Number.isFinite(seconds) && seconds > 0 ? Math.max(3, Math.min(600, Math.round(seconds))) : 30) });
+                                  const bounds = MODEL_TIMEOUT_BOUNDS[k];
+                                  updateDraft({
+                                    timeoutSeconds: String(
+                                      Number.isFinite(seconds) && seconds > 0
+                                        ? Math.max(bounds.minSeconds, Math.min(bounds.maxSeconds, Math.round(seconds)))
+                                        : 30,
+                                    ),
+                                  });
                                 }}
                                 className="df-input h-8 w-full px-2.5 font-mono text-[11px]"
                               />
@@ -1536,7 +1603,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
 
                           {k === 'writer' && (
                             <div className="flex flex-col gap-1 pt-0.5">
-                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>推理强度 (effort)</span>
+                              <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>推理强度</span>
                               <DfSelect
                                 value={draft.effort || 'default'}
                                 onChange={(value) => updateDraft({ effort: value === 'default' ? undefined : value as ReasoningEffort })}
@@ -1544,11 +1611,8 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                                 className="w-full"
                                 title="主笔推理强度"
                                 options={[
-                                  { value: 'default', label: 'default' },
-                                  { value: 'low', label: 'low' },
-                                  { value: 'medium', label: 'medium' },
-                                  { value: 'high', label: 'high' },
-                                  { value: 'max', label: 'max' },
+                                  { value: 'default', label: '默认' },
+                                  ...EFFORT_OPTIONS,
                                 ]}
                               />
                             </div>
@@ -1595,33 +1659,23 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                           {k === 'logic' && (
                             <div className="grid grid-cols-2 gap-2 pt-0.5">
                               <div className="flex flex-col gap-1">
-                                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>深度推理强度 (effort)</span>
+                                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>深度推理强度</span>
                                 <DfSelect
                                   value={draft.effort || 'max'}
                                   onChange={(val) => updateDraft({ effort: val as ReasoningEffort })}
                                   size="sm"
                                   className="w-full"
-                                  options={[
-                                    { value: 'low', label: 'low' },
-                                    { value: 'medium', label: 'medium' },
-                                    { value: 'high', label: 'high' },
-                                    { value: 'max', label: 'max' },
-                                  ]}
+                                  options={EFFORT_OPTIONS}
                                 />
                               </div>
                               <div className="flex flex-col gap-1">
-                                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>快任务强度 (fastEffort)</span>
+                                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>快任务推理强度</span>
                                 <DfSelect
                                   value={draft.fastEffort || 'low'}
                                   onChange={(val) => updateDraft({ fastEffort: val as ReasoningEffort })}
                                   size="sm"
                                   className="w-full"
-                                  options={[
-                                    { value: 'low', label: 'low' },
-                                    { value: 'medium', label: 'medium' },
-                                    { value: 'high', label: 'high' },
-                                    { value: 'max', label: 'max' },
-                                  ]}
+                                  options={EFFORT_OPTIONS}
                                 />
                               </div>
                             </div>
@@ -1642,7 +1696,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
 
                           {k === 'embedding' && (
                             <p className="text-[10.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                              提示：若更换为不同向量空间/维度的模型，旧存档已有记忆的异维旧向量将被自动跳过并安全回退全文/实体召回。
+                              提示：若更换为不同向量空间/维度的模型，旧存档已有记忆的异维旧向量将被自动跳过并安全回退全文/词条召回。
                             </p>
                           )}
                         </div>
@@ -1802,7 +1856,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
                     <span className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                      设定检索路由方式
+                      设定路由方式
                     </span>
                     <DfSelect
                       value={retrievalDraft.routerProvider}
@@ -1831,9 +1885,9 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       size="md"
                       className="w-full"
                       options={[
-                        { value: 'tiered_auto', label: '大记忆库自适应精排（默认推荐）', description: '随档案规模自动在直投、融合初筛与精排间切换' },
+                        { value: 'tiered_auto', label: '大记忆库自适应精排（默认推荐）', description: '随设定词条规模自动在直投、融合初筛与精排间切换' },
                         { value: 'direct_jev_small_pool', label: '极速免重排', description: '跳过精排环节以降低延迟' },
-                        { value: 'hybrid_rerank_jev', label: '始终深度精排', description: '每轮均过精排模型挑出最相关回忆' },
+                        { value: 'hybrid_rerank_jev', label: '始终深度精排', description: '每回合均过精排模型挑出最相关回忆' },
                         { value: 'rrf_jev', label: '始终四路融合初筛', description: '四路检索合并后直接筛选' },
                       ]}
                     />
@@ -1853,7 +1907,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       options={[
                         { value: 'adaptive', label: '自适应快改写（默认推荐）', description: '短句零等待，代词与隐含线索自动拆解补全' },
                         { value: 'rule_0ms', label: '本地规则补全', description: '零外网零耗时，适合极速响应' },
-                        { value: 'fast_llm', label: '始终调用改写模型', description: '每轮均先展开意图再检索记忆' },
+                        { value: 'fast_llm', label: '始终调用改写模型', description: '每回合均先展开意图再检索记忆' },
                         { value: 'off', label: '原始输入直接检索', description: '关闭改写直接检索' },
                       ]}
                     />
@@ -1878,6 +1932,19 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                       className="w-full"
                       title="最近正文保留轮数"
                       options={[
+                        ...([
+                          { value: '4:4', label: '4→8 轻快省流' },
+                          { value: '6:6', label: '6→12 黄金默认' },
+                          { value: '8:8', label: '8→16 超长连戏' },
+                          { value: '12:12', label: '12→24 长窗稳缓存' },
+                        ].some(
+                          (opt) => opt.value === `${retrievalDraft.windowMinTurns}:${retrievalDraft.windowBatchSize}`,
+                        )
+                          ? []
+                          : [{
+                              value: `${retrievalDraft.windowMinTurns}:${retrievalDraft.windowBatchSize}`,
+                              label: `自定义（${retrievalDraft.windowMinTurns}→${retrievalDraft.windowMinTurns + retrievalDraft.windowBatchSize}）`,
+                            }]),
                         { value: '4:4', label: '4→8 轻快省流' },
                         { value: '6:6', label: '6→12 黄金默认' },
                         { value: '8:8', label: '8→16 超长连戏' },
@@ -1933,7 +2000,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                     <div className="mt-3 rounded-xl p-3.5" style={{ background: 'var(--bg-elevated)' }}>
                       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                         <label className="flex flex-col gap-1.5">
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>保留轮数下限 (Min)</span>
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>保留轮数下限</span>
                           <RetrievalNumberInput
                               value={retrievalDraft.windowMinTurns}
                               onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, windowMinTurns: value })}
@@ -1943,7 +2010,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                             />
                         </label>
                         <label className="flex flex-col gap-1.5">
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>归档步长 (Batch)</span>
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>归档步长</span>
                           <RetrievalNumberInput
                               value={retrievalDraft.windowBatchSize}
                               onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, windowBatchSize: value })}
@@ -2007,7 +2074,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                   <div className="mt-3 rounded-xl p-3.5" style={{ background: 'var(--bg-elevated)' }}>
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                       <label className="flex flex-col gap-1.5">
-                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Reranker 档案上限(字)</span>
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Reranker 单条设定上限(字)</span>
                         <RetrievalNumberInput
                           value={retrievalDraft.rerankDocMaxChars}
                           onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, rerankDocMaxChars: value })}
@@ -2017,7 +2084,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                         />
                       </label>
                       <label className="flex flex-col gap-1.5">
-                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>终审单卡上限(字)</span>
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>语义路由单卡上限(字)</span>
                         <RetrievalNumberInput
                           value={retrievalDraft.jevCardMaxChars}
                           onCommit={(value) => setRetrievalDraft({ ...retrievalDraft, jevCardMaxChars: value })}
@@ -2037,7 +2104,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
                         />
                       </label>
                       <div className="flex flex-col gap-1.5">
-                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>次相关原文钻取粒度</span>
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>次相关原文粒度</span>
                         <DfSelect
                           value={retrievalDraft.proseDrillMode || 'rich_900'}
                           onChange={(val) =>

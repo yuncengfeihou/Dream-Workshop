@@ -111,7 +111,7 @@ function normalizeWidgetBadgeItem(
 }
 
 /**
- * P4.1 受控沙盒微件容器（强隔离 sandbox="allow-scripts" iframe + 自动高度同步 + 主题透传 + DreamForgeUI postMessage SDK）
+ * P4.1 受控作品微件容器（强隔离 sandbox="allow-scripts" iframe + 自动高度同步 + 主题透传 + DreamForgeUI postMessage SDK）
  */
 export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
   extension,
@@ -444,16 +444,16 @@ export const SandboxWidgetFrame: React.FC<Props> = React.memo(({
                 background: 'var(--accent-secondary-soft)',
                 color: 'var(--accent-secondary)',
               }}
-              title="运行于 sandbox='allow-scripts' 隔离容器（无同源权限，样式与异常与主应用物理隔离）"
+              title="运行于安全沙盒模式（无同源权限，样式与异常与主应用物理隔离）"
             >
               <ShieldCheck className="h-2.5 w-2.5 shrink-0" />
-              <span>沙盒隔离</span>
+              <span>安全沙盒</span>
             </span>
             <button
               type="button"
               onClick={() => setReloadNonce((n) => n + 1)}
               className="df-btn-ghost h-6 w-6 p-0"
-              title="重载沙盒微件"
+              title="重载作品微件"
             >
               <RotateCw className="h-3 w-3" />
             </button>

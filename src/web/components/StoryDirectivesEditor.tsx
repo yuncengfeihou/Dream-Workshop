@@ -10,6 +10,7 @@ import type {
 } from '../../shared/types.js';
 import { ConditionSpecEditor, summarizeConditionSpec } from './ConditionSpecEditor.js';
 import { StateEffectEditor } from './StateEffectEditor.js';
+import { DIRECTIVE_KIND_LABELS, DIRECTIVE_LIFECYCLE_LABELS } from '../domainLabels.js';
 
 interface Props {
   meta: WorldPackMeta;
@@ -19,17 +20,17 @@ interface Props {
 }
 
 const KIND_OPTIONS: Array<{ value: StoryDirectiveKind; label: string }> = [
-  { value: 'scheduled_event', label: '日程 / 委托' },
-  { value: 'stage_shift', label: '阶段跃迁' },
-  { value: 'condition_rule', label: '规则 / 阈值演出' },
-  { value: 'ending', label: '结局分支' },
-  { value: 'custom', label: '自定义触发器' },
+  { value: 'scheduled_event', label: DIRECTIVE_KIND_LABELS.scheduled_event },
+  { value: 'stage_shift', label: DIRECTIVE_KIND_LABELS.stage_shift },
+  { value: 'condition_rule', label: DIRECTIVE_KIND_LABELS.condition_rule },
+  { value: 'ending', label: DIRECTIVE_KIND_LABELS.ending },
+  { value: 'custom', label: DIRECTIVE_KIND_LABELS.custom },
 ];
 
 const LIFECYCLE_OPTIONS: Array<{ value: StoryDirectiveLifecycle; label: string; hint: string }> = [
-  { value: 'once', label: '只触发一次', hint: '满足后触发一次即结束，可设置互斥结局组' },
-  { value: 'until_resolved', label: '持续生效直到结束', hint: '触发后持续生效，直到满足自动结束条件或由后台结束' },
-  { value: 'persistent', label: '条件满足期间一直生效', hint: '条件成立时每回生效，条件不再成立自动熄灭' },
+  { value: 'once', label: DIRECTIVE_LIFECYCLE_LABELS.once, hint: '满足后触发一次即结束，可设置互斥结局组' },
+  { value: 'until_resolved', label: DIRECTIVE_LIFECYCLE_LABELS.until_resolved, hint: '触发后持续生效，直到满足自动结束条件或由后台结束' },
+  { value: 'persistent', label: DIRECTIVE_LIFECYCLE_LABELS.persistent, hint: '条件成立时每回合生效，条件不再成立自动熄灭' },
 ];
 
 export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange, characterNames = [], onToast }) => {

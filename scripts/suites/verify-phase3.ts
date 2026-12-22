@@ -22,6 +22,7 @@ import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.j
 import { SaveMutationCoordinator } from '../../src/server/engine/orchestrator.js';
 import { DEFAULT_NATIVE_PRESET_ID, PresetEngine } from '../../src/server/preset/preset-engine.js';
 import { createAppContext } from '../../src/server/index.js';
+import { dropUiStateForWorldPack } from '../../src/server/ui-state.js';
 
 // M1-0a: independent pre-refactor inventory. Never derive expectations from app.routes.
 const EXPECTED_API_ROUTES = [
@@ -151,7 +152,7 @@ const EXPECTED_API_ROUTES = [
   ['POST', '/api/saves/:id/turns/stream'],
   ['POST', '/api/saves/:id/regenerate/stream'],
   ['POST', '/api/saves/:id/turns/:turnId/repair'],
-  // v0.16 应用插件系统（+18，总 142）
+  // v0.16 应用插件系统（+18，总 142；后续预设默认与词条重排 +2 路由，总计 144）
   ['GET', '/api/events/stream'],
   ['GET', '/api/plugins'],
   ['POST', '/api/plugins/rescan'],
@@ -2028,6 +2029,351 @@ async function main() {
 
     await reqJson(`${baseUrl}/api/saves/${createdSaveId}`, { method: 'DELETE' });
     createdSaveId = '';
+
+    // ==================== 3.6 v0.16 缺陷修复回归断言（meta/uiConfig、秘密词条默认、最后模块、存档预设校验、lint 差量、超时边界、UI 状态清理） ====================
+    console.log('--- [3.6] 验证 v0.16 缺陷修复回归断言 ---');
+    // 3.6.1 PATCH meta 支持 uiConfig:null 清空与 coverAsset 空串删键
+    const clearedUiConfigRes = await reqJson<{ meta: WorldPackMeta }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/meta`,
+      { method: 'PATCH', body: JSON.stringify({ uiConfig: null }) },
+    );
+    assert.equal(Object.hasOwn(clearedUiConfigRes.meta, 'uiConfig'), false, 'PATCH meta uiConfig:null 必须删除 uiConfig 键');
+    const setCoverRes = await reqJson<{ meta: WorldPackMeta }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/meta`,
+      { method: 'PATCH', body: JSON.stringify({ uiConfig: { coverAsset: 'covers/verify-cover.png' } }) },
+    );
+    assert.equal(setCoverRes.meta.uiConfig?.coverAsset, 'covers/verify-cover.png', 'uiConfig coverAsset 必须可写入');
+    const clearedCoverRes = await reqJson<{ meta: WorldPackMeta }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/meta`,
+      { method: 'PATCH', body: JSON.stringify({ uiConfig: { coverAsset: '' } }) },
+    );
+    assert.equal(
+      Boolean(clearedCoverRes.meta.uiConfig && 'coverAsset' in clearedCoverRes.meta.uiConfig),
+      false,
+      'uiConfig coverAsset 空串必须删除 coverAsset 键',
+    );
+    await reqJson<{ meta: WorldPackMeta }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/meta`,
+      { method: 'PATCH', body: JSON.stringify({ uiConfig: { coverAsset: 'covers/verify-cover.png' } }) },
+    );
+    const clearedCoverNullRes = await reqJson<{ meta: WorldPackMeta }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/meta`,
+      { method: 'PATCH', body: JSON.stringify({ uiConfig: { coverAsset: null } }) },
+    );
+    assert.equal(
+      Boolean(clearedCoverNullRes.meta.uiConfig && 'coverAsset' in clearedCoverNullRes.meta.uiConfig),
+      false,
+      'uiConfig coverAsset null 必须返回 200 并删除 coverAsset 键',
+    );
+
+    // 3.6.2 secret 词条未传 directoryVisibility 时默认 hidden
+    const secretVerifyEnt = await reqJson<{ entity: WorldPackEntity }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/entities`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          comment: '临时秘密词条',
+          category: 'secret',
+          card: '秘密摘要',
+          content: '秘密正文',
+          keywords: ['临时秘密'],
+        }),
+      },
+    );
+    assert.equal(secretVerifyEnt.entity.directoryVisibility, 'hidden', 'secret 词条未传 directoryVisibility 时默认必须为 hidden');
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${secretVerifyEnt.entity.id}`, { method: 'DELETE' });
+
+    // 3.6.3 最后 1 条预设模块不可删除
+    const lastModPreset = await reqJson<{ preset: { id: string } }>(`${baseUrl}/api/presets`, {
+      method: 'POST',
+      body: JSON.stringify({ name: `P3 最后模块保护_${runTag}` }),
+    });
+    createdPresetId = lastModPreset.preset.id;
+    const lastModDetail = await reqJson<{ preset: { modules: Array<{ id: string }> } }>(
+      `${baseUrl}/api/presets/${createdPresetId}`,
+    );
+    assert.ok(lastModDetail.preset.modules.length >= 1, '新建预设必须至少包含 1 条模块');
+    for (let i = 0; i < lastModDetail.preset.modules.length - 1; i += 1) {
+      await reqJson(`${baseUrl}/api/presets/${createdPresetId}/modules/${lastModDetail.preset.modules[i].id}`, {
+        method: 'DELETE',
+      });
+    }
+    const lastModuleId = lastModDetail.preset.modules[lastModDetail.preset.modules.length - 1].id;
+    const lastModuleDeleteRes = await fetch(`${baseUrl}/api/presets/${createdPresetId}/modules/${lastModuleId}`, {
+      method: 'DELETE',
+    });
+    assert.equal(lastModuleDeleteRes.status, 400, '删除最后 1 条预设模块必须返回 400');
+    assert.equal(
+      ((await lastModuleDeleteRes.json()) as { code?: string }).code,
+      'LAST_MODULE_PROTECTED',
+      '删除最后 1 条预设模块必须返回 LAST_MODULE_PROTECTED',
+    );
+    await reqJson(`${baseUrl}/api/presets/${createdPresetId}`, { method: 'DELETE' });
+    createdPresetId = '';
+
+    // 3.6.4 PATCH /api/saves/:id presetId 404 / 跨作品 400 校验
+    const crossImportRes = await reqJson<{ id: string; bundledPresetId?: string }>(
+      `${baseUrl}/api/worldpacks/import-json`,
+      { method: 'POST', body: JSON.stringify(v5Export) },
+    );
+    createdImportedWpId = crossImportRes.id;
+    const crossOwnedPresetId = crossImportRes.bundledPresetId;
+    assert.ok(crossOwnedPresetId, '跨作品校验夹具必须生成专属预设');
+    const presetPatchSave = await reqJson<{ meta: { id: string } }>(`${baseUrl}/api/saves`, {
+      method: 'POST',
+      body: JSON.stringify({ worldPackId: tempWpId, openingId: 'op_1', title: 'P3 预设校验临时档' }),
+    });
+    createdSaveId = presetPatchSave.meta.id;
+    const missingPresetPatchRes = await fetch(`${baseUrl}/api/saves/${createdSaveId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ presetId: `preset_missing_${Date.now()}` }),
+    });
+    assert.equal(missingPresetPatchRes.status, 404, 'PATCH 存档传入不存在的 presetId 必须返回 404');
+    const crossPresetPatchRes = await fetch(`${baseUrl}/api/saves/${createdSaveId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ presetId: crossOwnedPresetId }),
+    });
+    assert.equal(crossPresetPatchRes.status, 400, 'PATCH 存档传入他作专属 presetId 必须返回 400');
+    await reqJson(`${baseUrl}/api/saves/${createdSaveId}`, { method: 'DELETE' });
+    createdSaveId = '';
+    await reqJson(`${baseUrl}/api/worldpacks/${createdImportedWpId}`, { method: 'DELETE' });
+    createdImportedWpId = '';
+
+    // 3.6.5 POST lint 基线无关 error 不得进入 blockingErrors
+    const baselineBadEnt = await reqJson<{ entity: WorldPackEntity }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/entities`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          id: `ent_verify_baseline_bad_${runTag}`,
+          comment: '基线坏区词条',
+          category: 'item',
+          card: '基线错误夹具',
+          content: '用于触发无关基线 error 的临时词条。',
+          region: '不存在的验证大区',
+        }),
+      },
+    );
+    const lintTargetEnt = await reqJson<{ entity: WorldPackEntity }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/entities`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          id: `ent_verify_lint_target_${runTag}`,
+          comment: '差量检查目标词条',
+          category: 'item',
+          card: '目标词条',
+          content: '用于验证差量 blockingErrors 的目标词条。',
+          region: '下城九区',
+        }),
+      },
+    );
+    const baselineLint = await reqJson<{ report: { errors: Array<{ code: string; targetId: string }> } }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/lint`,
+    );
+    assert.ok(
+      baselineLint.report.errors.some((issue) => issue.code === 'UNKNOWN_REGION' && issue.targetId === baselineBadEnt.entity.id),
+      '基线体检必须包含无关词条的 UNKNOWN_REGION error',
+    );
+    const deltaLint = await reqJson<{ blockingErrors: Array<{ code: string; targetId: string }> }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/lint`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ entity: { ...lintTargetEnt.entity, shortHook: '仅更新无害短钩子' } }),
+      },
+    );
+    assert.equal(deltaLint.blockingErrors.length, 0, '修改另一实体时不得因无关基线 error 产生 blockingErrors');
+    // 负例 1：提交自身含 error 的实体时，blockingErrors 必须非空
+    const selfErrorLint = await reqJson<{ blockingErrors: Array<{ code: string; targetId: string }> }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/lint`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ entity: baselineBadEnt.entity }),
+      },
+    );
+    assert.ok(
+      selfErrorLint.blockingErrors.some((issue) => issue.targetId === baselineBadEnt.entity.id),
+      '提交自身含 error 的实体时必须进入 blockingErrors',
+    );
+    // 负例 2：实体已有某 code 的基线 error 时，修改 meta 新增同 code::targetId 但不同 message 的 error 也必须被 blockingErrors 捕获
+    const wpBeforeMultiErr = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}`);
+    const multiErrEnt = await reqJson<{ entity: WorldPackEntity }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/entities`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          id: `ent_verify_multi_err_${runTag}`,
+          comment: '双引用数值词条',
+          category: 'rule',
+          card: '双引用',
+          content: '测试同 code 不同 message 的差量拦截。',
+          activationPolicy: 'auto',
+          triggers: {
+            metricChecks: [
+              { scope: 'protagonist', key: 'missing_baseline_meter', op: 'gte', value: 1 },
+              { scope: 'protagonist', key: 'verify_good_meter', op: 'gte', value: 1 },
+            ],
+          },
+        }),
+      },
+    );
+    const savedMeters = wpBeforeMultiErr.meta.meters || [];
+    const savedCaps = wpBeforeMultiErr.meta.capabilities;
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        meters: [...savedMeters, { key: 'verify_good_meter', label: '测试数值', defaultValue: 0 }],
+        capabilities: { ...(savedCaps || {}), entityMetrics: { ...(savedCaps?.entityMetrics || {}), protagonist: true } },
+      }),
+    });
+    const dropMeterLint = await reqJson<{ blockingErrors: Array<{ code: string; targetId: string; message: string }> }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/lint`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          meta: {
+            meters: savedMeters,
+          },
+        }),
+      },
+    );
+    assert.ok(
+      dropMeterLint.blockingErrors.some(
+        (issue) =>
+          issue.code === 'DANGLING_METRIC_KEY' &&
+          issue.targetId === multiErrEnt.entity.id &&
+          issue.message.includes('verify_good_meter'),
+      ),
+      '实体已有同 code 基线 error 时，删除其引用的合法数值仍必须触发 blockingErrors',
+    );
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${multiErrEnt.entity.id}`, { method: 'DELETE' });
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
+      method: 'PATCH',
+      body: JSON.stringify({ meters: savedMeters, capabilities: savedCaps }),
+    });
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${baselineBadEnt.entity.id}`, { method: 'DELETE' });
+    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${lintTargetEnt.entity.id}`, { method: 'DELETE' });
+
+    // 3.6.6 PATCH /api/settings 各通道超时上下限校验返回 400
+    for (const [channel, badTimeout] of [
+      ['writer', 5000],
+      ['logic', 700000],
+      ['fastRewrite', 2000],
+      ['embedding', 200000],
+      ['rerank', 200000],
+      ['jev', 1000],
+    ] as const) {
+      const timeoutRes = await fetch(`${baseUrl}/api/settings`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ models: { [channel]: { timeoutMs: badTimeout } } }),
+      });
+      assert.equal(timeoutRes.status, 400, `${channel} 通道超时越界必须返回 400`);
+      const timeoutBody = (await timeoutRes.json()) as { code?: string };
+      assert.equal(timeoutBody.code, 'INVALID_TIMEOUT_MS', `${channel} 通道超时越界必须返回 INVALID_TIMEOUT_MS`);
+    }
+
+    // 3.6.7 dropUiStateForWorldPack 同步清理 pinnedWorldPackIds
+    await reqJson(`${baseUrl}/api/ui-state`, {
+      method: 'PUT',
+      body: JSON.stringify({ shelf: { pinnedWorldPackIds: [tempWpId] } }),
+    });
+    dropUiStateForWorldPack(tempWpId);
+    const uiAfterDrop = await reqJson<{ shelf: { pinnedWorldPackIds: string[] } }>(`${baseUrl}/api/ui-state`);
+    assert.equal(
+      uiAfterDrop.shelf.pinnedWorldPackIds.includes(tempWpId),
+      false,
+      'dropUiStateForWorldPack 必须同步移除 shelf.pinnedWorldPackIds 中的作品 ID',
+    );
+    // 3.6.8 HTTP 端到端验证 POST state-events 清空动态实体 owner/region/count 与 promote-entity 角色清空 region
+    const clearSaveRes = await reqJson<{ meta: { id: string } }>(`${baseUrl}/api/saves`, {
+      method: 'POST',
+      body: JSON.stringify({ worldPackId: tempWpId, openingId: 'op_1', title: 'P3 清空语义临时档' }),
+    });
+    createdSaveId = clearSaveRes.meta.id;
+    await reqJson(`${baseUrl}/api/saves/${createdSaveId}/state-events`, {
+      method: 'POST',
+      body: JSON.stringify({
+        events: [
+          {
+            type: 'WORLD_ENTITY_UPSERTED',
+            kind: 'item',
+            name: '验收信物',
+            status: 'active',
+            region: '下城九区',
+            owner: '林晚',
+            count: 3,
+            summary: '初始信物',
+          },
+          {
+            type: 'NPC_CREATED',
+            name: '验收NPC',
+            tier: 'promoted',
+            role: '路人',
+            attitude: '平淡',
+            delta: '初见',
+            region: '下城九区',
+          },
+        ],
+      }),
+    });
+    const afterClearEv = await reqJson<{ state: { worldEntities?: Record<string, Record<string, unknown>> } }>(
+      `${baseUrl}/api/saves/${createdSaveId}/state-events`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          events: [
+            {
+              type: 'WORLD_ENTITY_UPSERTED',
+              kind: 'item',
+              name: '验收信物',
+              count: null,
+              owner: '',
+              region: '',
+              summary: '清空数量物主大区',
+            },
+          ],
+        }),
+      },
+    );
+    const clearedItem = Object.values(afterClearEv.state.worldEntities || {}).find((e) =>
+      String(e.name || '').includes('验收信物'),
+    );
+    assert.ok(clearedItem, '清空后应仍保留验收信物');
+    assert.equal(Object.hasOwn(clearedItem!, 'count'), false, 'HTTP state-events count:null 必须删除 count');
+    assert.equal(Object.hasOwn(clearedItem!, 'owner'), false, 'HTTP state-events owner:"" 必须删除 owner');
+    assert.equal(Object.hasOwn(clearedItem!, 'region'), false, 'HTTP state-events region:"" 必须删除 region');
+    const promoteCharClearRes = await reqJson<{
+      persistedEntity?: { id: string; region?: string };
+      state: { characters: Record<string, { region?: string }> };
+    }>(`${baseUrl}/api/saves/${createdSaveId}/promote-entity`, {
+      method: 'POST',
+      body: JSON.stringify({
+        targetType: 'character',
+        mode: 'worldpack',
+        name: '验收NPC',
+        region: '',
+        card: '测试角色摘要',
+        content: '测试角色详情',
+      }),
+    });
+    assert.equal(promoteCharClearRes.persistedEntity?.region, undefined, 'promote-entity 角色 region:"" 必须清空静态词条 region');
+    assert.equal(
+      Object.hasOwn(promoteCharClearRes.state.characters['验收NPC'] || {}, 'region'),
+      false,
+      'promote-entity 角色 region:"" 必须清空运行态角色 region',
+    );
+    if (promoteCharClearRes.persistedEntity?.id) {
+      await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${promoteCharClearRes.persistedEntity.id}`, {
+        method: 'DELETE',
+      });
+    }
+    await reqJson(`${baseUrl}/api/saves/${createdSaveId}`, { method: 'DELETE' });
+    createdSaveId = '';
+    console.log('✅ [3.6] v0.16 缺陷修复回归断言全部通过！\n');
+
     console.log('✅ [3/4] 全部 P3.1 REST CRUD 端点（WorldPack/Presets/Saves/Memories/OpenLoops/Settings/Inspect）实测 100% 通过！\n');
 
     // ==================== 4. 轻量模型连通体检实测 ====================

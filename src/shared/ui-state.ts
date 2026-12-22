@@ -139,6 +139,10 @@ export const SCROLL_MODE_IDS: UiScrollMode[] = ['lock_turn_start', 'snap_start_o
 
 export const UI_DRAFT_TEXT_MAX = 20000;
 export const UI_DRAFT_NOTE_MAX = 2000;
+/** 单回合行动输入提交上限（前后端共享唯一真源） */
+export const MAX_TURN_ACTION_TEXT_CHARS = 4000;
+/** 单回合导演纸条 / 常驻指令提交上限（前后端共享唯一真源） */
+export const MAX_DIRECTOR_NOTE_CHARS = 800;
 export const UI_STATE_MAX_SAVE_ENTRIES = 300;
 
 export const DEFAULT_DIRECTOR_QUICK_CHIPS: DirectorQuickChip[] = [
@@ -383,7 +387,7 @@ function sanitizeSaveDirectorPrefs(raw: unknown): Record<string, SaveDirectorPre
     if (!/^[a-zA-Z0-9_-]{1,160}$/.test(saveId) || !value || typeof value !== 'object') continue;
     const rec = value as Record<string, unknown>;
     const intensity = rec.intensity === 'off' || rec.intensity === 'balanced' || rec.intensity === 'dramatic' ? rec.intensity : undefined;
-    const pinnedNote = typeof rec.pinnedNote === 'string' ? rec.pinnedNote.trim().slice(0, 800) : '';
+    const pinnedNote = typeof rec.pinnedNote === 'string' ? rec.pinnedNote.trim().slice(0, MAX_DIRECTOR_NOTE_CHARS) : '';
     if (!intensity && !pinnedNote) continue;
     out[saveId] = { ...(intensity ? { intensity } : {}), ...(pinnedNote ? { pinnedNote } : {}) };
   }
@@ -590,7 +594,7 @@ export function mergeUiStatePatch(current: UiStateDocument, patch: unknown): UiS
         }
         const prev = mergedPrefs[saveId] || {};
         const intensity = value.intensity === null ? undefined : (value.intensity === 'off' || value.intensity === 'balanced' || value.intensity === 'dramatic') ? value.intensity : prev.intensity;
-        const pinnedNote = value.pinnedNote === '' || value.pinnedNote === null ? '' : typeof value.pinnedNote === 'string' ? value.pinnedNote.trim().slice(0, 800) : prev.pinnedNote;
+        const pinnedNote = value.pinnedNote === '' || value.pinnedNote === null ? '' : typeof value.pinnedNote === 'string' ? value.pinnedNote.trim().slice(0, MAX_DIRECTOR_NOTE_CHARS) : prev.pinnedNote;
         if (!intensity && !pinnedNote) delete mergedPrefs[saveId];
         else mergedPrefs[saveId] = { ...(intensity ? { intensity } : {}), ...(pinnedNote ? { pinnedNote } : {}) };
       }

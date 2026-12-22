@@ -34,7 +34,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
     name?: string;
     comment?: string;
     aliases?: string[];
-    region?: string;
+    region?: string | null;
     shortHook?: string;
     card?: string;
     content?: string;
@@ -78,16 +78,17 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
       const aliases = Array.isArray(body.aliases)
         ? Array.from(new Set(body.aliases.map((x) => String(x || '').trim()).filter(Boolean)))
         : [];
-      const cleanRegion = body.region?.trim() || undefined;
+      const cleanRegion = typeof body.region === 'string' ? body.region.trim() || undefined : undefined;
       const cleanCard = String(body.card || '').trim();
       const cleanContent = String(body.content || '').trim();
       const cleanShortHook = String(body.shortHook || '').trim();
 
       const resolveSafePromoteRegion = (
-        rawReg: string | undefined,
+        rawReg: string | null | undefined,
         fallback?: string,
       ): string | undefined => {
         if (rawReg === undefined) return fallback;
+        if (rawReg === null) return undefined;
         const trimmed = rawReg.trim();
         if (!trimmed || trimmed === '通用') return undefined;
         const norm = normalizeRegionName(trimmed, wpMeta);
@@ -250,7 +251,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           name: persistedEntity ? cleanEntityDisplayName(persistedEntity) : canonicalName,
           kind,
           status: body.status || existingDyn?.status || 'active',
-          region: cleanRegion ?? existingDyn?.region,
+          region: body.region === undefined ? existingDyn?.region : cleanRegion || '',
           owner:
             body.owner !== undefined
               ? body.owner.trim()
@@ -388,7 +389,11 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
             role: body.role?.trim() || existingChar.role,
             attitude: body.attitude?.trim() || existingChar.attitude,
             location: body.location?.trim() || existingChar.location,
-            ...(cleanRegion ? { region: cleanRegion } : {}),
+            ...(body.region === '' || body.region === null
+              ? { region: '' }
+              : cleanRegion
+                ? { region: cleanRegion }
+                : {}),
             cseCore: body.cseCore?.trim() || existingChar.cse?.core || cleanCard || undefined,
             cseAdaptive: body.cseAdaptive?.trim() || existingChar.cse?.adaptive || undefined,
             cseSituational: body.cseSituational?.trim() || existingChar.cse?.situational || undefined,

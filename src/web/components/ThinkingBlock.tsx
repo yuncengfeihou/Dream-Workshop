@@ -95,7 +95,7 @@ export const ThinkingBlock: React.FC<Props> = ({
 
   const headerLabel = activelyThinking
     ? variant === 'copilot'
-      ? '参谋推演中…'
+      ? '灵感助手推演中…'
       : '主笔构思中…'
     : '思考过程';
 
@@ -150,7 +150,7 @@ export const ThinkingBlock: React.FC<Props> = ({
 
           {(durLabel || estTokens > 0) && (
             <span className="df-tabular shrink-0 font-mono text-[10.5px] opacity-80">
-              {[durLabel, estTokens > 0 ? `~${formatTokens(estTokens)} tok` : '']
+              {[durLabel, estTokens > 0 ? `约 ${formatTokens(estTokens)} 字` : '']
                 .filter(Boolean)
                 .join(' · ')}
             </span>

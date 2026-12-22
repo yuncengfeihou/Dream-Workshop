@@ -110,8 +110,6 @@ const ImportedTextRuleSchema = z.object({
     subtitleTemplate: z.string().optional(),
     speakerTemplate: z.string().optional(),
     bodyTemplate: z.string().optional(),
-    line1Template: z.string().optional(),
-    line2Template: z.string().optional(),
     htmlTemplate: z.string().optional(),
     markdownFallback: z.string().optional(),
   }).optional(),

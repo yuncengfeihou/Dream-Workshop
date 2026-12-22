@@ -205,7 +205,7 @@ export const TelemetryPopoverContent: React.FC<TelemetryPopoverContentProps> = (
           </div>
           {layerSummary && (
             <div className="df-tabular mt-0.5 font-mono opacity-75" style={{ color: 'var(--text-muted)' }}>
-              {layerSummary.l1WindowTurns} 轮滑窗回灌
+              {layerSummary.l1WindowTurns} 回合滑窗回灌
             </div>
           )}
         </div>
@@ -262,7 +262,7 @@ export const TelemetryPopoverContent: React.FC<TelemetryPopoverContentProps> = (
           <div className="df-tabular mt-0.5 font-mono opacity-75" style={{ color: 'var(--text-muted)' }}>
             {streaming
               ? `上下文 ${liveContext?.promptSegmentsCount ?? 0} 段 · 待场记`
-              : `档案 ${metrics?.activatedLoreCount ?? 0} · 记忆 ${metrics?.recalledMemoryCount ?? 0} · 未决 ${metrics?.activeOpenLoopsCount ?? 0}`}
+              : `设定 ${metrics?.activatedLoreCount ?? 0} · 记忆 ${metrics?.recalledMemoryCount ?? 0} · 待办 ${metrics?.activeOpenLoopsCount ?? 0}`}
           </div>
         </div>
       </div>
@@ -298,7 +298,7 @@ export const TelemetryPopoverContent: React.FC<TelemetryPopoverContentProps> = (
       <div className="flex items-center justify-between gap-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
         <span className="inline-flex min-w-0 items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
           <Timer className="h-3 w-3 shrink-0" />
-          <span className="truncate">各回完整 Prompt 可在回合尾「透视」回看</span>
+          <span className="truncate">各回完整提示词可在回合尾「透视」回看</span>
         </span>
         <button
           type="button"
@@ -313,7 +313,7 @@ export const TelemetryPopoverContent: React.FC<TelemetryPopoverContentProps> = (
           }}
           className="df-btn h-7 shrink-0 gap-1.5 px-2.5 text-[10.5px] disabled:opacity-40"
           style={{ color: 'var(--accent-primary)' }}
-          title={canOpenFullPrompt ? '查看发送给主笔的完整上下文与路由明细' : '待 Pass 0 编排完成后即可查看完整上下文'}
+          title={canOpenFullPrompt ? '查看发送给主笔的完整上下文与路由明细' : '待上下文装配完成后即可查看完整上下文'}
         >
           <FileText className="h-3 w-3" />
           <span>{streaming ? '实时完整上下文' : '完整上下文'}</span>

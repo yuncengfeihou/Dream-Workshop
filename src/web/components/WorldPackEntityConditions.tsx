@@ -320,7 +320,7 @@ export const WorldPackEntityConditions: FC<WorldPackEntityConditionsProps> = ({
                 原著参考轨提示
               </div>
               <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                仅在开启小说参考轨时，于对应阶段附在人物详卡尾部供主笔参考。
+                仅在开启小说参考轨时，于对应阶段附在人物词条尾部供主笔参考。
               </div>
             </div>
             <button

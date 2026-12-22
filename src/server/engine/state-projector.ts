@@ -479,6 +479,7 @@ export function projectWorldState(
         if (isManualRevival) {
           state.tombstones = state.tombstones.filter((t) => !matchesTombstone(t, entityName));
         }
+        const clearRegion = ev.source === 'user_edit' && caps.regions && p.region === '';
         const explicitRegionRaw =
           caps.regions && p.region && p.region.trim() ? normalizeRegionName(p.region, meta) : '';
         const explicitRegion = explicitRegionRaw && explicitRegionRaw !== '通用' ? explicitRegionRaw : '';
@@ -536,7 +537,7 @@ export function projectWorldState(
         if (p.children) prev.children = p.children;
         if (p.location && p.location.trim()) {
           prev.location = p.location.trim();
-          if (caps.regions && !explicitRegion && meta) {
+          if (caps.regions && !explicitRegion && !clearRegion && meta) {
             const locReg = resolveCurrentRegion(
               prev.location,
               meta as WorldPackMeta,
@@ -547,7 +548,9 @@ export function projectWorldState(
             else if (state.world.region) prev.region = state.world.region;
           }
         }
-        if (explicitRegion) {
+        if (clearRegion) {
+          delete prev.region;
+        } else if (explicitRegion) {
           prev.region = explicitRegion;
         }
 
@@ -725,7 +728,10 @@ export function projectWorldState(
 
         const hasCountDelta = p.count === undefined && p.countDelta !== undefined;
         let nextStatus: WorldEntityLiveState['status'] = p.status ?? existing?.status ?? 'active';
-        let nextCount: number | undefined = p.count !== undefined ? p.count : existing?.count;
+        let nextCount: number | undefined;
+        if (p.count === null) nextCount = undefined;
+        else if (p.count !== undefined) nextCount = p.count;
+        else nextCount = existing?.count;
         if (hasCountDelta) {
           const delta = p.countDelta!;
           if (existing?.status === 'destroyed' && p.status === undefined) {
@@ -994,7 +1000,7 @@ export function projectWorldState(
         );
         if (idx >= 0) {
           const [cur] = state.openLoops.splice(idx, 1);
-          const shouldClear = (field: 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage') =>
+          const shouldClear = (field: 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage' | 'exactQuote') =>
             ev.source === 'user_edit' && Boolean(p.clearFields?.includes(field));
           state.openLoops.push({
             ...cur,
@@ -1007,7 +1013,7 @@ export function projectWorldState(
             triggerAfterDay: shouldClear('triggerAfterDay')
               ? undefined
               : p.triggerAfterDay !== undefined ? p.triggerAfterDay : cur.triggerAfterDay,
-            exactQuote: p.exactQuote || cur.exactQuote,
+            exactQuote: shouldClear('exactQuote') ? undefined : p.exactQuote || cur.exactQuote,
             status: p.status,
             tensionStage: shouldClear('tensionStage') ? undefined : p.tensionStage || cur.tensionStage,
             resolutionNote: shouldClear('resolutionNote') ? undefined : p.resolutionNote || cur.resolutionNote,

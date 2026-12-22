@@ -67,7 +67,7 @@ export const InitialStatePatchSchema = z
         age: nonNegativeNumber.max(10000).optional(),
         health: z.string().nullable().optional(),
         rankTitle: z.string().nullable().optional(),
-        meters: z.record(z.string(), finiteNumber).optional(),
+        meters: z.record(z.string(), finiteNumber.nullable()).optional(),
         currentFocus: z.string().optional(),
       })
       .partial()
@@ -106,15 +106,22 @@ export function mergeInitialStatePatch(current: LiveWorldState, patch: InitialSt
     else delete nextWorld.region;
   }
 
+  const nextMeters: Record<string, number> = {
+    ...(current.protagonist.meters || {}),
+  };
+  if (patch.protagonist?.meters) {
+    for (const [key, value] of Object.entries(patch.protagonist.meters)) {
+      if (value === null) delete nextMeters[key];
+      else nextMeters[key] = value;
+    }
+  }
+
   const nextProtagonist: LiveWorldState['protagonist'] = {
     ...current.protagonist,
     ...(patch.protagonist || {}),
     health: current.protagonist.health,
     rankTitle: current.protagonist.rankTitle,
-    meters: {
-      ...(current.protagonist.meters || {}),
-      ...(patch.protagonist?.meters || {}),
-    },
+    meters: nextMeters,
   };
   if (patch.protagonist) {
     for (const key of ['rankTitle', 'health'] as const) {

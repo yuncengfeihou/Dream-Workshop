@@ -3,55 +3,44 @@ import { CheckCircle2, Compass, Filter, Sparkles, Tag, XCircle } from 'lucide-re
 import type {
   DirectiveEvaluationDetail,
   StateRelevanceDiagnostics,
-  StoryDirectiveKind,
-  StoryDirectiveLifecycle,
 } from '../../shared/types.js';
+import {
+  DIRECTIVE_KIND_LABELS,
+  DIRECTIVE_LIFECYCLE_LABELS,
+  DIRECTIVE_STATUS_LABELS,
+} from '../domainLabels.js';
 
 interface Props {
   stateRelevanceDiagnostics?: StateRelevanceDiagnostics;
   directiveEvaluations?: DirectiveEvaluationDetail[];
 }
 
-const DIRECTIVE_KIND_LABELS: Record<StoryDirectiveKind, string> = {
-  scheduled_event: '预定日程',
-  stage_shift: '阶段跃迁',
-  condition_rule: '规则阈值',
-  ending: '分支结局',
-  custom: '自定义指令',
-};
-
-const DIRECTIVE_LIFECYCLE_LABELS: Record<StoryDirectiveLifecycle, string> = {
-  once: '一次性',
-  until_resolved: '待完成',
-  persistent: '持续生效',
-};
-
 const DIRECTIVE_STATUS_META: Record<
   DirectiveEvaluationDetail['status'],
   { label: string; bg: string; color: string }
 > = {
   active: {
-    label: '本回命中生效',
+    label: DIRECTIVE_STATUS_LABELS.active,
     bg: 'var(--accent-secondary-soft)',
     color: 'var(--accent-secondary)',
   },
   fired_once: {
-    label: '已一次性触发',
+    label: DIRECTIVE_STATUS_LABELS.fired_once,
     bg: 'var(--accent-primary-soft)',
     color: 'var(--accent-primary)',
   },
   resolved: {
-    label: '已完结',
+    label: DIRECTIVE_STATUS_LABELS.resolved,
     bg: 'var(--bg-elevated)',
     color: 'var(--text-muted)',
   },
   blocked_exclusive: {
-    label: '互斥组拦截',
+    label: DIRECTIVE_STATUS_LABELS.blocked_exclusive,
     bg: 'rgba(245, 158, 11, 0.14)',
     color: '#f59e0b',
   },
   unmet: {
-    label: '条件未满足',
+    label: DIRECTIVE_STATUS_LABELS.unmet,
     bg: 'var(--bg-page)',
     color: 'var(--text-muted)',
   },
@@ -67,7 +56,7 @@ export const TurnStateDiagnosticsPanel: React.FC<Props> = ({
   if (!hasSrd && !hasDirectives) {
     return (
       <div className="df-card py-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-        该历史回合未记录状态相关性或剧情指令诊断数据。
+        该历史回合未记录状态相关性或剧情触发器诊断数据。
       </div>
     );
   }
@@ -195,7 +184,7 @@ export const TurnStateDiagnosticsPanel: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-bold" style={{ color: 'var(--accent-primary)' }}>
               <Compass className="h-3.5 w-3.5 shrink-0" />
-              <span>剧情指令与条件核判定（{activeDirCount} 生效 / 共 {directiveEvaluations.length} 条）</span>
+              <span>剧情触发器与条件核判定（{activeDirCount} 生效 / 共 {directiveEvaluations.length} 条）</span>
             </div>
           </div>
 

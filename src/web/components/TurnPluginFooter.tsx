@@ -205,7 +205,7 @@ const AttachmentCard: React.FC<AttachmentCardProps> = ({
               data-attachment-stale-badge="true"
               className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px]"
               style={{ background: 'rgba(245,158,11,0.16)', color: '#b45309' }}
-              title="生成此附件后正文已改动，附件可能已过期（仍保留可读，turn_bound 不受影响）"
+              title="生成此附件后正文已改动，附件可能已过期（仍保留可读，已绑定回合不受影响）"
             >
               <AlertTriangle className="h-3 w-3" />
               正文已改动 · 可能过期
@@ -244,7 +244,7 @@ const AttachmentCard: React.FC<AttachmentCardProps> = ({
               onClick={() => setConfirming(true)}
               className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border px-2.5 text-[11px] disabled:opacity-50"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary, var(--text-muted))' }}
-              title="删除此附件（不影响正文、场记与 Copilot 流）"
+              title="删除此附件（不影响正文、场记与灵感助手流）"
             >
               <Trash2 className="h-3 w-3" />
               <span>删除</span>
@@ -397,7 +397,7 @@ export const TurnPluginFooter: React.FC<TurnPluginFooterProps> = ({
                 title={action.description || `${pluginName} · ${action.label}`}
                 onClick={() => {
                   if (!action.actionName) {
-                    runtime.notify('该声明式动作未绑定服务端 actionName', 'warn');
+                    runtime.notify('该声明式动作未绑定服务端动作名', 'warn');
                     return;
                   }
                   void handleInvoke(pluginId, action.actionName, action.payload, action.confirmText);

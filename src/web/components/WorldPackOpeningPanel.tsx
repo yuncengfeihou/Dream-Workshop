@@ -16,6 +16,7 @@ import type {
   WorldPackOpening,
 } from '../../shared/types.js';
 import type { WorldPackDetailPayload } from '../api.js';
+import { DfSelect } from './DfSelect.js';
 import { WorldPackInitialStateEditor } from './WorldPackInitialStateEditor.js';
 import { useDragReorder } from './useDragReorder.js';
 
@@ -111,20 +112,23 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
               <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 主角模式（仅作用于未来新建存档）
               </span>
-              <select
-                data-testid="protagonist-mode-select"
-                value={metaDraft.protagonistMode}
-                onChange={(event) =>
-                  onMetaChange({
-                    ...metaDraft,
-                    protagonistMode: event.target.value === 'fixed' ? 'fixed' : 'customizable',
-                  })
-                }
-                className="df-input w-full px-3 py-1.5 text-xs"
-              >
-                <option value="fixed">固定主角（新建存档不可改名或选面具）</option>
-                <option value="customizable">开放自定（可选默认、改名、面具或自定义）</option>
-              </select>
+              <div data-testid="protagonist-mode-select" className="w-full">
+                <DfSelect
+                  value={metaDraft.protagonistMode}
+                  onChange={(value) =>
+                    onMetaChange({
+                      ...metaDraft,
+                      protagonistMode: value === 'fixed' ? 'fixed' : 'customizable',
+                    })
+                  }
+                  size="sm"
+                  className="w-full"
+                  options={[
+                    { value: 'fixed', label: '固定主角（新建存档不可改名或选面具）' },
+                    { value: 'customizable', label: '开放自定（可选默认、改名、面具或自定义）' },
+                  ]}
+                />
+              </div>
             </label>
             <label className="flex flex-col gap-1.5">
               <span className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -264,7 +268,7 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
                     {...openingDrag.getHandleProps(op)}
                     onClick={(event) => event.stopPropagation()}
                     className="df-btn-ghost h-7 w-6 shrink-0 cursor-grab p-0 active:cursor-grabbing"
-                    style={{ color: 'var(--text-muted)' }}
+                    style={{ color: 'var(--text-muted)', touchAction: 'none' }}
                     title="拖拽排序（≡，Alt+↑/↓ 微调）"
                   >
                     <span aria-hidden="true">≡</span>

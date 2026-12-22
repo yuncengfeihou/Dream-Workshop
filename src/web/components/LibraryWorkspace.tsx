@@ -27,7 +27,6 @@ import {
 } from 'lucide-react';
 import type { ResolvedUiTheme } from '../../shared/themes.js';
 import type { UiShelfGroup, UiShelfSettings } from '../../shared/ui-state.js';
-import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import { WORLDPACK_TEMPLATES, type WorldPackTemplateId } from '../../shared/worldpack-templates.js';
 import {
   api,
@@ -407,7 +406,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
         pushSuccess(`已导入《${res.meta.title}》`);
       }
     } catch (err) {
-      onError('导入作品', '导入作品包失败', err);
+      onError('导入作品', '导入作品文件失败', err);
     } finally {
       setBusy(null);
       if (wpImportRef.current) wpImportRef.current.value = '';
@@ -611,20 +610,6 @@ export const LibraryWorkspace: React.FC<Props> = ({
     }
   };
 
-  const regions = useMemo(() => {
-    if (!appearanceDetail || !resolveWorldCapabilities(appearanceDetail.meta).regions) return [] as string[];
-    const set = new Set<string>();
-    for (const r of appearanceDetail.meta.regions || []) {
-      const name = (r.name || '').trim();
-      if (name && name !== '通用') set.add(name);
-    }
-    for (const e of appearanceDetail.entities) {
-      const name = (e.region || '').trim();
-      if (name && name !== '通用') set.add(name);
-    }
-    return Array.from(set).sort();
-  }, [appearanceDetail]);
-
   // ==================== 共享渲染组件 ====================
 
   const renderCoverSurface = (wp: WorldPackListItem, compact = false) => {
@@ -680,7 +665,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
     const grp = opts?.showGroupBadge ? groupByWpId.get(wp.id) : undefined;
     const saveCount = stats?.saveCount ?? 0;
     const progressText =
-      stats && stats.latestTurnCount !== null ? `${stats.latestTurnCount}章` : '新';
+      stats && stats.latestTurnCount !== null ? `${stats.latestTurnCount} 回合` : '新';
     const lastActiveText = stats?.lastActiveAt ? new Date(stats.lastActiveAt).toLocaleDateString('zh-CN') : '尚未游玩';
 
     return (
@@ -875,7 +860,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
     const grp = showGroupBadge ? groupByWpId.get(wp.id) : undefined;
     const progressText =
       stats && stats.latestTurnCount !== null
-        ? `第 ${stats.latestTurnCount} 章`
+        ? `${stats.latestTurnCount} 回合`
         : '尚未开篇';
     const lastActiveText = stats?.lastActiveAt ? new Date(stats.lastActiveAt).toLocaleDateString('zh-CN') : '尚未游玩';
 
@@ -1101,7 +1086,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
           style={{ color: 'var(--text-main)' }}
         >
           <Palette className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-          <span>封面与背景图</span>
+          <span>作品封面</span>
         </button>
 
         <button
@@ -1164,7 +1149,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
           style={{ color: 'var(--text-main)' }}
         >
           <Plus className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-secondary)' }} />
-          <span>开始游玩</span>
+          <span>新开存档</span>
         </button>
 
         <a
@@ -1175,7 +1160,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
           style={{ color: 'var(--text-main)' }}
         >
           <Download className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-          <span>导出作品包</span>
+          <span>导出作品文件</span>
         </a>
 
         <div className="my-1 h-px" style={{ background: 'var(--border-subtle)' }} />
@@ -1202,14 +1187,34 @@ export const LibraryWorkspace: React.FC<Props> = ({
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
     const width = 188;
-    const estHeight = 296;
+    const menuItemCount = actionMenu.fromGroupId ? 10 : 9;
+    const estHeight = menuItemCount * 34 + 24;
     let left = rect.right - width;
     if (left < 12) left = rect.left;
     if (left + width > vw - 12) left = vw - width - 12;
-    const openUpward = vh - rect.bottom < estHeight && rect.top > vh - rect.bottom;
-    return openUpward
-      ? { position: 'fixed', left, bottom: vh - rect.top + 6, width, zIndex: 10050 }
-      : { position: 'fixed', left, top: rect.bottom + 6, width, zIndex: 10050 };
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUpward = spaceBelow < estHeight && spaceAbove > spaceBelow;
+    if (openUpward) {
+      return {
+        position: 'fixed',
+        left,
+        bottom: vh - rect.top + 6,
+        width,
+        zIndex: 10050,
+        maxHeight: Math.max(180, spaceAbove - 6),
+        overflowY: 'auto',
+      };
+    }
+    return {
+      position: 'fixed',
+      left,
+      top: rect.bottom + 6,
+      width,
+      zIndex: 10050,
+      maxHeight: Math.max(180, spaceBelow - 6),
+      overflowY: 'auto',
+    };
   }, [actionMenu]);
 
   // ==================== 主渲染 ====================
@@ -1288,7 +1293,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                         style={{ color: 'var(--text-main)' }}
                       >
                         <FileUp className="h-3.5 w-3.5" />
-                        <span>{busy === 'import-wp' ? '导入中…' : '导入作品 (.sqlite)'}</span>
+                        <span>{busy === 'import-wp' ? '导入中…' : '导入作品 (.sqlite / .json)'}</span>
                       </button>
                       <button
                         type="button"
@@ -1331,7 +1336,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   disabled={busy === 'import-wp'}
                   onClick={() => wpImportRef.current?.click()}
                   className="df-btn h-8 gap-1.5 px-3 text-xs"
-                  title="导入作品包（支持 .worldpack.sqlite 与工坊导出的 .worldpack.json）"
+                  title="导入作品文件（支持 .worldpack.sqlite 与工坊导出的 .worldpack.json）"
                 >
                   <FileUp className="h-3.5 w-3.5" />
                   <span>{busy === 'import-wp' ? '导入中…' : '导入作品'}</span>
@@ -1354,7 +1359,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   disabled={busy === 'import-save'}
                   onClick={() => saveImportRef.current?.click()}
                   className="df-btn h-8 gap-1.5 px-3 text-xs"
-                  title="导入存档备份（.sqlite），与作品包导入区分"
+                  title="导入存档备份（.sqlite），与作品文件导入区分"
                 >
                   <FileUp className="h-3.5 w-3.5" />
                   <span>{busy === 'import-save' ? '导入中…' : '导入存档'}</span>
@@ -1425,7 +1430,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                     { value: 'recent', label: '最近活跃' },
                     { value: 'created', label: '最新创建' },
                     { value: 'title', label: '按名称' },
-                    { value: 'turns', label: '按章节数' },
+                    { value: 'turns', label: '按回合数' },
                   ]}
                 />
                 <div className="df-segmented shrink-0" aria-label="切换书架视图">
@@ -1478,10 +1483,10 @@ export const LibraryWorkspace: React.FC<Props> = ({
         {worldpacks.length === 0 ? (
           <div className="df-surface flex flex-col items-center gap-3 p-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
             <Folder className="h-9 w-9" style={{ color: 'var(--accent-primary)' }} />
-            <span>书架空空如也。新建一部作品，或导入已有作品包。</span>
+            <span>书架空空如也。新建一部作品，或导入已有作品文件。</span>
             <div className="flex flex-wrap justify-center gap-2">
               <button type="button" onClick={() => setCreateOpen(true)} className="df-btn-primary h-8 px-3.5 text-xs"><Plus className="h-3.5 w-3.5" />新建作品</button>
-              <button type="button" onClick={() => wpImportRef.current?.click()} className="df-btn h-8 px-3.5 text-xs"><FileUp className="h-3.5 w-3.5" />导入作品包</button>
+              <button type="button" onClick={() => wpImportRef.current?.click()} className="df-btn h-8 px-3.5 text-xs"><FileUp className="h-3.5 w-3.5" />导入作品文件</button>
             </div>
           </div>
         ) : isFiltering ? (
@@ -1629,7 +1634,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                     <div className="flex flex-wrap items-center gap-1">
                       <button type="button" onClick={() => { setRenameSaveTarget(save); setRenameSaveDraft(save.title); }} className="df-btn h-8 px-2.5 text-[11px]"><Pencil className="h-3.5 w-3.5" />重命名</button>
                       <a href={api.exportSaveUrl(save.id)} download className="df-btn h-8 px-2.5 text-[11px]" title="导出正文 Markdown"><FileText className="h-3.5 w-3.5" />正文</a>
-                      <a href={api.backupSaveUrl(save.id)} download className="df-btn h-8 px-2.5 text-[11px]" title="备份完整 SQLite 存档"><Archive className="h-3.5 w-3.5" />备份</a>
+                      <a href={api.backupSaveUrl(save.id)} download className="df-btn h-8 px-2.5 text-[11px]" title="备份完整存档"><Archive className="h-3.5 w-3.5" />备份</a>
                       <button type="button" disabled={streaming} onClick={() => setDeleteSaveTarget(save)} className="df-btn h-8 px-2.5 text-[11px]" style={{ color: 'var(--accent-danger)' }}><Trash2 className="h-3.5 w-3.5" />删除</button>
                     </div>
                   </div>
@@ -1954,7 +1959,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
         open={Boolean(deleteTargetWp)}
         title="确认永久删除作品？"
         description={deleteTargetWp
-          ? `将永久删除《${deleteTargetWp.title}》${deleteSaveCount > 0 ? `及其名下全部 ${deleteSaveCount} 条关联存档与记忆档案` : '及其全部作品设定'}，此操作不可撤销。如需留存，请先导出作品包或备份存档。`
+          ? `将永久删除《${deleteTargetWp.title}》${deleteSaveCount > 0 ? `及其名下全部 ${deleteSaveCount} 条关联存档与记忆` : '及其全部作品设定'}，此操作不可撤销。如需留存，请先导出作品文件或备份存档。`
           : ''}
         confirmText={busy === `delete:${deleteTargetWp?.id}` ? '正在删除…' : deleteSaveCount > 0 ? `连同 ${deleteSaveCount} 条存档一并删除` : '确认删除'}
         tone="danger"
@@ -2000,7 +2005,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
         <div className="space-y-4">
 <div className="space-y-2">
                   <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    1. 选择声明式开局模板
+                    1. 选择开局模板
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {WORLDPACK_TEMPLATES.map((tpl) => {

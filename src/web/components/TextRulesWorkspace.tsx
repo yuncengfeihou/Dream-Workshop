@@ -39,7 +39,7 @@ import { api, type WorldPackListItem } from '../api.js';
 import { UI_DOMAIN_TERMS } from '../domainLabels.js';
 import { DfSelect } from './DfSelect.js';
 import { DfSwitch } from './DfSwitch.js';
-import { ConfirmDialog, useConfirmDialog } from './DialogModal.js';
+import { ConfirmDialog, useConfirmDialog, useEscapeKey } from './DialogModal.js';
 import { ProseRenderer } from './ProseRenderer.js';
 import { useDragReorder } from './useDragReorder.js';
 import type { StudioJumpRequest } from './StudioWorkspace.js';
@@ -259,6 +259,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
   const [ruleCreateConfirmOpen, setRuleCreateConfirmOpen] = useState(false);
   const [pendingRuleTemplate, setPendingRuleTemplate] = useState<TextTransformRule | null>(null);
   const [ruleTemplateOpen, setRuleTemplateOpen] = useState(false);
+  useEscapeKey(() => setRuleTemplateOpen(false), ruleTemplateOpen);
 
   const [testerOpen, setTesterOpen] = useState(true);
   const [testInput, setTestInput] = useState(SAMPLE_TEST_PROSE);
@@ -591,7 +592,10 @@ export const TextRulesWorkspace: React.FC<Props> = ({
   };
 
   const regexValidationError = useMemo(() => {
-    if (!editingRule?.pattern) return null;
+    if (!editingRule) return null;
+    if (!editingRule.pattern.trim()) {
+      return '请填写正则表达式';
+    }
     if (editingRule.pattern.length > 1000) {
       return '正则长度超过 1000 字符上限，运行时将被安全拦截';
     }
@@ -604,7 +608,11 @@ export const TextRulesWorkspace: React.FC<Props> = ({
       return '存在写法风险（如嵌套量词），运行时将被安全拦截';
     }
     return null;
-  }, [editingRule?.pattern, editingRule?.flags]);
+  }, [editingRule]);
+
+  const nameValidationError =
+    editingRule && !editingRule.name.trim() ? '请填写规则名称' : null;
+  const ruleSaveValidationError = nameValidationError || regexValidationError;
 
   const ruleDirty = useMemo(() => {
     if (!editingRule) return false;
@@ -726,7 +734,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
     editTier === 'worldpack' && (loadingWp || !targetWpMeta || targetWpMeta.id !== selectedWpId);
 
   const handleSaveRule = async () => {
-    if (!editingRule || regexValidationError || saveBlockedByLoadingWp) return;
+    if (!editingRule || ruleSaveValidationError || saveBlockedByLoadingWp) return;
     if (editingOwnerKey !== ownerKeyForTier(editTier)) {
       pushError('正则', '保存目标已变化', '当前规则归属目标已切换，请重新点选对应规则后再保存');
       return;
@@ -833,14 +841,17 @@ export const TextRulesWorkspace: React.FC<Props> = ({
 
   const handleSwitchWorldPack = async (nextWpId: string) => {
     if (nextWpId === selectedWpId) return;
-    if (editTier === 'worldpack' && ruleDirty) {
+    if (ruleDirty) {
       const confirmed = await confirm({
-        title: '放弃作品规则修改？',
-        description: '当前作品级规则有未保存修改，确认放弃并切换作品？',
+        title: editTier === 'worldpack' ? '放弃作品规则修改？' : '放弃规则修改？',
+        description: '当前正则有未保存修改，确认放弃并切换作品？',
         confirmText: '放弃并切换',
         tone: 'danger',
       });
       if (!confirmed) return;
+      setEditingRule(null);
+      setRuleIsNew(false);
+      if (isMobile) setMobileRuleView('list');
     }
     if (editTier === 'worldpack') {
       setEditingRule(null);
@@ -918,47 +929,57 @@ export const TextRulesWorkspace: React.FC<Props> = ({
       ? !editingRule && selectedBuiltinRuleId === r.id
       : editingRule?.id === r.id && editTier === tier;
     const showReorderControls = !isBuiltin && canReorderRules;
+    const activateEntry = async () => {
+      if (isBuiltin) {
+        if (ruleDirty) {
+          const confirmed = await confirm({
+            title: '放弃规则修改？',
+            description: '当前规则有未保存修改，确认放弃并查看系统内置规则？',
+            confirmText: '放弃并查看',
+            tone: 'danger',
+          });
+          if (!confirmed) return;
+        }
+        setEditingRule(null);
+        setRuleIsNew(false);
+        setSelectedBuiltinRuleId(r.id);
+        if (isMobile) setMobileRuleView('editor');
+        return;
+      }
+      if ((editingRule?.id !== r.id || editTier !== tier) && ruleDirty) {
+        const confirmed = await confirm({
+          title: '放弃规则修改？',
+          description: '当前规则有未保存修改，确认放弃并切换？',
+          confirmText: '放弃并切换',
+          tone: 'danger',
+        });
+        if (!confirmed) return;
+      }
+      setSelectedBuiltinRuleId(null);
+      setRuleIsNew(false);
+      setEditTier(tier);
+      setEditingOwnerKey(ownerKeyForTier(tier));
+      setEditingRule(structuredClone(r));
+      if (isMobile) setMobileRuleView('editor');
+    };
     return (
       <div
         key={`${tier}::${r.id}`}
+        role="button"
+        tabIndex={0}
         {...(showReorderControls ? ruleDragReorder.getRowProps(entry) : {})}
         data-selected={selected ? 'true' : 'false'}
         className={`df-drag-row w-full cursor-pointer rounded-xl p-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]`}
         style={{
           background: selected ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
         }}
-        onClick={async () => {
-          if (isBuiltin) {
-            if (ruleDirty) {
-              const confirmed = await confirm({
-                title: '放弃规则修改？',
-                description: '当前规则有未保存修改，确认放弃并查看系统内置规则？',
-                confirmText: '放弃并查看',
-                tone: 'danger',
-              });
-              if (!confirmed) return;
-            }
-            setEditingRule(null);
-            setRuleIsNew(false);
-            setSelectedBuiltinRuleId(r.id);
-            if (isMobile) setMobileRuleView('editor');
-            return;
+        onClick={() => void activateEntry()}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            void activateEntry();
           }
-          if ((editingRule?.id !== r.id || editTier !== tier) && ruleDirty) {
-            const confirmed = await confirm({
-              title: '放弃规则修改？',
-              description: '当前规则有未保存修改，确认放弃并切换？',
-              confirmText: '放弃并切换',
-              tone: 'danger',
-            });
-            if (!confirmed) return;
-          }
-          setSelectedBuiltinRuleId(null);
-          setRuleIsNew(false);
-          setEditTier(tier);
-          setEditingOwnerKey(ownerKeyForTier(tier));
-          setEditingRule(structuredClone(r));
-          if (isMobile) setMobileRuleView('editor');
         }}
       >
         <div className="flex items-center justify-between gap-1.5">
@@ -978,7 +999,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                 {...ruleDragReorder.getHandleProps(entry)}
                 onClick={(e) => e.stopPropagation()}
                 className="df-btn-ghost -ml-1 h-5 w-5 shrink-0 cursor-grab p-0 active:cursor-grabbing"
-                style={{ color: 'var(--text-muted)' }}
+                style={{ color: 'var(--text-muted)', touchAction: 'none' }}
                 title="拖拽调整执行顺序（Alt+↑/↓ 微调）"
               >
                 <span aria-hidden="true">≡</span>
@@ -1137,7 +1158,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
           {editingRule ? (
             <button
               type="button"
-              disabled={Boolean(regexValidationError) || saveBlockedByLoadingWp}
+              disabled={Boolean(ruleSaveValidationError) || saveBlockedByLoadingWp}
               onClick={() => void handleSaveRule()}
               className="df-btn-primary h-8 min-w-[64px] px-3 text-xs disabled:opacity-45"
             >
@@ -1231,6 +1252,9 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                   <button
                     key={scopeKey}
                     type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-active={active ? 'true' : 'false'}
                     onClick={() => setScopeFilter(scopeKey)}
                     className="shrink-0 rounded-md px-2 py-0.5 font-medium transition-colors"
                     style={{
@@ -1473,7 +1497,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                     {!isMobile && (
                       <button
                         type="button"
-                        disabled={Boolean(regexValidationError) || saveBlockedByLoadingWp}
+                        disabled={Boolean(ruleSaveValidationError) || saveBlockedByLoadingWp}
                         onClick={() => void handleSaveRule()}
                         className="df-btn-primary h-8 px-3.5 text-xs disabled:opacity-45"
                       >
@@ -1569,9 +1593,9 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                     <label className="flex min-w-0 flex-col gap-1">
                       <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>标志 Flags</span>
                       <input
-                        value={editingRule.flags || 'gi'}
+                        value={editingRule.flags ?? ''}
                         onChange={(e) => setEditingRule({ ...editingRule, flags: e.target.value })}
-                        placeholder="gi"
+                        placeholder="gi（留空等同 gi）"
                         className="df-input h-8.5 w-full min-w-0 px-2.5 font-mono text-xs"
                       />
                     </label>
@@ -1581,9 +1605,9 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                   </div>
                 </details>
 
-                {regexValidationError && (
+                {ruleSaveValidationError && (
                   <div className="text-[11px]" style={{ color: 'var(--accent-danger)' }}>
-                    正则语法错误：{regexValidationError}
+                    {nameValidationError || `正则语法错误：${regexValidationError}`}
                   </div>
                 )}
 
@@ -1612,6 +1636,9 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                           options={Object.entries(COMPONENT_LABELS).map(([k, v]) => ({ value: k, label: v }))}
                         />
                       </div>
+                      {editingRule.component !== 'scene_banner' &&
+                        editingRule.component !== 'system_callout' &&
+                        editingRule.component !== 'chat_bubble' && (
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>标题模板</span>
                         <input
@@ -1626,6 +1653,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
                           className="df-input h-8.5 px-2.5 font-mono text-xs"
                         />
                       </label>
+                      )}
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>正文模板</span>
                         <input
@@ -1926,7 +1954,7 @@ export const TextRulesWorkspace: React.FC<Props> = ({
               <RotateCcw className="h-3.5 w-3.5" />
               <span>放弃更改</span>
             </button>
-            <button type="button" disabled={Boolean(regexValidationError) || saveBlockedByLoadingWp} onClick={() => void handleSaveRule()} className="df-btn-primary h-8 px-4 text-xs disabled:opacity-45">
+            <button type="button" disabled={Boolean(ruleSaveValidationError) || saveBlockedByLoadingWp} onClick={() => void handleSaveRule()} className="df-btn-primary h-8 px-4 text-xs disabled:opacity-45">
               <Save className="h-3.5 w-3.5" />
               <span>保存规则</span>
             </button>

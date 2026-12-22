@@ -57,6 +57,16 @@ export function registerWorldPackLintRoutes(deps: WorldPackLintRouteDeps): void 
     };
     const curMeta = wp.getMeta();
     const curInitialState = wp.getInitialState();
+    const persistedEntities = wp.listEntities();
+    const persistedOpenings = wp.listOpenings();
+    const persistedRelations = wp.listRelations();
+    const baselineReport = lintWorldPack({
+      meta: curMeta,
+      initialState: curInitialState,
+      entities: persistedEntities,
+      relations: persistedRelations,
+      openings: persistedOpenings,
+    });
     const draftMeta = mergeDraftWorldPackMeta(curMeta, body.meta);
     const draftInitialState = alignInitialStateRename({
       previousInitialState: curInitialState,
@@ -65,7 +75,7 @@ export function registerWorldPackLintRoutes(deps: WorldPackLintRouteDeps): void 
       meta: draftMeta,
     });
 
-    let draftEntities = wp.listEntities();
+    let draftEntities = persistedEntities;
     if (body.entity && typeof body.entity === 'object' && body.entity.id) {
       const normEnt = normalizeWorldPackEntityInput(body.entity);
       const idx = draftEntities.findIndex((e) => e.id === normEnt.id);
@@ -75,7 +85,7 @@ export function registerWorldPackLintRoutes(deps: WorldPackLintRouteDeps): void 
         draftEntities = [...draftEntities, normEnt];
       }
     }
-    let draftOpenings = wp.listOpenings();
+    let draftOpenings = persistedOpenings;
     if (body.opening && typeof body.opening === 'object' && body.opening.id) {
       const idx = draftOpenings.findIndex((o) => o.id === body.opening!.id);
       if (idx >= 0) {
@@ -84,7 +94,7 @@ export function registerWorldPackLintRoutes(deps: WorldPackLintRouteDeps): void 
         draftOpenings = [...draftOpenings, body.opening];
       }
     }
-    let draftRelations = wp.listRelations();
+    let draftRelations = persistedRelations;
     if (body.relation && typeof body.relation === 'object' && body.relation.id) {
       const idx = draftRelations.findIndex((r) => r.id === body.relation!.id);
       if (idx >= 0) {
@@ -101,7 +111,37 @@ export function registerWorldPackLintRoutes(deps: WorldPackLintRouteDeps): void 
       relations: draftRelations,
       openings: draftOpenings,
     });
-    return c.json({ report });
+    const issueKey = (issue: { code: string; targetId: string; message: string }) =>
+      `${issue.code}::${issue.targetId}::${issue.message}`;
+    const baselineKeys = new Set(baselineReport.errors.map(issueKey));
+    const submittedTargetIds = new Set<string>();
+    if (body.entity && typeof body.entity === 'object' && body.entity.id) {
+      submittedTargetIds.add(String(body.entity.id));
+    }
+    if (body.opening && typeof body.opening === 'object' && body.opening.id) {
+      submittedTargetIds.add(String(body.opening.id));
+    }
+    if (body.relation && typeof body.relation === 'object' && body.relation.id) {
+      submittedTargetIds.add(String(body.relation.id));
+    }
+    const submittedMeta = body.meta !== undefined;
+    const resourceTargetIds = new Set<string>([
+      ...draftEntities.map((e) => e.id),
+      ...draftOpenings.map((o) => o.id),
+      ...draftRelations.map((r) => r.id),
+    ]);
+    const isMetaTarget = (targetId: string) => {
+      const parts = targetId.split(',');
+      return !parts.some((part) => resourceTargetIds.has(part));
+    };
+    const blockingErrors = report.errors.filter((issue) => {
+      if (!baselineKeys.has(issueKey(issue))) return true;
+      const targetParts = issue.targetId.split(',');
+      if ([...submittedTargetIds].some((id) => targetParts.includes(id))) return true;
+      if (submittedMeta && isMetaTarget(issue.targetId)) return true;
+      return false;
+    });
+    return c.json({ report, blockingErrors });
   });
 }
 

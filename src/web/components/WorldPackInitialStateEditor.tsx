@@ -3,6 +3,7 @@ import { Plus, Trash2, UserRound } from 'lucide-react';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import type { CharacterLiveState, LifeStatus, LiveWorldState, WorldPackMeta } from '../../shared/types.js';
 import { DfSelect } from './DfSelect.js';
+import { CHARACTER_TIER_LABELS } from '../domainLabels.js';
 
 interface Props {
   value: LiveWorldState;
@@ -18,10 +19,10 @@ const STATUS_OPTIONS: Array<{ value: LifeStatus; label: string }> = [
 ];
 
 const TIER_OPTIONS: Array<{ value: CharacterLiveState['tier']; label: string }> = [
-  { value: 'core', label: '核心人物' },
-  { value: 'vip', label: '重要人物' },
-  { value: 'promoted', label: '帮手' },
-  { value: 'minor', label: '龙套' },
+  { value: 'core', label: CHARACTER_TIER_LABELS.core },
+  { value: 'vip', label: CHARACTER_TIER_LABELS.vip },
+  { value: 'promoted', label: CHARACTER_TIER_LABELS.promoted },
+  { value: 'minor', label: CHARACTER_TIER_LABELS.minor },
 ];
 
 function createCharacter(name: string): CharacterLiveState {
@@ -167,7 +168,7 @@ export const WorldPackInitialStateEditor: React.FC<Props> = ({ value, meta, onCh
               value={value.world.phase}
               onChange={(event) => {
                 const phase = Math.max(1, Math.min(20, Number(event.target.value) || 1));
-                patchWorld({ phase, phaseName: meta.phaseNames?.[phase] || value.world.phaseName });
+                patchWorld({ phase, phaseName: meta.phaseNames?.[phase] ?? '' });
               }}
               className="df-input w-full px-3 py-1.5 text-xs"
             />
@@ -181,7 +182,7 @@ export const WorldPackInitialStateEditor: React.FC<Props> = ({ value, meta, onCh
             主角开局态{meta.protagonistName || value.protagonist.name ? ` · ${meta.protagonistName || value.protagonist.name}` : ''}
           </span>
           <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-            主角名可在上方「作品信息」统一修改
+            主角名可在上方「主角与开局 → 主角设定」统一修改
           </span>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -191,9 +192,10 @@ export const WorldPackInitialStateEditor: React.FC<Props> = ({ value, meta, onCh
               <input
                 type="number"
                 min={0}
+                max={10000}
                 value={value.protagonist.age}
                 onChange={(event) => {
-                  const age = Math.max(0, Number(event.target.value) || 0);
+                  const age = Math.min(10000, Math.max(0, Math.round(Number(event.target.value) || 0)));
                   patchProtagonist({ age, baseAge: age });
                 }}
                 className="df-input w-full px-3 py-1.5 text-xs"

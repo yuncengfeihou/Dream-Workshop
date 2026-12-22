@@ -280,7 +280,7 @@ const SandboxHtmlBlock = React.memo<{
 });
 
 /**
- * 流式安全三作用域结构化排版渲染器（简约低噪排版 + 受控 inline_widget 沙盒微件槽）
+ * 流式安全三作用域结构化排版渲染器（简约低噪排版 + 受控 inline_widget 作品微件槽）
  */
 export const ProseRenderer: React.FC<Props> = React.memo(({
   prose,

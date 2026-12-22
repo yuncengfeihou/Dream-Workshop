@@ -10,6 +10,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import type { ActivationPolicy, DirectoryVisibility, EntityCategory } from '../../shared/types.js';
+import { ACTIVATION_POLICY_LABELS, CHARACTER_TIER_LABELS } from '../domainLabels.js';
 
 export const CATEGORY_LABELS: Record<EntityCategory, string> = {
   character: '人物',
@@ -27,19 +28,19 @@ export const POLICY_LABELS: Record<
   { label: string; color: string; bg: string; description: string }
 > = {
   always: {
-    label: '常驻',
+    label: ACTIVATION_POLICY_LABELS.always,
     color: 'var(--accent-primary)',
     bg: 'rgba(59, 130, 246, 0.14)',
-    description: '每回固定发给 AI，建议只保留 3–5 条核心底卡',
+    description: '每回合固定发给 AI，建议只保留 3–5 条核心设定词条',
   },
   auto: {
-    label: '自动',
+    label: ACTIVATION_POLICY_LABELS.auto,
     color: 'var(--accent-primary)',
     bg: 'rgba(139, 92, 246, 0.14)',
     description: '到达指定地点或满足条件时自动触发',
   },
   semantic: {
-    label: '按需',
+    label: ACTIVATION_POLICY_LABELS.semantic,
     color: 'var(--accent-secondary)',
     bg: 'rgba(16, 185, 129, 0.14)',
     description: '剧情提到或内容相关时按需召回',
@@ -63,9 +64,4 @@ export const VISIBILITY_LABELS: Record<DirectoryVisibility, string> = {
   hidden: '隐藏秘密',
 };
 
-export const TIER_LABELS: Record<string, string> = {
-  core: '核心',
-  vip: '重要',
-  promoted: '帮手',
-  minor: '龙套',
-};
+export const TIER_LABELS: Record<string, string> = { ...CHARACTER_TIER_LABELS };

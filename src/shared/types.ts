@@ -1138,7 +1138,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     status: WorldEntityStatusSchema.optional(),
     region: z.string().optional(),
     owner: z.string().optional(),
-    count: z.number().int().optional(),
+    count: z.number().int().min(0).nullable().optional(),
     countDelta: z.number().int().min(-10000).max(10000).optional(),
     consumeOnZero: z.boolean().optional(),
     tag: z.string().optional(),
@@ -1178,7 +1178,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     status: OpenLoopStatusSchema.default('open'),
     tensionStage: OpenLoopTensionStageSchema.optional(),
     resolutionNote: z.string().optional(),
-    clearFields: z.array(z.enum(['owner', 'counterparty', 'dueHint', 'resolutionNote', 'triggerAfterDay', 'tensionStage'])).optional(),
+    clearFields: z.array(z.enum(['owner', 'counterparty', 'dueHint', 'resolutionNote', 'triggerAfterDay', 'tensionStage', 'exactQuote'])).optional(),
   }),
   z.object({
     type: z.literal('FACT_LEARNED'),

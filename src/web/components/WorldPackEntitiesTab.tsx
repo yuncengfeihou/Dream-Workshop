@@ -240,6 +240,7 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
               {...(canReorderEntities ? entityDragReorder.getRowProps(e) : {})}
               onClick={() => onSelectEntity(e)}
               onKeyDown={(event) => {
+                if (event.target !== event.currentTarget) return;
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
                   onSelectEntity(e);
@@ -259,7 +260,7 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
                       {...entityDragReorder.getHandleProps(e)}
                       onClick={(event) => event.stopPropagation()}
                       className="df-btn-ghost -ml-1 h-5 w-5 shrink-0 cursor-grab p-0 active:cursor-grabbing"
-                      style={{ color: 'var(--text-muted)' }}
+                      style={{ color: 'var(--text-muted)', touchAction: 'none' }}
                       title="拖拽调整词条顺序（Alt+↑/↓ 微调）"
                     >
                       <span aria-hidden="true">≡</span>
@@ -308,7 +309,7 @@ export const WorldPackEntitiesTab: FC<WorldPackEntitiesTabProps> = ({
       </div>
     </div>
 
-    {/* 右侧词条详卡编辑区（拆为：叙事正文区 + 默认折叠的触发检索区） */}
+    {/* 右侧词条编辑区（拆为：叙事正文区 + 默认折叠的触发检索区） */}
     <div
       className={`${
         isMobile

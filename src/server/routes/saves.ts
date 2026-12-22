@@ -492,17 +492,33 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
 
   app.patch('/api/saves/:id', async (c) => {
     const body = (await c.req.json()) as { title?: string; presetId?: string };
+    const cleanPresetId =
+      body.presetId !== undefined
+        ? typeof body.presetId === 'string'
+          ? body.presetId.trim()
+          : ''
+        : undefined;
+    const targetPreset =
+      cleanPresetId === undefined ? null : cleanPresetId ? presetEngine.get(cleanPresetId) : null;
+    if (cleanPresetId !== undefined && !targetPreset) {
+      return c.json({ error: 'Preset not found' }, 404);
+    }
     return lifecycle.mutateContentInPlace({
       rawSaveId: c.req.param('id'),
       label: '修改存档信息',
       drain: { kind: 'none' },
       abortCopilot: false,
+      validate: (_store, meta) => {
+        if (targetPreset && !isPresetUsableByWorldPack(targetPreset, meta.worldPackId)) {
+          throw new SaveLifecycleHttpError('不可为当前存档应用其他作品的专属预设', 400);
+        }
+      },
       run: (store) => {
         if (body.title !== undefined) {
           store.renameSave(body.title);
         }
-        if (body.presetId !== undefined) {
-          store.updatePresetId(body.presetId);
+        if (targetPreset) {
+          store.updatePresetId(targetPreset.id);
         }
         return c.json({ meta: store.getMeta() });
       },

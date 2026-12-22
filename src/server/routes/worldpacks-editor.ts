@@ -71,6 +71,16 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
     const wp = openWorldPack(c.req.param('id'));
     const curMeta = wp.getMeta();
     const curInitialState = wp.getInitialState();
+    const allEntities = wp.listEntities();
+    const allRelations = wp.listRelations();
+    const allOpenings = wp.listOpenings();
+    const baselineReport = lintWorldPack({
+      meta: curMeta,
+      initialState: curInitialState,
+      entities: allEntities,
+      relations: allRelations,
+      openings: allOpenings,
+    });
     const nextState = mergeInitialStatePatch(curInitialState, parsed.data);
     const nextProtagonistName = nextState.protagonist.name.trim();
     const nextMeta =
@@ -86,15 +96,20 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
     const report = lintWorldPack({
       meta: nextMeta,
       initialState: alignedState,
-      entities: wp.listEntities(),
-      relations: wp.listRelations(),
-      openings: wp.listOpenings(),
+      entities: allEntities,
+      relations: allRelations,
+      openings: allOpenings,
     });
-    if (!report.ok) {
+    const issueSignature = (issue: { code: string; targetId: string; message: string }) =>
+      `${issue.code}::${issue.targetId}::${issue.message}`;
+    const baselineSignatures = new Set(baselineReport.errors.map(issueSignature));
+    const blockingErrors = report.errors.filter((issue) => !baselineSignatures.has(issueSignature(issue)));
+    if (blockingErrors.length > 0) {
       return c.json(
         {
-          error: `开局初始状态未通过契约体检：${report.errors.map((issue) => issue.message).join('；')}`,
+          error: `开局初始状态未通过契约体检：${blockingErrors.map((issue) => issue.message).join('；')}`,
           report,
+          blockingErrors,
         },
         400,
       );
@@ -181,7 +196,7 @@ export function registerWorldPackEditorRoutes(deps: WorldPackEditorRouteDeps): v
       canonArcHints: Array.isArray(body.canonArcHints) ? body.canonArcHints : [],
       constant: activationPolicy === 'always',
       activationPolicy,
-      directoryVisibility: body.directoryVisibility || 'auto',
+      ...(body.directoryVisibility ? { directoryVisibility: body.directoryVisibility } : {}),
       shortHook: body.shortHook || '',
       region: body.region || undefined,
       attachedLocations: Array.isArray(body.attachedLocations) ? body.attachedLocations : [],

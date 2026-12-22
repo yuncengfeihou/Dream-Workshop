@@ -7,6 +7,7 @@ import type {
   WorldEntityStatus,
   WorldPackMeta,
 } from '../../shared/types.js';
+import { WORLD_ENTITY_KIND_LABELS, WORLD_ENTITY_STATUS_LABELS } from '../domainLabels.js';
 
 interface Props {
   value?: StateEffect[];
@@ -299,7 +300,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
 
                   {eff.kind === 'world_entity' && (
                     <>
-                      <DfSelect value={eff.entityKind} onChange={(next) => updateAt(idx, { ...eff, entityKind: next as WorldEntityKind })} options={[{ value: "item", label: "道具" }, { value: "place", label: "据点" }, { value: "faction", label: "势力" }, { value: "rule", label: "规则" }]} size="sm" />
+                      <DfSelect value={eff.entityKind} onChange={(next) => updateAt(idx, { ...eff, entityKind: next as WorldEntityKind })} options={[{ value: "item", label: WORLD_ENTITY_KIND_LABELS.item }, { value: "place", label: WORLD_ENTITY_KIND_LABELS.place }, { value: "faction", label: WORLD_ENTITY_KIND_LABELS.faction }, { value: "rule", label: WORLD_ENTITY_KIND_LABELS.rule }]} size="sm" />
                       <input
                         value={eff.name}
                         onChange={(e) => updateAt(idx, { ...eff, name: e.target.value })}
@@ -397,10 +398,15 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                     />
                     <input
                       type="number"
+                      min={0}
+                      step={1}
                       value={eff.count ?? ''}
                       onChange={(e) => {
                         const raw = e.target.value.trim();
-                        updateAt(idx, { ...eff, count: raw === '' ? undefined : Math.round(Number(raw) || 0) });
+                        updateAt(idx, {
+                          ...eff,
+                          count: raw === '' ? undefined : Math.max(0, Math.round(Number(raw) || 0)),
+                        });
                       }}
                       placeholder="绝对数量（可选）"
                       className="df-input h-7 px-2 font-mono text-[11px]"
@@ -414,7 +420,7 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                         updateAt(idx, {
                           ...eff,
                           status: (next || undefined) as WorldEntityStatus | undefined,
-                        })} options={[{ value: "", label: "状态（默认）" }, { value: "active", label: "生效中" }, { value: "consumed", label: "已消耗" }, { value: "lost", label: "已遗失" }, { value: "sealed", label: "封印中" }, { value: "destroyed", label: "已覆灭" }, { value: "archived", label: "已归档" }]} size="sm" />
+                        })} options={[{ value: '', label: '状态（默认）' }, ...(['active', 'consumed', 'lost', 'sealed', 'destroyed', 'archived'] as WorldEntityStatus[]).map((value) => ({ value, label: WORLD_ENTITY_STATUS_LABELS[value] }))]} size="sm" />
                     <input
                       value={eff.owner || ''}
                       onChange={(e) => updateAt(idx, { ...eff, owner: e.target.value.trim() || undefined })}
@@ -431,6 +437,41 @@ export const StateEffectEditor: React.FC<Props> = ({ value, onChange, meta, char
                       value={eff.summary || ''}
                       onChange={(e) => updateAt(idx, { ...eff, summary: e.target.value || undefined })}
                       placeholder="一句话简介"
+                      className="df-input h-7 px-2 text-[11px]"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={eff.count ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        updateAt(idx, {
+                          ...eff,
+                          count: raw === '' ? undefined : Math.max(0, Math.round(Number(raw) || 0)),
+                        });
+                      }}
+                      placeholder="绝对数量（可选）"
+                      className="df-input h-7 px-2 font-mono text-[11px]"
+                    />
+                    <label className="flex items-center gap-1.5 text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(eff.consumeOnZero)}
+                        onChange={(e) => updateAt(idx, { ...eff, consumeOnZero: e.target.checked || undefined })}
+                      />
+                      <span>数量归零时移除</span>
+                    </label>
+                    <input
+                      value={eff.tag || ''}
+                      onChange={(e) => updateAt(idx, { ...eff, tag: e.target.value || undefined })}
+                      placeholder="标签"
+                      className="df-input h-7 px-2 text-[11px]"
+                    />
+                    <input
+                      value={eff.detail || ''}
+                      onChange={(e) => updateAt(idx, { ...eff, detail: e.target.value || undefined })}
+                      placeholder="详细说明"
                       className="df-input h-7 px-2 text-[11px]"
                     />
                   </div>
