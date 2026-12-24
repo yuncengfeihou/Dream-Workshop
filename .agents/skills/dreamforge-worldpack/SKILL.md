@@ -11,14 +11,15 @@ description: >-
 
 本技能负责把创意或小说设定转化为高质量、可直接导入运行的 **WorldPack JSON v5**（`format: "dreamforge-worldpack-json"`, `version: 5`）。
 
-> **唯一字段真源**：编写任何字段前，以 [创作工坊资产Schema与开发规范.md](../../../docs/guides/创作工坊资产Schema与开发规范.md) 为准，切勿凭记忆猜字段名。
+> **构思与设计方法真源**：[原创设定集创作方法论与范式指南.md](../../../docs/guides/原创设定集创作方法论与范式指南.md)（确定三类路线、五层构建、留白边界与正反例）
+> **唯一字段真源**：[创作工坊资产Schema与开发规范.md](../../../docs/guides/创作工坊资产Schema与开发规范.md)（编写任何 JSON 字段前以此为准，切勿凭记忆猜字段名）
 
 ---
 
 ## 一、标准创作工作流（按顺序执行，不要跳过减法步骤）
 
 1. **选题与能力开关减法（能不开就不开）**：
-   - 先决定 `workKind`（`"original"` 或 `"adaptation"`）与起点模板（`blank / romance_multi_ending / ensemble_intrigue / rpg_tabletop / anomaly_infinite`）。
+   - 先按《原创设定集创作方法论与范式指南》确定故事主动力（剧情驱动 / 局势驱动 / 角色驱动，允许自由混合）与四类内容确定性，再决定 `workKind`（`"original"` 或 `"adaptation"`）与起点模板（`blank / romance_multi_ending / ensemble_intrigue / rpg_tabletop / anomaly_infinite`）。
    - `capabilities` 缺省全关，未启用能力占 0 字：仅当作品真需要对应机制时才打开 `referenceTimeline / storyPhases / calendarAging / regions / worldEntities / entityMetrics / directives`。
    - 默认主角设定放在 `meta.protagonistMode` + `meta.defaultProtagonistProfile`，**不要再建 `ent_core_protagonist` 词条**。
 2. **设定词条拆解（一实体一行 + 静动剥离）**：

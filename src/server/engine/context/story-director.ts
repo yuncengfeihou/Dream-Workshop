@@ -57,6 +57,51 @@ function deferPending(pending?: DirectorPendingCue): DirectorPendingCue | undefi
   return next.ageTurns > 2 ? undefined : next;
 }
 
+const CLOSED_LOOP_STATUSES = new Set<string>(['resolved', 'broken', 'abandoned']);
+
+function sanitizePendingCueForTurn(
+  pending: DirectorPendingCue | undefined,
+  stateBefore: LiveWorldState,
+  parentTurnEvents: StoredDomainEvent[],
+  parentTurnId: string,
+): DirectorPendingCue | undefined {
+  if (!pending) return undefined;
+  if (pending.spotlightLoopIds?.length) {
+    const closedLoopIds = new Set(
+      stateBefore.openLoops.filter((loop) => CLOSED_LOOP_STATUSES.has(loop.status)).map((loop) => loop.loopId),
+    );
+    if (pending.spotlightLoopIds.some((id) => closedLoopIds.has(id))) {
+      return undefined;
+    }
+  }
+  if (pending.sourceTurnId !== parentTurnId) {
+    const hasMajorJump = parentTurnEvents.some(
+      (event) =>
+        event.payload.type === 'CLOCK_ADVANCED' &&
+        (event.payload.daysDelta >= 5 || event.payload.phase !== undefined),
+    );
+    if (hasMajorJump) return undefined;
+    if (pending.spark) {
+      const spark = pending.spark;
+      const referencesDeadEntity = parentTurnEvents.some((event) => {
+        if (event.payload.type !== 'ENTITY_DIED') return false;
+        const name = event.payload.name;
+        if (!name || name.length < 2) return false;
+        return (
+          spark.title.includes(name) ||
+          spark.setup.includes(name) ||
+          (Array.isArray(spark.reincorporates) && spark.reincorporates.some((item) => item.includes(name)))
+        );
+      });
+      if (referencesDeadEntity) return undefined;
+    }
+  }
+  if (pending.pace === 'breathe' && pending.spark) {
+    delete pending.spark;
+  }
+  return pending;
+}
+
 export function buildStoryArcCompassText(arc?: StoryArcCompass): string {
   if (!arc) return '';
   const remaining = arc.milestones.filter((milestone) => !milestone.done);
@@ -109,7 +154,12 @@ export function stepDirectorOnTurn(params: {
   const { stateBefore, parentTurnEvents, actionIntent, compiled, meta, preset, recentTurns } = params;
   const cadence = resolveEffectiveNarrativeCadence(meta, preset);
   const pacing = structuredClone(stateBefore.director?.pacing || emptyPacing());
-  let pending = structuredClone(stateBefore.director?.pendingCue);
+  let pending = sanitizePendingCueForTurn(
+    structuredClone(stateBefore.director?.pendingCue),
+    stateBefore,
+    parentTurnEvents,
+    params.parentTurnId,
+  );
   const turnIndex = (recentTurns[recentTurns.length - 1]?.turnIndex ?? 0) + 1;
   const intensity = actionIntent.directorIntensity ?? 'balanced';
 

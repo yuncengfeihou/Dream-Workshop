@@ -18,6 +18,7 @@
     ├── README.md                                # [本文件] 文档与测试脚本总索引
     ├── guides/
     │   ├── 造梦工坊产品与创作手册.md               # 面向玩家/创作者的产品全景手册（含《霜港雾灯》贯穿示例与附录）
+    │   ├── 原创设定集创作方法论与范式指南.md         # 面向创作者/Agent 的三类路线、五层世界构建、四类确定性、正反例与跑偏归因指南
     │   ├── 创作工坊资产Schema与开发规范.md         # 面向创作者/Agent 的 WorldPack JSON v5、Preset v5、23项体检与 API 规范
     │   ├── ST资产迁移与造梦工坊格式转换指南.md     # ST 世界书/预设/MVU 转 WorldPack/Preset 指南
     │   ├── 自定义UI面板SDK开发指南.md              # v0.8 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
@@ -52,6 +53,7 @@
     │       ├── [已完成]造梦工坊创作体验、上下文与架构优化施工方案.md
     │       └── [已完成]造梦工坊核心大文件渐进式模块化拆分规划方案.md
     └── reports/
+        ├── v0.16.0原创三范式叙事基线实测报告.md     # 【v0.16.0 叙事基线实测】3 张纯原创微型验证卡（24 真实回合 + 物理分叉对照）实测证据与四层归因
         ├── 造梦工坊v0.16.0独立复核与验收报告.md     # 【v0.16.0 当前验收主报告·已闭环放行】两轮独立复核查漏补缺（R-01 ~ R-38）与 PL-23 补测闭环记录
         └── archive/                           # 【阶段主验收与基准报告归档（9 份）】（早期 v0.4.x / v0.5.0 中间报告已入 Git 历史清理）
             ├── Phase5首轮压测报告与二轮记忆架构升维方案.md
@@ -89,7 +91,7 @@
 | `pnpm run test:rollback` | [verify-timeline-rollback.ts](../scripts/suites/verify-timeline-rollback.ts) | ~5s / 无模型费 | **v0.5.0 线性时间线与回滚对抗套件 R-T1–R-T9**（50 切点全表清零与前缀等价、1200 轮深链单句级联、重续零未来泄露、中止/失败/冲突无损、迟到 Pass 3/UI CAS/`SaveBusyError`、`VACUUM INTO` 物理分叉隔离、L2 防重/Abort/人工记忆锁、切开篇清 Copilot、Copilot Abort+Await 与状态清理） |
 | `pnpm run test:lifecycle-live` | [verify-live-context-lifecycle.ts](../scripts/suites/verify-live-context-lifecycle.ts) | ~6m / 真实模型 | **v0.5.0 真模型上下文生命周期全链路（Live A–E）**：实跑 T1–T3 金丝雀→物理分叉推进→`deep` 重续零旧档/快照泄露→物理回滚状态等价+真 Copilot 零未来泄露+重开推进；加 `-- --with-http` 并发测 `127.0.0.1:3789` HTTP 400/409 `SAVE_BUSY`/`REVISION_CONFLICT` 与切开篇清理 |
 | `pnpm run test:text-llm` | [verify-text-llm.ts](../scripts/suites/verify-text-llm.ts) | ~1s / 无模型费 | **v0.11 三协议文本 LLM 离线回归**：本机 Mock Server 验证 `anthropic_messages` / `openai_chat` / `openai_responses` 非流式与缓存 Usage、严格 JSON、SSE Thinking 隔离、`response.failed`、4xx 不重试、`AbortSignal` 与 `draftModels` 无副作用探测 |
-| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~15s / 无主笔费 | **核心契约对抗测试 T1–T89**（覆盖生命周期/WorldPack v6/Save v10/Preset v5 单一真源契约、PMI+PPR/逃生舱 T46–T49、剧情推进与双形态呼吸导演 T50–T55、场记严审重抽/动态主角持有/身份隔离/长档窗口外重抽 T56–T63、缓存诊断/卷宗锚点/多跳取证与畸形环境变量安全降级 T64–T68、v0.13 交互契约 T69–T73、v0.14 创作工坊重组/叙事模式真值表 T74–T77、v0.15 `{{user}}` 全链路/全状态对齐/L0 同源与面具冻结隔离 T78–T83、v0.16 插件 L2 隔离/确定性重放/附件版本解耦/分叉媒体隔离 T84–T87、全站缺陷修复与清空/封顶/收据序列化回归 T88，以及 `OPEN_LOOP_UPSERTED` 局部更新保真与 `evaluateEntityAccess` 准入矩阵回归 T89） |
+| `pnpm run test:invariants` | [verify-invariants.ts](../scripts/suites/verify-invariants.ts) | ~15s / 无主笔费 | **核心契约对抗测试 T1–T90**（覆盖生命周期/WorldPack v6/Save v10/Preset v5 单一真源契约、PMI+PPR/逃生舱 T46–T49、剧情推进与双形态呼吸导演 T50–T55、场记严审重抽/动态主角持有/身份隔离/长档窗口外重抽 T56–T63、缓存诊断/卷宗锚点/多跳取证与畸形环境变量安全降级 T64–T68、v0.13 交互契约 T69–T73、v0.14 创作工坊重组/叙事模式真值表 T74–T77、v0.15 `{{user}}` 全链路/全状态对齐/L0 同源与面具冻结隔离 T78–T83、v0.16 插件 L2 隔离/确定性重放/附件版本解耦/分叉媒体隔离 T84–T87、全站缺陷修复与清空/封顶/收据序列化回归 T88、`OPEN_LOOP_UPSERTED` 局部更新保真与 `evaluateEntityAccess` 准入矩阵回归 T89，以及基线实测四项通用缺陷回归 T90：`pendingCue` 失效清理与 `breathe` 去火花、`currentFocus` 显式清空、跨区对齐与 Pass 3 JSON 单次重试） |
 | `pnpm run test:batch-d` | [verify-batch-d.ts](../scripts/suites/verify-batch-d.ts) | ~4s / 无模型费 | **v0.7 Batch D 全栈体验闭环验收**：5 套开局模板创建与 0 error/warn 体检、确定性 `state-events` 微调与模块休眠/指令核销、实体/NPC 固化升格与 409 重名防线/显式 `merge`、`POST /api/worldpacks/:id/lint` 无副作用草稿预检 |
 | `pnpm run lint:worldpack` | [lint-worldpacks.ts](../scripts/suites/lint-worldpacks.ts) | ~1s / 无 API | WorldPack **23 项**静态契约体检门禁（原有 22 项 + `INVALID_METER_TURN_LIMIT`；`error=0` 方可通过） |
 | `pnpm run upgrade:assets` | [upgrade-local-assets-v4.ts](../scripts/suites/upgrade-local-assets-v4.ts) | ~2s / 无 API | 本地资产 v3/v4→WP v4 / Preset v5 离线升级：先 `VACUUM INTO` 热备至 `data/backups/pre-v011-*`，迁移特殊篇幅/词表至专属预设并清理 `ui-state.json` 已淘汰主题；不读写真实存档 |

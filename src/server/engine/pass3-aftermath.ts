@@ -45,7 +45,7 @@ import {
   evaluateActiveCustomModules,
   evaluateConditionSpec,
 } from './context/condition-evaluator.js';
-import { normalizeRegionName, resolveStickyCurrentRegion } from './context/entity-gate.js';
+import { normalizeRegionName, resolveCurrentRegion, resolveStickyCurrentRegion } from './context/entity-gate.js';
 import { formatLayer0SettledReceipt } from './context/user-state-validation.js';
 import { getSaveRuntimeWorldPackMeta } from './opening-state.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
@@ -99,13 +99,14 @@ export interface DirectorCueProvider {
 
 export const pass3BundledCueProvider: DirectorCueProvider = {
   id: 'pass3_bundled',
-  promptSuffix: (context) => `\n【导演 cue 规划】${context.cadence === 'dialogue' ? '短句对话态只规划轻量钩子，节奏至少间隔 6 轮。' : '长篇小说态可规划多轮局势，但避免连续硬插事件。'}\n最近已用火花（禁止重复）：${context.recentHistory.map((item) => item.title).join('、') || '无'}`,
+  promptSuffix: (context) => `\n【导演 cue 规划】${context.cadence === 'dialogue' ? '短句对话态只规划轻量钩子，节奏至少间隔 6 轮。' : '长篇小说态可规划多轮局势，但避免连续硬插事件。'}\n规划细则：仅在确实要预埋新局势火花时填写 spark；当 pace="breathe" 时必须省略 spark。spotlightLoopIds 仅填当前仍处于 open/progressed 且与本 cue 强相关的 loopId。\n最近已用火花（禁止重复）：${context.recentHistory.map((item) => item.title).join('、') || '无'}`,
   parse: (raw, sourceTurnId) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const rec = raw as Record<string, unknown>;
     if (rec.pace !== 'zoom_in' && rec.pace !== 'advance' && rec.pace !== 'breathe' && rec.pace !== 'spark') return null;
-    const spark = rec.spark === undefined ? undefined : StorySparkSchema.safeParse(rec.spark);
-    if (rec.spark !== undefined && !spark?.success) return null;
+    const shouldStripSpark = rec.pace === 'breathe';
+    const spark = !shouldStripSpark && rec.spark !== undefined ? StorySparkSchema.safeParse(rec.spark) : undefined;
+    if (!shouldStripSpark && rec.spark !== undefined && !spark?.success) return null;
     const parsed = DomainEventSchema.safeParse({
       type: 'DIRECTOR_CUE_RECORDED',
       sourceTurnId,
@@ -117,6 +118,13 @@ export const pass3BundledCueProvider: DirectorCueProvider = {
     return parsed.success ? parsed.data : null;
   },
 };
+
+function isRetryableChroniclerParseError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return false;
+  if (/HTTP 4\d\d|refusal|timeout|aborted/i.test(err.message)) return false;
+  return err instanceof SyntaxError || /Failed to parse JSON/i.test(err.message);
+}
 
 export interface DroppedEventInfo {
   type: string;
@@ -138,6 +146,7 @@ export function sanitizeRawDomainEvent(
   hint?: SanitizeEventHint,
 ): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rawType = String((raw as Record<string, unknown>).type || '');
   const numericFields = new Set(['daysDelta', 'phase', 'delta', 'setValue', 'triggerAfterDay', 'delayDays', 'count', 'countDelta']);
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
@@ -150,7 +159,9 @@ export function sanitizeRawDomainEvent(
       }
       continue;
     }
-    if (typeof v === 'string' && v.trim() === '' && k !== 'reason') continue;
+    const allowEmptyString =
+      k === 'reason' || (rawType === 'PROTAGONIST_UPDATED' && k === 'currentFocus');
+    if (typeof v === 'string' && v.trim() === '' && !allowEmptyString) continue;
     out[k] = v;
   }
 
@@ -443,7 +454,11 @@ export function buildChroniclerPromptInputs(params: {
         .slice(0, 8)
         .map((s) => `对${s.toward}[${s.visibility}]:${s.stance}`)
         .join('；');
-      const locTag = c.location ? `｜所在：${c.location}` : '';
+      const locTag = c.location
+        ? `｜所在：${c.location}${caps.regions && c.region ? `(${c.region})` : ''}`
+        : caps.regions && c.region
+          ? `｜大区：${c.region}`
+          : '';
       const metricTag =
         caps.characterMetrics && (meta.characterMetrics?.length ?? 0) > 0
           ? `｜指标:[${(meta.characterMetrics || [])
@@ -584,6 +599,7 @@ export async function runChroniclerAndOptions(params: {
   directorCueContext?: DirectorCueContext;
   sourceTurnId?: string;
   deps?: { callAnthropicJson?: typeof callTextLlmJson; directorCueProvider?: DirectorCueProvider };
+  shouldContinue?: () => boolean;
   signal?: AbortSignal;
 }): Promise<{
   floorMemory: {
@@ -716,7 +732,7 @@ export async function runChroniclerAndOptions(params: {
           }"meterKey":"槽键", "delta":数值, "setValue"?, "reason":"说明" }`,
         ]
       : []),
-    '- PROTAGONIST_UPDATED: { "type":"PROTAGONIST_UPDATED", "health"?, "rankTitle"?, "currentFocus"? }',
+    '- PROTAGONIST_UPDATED: { "type":"PROTAGONIST_UPDATED", "health"?, "rankTitle"?, "currentFocus"?:"当下紧迫焦点(原焦点已完成/过时且无新焦点时传空串 \\"\\" 清空)" }',
     `- ENTITY_UPDATED: { "type":"ENTITY_UPDATED", "name":"人物规范名", "status"?:"未登场|活跃|外放退场|已故", "role"?, "attitude"?, "delta"?, "location"?:"当前地点"${
       caps.regions ? ', "region"?:"所属大区/副本"' : ''
     }${
@@ -758,13 +774,15 @@ export async function runChroniclerAndOptions(params: {
 1. **严格 JSON 语法**：禁止输出任何注释（不要写 //），所有字符串值内部引用对白一律使用中文弯引号“”或「」，严禁在字符串内部出现未转义的英文双引号！
 2. **严格使用规范名**：优先复用「已有档案人物」与现有世界实体中的规范全名，严禁把已知角色/道具/势力改写成别称导致分裂；只记录正文里真实发生的变化，未变动的人物或账本绝不要重复发事件。
 3. **受保护数值槽防越权**：${meterRulesSummary ? `可用指标：${meterRulesSummary}` : '当前世界无声明数值指标'}。标注禁止负数 delta 的槽位，严禁输出负数 delta 或向下 \`setValue\`；非主角指标必须填写精确 \`scope\` 与 \`target\`！${meta.narrativeGuidance.chroniclerExtraRules ? `补充：${interpolateProtagonistPlaceholders(meta.narrativeGuidance.chroniclerExtraRules, protagonistName)}` : ''}
-4. **CSE 三层职责分离与增量更新（严禁盲覆写）**：对照下方人物当前 CSE 快照，\`cseAdaptive\` **仅记录人物自身的长期底色/创伤/格局目标转变**（请在原有 \`Adaptive\` 基础上做增量精炼合并 ≤120 字，切勿遗失旧底色）；**凡对特定他人的信任/防备/好恶态度一律写入 \`stances\` 数组**（支持同事件多对象，严禁塞进 \`cseAdaptive\`）；人物明确跨城/跨驻地迁徙时填写 \`location\`${caps.regions ? '（若跨越区界请同步填 `region`）' : ''}。稳固的 \`cseCore\` 若无重大颠覆请勿改动。
-5. **独立承诺与未决事项（OPEN_LOOP_UPSERTED）与事件弧（arcTag）**：新承诺/约定/暗号/伏笔/威胁发 \`open\`${caps.calendarAging ? '（若有明确未来触发天数可填 `triggerAfterDay = 当前已历天数 + 延迟天数`）' : ''}；已有事项进展或完结务必沿用原 \`loopId\` 发 \`progressed/resolved/broken\`。若本回属于某条连续多轮事件线，请为 \`floorMemory.arcTag\` 复用或起一个 4–10 字简短事件弧标签，纯日常过渡留空串。
+4. **CSE 三层职责分离与增量更新（严禁盲覆写）**：对照下方人物当前 CSE 快照，\`cseAdaptive\` **仅记录人物自身的长期底色/创伤/格局目标转变**（请在原有 \`Adaptive\` 基础上做增量精炼合并 ≤120 字，切勿遗失旧底色）；**凡对特定他人的信任/防备/好恶态度一律写入 \`stances\` 数组**（支持同事件多对象，严禁塞进 \`cseAdaptive\`）；\`ENTITY_UPDATED.location\`${caps.regions ? ' / `region`' : ''} 仅用于本轮实际发生物理移动或明确随主角同行到新地点的人物，严禁把留守原地的旁观者或仅被提及者批量改写到主角新地点。稳固的 \`cseCore\` 若无重大颠覆请勿改动。
+5. **独立承诺与未决事项（OPEN_LOOP_UPSERTED）与事件弧（arcTag）**：新承诺/约定/暗号/伏笔/威胁发 \`open\`（仅记录真正独立的未决事项，单回新增通常不超过 3 条，同主题细分变化合并至已有 \`loopId\`）${caps.calendarAging ? '（若有明确未来触发天数可填 `triggerAfterDay = 当前已历天数 + 延迟天数`）' : ''}；已有事项进展或完结务必沿用原 \`loopId\` 发 \`progressed/resolved/broken\`。若本回属于某条连续多轮事件线，请为 \`floorMemory.arcTag\` 复用或起一个 4–10 字简短事件弧标签，纯日常过渡留空串。
 6. **严禁凭空生造远方危机**：仅当正文真实触发或玩家主动打听外部风声时，才在已有未决线索中推进合理进展。
 7. **野生 NPC 两级漏斗 & 永久墓碑**：一次性路人 \`NPC_CREATED(tier:"minor")\`；重要同行或收编角色 \`tier:"promoted"\`；死亡必发 \`ENTITY_DIED\`。
-8. **知情隔离（FACT_LEARNED）与精确时空推进**：对照下方已有 \`epistemicFacts\`，若某条秘密被新角色知晓请**复用原 \`factId\`** 追加知情者，绝不重复造 ID；私密认知 \`visibility:"private"\`（仅当只有主角一人知晓时可用，\`knownBy=["${protagonistName}"]\`）；仅真实${caps.calendarAging ? '跨日/' : ''}换地/变天发 \`CLOCK_ADVANCED\`。
+8. **知情隔离（FACT_LEARNED）与精确时空推进**：对照下方已有 \`epistemicFacts\`，若某条秘密被新角色知晓请**复用原 \`factId\`** 追加知情者，绝不重复造 ID；私密认知 \`visibility:"private"\`（仅当只有主角一人知晓时可用，\`knownBy=["${protagonistName}"]\`）；仅真实${caps.calendarAging ? '跨日/' : ''}换地/变天发 \`CLOCK_ADVANCED\`——只要主角或当前场景发生换地${caps.regions ? '/跨区' : ''}（即使 \`daysDelta === 0\`），必须发 \`CLOCK_ADVANCED\` 写入新 \`location\`${caps.regions ? ' 与规范 `region`' : ''}，严禁只改人物坐标而漏掉 \`CLOCK_ADVANCED\`。
 
 9. **物理在场 0 号铁律**：回忆、书信、通话或口头提及的人物一律只进 \`mentionedEntities\`，绝不进 \`presentEntities\`；只有此刻真实同处现场、可直接观察或互动的人物才能记为在场。
+
+10. **主角当下焦点同步（PROTAGONIST_UPDATED）**：对照快照中的 \`当前焦点\`；当该任务/约定已完成、破裂，或因跨日切景已过时失效时，必须发 \`PROTAGONIST_UPDATED\` 更新为新的当下紧迫焦点，或传 \`"currentFocus": ""\` 清空，避免旧焦点残留在后续回合。
 
 【events 各类型精确字段规范（严格按字段名输出，未用可选字段直接省略勿写 null）】
 ${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGuidance.slice(0, 3000)}\n</options_guidance>` : ''}`;
@@ -906,9 +924,21 @@ ${eventSpecs.join('\n')}${optionsGuidance ? `\n\n<options_guidance>\n${optionsGu
     ? `\n\n<turn_layer0_settled>\n本回合已在系统层确定性结算以下状态变更（严禁重复扣发、回退阶段或再次发相同事件）：\n${layer0SettledText.trim()}\n</turn_layer0_settled>`
     : '';
 
+  const registeredRegionsLine =
+    caps.regions && (meta.regions?.length ?? 0) > 0
+      ? `\n已注册大区（跨区迁移须使用规范大区名）：${meta.regions!.map((r) => r.name).join('、')}`
+      : '';
+  const protagonistLineParts = [
+    `主角：${state.protagonist.name}`,
+    state.protagonist.health ? `状态：${state.protagonist.health}` : '',
+    state.protagonist.rankTitle ? `身份：${state.protagonist.rankTitle}` : '',
+    metersSnap,
+    `当前焦点：${state.protagonist.currentFocus || '（无）'}`,
+  ].filter(Boolean);
+
   const user = `【本轮前的世界快照】
-时空：${headerTimeSeg}｜地点：${state.world.location}${headerRegionSeg}｜天气：${state.world.weather}${headerPhaseSeg}
-主角：${state.protagonist.name}${metersSnap ? `｜${metersSnap}` : ''}
+时空：${headerTimeSeg}｜地点：${state.world.location}${headerRegionSeg}｜天气：${state.world.weather}${headerPhaseSeg}${registeredRegionsLine}
+${protagonistLineParts.join('｜')}
 已有档案人物（规范主键）：${Object.keys(state.characters).join('、') || '暂无'}
 近期活跃事件弧标签（arcTag，同事件线请优先复用）：${recentArcTags.join('、') || '暂无'}
 已有未决事项（Open Loops）：${activeLoopsDigest || '无'}
@@ -954,14 +984,33 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
 注意：events 仅放本轮真实发生的 1-${eventHintUpper} 条有效事件（上限 ${hardEventCap} 条，不要输出占位符模板）${optionsTailHint}`;
 
   try {
-    const res = await callJsonFn<ChroniclerOutput>({
-      endpoint: cfg.logic,
-      system: [{ text: system, cache: true }],
-      messages: [{ role: 'user', content: user }],
-      effort: cfg.logic.effort,
-      timeoutMs: cfg.logic.timeoutMs || 180_000,
-      signal,
-    });
+    let res: Awaited<ReturnType<typeof callJsonFn<ChroniclerOutput>>>;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const attemptUser =
+        attempt === 0
+          ? user
+          : `${user}\n\n【格式重试提醒】上一次输出 JSON 未完整闭合或解析失败。请保持 summary、events 与 nextOptions 精炼紧凑，确保输出完整闭合且严格合法的纯 JSON 对象。`;
+      try {
+        res = await callJsonFn<ChroniclerOutput>({
+          endpoint: cfg.logic,
+          system: [{ text: system, cache: true }],
+          messages: [{ role: 'user', content: attemptUser }],
+          effort: cfg.logic.effort,
+          timeoutMs: cfg.logic.timeoutMs || 180_000,
+          signal,
+        });
+        break;
+      } catch (err) {
+        const canRetry =
+          attempt === 0 &&
+          !signal?.aborted &&
+          (params.shouldContinue ? params.shouldContinue() : true) &&
+          isRetryableChroniclerParseError(err);
+        if (!canRetry) throw err;
+        console.warn('[Pass3 Chronicler parse retry]', err instanceof Error ? err.message : String(err));
+      }
+    }
+    res = res!;
 
     const rawData: unknown = res.data;
     if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
@@ -1087,6 +1136,58 @@ ${optionsStoryContext ? `【选项策划伏笔与指令】\n${optionsStoryContex
       Array.isArray(fm.locations) && fm.locations.length > 0
         ? fm.locations.filter(Boolean)
         : [state.world.location];
+
+    if (caps.regions && Array.isArray(data.floorMemory?.locations)) {
+      const hasClockWithLocOrRegion = validEvents.some(
+        (ev) =>
+          ev.type === 'CLOCK_ADVANCED' &&
+          (Boolean(ev.location?.trim()) || Boolean(ev.region?.trim())),
+      );
+      const rawExplicitLocs = data.floorMemory.locations
+        .filter((loc): loc is string => typeof loc === 'string' && loc.trim().length > 0)
+        .map((loc) => loc.trim());
+      if (!hasClockWithLocOrRegion && rawExplicitLocs.length > 0) {
+        const lastLoc = rawExplicitLocs[rawExplicitLocs.length - 1];
+        const targetRegion = resolveCurrentRegion(lastLoc, meta, allEntities, state.worldEntities);
+        if (targetRegion && targetRegion !== currentRegion) {
+          const presentCanonSet = new Set(
+            presentEntities
+              .map((name) => charCanonicalizer.canonicalizeName(String(name)))
+              .filter((name) => name && name !== protagonistName),
+          );
+          let matchedTargetCount = 0;
+          let matchedCurrentCount = 0;
+          for (const ev of validEvents) {
+            if (ev.type !== 'ENTITY_UPDATED') continue;
+            const charName = charCanonicalizer.canonicalizeName(ev.name);
+            if (!presentCanonSet.has(charName)) continue;
+            if (!ev.location?.trim() && !ev.region?.trim()) continue;
+            const normExplicit = ev.region?.trim() ? normalizeRegionName(ev.region, meta) : '';
+            const evRegion =
+              (normExplicit && normExplicit !== '通用' ? normExplicit : '') ||
+              (ev.location?.trim() ? resolveCurrentRegion(ev.location, meta, allEntities, state.worldEntities) : '');
+            if (!evRegion) continue;
+            if (evRegion === targetRegion) matchedTargetCount += 1;
+            else if (currentRegion && evRegion === currentRegion) matchedCurrentCount += 1;
+          }
+          if (matchedTargetCount >= 1 && matchedCurrentCount === 0) {
+            const existingClock = validEvents.find((ev) => ev.type === 'CLOCK_ADVANCED');
+            if (existingClock && existingClock.type === 'CLOCK_ADVANCED') {
+              existingClock.location = lastLoc;
+              existingClock.region = targetRegion;
+            } else {
+              validEvents.unshift({
+                type: 'CLOCK_ADVANCED',
+                daysDelta: 0,
+                newYearCrossed: false,
+                location: lastLoc,
+                region: targetRegion,
+              });
+            }
+          }
+        }
+      }
+    }
     const keyActions = Array.isArray(fm.keyActions)
       ? fm.keyActions
           .filter((a) => a && a.actor && a.action)
@@ -1608,6 +1709,7 @@ export async function runPass3Aftermath(params: {
       deps: callJsonFn || params.deps?.directorCueProvider
         ? { callAnthropicJson: callJsonFn, directorCueProvider: params.deps?.directorCueProvider }
         : undefined,
+      shouldContinue: () => !isStale(),
       signal,
     }),
   ]);

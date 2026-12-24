@@ -80,7 +80,8 @@ async function main() {
     | 'responses_multipart'
     | 'responses_multipart_json'
     | 'chat_stream_refusal_after_text'
-    | 'responses_stream_refusal_after_text' = 'normal';
+    | 'responses_stream_refusal_after_text'
+    | 'truncated_json' = 'normal';
   let requestCount = 0;
 
   const server = http.createServer(async (req, res) => {
@@ -202,9 +203,21 @@ async function main() {
         );
         return;
       }
+      if (forceMode === 'truncated_json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            stop_reason: 'max_tokens',
+            content: [{ type: 'text', text: '{"floorMemory":{"summary":"截断' }],
+            usage: { input_tokens: 10, output_tokens: 20 },
+          }),
+        );
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
+          stop_reason: 'end_turn',
           content: [
             { type: 'thinking', thinking: 'ANTHROPIC_NONSTREAM_THINKING' },
             {
@@ -477,6 +490,9 @@ async function main() {
       forceMode = 'normal';
       assert.equal(jsonRes.data.protocol, protocol);
       assert.equal(jsonRes.data.ok, true);
+      if (protocol === 'anthropic_messages') {
+        assert.equal(jsonRes.stopReason, 'end_turn', 'anthropic_messages JSON 响应必须透出 stopReason');
+      }
 
       // SSE 流式 + Thinking 严格隔离
       const proseChunks: string[] = [];
@@ -546,6 +562,20 @@ async function main() {
         /拒绝|refusal/,
       );
     }
+    forceMode = 'normal';
+
+    // 4d. JSON 截断解析失败必须保留原前缀并附加 stopReason / chars 诊断
+    forceMode = 'truncated_json';
+    await assert.rejects(
+      () =>
+        callTextLlmJson({
+          endpoint: { baseUrl: mockBaseUrl, apiKey: 'sk-test-token', model: 'test-model', protocol: 'anthropic_messages' },
+          system: [{ text: '输出 JSON' }],
+          messages: [{ role: 'user', content: '请输出 JSON' }],
+          maxTokens: 128,
+        }),
+      /Failed to parse JSON.*stopReason=max_tokens.*chars=/,
+    );
     forceMode = 'normal';
 
     // 5. HTTP 400 禁止退避重试

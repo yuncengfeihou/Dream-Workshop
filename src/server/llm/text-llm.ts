@@ -511,10 +511,27 @@ export async function callTextLlmJson<T>(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
   logScope?: string;
-}): Promise<{ data: T; rawText: string; usage: TextLlmUsage; latencyMs: number }> {
+}): Promise<{ data: T; rawText: string; usage: TextLlmUsage; latencyMs: number; stopReason?: string | null }> {
   const res = await callTextLlm(params);
-  const data = extractJsonFromText<T>(res.text);
-  return { data, rawText: res.text, usage: res.usage, latencyMs: res.latencyMs };
+  try {
+    const data = extractJsonFromText<T>(res.text);
+    return {
+      data,
+      rawText: res.text,
+      usage: res.usage,
+      latencyMs: res.latencyMs,
+      stopReason: res.stopReason,
+    };
+  } catch (err) {
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    const metaInfo = [
+      res.stopReason ? `stopReason=${res.stopReason}` : '',
+      `chars=${res.text.length}`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    throw new Error(metaInfo ? `${baseMsg} [${metaInfo}]` : baseMsg);
+  }
 }
 
 export async function streamTextLlm(params: {

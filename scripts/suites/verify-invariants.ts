@@ -1,6 +1,6 @@
 /**
  * DreamForge 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T89：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13–v0.16 交互/缺陷修复契约回归。
+ * 覆盖 T1–T90：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13–v0.16 交互/缺陷修复契约回归。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -941,7 +941,7 @@ async function runV016RegressionTests(
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.16.0 不变量与资产契约对抗测试（T1–T89）...\n');
+    console.log('🛡️ 启动 DreamForge v0.16.0 不变量与资产契约对抗测试（T1–T90）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -13869,7 +13869,7 @@ async function runTests() {
 
     await runV016RegressionTests(meta, initState, baseEntities);
 
-    console.log('\n🎉 DreamForge v0.16.0 应用插件系统与全站缺陷修复契约对抗套件（T1–T89）全部通过！');
+    console.log('\n🎉 DreamForge v0.16.0 应用插件系统与全站缺陷修复契约对抗套件（T1–T90）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }
@@ -14032,6 +14032,440 @@ async function runT89HardeningRegressions(): Promise<void> {
     assert.equal(evalAccess(deceasedChar, 'auto_channel').reason, 'deceased', 'T89: auto_channel 必须拦截已故角色');
     assert.equal(evalAccess(inactiveChar, 'auto_channel').reason, 'character_inactive', 'T89: auto_channel 必须拦截未登场角色');
     console.log('✅ T89 OPEN_LOOP_UPSERTED 局部更新保真 + evaluateEntityAccess 准入矩阵等价 PASSED');
+  }
+
+  // ==================== T90: 基线实测四项通用缺陷回归（pendingCue / currentFocus / 跨区对齐 / JSON 重试） ====================
+  {
+    const presetDir90 = createTempDir();
+    try {
+    const presetEngine90 = new PresetEngine(presetDir90);
+    const preset90 = buildDefaultNativePreset();
+    const metaRegions90: WorldPackMeta = {
+      ...makeGenericMeta(true),
+      regions: [
+        { id: 'reg_north', name: '北境', aliases: ['雪原驿'], description: '北境' },
+        { id: 'reg_capital', name: '王都', aliases: ['议事厅', '金钟巷'], description: '王都' },
+      ],
+    };
+    const metaNoRegions90 = makeGenericMeta(false);
+    const spark90: StorySpark = {
+      id: 'spark_t90',
+      source: 'context_director',
+      title: '七点挪花架前的滴水',
+      triggerSource: 'open_loop',
+      setup: '陆青仍未回信，北境驿道积雪渐深。',
+      occupyTurns: 2,
+      severity: 'ordinary',
+    };
+
+    // T90a: Fix 1 — Stale pendingCue invalidation & breathe spark suppression
+    const breatheCue = pass3BundledCueProvider.parse(
+      { pace: 'breathe', spark: spark90, spotlightLoopIds: ['loop_90'], note: '留白' },
+      't90_src',
+    );
+    assert.equal(breatheCue?.type, 'DIRECTOR_CUE_RECORDED', 'T90a: breathe 附带 spark 仍应合法解析 cue');
+    if (breatheCue?.type === 'DIRECTOR_CUE_RECORDED') {
+      assert.equal(breatheCue.spark, undefined, 'T90a: breathe cue 必须剥离 spark');
+    }
+
+    const base90 = makeGenericState('北境·雪原驿');
+    base90.world.region = '北境';
+    base90.characters['陆青'] = {
+      status: '活跃',
+      role: '同伴',
+      attitude: '审慎',
+      delta: '常态',
+      location: '北境·雪原驿',
+      region: '北境',
+      tier: 'core',
+      cse: { core: '稳重', adaptive: '谨慎', situational: '待命' },
+      directedStances: {},
+      cseHistory: [],
+    };
+    base90.characters['顾寒'] = {
+      status: '活跃',
+      role: '守驿',
+      attitude: '平和',
+      delta: '留守',
+      location: '北境·雪原驿',
+      region: '北境',
+      tier: 'minor',
+      cse: { core: '稳重', adaptive: '守成', situational: '待命' },
+      directedStances: {},
+      cseHistory: [],
+    };
+    base90.openLoops = [
+      {
+        loopId: 'loop_90',
+        kind: 'appointment',
+        title: '七点挪花架',
+        detail: '晚七点前帮忙',
+        status: 'open',
+        createdTurnId: 't0',
+        updatedTurnId: 't0',
+      },
+    ];
+
+    const withPending90: LiveWorldState = {
+      ...structuredClone(base90),
+      director: {
+        pacing: { phase: 'idle', remainingTurns: 0, turnsSinceLastSpark: 5, recentHistory: [], recentFocusKeys: [] },
+        pendingCue: {
+          sourceTurnId: 't90_old',
+          pace: 'spark',
+          spark: spark90,
+          spotlightLoopIds: ['loop_90'],
+          ageTurns: 1,
+        },
+      },
+    };
+    const clearedByBreathe = projectWorldState(
+      withPending90,
+      [makeStoredEvent('e90_breathe', 't90_1', 'chronicler', { type: 'DIRECTOR_CUE_RECORDED', sourceTurnId: 't90_1', pace: 'breathe', note: '余韵' })],
+      metaRegions90,
+    );
+    assert.equal(clearedByBreathe.director?.pendingCue?.spark, undefined, 'T90a: breathe cue 必须清除既有顺延 spark');
+
+    const carriedByZoomIn = projectWorldState(
+      withPending90,
+      [makeStoredEvent('e90_zoom', 't90_1', 'chronicler', { type: 'DIRECTOR_CUE_RECORDED', sourceTurnId: 't90_1', pace: 'zoom_in', spotlightLoopIds: ['loop_extra'] })],
+      metaRegions90,
+    );
+    assert.equal(carriedByZoomIn.director?.pendingCue?.spark?.id, spark90.id, 'T90a: 非 breathe 无 spark cue 仍须顺延未过期火花');
+    assert.equal(carriedByZoomIn.director?.pendingCue?.ageTurns, 1, 'T90a: 顺延火花不得重置 ageTurns');
+    assert.equal(carriedByZoomIn.director?.pendingCue?.sourceTurnId, 't90_old', 'T90a: 顺延火花不得重置 sourceTurnId');
+    assert.deepEqual(
+      carriedByZoomIn.director?.pendingCue?.spotlightLoopIds,
+      ['loop_90', 'loop_extra'],
+      'T90a: 顺延火花必须合并 spotlightLoopIds 以保留闭环跟踪',
+    );
+
+    const clearedByLoopId = projectWorldState(
+      withPending90,
+      [makeStoredEvent('e90_loop_close', 't90_1', 'chronicler', { type: 'OPEN_LOOP_UPSERTED', loopId: 'loop_90', title: '七点挪花架', detail: '已完成', status: 'resolved' })],
+      metaRegions90,
+    );
+    assert.equal(clearedByLoopId.director?.pendingCue, undefined, 'T90a: 关闭 spotlightLoopIds 引用事项必须清空 pendingCue');
+
+    const withTitleOnlyPending: LiveWorldState = {
+      ...structuredClone(withPending90),
+      director: {
+        ...structuredClone(withPending90.director!),
+        pendingCue: {
+          sourceTurnId: 't90_old',
+          pace: 'spark',
+          spark: spark90,
+          ageTurns: 0,
+        },
+      },
+    };
+    const clearedByTitle = projectWorldState(
+      withTitleOnlyPending,
+      [makeStoredEvent('e90_loop_title', 't90_1', 'chronicler', { type: 'OPEN_LOOP_UPSERTED', loopId: 'loop_90', title: '七点挪花架', detail: '已完成', status: 'resolved' })],
+      metaRegions90,
+    );
+    assert.equal(clearedByTitle.director?.pendingCue, undefined, 'T90a: 无 spotlightLoopIds 时标题命中的 open_loop 火花也应清空');
+
+    const postJumpState = projectWorldState(
+      withPending90,
+      [
+        makeStoredEvent('e90_jump', 't90_1', 'chronicler', { type: 'CLOCK_ADVANCED', daysDelta: 10, newYearCrossed: false }),
+        makeStoredEvent('e90_post_cue', 't90_1', 'chronicler', {
+          type: 'DIRECTOR_CUE_RECORDED',
+          sourceTurnId: 't90_1',
+          pace: 'advance',
+          spark: { ...spark90, id: 'spark_post_jump', title: '十日后新风声' },
+        }),
+      ],
+      metaRegions90,
+    );
+    assert.equal(postJumpState.director?.pendingCue?.spark?.id, 'spark_post_jump', 'T90a: 跨日跳变必须清理旧 cue 但保留同回新 cue');
+
+    const jumpClearedOnly = projectWorldState(
+      withPending90,
+      [makeStoredEvent('e90_jump_only', 't90_1', 'chronicler', { type: 'CLOCK_ADVANCED', daysDelta: 10, newYearCrossed: false })],
+      metaRegions90,
+    );
+    assert.equal(jumpClearedOnly.director?.pendingCue, undefined, 'T90a: daysDelta>=5 必须清除跳变前 pendingCue');
+
+    const diedCleared = projectWorldState(
+      withPending90,
+      [makeStoredEvent('e90_die', 't90_1', 'chronicler', { type: 'ENTITY_DIED', name: '陆青', tombstone: '陆青（遇害）' })],
+      metaRegions90,
+    );
+    assert.equal(diedCleared.director?.pendingCue, undefined, 'T90a: 引用角色死亡必须清除 pendingCue');
+
+    const compiled90 = { ...makeMinimalCompiled(), presentCharacterHints: ['陆青'], triggeredOnceDirectiveIds: [] };
+    const closedLoopState: LiveWorldState = {
+      ...structuredClone(withPending90),
+      openLoops: [{ ...withPending90.openLoops[0], status: 'resolved' }],
+    };
+    const stepClosed = stepDirectorOnTurn({
+      stateBefore: closedLoopState,
+      parentTurnEvents: [],
+      actionIntent: { text: '继续' },
+      compiled: compiled90,
+      meta: metaRegions90,
+      preset: preset90,
+      recentTurns: [],
+      parentTurnId: 't90_parent',
+    });
+    assert.equal(stepClosed.directorPacket.pendingCue, undefined, 'T90a: stepDirectorOnTurn 必须丢弃引用已完结 loop 的 pendingCue');
+    assert.equal(stepClosed.directorPacket.pacing.activeSpark, undefined, 'T90a: 失效 pendingCue 不得被激活');
+
+    const stepOldJump = stepDirectorOnTurn({
+      stateBefore: withPending90,
+      parentTurnEvents: [makeStoredEvent('e90_p_jump', 't90_parent', 'chronicler', { type: 'CLOCK_ADVANCED', daysDelta: 6, newYearCrossed: false })],
+      actionIntent: { text: '继续' },
+      compiled: compiled90,
+      meta: metaRegions90,
+      preset: preset90,
+      recentTurns: [],
+      parentTurnId: 't90_parent',
+    });
+    assert.equal(stepOldJump.directorPacket.pendingCue, undefined, 'T90a: 父回大跨日必须淘汰更早来源的 pendingCue');
+
+    const stepFreshJump = stepDirectorOnTurn({
+      stateBefore: {
+        ...structuredClone(withPending90),
+        director: {
+          ...structuredClone(withPending90.director!),
+          pendingCue: { ...withPending90.director!.pendingCue!, sourceTurnId: 't90_parent', ageTurns: 0 },
+        },
+      },
+      parentTurnEvents: [makeStoredEvent('e90_p_jump2', 't90_parent', 'chronicler', { type: 'CLOCK_ADVANCED', daysDelta: 6, newYearCrossed: false })],
+      actionIntent: { text: '继续' },
+      compiled: compiled90,
+      meta: metaRegions90,
+      preset: preset90,
+      recentTurns: [],
+      parentTurnId: 't90_parent',
+    });
+    assert.equal(stepFreshJump.directorPacket.pendingCue?.spark?.id, spark90.id, 'T90a: 父回本回新产生的 pendingCue 不得误判过时，仅顺延');
+    assert.equal(stepFreshJump.directorPacket.pendingCue?.ageTurns, 1, 'T90a: 新 cue 在 autoBreathe 期间应正常顺延');
+
+    // T90b: Fix 2 — protagonist.currentFocus refresh & explicit clear
+    const cleanedClearFocus = sanitizeRawDomainEvent({ type: 'PROTAGONIST_UPDATED', currentFocus: '' });
+    assert.equal(cleanedClearFocus?.currentFocus, '', 'T90b: sanitizeRawDomainEvent 必须保留 PROTAGONIST_UPDATED.currentFocus 空串');
+
+    const focusInit = makeGenericState('北境·雪原驿');
+    focusInit.protagonist.currentFocus = '旧焦点待办';
+    const focusCleared = projectWorldState(
+      focusInit,
+      [makeStoredEvent('e90_fc', 't90_1', 'chronicler', { type: 'PROTAGONIST_UPDATED', currentFocus: '' })],
+      metaRegions90,
+    );
+    assert.equal(focusCleared.protagonist.currentFocus, '', 'T90b: PROTAGONIST_UPDATED 空串必须清空 currentFocus');
+    const focusKept = projectWorldState(
+      focusInit,
+      [makeStoredEvent('e90_fh', 't90_1', 'chronicler', { type: 'PROTAGONIST_UPDATED', health: '轻伤' })],
+      metaRegions90,
+    );
+    assert.equal(focusKept.protagonist.currentFocus, '旧焦点待办', 'T90b: 未传 currentFocus 不得误清空');
+    const focusUpdated = projectWorldState(
+      focusInit,
+      [makeStoredEvent('e90_fu', 't90_1', 'chronicler', { type: 'PROTAGONIST_UPDATED', currentFocus: '新焦点' })],
+      metaRegions90,
+    );
+    assert.equal(focusUpdated.protagonist.currentFocus, '新焦点', 'T90b: 传新值必须更新 currentFocus');
+
+    // T90c: Fix 3 — Cross-region visibility & deterministic reconciliation
+    const capturedPrompts90: Array<{ system: string; user: string }> = [];
+    const run90 = (opts: {
+      meta: WorldPackMeta;
+      state: LiveWorldState;
+      currentRegion: string;
+      stub: (attempt: number, req: { system: Array<{ text: string }>; messages: Array<{ content: string }> }) => Promise<{ data: unknown; rawText: string; usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreateTokens: number }; latencyMs: number }>;
+      shouldContinue?: () => boolean;
+    }) => {
+      let attempt = 0;
+      return runChroniclerAndOptions({
+        meta: opts.meta,
+        preset: preset90,
+        presetEngine: presetEngine90,
+        state: opts.state,
+        currentRegion: opts.currentRegion,
+        actionIntent: { text: '前往王都' },
+        directorSheet: makeTestDirectorSheet({ presentCharacters: ['陆青'] }),
+        proseText: '二人抵达王都议事厅。',
+        presentHints: ['陆青'],
+        recentArcTags: [],
+        shouldContinue: opts.shouldContinue,
+        deps: {
+          callAnthropicJson: (async (req: { system: Array<{ text: string }>; messages: Array<{ content: string }> }) => {
+            const cur = attempt;
+            attempt += 1;
+            return opts.stub(cur, req);
+          }) as never,
+        },
+      });
+    };
+
+    const okUsage90 = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    const regionRes = await run90({
+      meta: metaRegions90,
+      state: { ...base90, protagonist: { ...base90.protagonist, currentFocus: '旧焦点待办' } },
+      currentRegion: '北境',
+      stub: async (_i, req) => {
+        capturedPrompts90.push({
+          system: req.system.map((s) => s.text).join('\n'),
+          user: req.messages.map((m) => m.content).join('\n'),
+        });
+        return {
+          data: {
+            floorMemory: {
+              summary: '抵达王都议事厅核验公文。',
+              presentEntities: ['陆青'],
+              locations: ['王都·议事厅'],
+            },
+            events: [{ type: 'ENTITY_UPDATED', name: '陆青', location: '王都·议事厅', region: '王都' }],
+          },
+          rawText: '{}',
+          usage: okUsage90,
+          latencyMs: 1,
+        };
+      },
+    });
+    assert.ok(capturedPrompts90[0].user.includes('旧焦点待办'), 'T90b: Pass 3 user 快照必须显示当前焦点');
+    assert.ok(capturedPrompts90[0].user.includes('已注册大区') && capturedPrompts90[0].user.includes('北境') && capturedPrompts90[0].user.includes('王都'), 'T90c: 开启 regions 时必须展示已注册大区');
+    assert.ok(capturedPrompts90[0].user.includes('(北境)'), 'T90c: 开启 regions 时人物快照必须携带大区');
+    assert.equal(regionRes.events[0]?.type, 'CLOCK_ADVANCED', 'T90c: 一致跨区迁徙且漏发 CLOCK_ADVANCED 时必须前插补齐');
+    if (regionRes.events[0]?.type === 'CLOCK_ADVANCED') {
+      assert.equal(regionRes.events[0].location, '王都·议事厅');
+      assert.equal(regionRes.events[0].region, '王都');
+    }
+    const projectedAfter90 = projectWorldState(
+      base90,
+      regionRes.events.map((payload, idx) => makeStoredEvent(`e90_reg_${idx}`, 't90_1', 'chronicler', payload)),
+      metaRegions90,
+    );
+    assert.equal(projectedAfter90.world.region, '王都', 'T90c: 投影后 world.region 必须与跨区场景一致');
+
+    let noRegUser = '';
+    await run90({
+      meta: metaNoRegions90,
+      state: base90,
+      currentRegion: '',
+      stub: async (_i, req) => {
+        noRegUser = req.messages.map((m) => m.content).join('\n');
+        return { data: { floorMemory: { summary: '无大区测试摘要', locations: ['王都·议事厅'] }, events: [] }, rawText: '{}', usage: okUsage90, latencyMs: 1 };
+      },
+    });
+    assert.equal(noRegUser.includes('已注册大区'), false, 'T90c: 关闭 regions 时不得注入已注册大区');
+
+    // Negative reconciliation tests
+    const negEmpty = await run90({
+      meta: metaRegions90,
+      state: base90,
+      currentRegion: '北境',
+      stub: async () => ({
+        data: { floorMemory: { summary: '仅提及王都', presentEntities: ['陆青'], locations: ['王都·议事厅'] }, events: [] },
+        rawText: '{}', usage: okUsage90, latencyMs: 1,
+      }),
+    });
+    assert.equal(negEmpty.events.some((e) => e.type === 'CLOCK_ADVANCED'), false, 'T90c: events 为空时不得强行补 CLOCK_ADVANCED');
+
+    const negSplit = await run90({
+      meta: metaRegions90,
+      state: base90,
+      currentRegion: '北境',
+      stub: async () => ({
+        data: {
+          floorMemory: { summary: '双地分歧', presentEntities: ['陆青', '顾寒'], locations: ['王都·议事厅'] },
+          events: [
+            { type: 'ENTITY_UPDATED', name: '陆青', location: '王都·议事厅', region: '王都' },
+            { type: 'ENTITY_UPDATED', name: '顾寒', location: '北境·雪原驿', region: '北境' },
+          ],
+        },
+        rawText: '{}', usage: okUsage90, latencyMs: 1,
+      }),
+    });
+    assert.equal(negSplit.events.some((e) => e.type === 'CLOCK_ADVANCED'), false, 'T90c: 存在留守原大区的在场人物时不得误补跨区');
+
+    const negSameRegion = await run90({
+      meta: metaRegions90,
+      state: base90,
+      currentRegion: '北境',
+      stub: async () => ({
+        data: {
+          floorMemory: { summary: '仍在北境', presentEntities: ['陆青'], locations: ['北境·雪原驿'] },
+          events: [{ type: 'ENTITY_UPDATED', name: '陆青', location: '王都·议事厅', region: '王都' }],
+        },
+        rawText: '{}', usage: okUsage90, latencyMs: 1,
+      }),
+    });
+    assert.equal(negSameRegion.events.some((e) => e.type === 'CLOCK_ADVANCED'), false, 'T90c: locations 末尾仍在当前大区时不得补跨区');
+
+    // T90d: Fix 4 — Pass 3 1x cache-preserving JSON parse retry
+    let retryAttempts = 0;
+    const retrySystems: string[] = [];
+    const retriedOk = await run90({
+      meta: metaRegions90,
+      state: base90,
+      currentRegion: '北境',
+      stub: async (attempt, req) => {
+        retryAttempts = attempt + 1;
+        retrySystems.push(req.system.map((s) => s.text).join('\n'));
+        if (attempt === 0) {
+          throw new Error('Failed to parse JSON from LLM output: {"floorMemory": [stopReason=max_tokens, chars=15]');
+        }
+        return {
+          data: { floorMemory: { summary: '重试后完整闭合摘要' }, events: [{ type: 'CLOCK_ADVANCED', daysDelta: 1, newYearCrossed: false }] },
+          rawText: '{}',
+          usage: okUsage90,
+          latencyMs: 1,
+        };
+      },
+    });
+    assert.equal(retryAttempts, 2, 'T90d: JSON 解析失败应重试一次并成功');
+    assert.equal(retriedOk.usedFallback, false, 'T90d: 重试成功后不得走兜底');
+    assert.equal(retrySystems[0], retrySystems[1], 'T90d: 重试必须保持 system 前缀逐字节一致');
+
+    let nonRetryAttempts = 0;
+    await run90({
+      meta: metaRegions90,
+      state: base90,
+      currentRegion: '北境',
+      stub: async (attempt) => {
+        nonRetryAttempts = attempt + 1;
+        throw new Error('anthropic_messages HTTP 400: bad request');
+      },
+    });
+    assert.equal(nonRetryAttempts, 1, 'T90d: HTTP 400 不得触发 JSON 重试');
+
+    let staleRetryAttempts = 0;
+    await run90({
+      meta: metaRegions90,
+      state: base90,
+      currentRegion: '北境',
+      shouldContinue: () => false,
+      stub: async (attempt) => {
+        staleRetryAttempts = attempt + 1;
+        throw new Error('Failed to parse JSON from LLM output: {');
+      },
+    });
+    assert.equal(staleRetryAttempts, 1, 'T90d: shouldContinue=false 时不得触发重试');
+
+    let bothFailAttempts = 0;
+    const bothFailed = await run90({
+      meta: metaRegions90,
+      state: base90,
+      currentRegion: '北境',
+      stub: async (attempt) => {
+        bothFailAttempts = attempt + 1;
+        throw new Error('Failed to parse JSON from LLM output: {"floorMemory": [stopReason=max_tokens, chars=15]');
+      },
+    });
+    assert.equal(bothFailAttempts, 2, 'T90d: 连续失败最多执行 2 次尝试');
+    assert.equal(bothFailed.usedFallback, true, 'T90d: 两次失败后应回退兜底');
+    assert.equal(bothFailed.degraded, true, 'T90d: 两次失败后应标为 degraded');
+    assert.ok(bothFailed.degradedReason?.includes('stopReason=max_tokens'), 'T90d: degradedReason 必须保留 stopReason 诊断');
+    console.log('✅ T90 pendingCue 失效清理 / currentFocus 清空 / 跨区对齐 / Pass 3 JSON 单次重试 PASSED');
+    } finally {
+      try {
+        fs.rmSync(presetDir90, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch { /* ignore Windows handle release delay */ }
+    }
   }
 
 

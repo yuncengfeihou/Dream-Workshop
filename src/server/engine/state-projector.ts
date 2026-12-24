@@ -9,6 +9,7 @@ import {
 import type {
   CharacterLiveState,
   CustomMeterDef,
+  DirectorPendingCue,
   EpistemicFact,
   LiveWorldState,
   PipelineNotice,
@@ -68,6 +69,19 @@ function ensureCharacterDefaults(c: Partial<CharacterLiveState>): CharacterLiveS
 
 function normalizeFactSummaryKey(raw: string): string {
   return (raw || '').trim().replace(/\s+/g, '');
+}
+
+const CLOSED_OPEN_LOOP_STATUSES = new Set<string>(['resolved', 'broken', 'abandoned']);
+
+function isPendingCueBlockedByClosedLoops(
+  pendingCue: DirectorPendingCue | undefined,
+  openLoops: LiveWorldState['openLoops'],
+): boolean {
+  if (!pendingCue?.spotlightLoopIds?.length) return false;
+  const closedIds = new Set(
+    openLoops.filter((loop) => CLOSED_OPEN_LOOP_STATUSES.has(loop.status)).map((loop) => loop.loopId),
+  );
+  return pendingCue.spotlightLoopIds.some((id) => closedIds.has(id));
 }
 
 interface MeterTurnUsage {
@@ -240,16 +254,39 @@ export function projectWorldState(
       case 'DIRECTOR_CUE_RECORDED': {
         if (ev.source !== 'chronicler') break;
         const current = state.director?.pendingCue;
-        const carriedSpark = p.spark || (current && (current.ageTurns ?? 0) <= 2 ? current.spark : undefined);
+        if (p.pace === 'breathe') {
+          state.director = {
+            ...(state.director || {}),
+            pendingCue: {
+              sourceTurnId: p.sourceTurnId,
+              pace: p.pace,
+              ...(p.spotlightLoopIds ? { spotlightLoopIds: [...p.spotlightLoopIds] } : {}),
+              ...(p.note ? { note: p.note } : {}),
+              ageTurns: 0,
+            },
+          };
+          break;
+        }
+        const canCarryCurrentSpark =
+          Boolean(current?.spark) &&
+          (current!.ageTurns ?? 0) <= 2 &&
+          !isPendingCueBlockedByClosedLoops(current, state.openLoops);
+        const effectiveSpark = p.spark || (canCarryCurrentSpark ? current!.spark : undefined);
+        const carriedFromCurrent = !p.spark && Boolean(effectiveSpark);
+        const mergedSpotlightLoopIds = carriedFromCurrent
+          ? Array.from(new Set([...(current?.spotlightLoopIds || []), ...(p.spotlightLoopIds || [])]))
+          : p.spotlightLoopIds;
         state.director = {
           ...(state.director || {}),
           pendingCue: {
-            sourceTurnId: p.spark ? p.sourceTurnId : (carriedSpark ? (current?.sourceTurnId || p.sourceTurnId) : p.sourceTurnId),
+            sourceTurnId: carriedFromCurrent ? (current?.sourceTurnId || p.sourceTurnId) : p.sourceTurnId,
             pace: p.pace,
-            ...(carriedSpark ? { spark: structuredClone(carriedSpark) } : {}),
-            ...(p.spotlightLoopIds ? { spotlightLoopIds: [...p.spotlightLoopIds] } : {}),
+            ...(effectiveSpark ? { spark: structuredClone(effectiveSpark) } : {}),
+            ...(mergedSpotlightLoopIds && mergedSpotlightLoopIds.length > 0
+              ? { spotlightLoopIds: [...mergedSpotlightLoopIds] }
+              : {}),
             ...(p.note ? { note: p.note } : {}),
-            ageTurns: p.spark ? 0 : (carriedSpark ? (current?.ageTurns ?? 0) : 0),
+            ageTurns: carriedFromCurrent ? (current?.ageTurns ?? 0) : 0,
           },
         };
         break;
@@ -312,6 +349,9 @@ export function projectWorldState(
           }
         }
         if (p.scriptState) state.world.scriptState = p.scriptState;
+        if ((p.daysDelta || 0) >= 5 || p.phase !== undefined) {
+          if (state.director?.pendingCue) delete state.director.pendingCue;
+        }
         break;
       }
 
@@ -460,7 +500,7 @@ export function projectWorldState(
       case 'PROTAGONIST_UPDATED': {
         if (p.health) state.protagonist.health = p.health;
         if (p.rankTitle) state.protagonist.rankTitle = p.rankTitle;
-        if (p.currentFocus) state.protagonist.currentFocus = p.currentFocus;
+        if (p.currentFocus !== undefined) state.protagonist.currentFocus = p.currentFocus.trim();
         break;
       }
 
@@ -656,6 +696,16 @@ export function projectWorldState(
             ? rawTomb
             : `${entityName}（${p.cause || detailMatch?.[1] || rawTomb || '已故'}）`;
           state.tombstones.push(normalizedTomb);
+        }
+        if (entityName.length >= 2 && state.director?.pendingCue?.spark) {
+          const spark = state.director.pendingCue.spark;
+          if (
+            spark.title.includes(entityName) ||
+            spark.setup.includes(entityName) ||
+            (Array.isArray(spark.reincorporates) && spark.reincorporates.some((item) => item.includes(entityName)))
+          ) {
+            delete state.director.pendingCue;
+          }
         }
         break;
       }
@@ -997,8 +1047,16 @@ export function projectWorldState(
         const idx = state.openLoops.findIndex(
           (l) => l.loopId === p.loopId || (l.title === p.title && (l.status === 'open' || l.status === 'progressed')),
         );
+        let hadOpenBefore = false;
+        let resolvedLoopId = p.loopId;
+        let resolvedTitle = p.title || '';
+        let nextStatus: LiveWorldState['openLoops'][number]['status'];
         if (idx >= 0) {
           const [cur] = state.openLoops.splice(idx, 1);
+          hadOpenBefore = cur.status === 'open' || cur.status === 'progressed';
+          resolvedLoopId = cur.loopId;
+          resolvedTitle = p.title || cur.title;
+          nextStatus = p.status ?? cur.status;
           const shouldClear = (field: 'owner' | 'counterparty' | 'dueHint' | 'resolutionNote' | 'triggerAfterDay' | 'tensionStage' | 'exactQuote') =>
             ev.source === 'user_edit' && Boolean(p.clearFields?.includes(field));
           state.openLoops.push({
@@ -1013,12 +1071,13 @@ export function projectWorldState(
               ? undefined
               : p.triggerAfterDay !== undefined ? p.triggerAfterDay : cur.triggerAfterDay,
             exactQuote: shouldClear('exactQuote') ? undefined : p.exactQuote || cur.exactQuote,
-            status: p.status ?? cur.status,
+            status: nextStatus,
             tensionStage: shouldClear('tensionStage') ? undefined : p.tensionStage || cur.tensionStage,
             resolutionNote: shouldClear('resolutionNote') ? undefined : p.resolutionNote || cur.resolutionNote,
             updatedTurnId: ev.turnId,
           });
         } else {
+          nextStatus = p.status ?? 'open';
           state.openLoops.push({
             loopId: p.loopId,
             kind: p.kind ?? 'promise',
@@ -1029,7 +1088,7 @@ export function projectWorldState(
             dueHint: p.dueHint,
             triggerAfterDay: p.triggerAfterDay,
             exactQuote: p.exactQuote,
-            status: p.status ?? 'open',
+            status: nextStatus,
             tensionStage: p.tensionStage,
             resolutionNote: p.resolutionNote,
             createdTurnId: ev.turnId,
@@ -1039,6 +1098,20 @@ export function projectWorldState(
             const active = state.openLoops.filter((l) => l.status === 'open' || l.status === 'progressed');
             const closed = state.openLoops.filter((l) => l.status !== 'open' && l.status !== 'progressed').slice(-60);
             state.openLoops = [...closed, ...active];
+          }
+        }
+        if (CLOSED_OPEN_LOOP_STATUSES.has(nextStatus) && state.director?.pendingCue) {
+          const pc = state.director.pendingCue;
+          const matchedSpotlight = Boolean(pc.spotlightLoopIds?.includes(resolvedLoopId));
+          const matchedOpenLoopTitle = Boolean(
+            hadOpenBefore &&
+            pc.spark?.triggerSource === 'open_loop' &&
+            (!pc.spotlightLoopIds || pc.spotlightLoopIds.length === 0) &&
+            resolvedTitle.length >= 2 &&
+            (pc.spark.title.includes(resolvedTitle) || pc.spark.setup.includes(resolvedTitle)),
+          );
+          if (matchedSpotlight || matchedOpenLoopTitle) {
+            delete state.director.pendingCue;
           }
         }
         break;

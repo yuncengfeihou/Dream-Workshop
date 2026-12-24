@@ -634,6 +634,7 @@ pnpm run df -- plugin check plugins/my-plugin
 
 ## 关联指南
 
+- [原创设定集创作方法论与范式指南.md](./原创设定集创作方法论与范式指南.md) — 面向创作者与 Agent 的三类创作路线、五层构建法、正反例与问题归因
 - [造梦工坊产品与创作手册.md](./造梦工坊产品与创作手册.md) — 面向人类创作者与玩家的产品全景与控场说明
 - [自定义UI面板SDK开发指南.md](./自定义UI面板SDK开发指南.md) — `uiExtensions` 沙盒微件与 `DreamForgeUI` SDK
 - [应用插件开发指南.md](./应用插件开发指南.md) — `plugins/<id>/` 全栈应用插件与 `dreamforge-plugin.d.ts`
