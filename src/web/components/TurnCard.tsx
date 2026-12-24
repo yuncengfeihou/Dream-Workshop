@@ -32,7 +32,7 @@ import { ConfirmDialog, PromptDialog, useEscapeKey } from './DialogModal.js';
 import { formatEventLedgerItem } from '../domainLabels.js';
 import type { WidgetHostActions } from './SandboxWidgetFrame.js';
 import { ThinkingBlock } from './ThinkingBlock.js';
-import type { WorldPackOpening } from '../../shared/types.js';
+import type { WorldPackOpening, WorldPackScenario } from '../../shared/types.js';
 import type { TurnAttachmentRecord } from '../../shared/plugin-types.js';
 import { TurnPluginFooter } from './TurnPluginFooter.js';
 
@@ -172,6 +172,7 @@ export interface TurnCardProps {
   bookmarked?: boolean;
   totalTurns?: number;
   worldPackOpenings?: WorldPackOpening[];
+  worldPackScenarios?: WorldPackScenario[];
   activeOpeningId?: string;
   switchingOpening?: boolean;
   onSwitchOpening?: (openingId: string) => void;
@@ -216,6 +217,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   bookmarked = false,
   totalTurns,
   worldPackOpenings,
+  worldPackScenarios,
   activeOpeningId,
   switchingOpening = false,
   onSwitchOpening,
@@ -299,6 +301,13 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
       )
     : 0;
   const currentOpening = canSwitchOpening ? worldPackOpenings![currentOpeningIdx] : null;
+  const openingMenuGroups =
+    worldPackScenarios && worldPackScenarios.length > 1 && worldPackOpenings
+      ? worldPackScenarios.map((sc) => ({
+          scenario: sc,
+          openings: worldPackOpenings.filter((op) => op.scenarioId === sc.id),
+        }))
+      : [{ scenario: null as null | WorldPackScenario, openings: worldPackOpenings || [] }];
   const isLatestTurn = turn.turnIndex > 0 && totalTurns !== undefined && turn.turnIndex === totalTurns;
 
   const totalWriterIn =
@@ -431,7 +440,18 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                     className="df-popover df-popover-in fixed z-[81] max-h-[min(50vh,320px)] w-72 space-y-1 overflow-y-auto p-1.5 text-xs"
                     style={openingMenuPos}
                   >
-                    {worldPackOpenings.map((op, idx) => {
+                    {openingMenuGroups.map((group) => (
+                      <React.Fragment key={group.scenario?.id || 'flat'}>
+                        {group.scenario && (
+                          <div
+                            className="px-2.5 pb-0.5 pt-2 text-[10px] font-semibold"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {group.scenario.title}
+                          </div>
+                        )}
+                        {group.openings.map((op) => {
+                      const idx = worldPackOpenings!.findIndex((item) => item.id === op.id);
                       const activeOp = op.id === currentOpening.id;
                       return (
                         <button
@@ -460,7 +480,9 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(({
                           )}
                         </button>
                       );
-                    })}
+                        })}
+                      </React.Fragment>
+                    ))}
                   </div>
                 </>,
                 document.body,

@@ -11,7 +11,7 @@ import {
   WorldEntityKindSchema,
   WorldEntityStatusSchema,
 } from './types.js';
-import { CharacterLiveStateSchema } from './worldpack-initial-state.js';
+import { CharacterLiveStateSchema, InitialStatePatchSchema } from './worldpack-initial-state.js';
 
 const finiteNumber = z.number().finite();
 const nonNegativeNumber = finiteNumber.min(0);
@@ -270,9 +270,12 @@ const StateEffectSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
+const ScenarioIdsInputSchema = z.array(z.string().trim().min(1)).nullable().optional();
+
 export const StoryDirectiveSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().trim().min(1),
   title: z.string().min(1),
+  scenarioIds: z.array(z.string().trim().min(1)).optional(),
   kind: z.enum(['scheduled_event', 'stage_shift', 'condition_rule', 'ending', 'custom']),
   lifecycle: z.enum(['once', 'persistent', 'until_resolved']),
   priority: finiteNumber.optional(),
@@ -284,7 +287,7 @@ export const StoryDirectiveSchema = z.object({
 });
 
 export const WorldPackMetaSchema = z.object({
-  schemaVersion: z.literal(6),
+  schemaVersion: z.literal(7),
   id: z.string().min(1),
   title: z.string().min(1),
   description: z.string().max(2000).optional(),
@@ -348,6 +351,7 @@ export const WorldPackEntitySchema = z.object({
   id: z.string().min(1),
   comment: z.string().trim().min(1, '词条标题 comment 不能为空'),
   category: EntityCategorySchema,
+  scenarioIds: z.array(z.string().trim().min(1)).optional(),
   entityScope: z.enum(['single', 'group']),
   minPhase: z.number().int().min(1),
   maxPhase: z.number().int().min(1).nullable(),
@@ -367,42 +371,6 @@ export const WorldPackEntitySchema = z.object({
   physiologyAnchor: z.string().nullable().optional(),
 });
 
-const OpeningCharacterOverrideSchema = z.object({
-  status: LifeStatusSchema.nullable().optional(),
-  role: z.string().max(200).nullable().optional(),
-  attitude: z.string().max(2000).nullable().optional(),
-  delta: z.string().max(2000).nullable().optional(),
-  location: z.string().max(200).nullable().optional(),
-  region: z.string().max(200).nullable().optional(),
-  metrics: z.record(z.string(), finiteNumber).nullable().optional(),
-}).strict();
-
-const OpeningProtagonistOverrideSchema = z.object({
-  baseAge: nonNegativeNumber.max(10000).nullable().optional(),
-  age: nonNegativeNumber.max(10000).nullable().optional(),
-  rankTitle: z.string().max(200).nullable().optional(),
-  health: z.string().max(2000).nullable().optional(),
-  currentFocus: z.string().max(2000).nullable().optional(),
-  meters: z.record(z.string(), finiteNumber).nullable().optional(),
-}).strict();
-
-export const OpeningInitialStateOverridesSchema = z.object({
-  eraDate: z.string().max(200).nullable().optional(),
-  phase: z.number().int().min(1).max(20).nullable().optional(),
-  protagonist: OpeningProtagonistOverrideSchema.nullable().optional(),
-  characters: z.record(z.string(), OpeningCharacterOverrideSchema.nullable()).nullable().optional(),
-}).strict();
-
-export const WorldPackOpeningSchema = z.object({
-  id: z.string().min(1),
-  title: z.string().trim().min(1, '开场白标题不能为空'),
-  description: z.string(),
-  content: z.string().trim().min(1, '开场白正文不能为空'),
-  initialLocation: z.string().nullable().optional(),
-  initialWeather: z.string().nullable().optional(),
-  initialStateOverrides: OpeningInitialStateOverridesSchema.optional(),
-});
-
 export const WorldPackRelationSchema = z.object({
   id: z.string().min(1),
   fromName: z.string().trim().min(1),
@@ -411,6 +379,7 @@ export const WorldPackRelationSchema = z.object({
   description: z.string(),
   minPhase: z.number().int().min(1),
   autoPull: z.boolean().optional(),
+  scenarioIds: z.array(z.string().trim().min(1)).optional(),
 });
 
 const WorldEntityLiveStateSchema = z.object({
@@ -520,6 +489,68 @@ export const LiveWorldStateSchema = z.object({
   }).optional(),
 });
 
+export const WorldPackScenarioSchema = z.object({
+  id: z.string().trim().min(1),
+  title: z.string().trim().min(1, '开局场景标题不能为空'),
+  description: z.string().optional(),
+  initialState: LiveWorldStateSchema,
+});
+
+export const WorldPackOpeningSchema = z.object({
+  id: z.string().trim().min(1),
+  scenarioId: z.string().trim().min(1, '开场白必须绑定所属场景 scenarioId'),
+  title: z.string().trim().min(1, '开场白标题不能为空'),
+  description: z.string(),
+  content: z.string().trim().min(1, '开场白正文不能为空'),
+  initialLocation: z.string().nullable().optional(),
+  initialWeather: z.string().nullable().optional(),
+});
+
+export const WorldPackOpeningInputSchema = WorldPackOpeningSchema.omit({ id: true }).partial().extend({
+  id: z.string().trim().min(1).optional(),
+  scenarioId: z.string().trim().min(1, '开场白必须绑定所属场景 scenarioId'),
+  title: z.string().trim().min(1, '开场白标题不能为空'),
+  content: z.string().trim().min(1, '开场白正文不能为空'),
+});
+
+/** 新建场景时同事务绑定的首条开场白（不含 scenarioId，由后端强制绑定新场景 ID） */
+export const ScenarioFirstOpeningInputSchema = WorldPackOpeningSchema.omit({ id: true, scenarioId: true }).partial().extend({
+  id: z.string().trim().min(1).optional(),
+  title: z.string().trim().min(1, '开场白标题不能为空'),
+  content: z.string().trim().min(1, '开场白正文不能为空'),
+});
+
+export const WorldPackScenarioCreateSchema = z.object({
+  id: z.string().trim().min(1).optional(),
+  title: z.string().trim().min(1, '开局场景标题不能为空'),
+  description: z.string().max(2000).nullable().optional(),
+  initialState: LiveWorldStateSchema,
+  firstOpening: ScenarioFirstOpeningInputSchema,
+}).strict();
+
+export const WorldPackScenarioPatchSchema = z.object({
+  title: z.string().trim().min(1, '开局场景标题不能为空').optional(),
+  description: z.string().max(2000).nullable().optional(),
+  initialStatePatch: InitialStatePatchSchema.optional(),
+  initialState: LiveWorldStateSchema.optional(),
+}).strict().superRefine((val, ctx) => {
+  if (val.initialStatePatch && val.initialState) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'initialStatePatch 与 initialState 不得同时提供', path: ['initialStatePatch'] });
+  }
+});
+
+export const WorldPackScenarioCloneSchema = z.object({
+  id: z.string().trim().min(1).optional(),
+  title: z.string().trim().min(1, '开局场景标题不能为空'),
+  description: z.string().max(2000).nullable().optional(),
+  copyOpenings: z.boolean().optional(),
+  firstOpening: ScenarioFirstOpeningInputSchema.optional(),
+}).strict();
+
+export const WorldPackScenarioReorderSchema = z.object({
+  orderedIds: z.array(z.string().trim().min(1)).min(1),
+}).strict();
+
 export const BundledPresetDocumentSchema = z.object({
   schemaVersion: z.literal(5),
   id: z.string().trim().min(1).optional(),
@@ -567,10 +598,10 @@ export const BundledPresetDocumentSchema = z.object({
 
 export const WorldPackJsonImportSchema = z.object({
   format: z.literal('dreamforge-worldpack-json'),
-  version: z.literal(5),
+  version: z.literal(6),
   exportedAt: finiteNumber.optional(),
   meta: WorldPackMetaSchema.extend({ id: z.string().min(1).optional() }),
-  initialState: LiveWorldStateSchema,
+  scenarios: z.array(WorldPackScenarioSchema).min(1, '至少需要一个开局场景'),
   openings: z.array(WorldPackOpeningSchema).min(1, '至少需要一条开场白'),
   entities: z.array(WorldPackEntitySchema),
   relations: z.array(WorldPackRelationSchema),
@@ -661,24 +692,24 @@ export const WorldPackMetaPatchSchema = WorldPackMetaSchema.partial().extend({
     coverAsset: z.string().nullable().optional(),
     ambientAsset: z.string().nullable().optional(),
   }).nullable().optional(),
+  storyDirectives: z.array(StoryDirectiveSchema.extend({
+    scenarioIds: ScenarioIdsInputSchema,
+  })).optional(),
 });
 
 export const WorldPackEntityInputSchema = WorldPackEntitySchema.omit({ id: true }).partial().extend({
-  id: z.string().min(1).optional(),
+  id: z.string().trim().min(1).optional(),
   comment: z.string().trim().min(1, '词条标题 comment 不能为空'),
+  scenarioIds: ScenarioIdsInputSchema,
 });
 
-export const WorldPackEntityPatchSchema = WorldPackEntitySchema.omit({ id: true }).partial();
-
-export const WorldPackOpeningInputSchema = WorldPackOpeningSchema.omit({ id: true }).partial().extend({
-  id: z.string().min(1).optional(),
-  title: z.string().trim().min(1, '开场白标题不能为空'),
-  content: z.string().trim().min(1, '开场白正文不能为空'),
-  initialStateOverrides: OpeningInitialStateOverridesSchema.nullable().optional(),
+export const WorldPackEntityPatchSchema = WorldPackEntitySchema.omit({ id: true }).partial().extend({
+  scenarioIds: ScenarioIdsInputSchema,
 });
 
 export const WorldPackRelationInputSchema = WorldPackRelationSchema.omit({ id: true }).partial().extend({
-  id: z.string().min(1).optional(),
+  id: z.string().trim().min(1).optional(),
   fromName: z.string().trim().min(1),
   toName: z.string().trim().min(1),
+  scenarioIds: ScenarioIdsInputSchema,
 });

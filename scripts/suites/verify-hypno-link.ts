@@ -293,7 +293,7 @@ function staticContractTests(): void {
 
 function makeMeta(): WorldPackMeta {
   return {
-    schemaVersion: 6, protagonistMode: 'customizable', id: 'wp_hypno_suite', title: 'HYPNO 回归通用世界', description: '通用现代题材',
+    schemaVersion: 7, protagonistMode: 'customizable', id: 'wp_hypno_suite', title: 'HYPNO 回归通用世界', description: '通用现代题材',
     author: 'HypnoTester', workKind: 'original', protagonistName: '沈砚',
     calendarConfig: { daysPerYear: 365, benchmarks: [{ name: '陆青', baseAge: 24 }], generationMilestones: [] },
     meters: [{ key: 'points', label: '积分', min: 0, max: 100, allowChroniclerDecrease: false }],
@@ -314,7 +314,7 @@ function makeInitialState(): LiveWorldState {
     tombstones: [], buckets: { plot: {} }, worldEntities: {}, modules: {}, directiveStates: {}, openLoops: [], historyDeviations: [], epistemicFacts: [],
   };
 }
-const OPENING: WorldPackOpening = {
+const OPENING: WorldPackOpening = { scenarioId: 'scenario_default',
   id: 'op_hypno_1', title: '夜雨初遇', description: '序幕', content: '〔新历元年 · 旧城区 · 晴〕沈砚在街角停下脚步。', initialLocation: '旧城区',
 };
 interface TestEnv {
@@ -337,7 +337,7 @@ async function makeEnv(): Promise<TestEnv> {
   const meta = makeMeta();
   const initState = makeInitialState();
   const wp = new WorldPackStore(path.join(worldPacksDir, meta.id + '.worldpack.sqlite'));
-  wp.writeBundle({ meta, initialState: initState, entities: [], relations: [], openings: [OPENING] });
+  wp.writeBundle({ meta, scenarios: [{ id: 'scenario_default', title: '默认开局', initialState: initState }], entities: [], relations: [], openings: [OPENING] });
   wp.close();
   const preset = new PresetEngine(presetsDir).ensureDefaultPreset();
   const queue = new AftermathQueueManager();

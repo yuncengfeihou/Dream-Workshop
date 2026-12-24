@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -14,10 +15,11 @@ import type {
   WorldPackMeta,
   WorldPackOpening,
   WorldPackRelation,
+  WorldPackScenario,
 } from '../../shared/types.js';
 import { runSchemaInitWithVersionGuard, WORLDPACK_SCHEMA_VERSION } from './schema-version.js';
 import { alignInitialStateRename } from '../engine/opening-state.js';
-import { normalizeOpeningInitialStateOverrides } from '../../shared/opening-state.js';
+import { isVisibleInScenario } from '../../shared/opening-state.js';
 import { interpolateProtagonistPlaceholders, isProtagonistPlaceholder } from '../../shared/protagonist-placeholders.js';
 
 function safeParseJsonArray<T = string>(raw: unknown): T[] {
@@ -85,13 +87,22 @@ function normalizeHiddenSections(raw: unknown): Array<(typeof ALLOWED_HIDDEN_SEC
   return out;
 }
 
-function parseOpeningOverridesJson(raw: unknown) {
-  if (typeof raw !== 'string' || !raw.trim()) return undefined;
-  try {
-    return normalizeOpeningInitialStateOverrides(JSON.parse(raw));
-  } catch {
-    return undefined;
+function normalizeScenarioIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
   }
+  return out;
+}
+
+function normalizeScenarioDescription(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : '';
 }
 
 function expandRelationPlaceholders(rel: WorldPackRelation, protagonistName: string): WorldPackRelation {
@@ -311,6 +322,16 @@ export function mergeWorldPackMetaPatch(
       patch.factionMetrics !== undefined
         ? normalizeMeterTurnLimits(patch.factionMetrics)
         : cur.factionMetrics,
+    storyDirectives:
+      patch.storyDirectives !== undefined
+        ? patch.storyDirectives.map((d) => {
+            const nextIds = normalizeScenarioIds(d.scenarioIds);
+            const rest = { ...d };
+            if (nextIds.length > 0) rest.scenarioIds = nextIds;
+            else delete rest.scenarioIds;
+            return rest;
+          })
+        : cur.storyDirectives,
   };
   if ('description' in patch) {
     if (cleanedDescription) merged.description = cleanedDescription;
@@ -363,7 +384,7 @@ export class WorldPackStore {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     this.db = new DatabaseSync(filePath);
     try {
-      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
       runSchemaInitWithVersionGuard(
         this.db,
         {
@@ -395,21 +416,30 @@ export class WorldPackStore {
         value_json TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS scenarios (
+        id TEXT PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        initial_state_json TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS openings (
         id TEXT PRIMARY KEY,
+        scenario_id TEXT NOT NULL REFERENCES scenarios(id) ON DELETE CASCADE,
         seq INTEGER NOT NULL,
         title TEXT NOT NULL,
         description TEXT NOT NULL,
         content TEXT NOT NULL,
         initial_location TEXT,
-        initial_weather TEXT,
-        initial_state_overrides_json TEXT
+        initial_weather TEXT
       );
 
       CREATE TABLE IF NOT EXISTS entities (
         id TEXT PRIMARY KEY,
         comment TEXT NOT NULL,
         category TEXT NOT NULL,
+        scenario_ids_json TEXT NOT NULL DEFAULT '[]',
         entity_scope TEXT NOT NULL,
         min_phase INTEGER NOT NULL DEFAULT 1,
         max_phase INTEGER,
@@ -419,7 +449,6 @@ export class WorldPackStore {
         card TEXT NOT NULL,
         content TEXT NOT NULL,
         canon_arc_hints_json TEXT NOT NULL DEFAULT '[]',
-        constant INTEGER NOT NULL DEFAULT 0,
         activation_policy TEXT NOT NULL DEFAULT 'semantic',
         directory_visibility TEXT NOT NULL DEFAULT 'auto',
         short_hook TEXT NOT NULL DEFAULT '',
@@ -437,7 +466,8 @@ export class WorldPackStore {
         relation_type TEXT NOT NULL,
         description TEXT NOT NULL,
         min_phase INTEGER NOT NULL DEFAULT 1,
-        auto_pull INTEGER NOT NULL DEFAULT 0
+        auto_pull INTEGER NOT NULL DEFAULT 0,
+        scenario_ids_json TEXT NOT NULL DEFAULT '[]'
       );
 
       CREATE INDEX IF NOT EXISTS idx_relations_from ON entity_relations(from_name);
@@ -453,7 +483,7 @@ export class WorldPackStore {
 
   public writeBundle(bundle: {
     meta: WorldPackMeta;
-    initialState: LiveWorldState;
+    scenarios: WorldPackScenario[];
     openings: WorldPackOpening[];
     entities: WorldPackEntity[];
     relations?: WorldPackRelation[];
@@ -464,32 +494,45 @@ export class WorldPackStore {
         'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
       );
       upsertKv.run('meta', JSON.stringify(bundle.meta));
-      upsertKv.run('initial_state', JSON.stringify(bundle.initialState));
 
-      this.db.exec('DELETE FROM openings; DELETE FROM entities; DELETE FROM entities_fts; DELETE FROM entity_relations;');
+      this.db.exec(
+        'DELETE FROM openings; DELETE FROM entities; DELETE FROM entities_fts; DELETE FROM entity_relations; DELETE FROM scenarios;',
+      );
+
+      const insScenario = this.db.prepare(
+        'INSERT INTO scenarios (id, seq, title, description, initial_state_json) VALUES (?, ?, ?, ?, ?)',
+      );
+      bundle.scenarios.forEach((sc, i) => {
+        insScenario.run(
+          sc.id,
+          i,
+          sc.title,
+          normalizeScenarioDescription(sc.description),
+          JSON.stringify(sc.initialState),
+        );
+      });
 
       const insOpening = this.db.prepare(
-        'INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather, initial_state_overrides_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO openings (id, scenario_id, seq, title, description, content, initial_location, initial_weather) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       );
       bundle.openings.forEach((o, i) => {
-        const overrides = normalizeOpeningInitialStateOverrides(o.initialStateOverrides);
         insOpening.run(
           o.id,
+          o.scenarioId,
           i,
           o.title,
           o.description,
           o.content,
           o.initialLocation?.trim() || null,
           o.initialWeather?.trim() || null,
-          overrides ? JSON.stringify(overrides) : null,
         );
       });
 
       const insEntity = this.db.prepare(`
         INSERT INTO entities (
-          id, comment, category, entity_scope, min_phase, max_phase,
+          id, comment, category, scenario_ids_json, entity_scope, min_phase, max_phase,
           mvu_names_json, aliases_json, keywords_json, card, content,
-          canon_arc_hints_json, constant, activation_policy, directory_visibility,
+          canon_arc_hints_json, activation_policy, directory_visibility,
           short_hook, region, attached_locations_json, triggers_json,
           priority, physiology_anchor
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -498,7 +541,6 @@ export class WorldPackStore {
 
       for (const e of bundle.entities) {
         const activationPolicy: ActivationPolicy = e.activationPolicy ?? 'semantic';
-        const isConstant = activationPolicy === 'always';
         const directoryVisibility: DirectoryVisibility =
           e.directoryVisibility ?? defaultDirectoryVisibility(e.category);
         const shortHook = (e.shortHook || deriveShortHook(e.card, e.comment)).trim();
@@ -509,6 +551,7 @@ export class WorldPackStore {
           e.id,
           e.comment,
           e.category,
+          JSON.stringify(normalizeScenarioIds(e.scenarioIds)),
           e.entityScope,
           e.minPhase,
           e.maxPhase ?? null,
@@ -518,7 +561,6 @@ export class WorldPackStore {
           e.card,
           e.content,
           JSON.stringify(e.canonArcHints || []),
-          isConstant ? 1 : 0,
           activationPolicy,
           directoryVisibility,
           shortHook,
@@ -543,8 +585,8 @@ export class WorldPackStore {
       }
 
       const insRel = this.db.prepare(`
-        INSERT INTO entity_relations (id, from_name, to_name, relation_type, description, min_phase, auto_pull)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO entity_relations (id, from_name, to_name, relation_type, description, min_phase, auto_pull, scenario_ids_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const rel of bundle.relations || []) {
         insRel.run(
@@ -555,6 +597,7 @@ export class WorldPackStore {
           rel.description,
           rel.minPhase,
           rel.autoPull ? 1 : 0,
+          JSON.stringify(normalizeScenarioIds(rel.scenarioIds)),
         );
       }
 
@@ -575,33 +618,82 @@ export class WorldPackStore {
   }
 
   public updateMeta(patch: Partial<WorldPackMeta>): WorldPackMeta {
-    const cur = this.getMeta();
-    const merged = mergeWorldPackMetaPatch(cur, patch);
-    const previousInitialState = this.getInitialState();
-    const nextInitialState = alignInitialStateRename({
-      previousInitialState,
-      previousMeta: cur,
-      initialState: previousInitialState,
-      meta: merged,
-    });
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
+      const cur = this.getMeta();
+      const merged = mergeWorldPackMetaPatch(cur, patch);
+      const scenarios = this.listScenarios();
+      const changedScenarios = scenarios
+        .map((scenario) => ({
+          id: scenario.id,
+          initialState: alignInitialStateRename({
+            previousInitialState: scenario.initialState,
+            previousMeta: cur,
+            initialState: scenario.initialState,
+            meta: merged,
+          }),
+        }))
+        .filter((item, index) => JSON.stringify(item.initialState) !== JSON.stringify(scenarios[index].initialState));
       this.db
         .prepare(
           'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
         )
         .run('meta', JSON.stringify(merged));
 
-      if (JSON.stringify(nextInitialState) !== JSON.stringify(previousInitialState)) {
-        this.db
-          .prepare(
-            'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
-          )
-          .run('initial_state', JSON.stringify(nextInitialState));
+      const updateScenarioState = this.db.prepare(
+        'UPDATE scenarios SET initial_state_json = ? WHERE id = ?',
+      );
+      for (const item of changedScenarios) {
+        updateScenarioState.run(JSON.stringify(item.initialState), item.id);
       }
 
       this.db.exec('COMMIT');
       return merged;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /** 单事务同时更新场景与可选 meta 补丁（如主角改名同步对齐全部兄弟场景） */
+  public updateScenarioWithMeta(params: {
+    scenario: WorldPackScenario;
+    metaPatch?: Partial<WorldPackMeta>;
+  }): { scenario: WorldPackScenario; meta: WorldPackMeta } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const curMeta = this.getMeta();
+      let nextMeta = curMeta;
+      if (params.metaPatch) {
+        nextMeta = mergeWorldPackMetaPatch(curMeta, params.metaPatch);
+        const scenarios = this.listScenarios();
+        const updateScenarioState = this.db.prepare(
+          'UPDATE scenarios SET initial_state_json = ? WHERE id = ?',
+        );
+        for (const sc of scenarios) {
+          if (sc.id === params.scenario.id) continue;
+          const aligned = alignInitialStateRename({
+            previousInitialState: sc.initialState,
+            previousMeta: curMeta,
+            initialState: sc.initialState,
+            meta: nextMeta,
+          });
+          if (JSON.stringify(aligned) !== JSON.stringify(sc.initialState)) {
+            updateScenarioState.run(JSON.stringify(aligned), sc.id);
+          }
+        }
+        this.db
+          .prepare(
+            'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+          )
+          .run('meta', JSON.stringify(nextMeta));
+      }
+      this.upsertScenario(params.scenario);
+      this.db.exec('COMMIT');
+      return {
+        scenario: this.getScenario(params.scenario.id)!,
+        meta: this.getMeta(),
+      };
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
@@ -618,55 +710,304 @@ export class WorldPackStore {
     return meta;
   }
 
-  public getInitialState(): LiveWorldState {
-    const row = this.db.prepare('SELECT value_json FROM kv_store WHERE key = ?').get('initial_state') as
-      | { value_json: string }
-      | undefined;
-    if (!row) throw new Error(`WorldPack missing initial_state: ${this.filePath}`);
-    return JSON.parse(row.value_json) as LiveWorldState;
+  public listScenarios(): WorldPackScenario[] {
+    const rows = this.db
+      .prepare('SELECT id, title, description, initial_state_json FROM scenarios ORDER BY seq ASC, id ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      const description = normalizeScenarioDescription(r.description);
+      return {
+        id: String(r.id),
+        title: String(r.title),
+        ...(description ? { description } : {}),
+        initialState: JSON.parse(String(r.initial_state_json)) as LiveWorldState,
+      };
+    });
   }
 
-  public updateInitialState(next: LiveWorldState, syncProtagonistName = false): LiveWorldState {
-    const curMeta = this.getMeta();
-    const previousInitialState = this.getInitialState();
-    const candidate = syncProtagonistName
-      ? alignInitialStateRename({
-          previousInitialState,
-          previousMeta: curMeta,
-          initialState: next,
-          meta: mergeWorldPackMetaPatch(curMeta, { protagonistName: next.protagonist.name.trim() }),
-        })
-      : structuredClone(next);
-    this.db.exec('BEGIN');
+  public getScenario(id: string): WorldPackScenario | null {
+    return this.listScenarios().find((sc) => sc.id === id) || null;
+  }
+
+  /** 便捷读取：不传 scenarioId 时返回首个场景的初始状态 */
+  public getInitialState(scenarioId?: string): LiveWorldState {
+    const scenarios = this.listScenarios();
+    const scenario = scenarioId ? scenarios.find((sc) => sc.id === scenarioId) : scenarios[0];
+    if (!scenario) throw new Error(`WorldPack missing scenario initialState: ${this.filePath}`);
+    return scenario.initialState;
+  }
+
+  public upsertScenario(scenario: WorldPackScenario): WorldPackScenario {
+    const existing = this.db.prepare('SELECT seq FROM scenarios WHERE id = ?').get(scenario.id) as
+      | { seq: number }
+      | undefined;
+    let seq = existing?.seq;
+    if (seq === undefined) {
+      const maxRow = this.db.prepare('SELECT COALESCE(MAX(seq), -1) as m FROM scenarios').get() as { m: number };
+      seq = Number(maxRow?.m ?? -1) + 1;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO scenarios (id, seq, title, description, initial_state_json)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           description = excluded.description,
+           initial_state_json = excluded.initial_state_json`,
+      )
+      .run(
+        scenario.id,
+        seq,
+        scenario.title,
+        normalizeScenarioDescription(scenario.description),
+        JSON.stringify(scenario.initialState),
+      );
+    return this.getScenario(scenario.id)!;
+  }
+
+  /** 原子创建场景并绑定首条开场白（纯 INSERT，禁止 ID 冲突劫持已有场景/开场白） */
+  public createScenarioWithOpening(
+    scenario: WorldPackScenario,
+    opening: WorldPackOpening,
+  ): { scenario: WorldPackScenario; opening: WorldPackOpening } {
+    this.db.exec('BEGIN IMMEDIATE');
     try {
+      const maxScRow = this.db.prepare('SELECT COALESCE(MAX(seq), -1) as m FROM scenarios').get() as { m: number };
+      const scSeq = Number(maxScRow?.m ?? -1) + 1;
       this.db
         .prepare(
-          'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+          'INSERT INTO scenarios (id, seq, title, description, initial_state_json) VALUES (?, ?, ?, ?, ?)',
         )
-        .run('initial_state', JSON.stringify(candidate));
-
-      if (syncProtagonistName) {
-        const nextName = candidate.protagonist.name.trim();
-        if (
-          nextName &&
-          nextName !== previousInitialState.protagonist.name.trim() &&
-          nextName !== curMeta.protagonistName
-        ) {
-          const mergedMeta = mergeWorldPackMetaPatch(curMeta, { protagonistName: nextName });
-          this.db
-            .prepare(
-              'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
-            )
-            .run('meta', JSON.stringify(mergedMeta));
-        }
-      }
-
+        .run(
+          scenario.id,
+          scSeq,
+          scenario.title,
+          normalizeScenarioDescription(scenario.description),
+          JSON.stringify(scenario.initialState),
+        );
+      const maxOpRow = this.db.prepare('SELECT COALESCE(MAX(seq), -1) as m FROM openings').get() as { m: number };
+      const opSeq = Number(maxOpRow?.m ?? -1) + 1;
+      this.db
+        .prepare(
+          'INSERT INTO openings (id, scenario_id, seq, title, description, content, initial_location, initial_weather) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(
+          opening.id,
+          scenario.id,
+          opSeq,
+          opening.title,
+          opening.description,
+          opening.content,
+          opening.initialLocation?.trim() || null,
+          opening.initialWeather?.trim() || null,
+        );
       this.db.exec('COMMIT');
-      return candidate;
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
     }
+    return { scenario: this.getScenario(scenario.id)!, opening: this.listOpenings().find((o) => o.id === opening.id)! };
+  }
+
+  /** 原子复制场景（事务内读取源开场白、纯 INSERT 防止劫持、拒绝空开场白） */
+  public cloneScenario(params: {
+    sourceId: string;
+    scenario: WorldPackScenario;
+    copyOpenings: boolean;
+    firstOpening?: WorldPackOpening;
+  }): { scenario: WorldPackScenario; openings: WorldPackOpening[] } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const sourceOpenings = this.listOpenings().filter((o) => o.scenarioId === params.sourceId);
+      const nextOpenings: WorldPackOpening[] = params.copyOpenings
+        ? sourceOpenings.map((o) => ({
+            ...structuredClone(o),
+            id: `op_${crypto.randomBytes(6).toString('hex')}`,
+            scenarioId: params.scenario.id,
+          }))
+        : params.firstOpening
+          ? [{ ...params.firstOpening, scenarioId: params.scenario.id }]
+          : [];
+      if (nextOpenings.length === 0) {
+        throw new Error('复制场景必须包含至少一条开场白');
+      }
+      const maxScRow = this.db.prepare('SELECT COALESCE(MAX(seq), -1) as m FROM scenarios').get() as { m: number };
+      const scSeq = Number(maxScRow?.m ?? -1) + 1;
+      this.db
+        .prepare(
+          'INSERT INTO scenarios (id, seq, title, description, initial_state_json) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(
+          params.scenario.id,
+          scSeq,
+          params.scenario.title,
+          normalizeScenarioDescription(params.scenario.description),
+          JSON.stringify(params.scenario.initialState),
+        );
+      const maxOpRow = this.db.prepare('SELECT COALESCE(MAX(seq), -1) as m FROM openings').get() as { m: number };
+      let opSeq = Number(maxOpRow?.m ?? -1) + 1;
+      const insOpening = this.db.prepare(
+        'INSERT INTO openings (id, scenario_id, seq, title, description, content, initial_location, initial_weather) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      for (const op of nextOpenings) {
+        insOpening.run(
+          op.id,
+          params.scenario.id,
+          opSeq,
+          op.title,
+          op.description,
+          op.content,
+          op.initialLocation?.trim() || null,
+          op.initialWeather?.trim() || null,
+        );
+        opSeq += 1;
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return {
+      scenario: this.getScenario(params.scenario.id)!,
+      openings: this.listOpenings().filter((o) => o.scenarioId === params.scenario.id),
+    };
+  }
+
+  /**
+   * 原子删除场景及所属开场白；事务内强制执行最后场景保护与独占资产底线守卫，
+   * 仅对多场景共享资产（去重后 scenarioIds 长度 > 1）安全移除目标 ID，绝不自动剥离成 []。
+   */
+  public deleteScenario(scenarioId: string): {
+    deletedScenarioId: string;
+    removedOpenings: number;
+    updatedSharedRefs: number;
+  } {
+    let removedOpenings = 0;
+    let updatedSharedRefs = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const exists = this.db.prepare('SELECT id FROM scenarios WHERE id = ?').get(scenarioId);
+      if (!exists) {
+        throw new Error(`场景不存在: ${scenarioId}`);
+      }
+      const scenarioCount = Number(
+        (this.db.prepare('SELECT COUNT(*) AS c FROM scenarios').get() as { c: number })?.c || 0,
+      );
+      if (scenarioCount <= 1) {
+        throw new Error('LAST_SCENARIO_PROTECTED: 至少保留一个开局场景');
+      }
+
+      const curMeta = this.getMeta();
+      const entityRows = this.db
+        .prepare('SELECT id, scenario_ids_json FROM entities')
+        .all() as Array<{ id: string; scenario_ids_json: string }>;
+      const relRows = this.db
+        .prepare('SELECT id, scenario_ids_json FROM entity_relations')
+        .all() as Array<{ id: string; scenario_ids_json: string }>;
+
+      const entityUpdates: Array<{ id: string; nextIds: string[] }> = [];
+      for (const row of entityRows) {
+        const ids = normalizeScenarioIds(safeParseJsonArray<string>(row.scenario_ids_json));
+        if (!ids.includes(scenarioId)) continue;
+        const nextIds = ids.filter((id) => id !== scenarioId);
+        if (nextIds.length === 0) {
+          throw new Error(`SCENARIO_EXCLUSIVE_ASSETS_EXIST: 词条「${row.id}」仅限定当前场景，拒绝自动变为全共享`);
+        }
+        entityUpdates.push({ id: row.id, nextIds });
+      }
+
+      const relUpdates: Array<{ id: string; nextIds: string[] }> = [];
+      for (const row of relRows) {
+        const ids = normalizeScenarioIds(safeParseJsonArray<string>(row.scenario_ids_json));
+        if (!ids.includes(scenarioId)) continue;
+        const nextIds = ids.filter((id) => id !== scenarioId);
+        if (nextIds.length === 0) {
+          throw new Error(`SCENARIO_EXCLUSIVE_ASSETS_EXIST: 关系「${row.id}」仅限定当前场景，拒绝自动变为全共享`);
+        }
+        relUpdates.push({ id: row.id, nextIds });
+      }
+
+      let directivesChanged = false;
+      const nextDirectives = (curMeta.storyDirectives || []).map((d) => {
+        const ids = normalizeScenarioIds(d.scenarioIds);
+        if (!ids.includes(scenarioId)) return d;
+        const nextIds = ids.filter((id) => id !== scenarioId);
+        if (nextIds.length === 0) {
+          throw new Error(`SCENARIO_EXCLUSIVE_ASSETS_EXIST: 指令「${d.id}」仅限定当前场景，拒绝自动变为全共享`);
+        }
+        directivesChanged = true;
+        updatedSharedRefs += 1;
+        return { ...d, scenarioIds: nextIds };
+      });
+
+      const openingsCount = this.db
+        .prepare('SELECT COUNT(*) AS c FROM openings WHERE scenario_id = ?')
+        .get(scenarioId) as { c: number };
+      removedOpenings = Number(openingsCount?.c || 0);
+      this.db.prepare('DELETE FROM openings WHERE scenario_id = ?').run(scenarioId);
+      const deleted = this.db.prepare('DELETE FROM scenarios WHERE id = ?').run(scenarioId);
+      if (Number(deleted.changes || 0) === 0) {
+        throw new Error(`场景不存在: ${scenarioId}`);
+      }
+
+      const updateEntity = this.db.prepare('UPDATE entities SET scenario_ids_json = ? WHERE id = ?');
+      for (const item of entityUpdates) {
+        updateEntity.run(JSON.stringify(item.nextIds), item.id);
+        updatedSharedRefs += 1;
+      }
+
+      const updateRel = this.db.prepare('UPDATE entity_relations SET scenario_ids_json = ? WHERE id = ?');
+      for (const item of relUpdates) {
+        updateRel.run(JSON.stringify(item.nextIds), item.id);
+        updatedSharedRefs += 1;
+      }
+
+      if (directivesChanged) {
+        const mergedMeta = mergeWorldPackMetaPatch(curMeta, { storyDirectives: nextDirectives });
+        this.db
+          .prepare(
+            'INSERT INTO kv_store (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+          )
+          .run('meta', JSON.stringify(mergedMeta));
+      }
+
+      this.db.exec('COMMIT');
+      this.invalidateEntitiesCache();
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return { deletedScenarioId: scenarioId, removedOpenings, updatedSharedRefs };
+  }
+
+  public reorderScenarios(orderedIds: string[]): WorldPackScenario[] {
+    const current = this.listScenarios();
+    const currentIds = new Set(current.map((sc) => sc.id));
+    if (
+      orderedIds.length !== current.length ||
+      new Set(orderedIds).size !== orderedIds.length ||
+      orderedIds.some((id) => !currentIds.has(id))
+    ) {
+      throw new Error('场景排序必须完整包含当前作品的每一个场景，且不能重复');
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const updateSeq = this.db.prepare('UPDATE scenarios SET seq = ? WHERE id = ?');
+      orderedIds.forEach((id, seq) => updateSeq.run(seq, id));
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.listScenarios();
+  }
+
+  public updateScenarioInitialState(scenarioId: string, next: LiveWorldState): WorldPackScenario {
+    const res = this.db
+      .prepare('UPDATE scenarios SET initial_state_json = ? WHERE id = ?')
+      .run(JSON.stringify(next), scenarioId);
+    if (Number(res.changes || 0) === 0) throw new Error(`场景不存在: ${scenarioId}`);
+    return this.getScenario(scenarioId)!;
   }
 
   public reorderOpenings(orderedIds: string[]): WorldPackOpening[] {
@@ -695,21 +1036,18 @@ export class WorldPackStore {
   public listOpenings(): WorldPackOpening[] {
     const rows = this.db
       .prepare(
-        'SELECT id, title, description, content, initial_location, initial_weather, initial_state_overrides_json FROM openings ORDER BY seq ASC',
+        'SELECT id, scenario_id, title, description, content, initial_location, initial_weather FROM openings ORDER BY seq ASC, id ASC',
       )
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => {
-      const initialStateOverrides = parseOpeningOverridesJson(r.initial_state_overrides_json);
-      return {
-        id: String(r.id),
-        title: String(r.title),
-        description: String(r.description),
-        content: String(r.content),
-        initialLocation: r.initial_location ? String(r.initial_location) : undefined,
-        initialWeather: r.initial_weather ? String(r.initial_weather) : undefined,
-        ...(initialStateOverrides ? { initialStateOverrides } : {}),
-      };
-    });
+    return rows.map((r) => ({
+      id: String(r.id),
+      scenarioId: String(r.scenario_id),
+      title: String(r.title),
+      description: String(r.description),
+      content: String(r.content),
+      initialLocation: r.initial_location ? String(r.initial_location) : undefined,
+      initialWeather: r.initial_weather ? String(r.initial_weather) : undefined,
+    }));
   }
 
   public upsertOpening(opening: WorldPackOpening): WorldPackOpening {
@@ -721,28 +1059,27 @@ export class WorldPackStore {
       const maxRow = this.db.prepare('SELECT COALESCE(MAX(seq), -1) as m FROM openings').get() as { m: number };
       seq = Number(maxRow?.m ?? -1) + 1;
     }
-    const overrides = normalizeOpeningInitialStateOverrides(opening.initialStateOverrides);
     this.db
       .prepare(
-        `INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather, initial_state_overrides_json)
+        `INSERT INTO openings (id, scenario_id, seq, title, description, content, initial_location, initial_weather)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           scenario_id = excluded.scenario_id,
            title = excluded.title,
            description = excluded.description,
            content = excluded.content,
            initial_location = excluded.initial_location,
-           initial_weather = excluded.initial_weather,
-           initial_state_overrides_json = excluded.initial_state_overrides_json`,
+           initial_weather = excluded.initial_weather`,
       )
       .run(
         opening.id,
+        opening.scenarioId,
         seq,
         opening.title,
         opening.description,
         opening.content,
         opening.initialLocation?.trim() || null,
         opening.initialWeather?.trim() || null,
-        overrides ? JSON.stringify(overrides) : null,
       );
     return this.listOpenings().find((o) => o.id === opening.id)!;
   }
@@ -758,7 +1095,6 @@ export class WorldPackStore {
 
   public upsertEntity(e: WorldPackEntity): WorldPackEntity {
     const activationPolicy: ActivationPolicy = e.activationPolicy ?? 'semantic';
-    const isConstant = activationPolicy === 'always';
     const directoryVisibility: DirectoryVisibility =
       e.directoryVisibility ?? defaultDirectoryVisibility(e.category);
     const shortHook = (e.shortHook || deriveShortHook(e.card, e.comment)).trim();
@@ -773,15 +1109,16 @@ export class WorldPackStore {
       this.db
         .prepare(
           `INSERT INTO entities (
-            id, comment, category, entity_scope, min_phase, max_phase,
+            id, comment, category, scenario_ids_json, entity_scope, min_phase, max_phase,
             mvu_names_json, aliases_json, keywords_json, card, content,
-            canon_arc_hints_json, constant, activation_policy, directory_visibility,
+            canon_arc_hints_json, activation_policy, directory_visibility,
             short_hook, region, attached_locations_json, triggers_json,
             priority, physiology_anchor
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             comment = excluded.comment,
             category = excluded.category,
+            scenario_ids_json = excluded.scenario_ids_json,
             entity_scope = excluded.entity_scope,
             min_phase = excluded.min_phase,
             max_phase = excluded.max_phase,
@@ -791,7 +1128,6 @@ export class WorldPackStore {
             card = excluded.card,
             content = excluded.content,
             canon_arc_hints_json = excluded.canon_arc_hints_json,
-            constant = excluded.constant,
             activation_policy = excluded.activation_policy,
             directory_visibility = excluded.directory_visibility,
             short_hook = excluded.short_hook,
@@ -805,6 +1141,7 @@ export class WorldPackStore {
           e.id,
           e.comment,
           e.category,
+          JSON.stringify(normalizeScenarioIds(e.scenarioIds)),
           e.entityScope || 'single',
           Number(e.minPhase || 1),
           e.maxPhase ?? null,
@@ -814,7 +1151,6 @@ export class WorldPackStore {
           e.card || '',
           e.content || '',
           JSON.stringify(e.canonArcHints || []),
-          isConstant ? 1 : 0,
           activationPolicy,
           directoryVisibility,
           shortHook,
@@ -868,15 +1204,16 @@ export class WorldPackStore {
   public upsertRelation(rel: WorldPackRelation): WorldPackRelation {
     this.db
       .prepare(
-        `INSERT INTO entity_relations (id, from_name, to_name, relation_type, description, min_phase, auto_pull)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO entity_relations (id, from_name, to_name, relation_type, description, min_phase, auto_pull, scenario_ids_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            from_name = excluded.from_name,
            to_name = excluded.to_name,
            relation_type = excluded.relation_type,
            description = excluded.description,
            min_phase = excluded.min_phase,
-           auto_pull = excluded.auto_pull`,
+           auto_pull = excluded.auto_pull,
+           scenario_ids_json = excluded.scenario_ids_json`,
       )
       .run(
         rel.id,
@@ -886,6 +1223,7 @@ export class WorldPackStore {
         rel.description.trim(),
         Number(rel.minPhase || 1),
         rel.autoPull ? 1 : 0,
+        JSON.stringify(normalizeScenarioIds(rel.scenarioIds)),
       );
     return this.listRelations().find((r) => r.id === rel.id)!;
   }
@@ -959,11 +1297,13 @@ export class WorldPackStore {
         const comment = String(r.comment);
         const shortHook = String(r.short_hook || '').trim() || deriveShortHook(card, comment);
         const attachedLocations = safeParseJsonArray<string>(r.attached_locations_json);
+        const scenarioIds = normalizeScenarioIds(safeParseJsonArray<string>(r.scenario_ids_json));
 
         return {
           id: String(r.id),
           comment,
           category,
+          ...(scenarioIds.length > 0 ? { scenarioIds } : {}),
           entityScope: (String(r.entity_scope) === 'group' ? 'group' : 'single') as 'single' | 'group',
           minPhase: Number(r.min_phase || 1),
           maxPhase: r.max_phase !== null && r.max_phase !== undefined ? Number(r.max_phase) : null,
@@ -1003,16 +1343,31 @@ export class WorldPackStore {
       .prepare('SELECT * FROM entity_relations ORDER BY min_phase ASC, id ASC')
       .all() as Array<Record<string, unknown>>;
     return rows
-      .map((r) => ({
-        id: String(r.id),
-        fromName: String(r.from_name),
-        toName: String(r.to_name),
-        relationType: String(r.relation_type),
-        description: String(r.description),
-        minPhase: Number(r.min_phase || 1),
-        autoPull: Number(r.auto_pull || 0) === 1,
-      }))
+      .map((r) => {
+        const scenarioIds = normalizeScenarioIds(safeParseJsonArray<string>(r.scenario_ids_json));
+        return {
+          id: String(r.id),
+          fromName: String(r.from_name),
+          toName: String(r.to_name),
+          relationType: String(r.relation_type),
+          description: String(r.description),
+          minPhase: Number(r.min_phase || 1),
+          autoPull: Number(r.auto_pull || 0) === 1,
+          ...(scenarioIds.length > 0 ? { scenarioIds } : {}),
+        };
+      })
       .filter((rel) => (phase === undefined ? true : rel.minPhase <= phase));
+  }
+
+  public listEntitiesForScenario(
+    scenarioId: string,
+    options?: { phase?: number; includeConstant?: boolean },
+  ): WorldPackEntity[] {
+    return this.listEntities(options).filter((e) => isVisibleInScenario(e, scenarioId));
+  }
+
+  public listRelationsForScenario(scenarioId: string, phase?: number): WorldPackRelation[] {
+    return this.listRelations(phase).filter((r) => isVisibleInScenario(r, scenarioId));
   }
 
   /**
@@ -1025,6 +1380,7 @@ export class WorldPackStore {
     phase: number,
     limit = 16,
     protagonistName?: string,
+    scenarioId?: string,
   ): WorldPackRelation[] {
     const name = typeof protagonistName === 'string' ? protagonistName.trim() : '';
     if (names.length === 0 && !name) return [];
@@ -1032,7 +1388,7 @@ export class WorldPackStore {
     if (name) nameSet.add(name);
     const matchesEndpoint = (endpoint: string): boolean =>
       nameSet.has(endpoint) || (Boolean(name) && isProtagonistPlaceholder(endpoint));
-    const all = this.listRelations(phase);
+    const all = scenarioId ? this.listRelationsForScenario(scenarioId, phase) : this.listRelations(phase);
     const both: WorldPackRelation[] = [];
     const one: WorldPackRelation[] = [];
     for (const rel of all) {
@@ -1054,6 +1410,7 @@ export class WorldPackStore {
     seedNames: string[],
     phase: number,
     protagonistName?: string,
+    scenarioId?: string,
   ): Array<{ targetName: string; relation: WorldPackRelation }> {
     const name = typeof protagonistName === 'string' ? protagonistName.trim() : '';
     if (seedNames.length === 0 && !name) return [];
@@ -1063,7 +1420,9 @@ export class WorldPackStore {
       seedSet.has(endpoint) || (Boolean(name) && isProtagonistPlaceholder(endpoint));
     const resolveEndpoint = (endpoint: string): string =>
       name && isProtagonistPlaceholder(endpoint) ? name : endpoint;
-    const all = this.listRelations(phase).filter((r) => r.autoPull);
+    const all = (scenarioId ? this.listRelationsForScenario(scenarioId, phase) : this.listRelations(phase)).filter(
+      (r) => r.autoPull,
+    );
     const out: Array<{ targetName: string; relation: WorldPackRelation }> = [];
     const seen = new Set<string>();
     for (const rel of all) {
@@ -1087,7 +1446,7 @@ export class WorldPackStore {
     return out;
   }
 
-  public searchEntitiesByText(queryText: string, limit = 16): string[] {
+  public searchEntitiesByText(queryText: string, limit = 16, scenarioId?: string): string[] {
     const bigrams = toChineseBigrams(queryText)
       .split(/\s+/)
       .filter((t) => t.length >= 2)
@@ -1095,10 +1454,14 @@ export class WorldPackStore {
     if (bigrams.length === 0) return [];
     const ftsQuery = bigrams.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
     try {
+      const fetchLimit = scenarioId ? Math.max(limit * 6, 120) : limit;
       const rows = this.db
         .prepare('SELECT entity_id FROM entities_fts WHERE entities_fts MATCH ? ORDER BY bm25(entities_fts) LIMIT ?')
-        .all(ftsQuery, limit) as Array<{ entity_id: string }>;
-      return rows.map((r) => r.entity_id);
+        .all(ftsQuery, fetchLimit) as Array<{ entity_id: string }>;
+      const ids = rows.map((r) => r.entity_id);
+      if (!scenarioId) return ids;
+      const visible = new Set(this.listEntitiesForScenario(scenarioId).map((e) => e.id));
+      return ids.filter((id) => visible.has(id)).slice(0, limit);
     } catch {
       return [];
     }

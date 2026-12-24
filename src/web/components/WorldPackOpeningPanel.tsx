@@ -3,10 +3,13 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Copy,
   Pencil,
   Plus,
   Trash2,
   User,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { resolveEffectiveOpeningPreview } from '../../shared/opening-state.js';
 import { scanProtagonistRenameReferences } from '../../shared/protagonist-rename.js';
@@ -14,16 +17,54 @@ import type {
   LiveWorldState,
   WorldPackMeta,
   WorldPackOpening,
+  WorldPackScenario,
 } from '../../shared/types.js';
 import type { WorldPackDetailPayload } from '../api.js';
 import { DfSelect } from './DfSelect.js';
 import { WorldPackInitialStateEditor } from './WorldPackInitialStateEditor.js';
 import { useDragReorder } from './useDragReorder.js';
 
+export interface ScenarioDraft {
+  title: string;
+  description: string;
+}
+
+export interface NewScenarioPayload {
+  title: string;
+  description?: string;
+  initialState: LiveWorldState;
+  firstOpening: {
+    title: string;
+    description?: string;
+    content: string;
+  };
+}
+
+export interface CloneScenarioPayload {
+  title: string;
+  description?: string;
+  copyOpenings: boolean;
+  firstOpening?: {
+    title: string;
+    description?: string;
+    content: string;
+  };
+}
+
 interface Props {
   detail: WorldPackDetailPayload;
   metaDraft: WorldPackMeta;
   onMetaChange: (next: WorldPackMeta) => void;
+  activeScenarioId: string;
+  scenarioDraft: ScenarioDraft;
+  onScenarioDraftChange: (next: ScenarioDraft) => void;
+  scenarioDirty: boolean;
+  onSelectScenario: (scenarioId: string) => void;
+  onCreateScenario: (payload: NewScenarioPayload) => Promise<boolean>;
+  onCloneScenario: (scenarioId: string, payload: CloneScenarioPayload) => Promise<boolean>;
+  onDeleteScenario: (scenarioId: string) => void;
+  onReorderScenarios: (orderedIds: string[]) => void;
+  expandInitialStateNonce?: number;
   initialStateDraft: LiveWorldState;
   onInitialStateChange: (next: LiveWorldState) => void;
   initialStateDirty: boolean;
@@ -39,6 +80,16 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
   detail,
   metaDraft,
   onMetaChange,
+  activeScenarioId,
+  scenarioDraft,
+  onScenarioDraftChange,
+  scenarioDirty,
+  onSelectScenario,
+  onCreateScenario,
+  onCloneScenario,
+  onDeleteScenario,
+  onReorderScenarios,
+  expandInitialStateNonce = 0,
   initialStateDraft,
   onInitialStateChange,
   initialStateDirty,
@@ -50,18 +101,37 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
   onDeleteOpening,
 }) => {
   const [initialExpanded, setInitialExpanded] = useState(false);
+  const [scenarioSettingsOpen, setScenarioSettingsOpen] = useState(false);
+  const [creatingScenario, setCreatingScenario] = useState(false);
+  const [submittingScenario, setSubmittingScenario] = useState(false);
+  const [newScenarioTitle, setNewScenarioTitle] = useState('');
+  const [newScenarioDescription, setNewScenarioDescription] = useState('');
+  const [copyCurrentScenario, setCopyCurrentScenario] = useState(true);
+
+  React.useEffect(() => {
+    if (expandInitialStateNonce > 0) setInitialExpanded(true);
+  }, [expandInitialStateNonce]);
+
+  const scenarios = detail.scenarios;
+  const activeScenario = scenarios.find((sc) => sc.id === activeScenarioId) || scenarios[0] || null;
+  const multiScenario = scenarios.length > 1;
+
+  const scenarioOpenings = useMemo(
+    () => detail.openings.filter((opening) => opening.scenarioId === activeScenario?.id),
+    [detail.openings, activeScenario?.id],
+  );
 
   const orderedOpenings = useMemo(() => {
-    if (!openingOrderIds) return detail.openings;
-    const byId = new Map(detail.openings.map((opening) => [opening.id, opening]));
+    if (!openingOrderIds) return scenarioOpenings;
+    const byId = new Map(scenarioOpenings.map((opening) => [opening.id, opening]));
     const ordered = openingOrderIds
       .map((id) => byId.get(id))
       .filter((opening): opening is WorldPackOpening => Boolean(opening));
-    for (const opening of detail.openings) {
+    for (const opening of scenarioOpenings) {
       if (!ordered.some((item) => item.id === opening.id)) ordered.push(opening);
     }
     return ordered;
-  }, [detail.openings, openingOrderIds]);
+  }, [scenarioOpenings, openingOrderIds]);
 
   const openingDrag = useDragReorder<WorldPackOpening>({
     items: orderedOpenings,
@@ -75,7 +145,24 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
       const targetIdx = ids.indexOf(targetId);
       if (targetIdx < 0) return;
       ids.splice(position === 'before' ? targetIdx : targetIdx + 1, 0, moved);
-      onReorderOpenings(ids);
+      const scenarioSet = new Set(ids);
+      const baseOrder = openingOrderIds && openingOrderIds.length > 0
+        ? openingOrderIds
+        : detail.openings.map((o) => o.id);
+      const merged: string[] = [];
+      let cursor = 0;
+      for (const existingId of baseOrder) {
+        if (scenarioSet.has(existingId)) {
+          if (cursor < ids.length) merged.push(ids[cursor++]);
+        } else if (detail.openings.some((o) => o.id === existingId)) {
+          merged.push(existingId);
+        }
+      }
+      while (cursor < ids.length) merged.push(ids[cursor++]);
+      for (const o of detail.openings) {
+        if (!merged.includes(o.id)) merged.push(o.id);
+      }
+      onReorderOpenings(merged);
     },
   });
 
@@ -87,16 +174,193 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
   const nextName = metaDraft.protagonistName.trim();
   const renameImpact = useMemo(() => {
     if (!oldName || !nextName || oldName === nextName) return null;
+    const previewScenarios: WorldPackScenario[] = scenarios.map((sc) =>
+      sc.id === activeScenario?.id ? { ...sc, initialState: initialStateDraft } : sc,
+    );
     return scanProtagonistRenameReferences({
       meta: metaDraft,
-      initialState: initialStateDraft,
+      scenarios: previewScenarios,
       entities: detail.entities,
       relations: detail.relations,
       openings: detail.openings,
       from: oldName,
       to: nextName,
     });
-  }, [oldName, nextName, metaDraft, initialStateDraft, detail.entities, detail.relations, detail.openings]);
+  }, [oldName, nextName, metaDraft, scenarios, activeScenario?.id, initialStateDraft, detail.entities, detail.relations, detail.openings]);
+
+  const buildCleanScenarioInitialState = (): LiveWorldState => {
+    const base = structuredClone(initialStateDraft);
+    const defaultMeters: Record<string, number> = {};
+    for (const m of metaDraft.meters || []) {
+      if (typeof m.defaultValue === 'number' && Number.isFinite(m.defaultValue)) {
+        defaultMeters[m.key] = m.defaultValue;
+      } else {
+        defaultMeters[m.key] = Math.max(0, m.min ?? 0);
+      }
+    }
+    const firstPhaseKey = Object.keys(metaDraft.phaseNames || {})
+      .map((k) => Number(k))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= 20)
+      .sort((a, b) => a - b)[0] ?? 1;
+    const firstPhaseName = metaDraft.phaseNames?.[firstPhaseKey] || '';
+    return {
+      world: {
+        phase: firstPhaseKey,
+        phaseName: firstPhaseName,
+        scriptState: '',
+        eraDate: base.world.eraDate || '开局之日',
+        elapsedDays: 0,
+        elapsedYears: 0,
+        location: base.world.location || '待定地点',
+        ...(base.world.region ? { region: base.world.region } : {}),
+        weather: base.world.weather || '晴',
+      },
+      protagonist: {
+        name: metaDraft.protagonistName || base.protagonist.name || '主角',
+        baseAge: base.protagonist.baseAge ?? 20,
+        age: base.protagonist.baseAge ?? 20,
+        meters: defaultMeters,
+        currentFocus: '',
+      },
+      characters: {},
+      worldEntities: {},
+      buckets: {},
+      modules: {},
+      openLoops: [],
+      tombstones: [],
+      historyDeviations: [],
+      epistemicFacts: [],
+      directiveStates: {},
+    };
+  };
+
+  const submitCreateScenario = async () => {
+    const title = newScenarioTitle.trim();
+    if (!title || !activeScenario || submittingScenario) return;
+    const description = newScenarioDescription.trim() || undefined;
+    setSubmittingScenario(true);
+    try {
+      const ok = copyCurrentScenario
+        ? await onCloneScenario(activeScenario.id, {
+            title,
+            ...(description ? { description } : {}),
+            copyOpenings: true,
+          })
+        : await onCreateScenario({
+            title,
+            ...(description ? { description } : {}),
+            initialState: buildCleanScenarioInitialState(),
+            firstOpening: {
+              title: '序章',
+              description: '新场景的开局序幕',
+              content: '〔时空 · 地点 · 天气〕\n在这里书写该场景的开篇序幕正文……',
+            },
+          });
+      if (ok) {
+        setCreatingScenario(false);
+        setNewScenarioTitle('');
+        setNewScenarioDescription('');
+      }
+    } finally {
+      setSubmittingScenario(false);
+    }
+  };
+
+  const renderScenarioCard = (scenario: WorldPackScenario, index: number) => {
+    const active = scenario.id === activeScenario?.id;
+    const openingsCount = detail.openings.filter((o) => o.scenarioId === scenario.id).length;
+    return (
+      <div
+        key={scenario.id}
+        className="df-surface flex min-w-[180px] flex-1 flex-col gap-1 rounded-xl border p-2.5"
+        style={{
+          borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+          background: active ? 'var(--accent-primary-soft)' : 'var(--bg-elevated)',
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => onSelectScenario(scenario.id)}
+          className="min-w-0 text-left"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 truncate text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
+              {scenario.title}
+            </span>
+            {active && (
+              <span
+                className="df-pill h-4 px-1.5 text-[10px]"
+                style={{ background: 'var(--accent-primary)', color: 'var(--bg-page)' }}
+              >
+                当前
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+            {openingsCount} 条开场白 · 第 {scenario.initialState.world.phase} 阶段
+          </div>
+        </button>
+        <div className="mt-1 flex items-center gap-1">
+          <button
+            type="button"
+            className="df-btn-ghost h-6 w-6 p-0"
+            title="上移场景"
+            aria-label={`上移场景 ${scenario.title}`}
+            disabled={index === 0}
+            onClick={() => {
+              const ids = scenarios.map((s) => s.id);
+              const [moved] = ids.splice(index, 1);
+              ids.splice(index - 1, 0, moved);
+              onReorderScenarios(ids);
+            }}
+          >
+            <ArrowUp className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            className="df-btn-ghost h-6 w-6 p-0"
+            title="下移场景"
+            aria-label={`下移场景 ${scenario.title}`}
+            disabled={index === scenarios.length - 1}
+            onClick={() => {
+              const ids = scenarios.map((s) => s.id);
+              const [moved] = ids.splice(index, 1);
+              ids.splice(index + 1, 0, moved);
+              onReorderScenarios(ids);
+            }}
+          >
+            <ArrowDown className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            className="df-btn-ghost h-6 w-6 p-0"
+            title="复制场景"
+            aria-label={`复制场景 ${scenario.title}`}
+            onClick={() =>
+              onCloneScenario(scenario.id, {
+                title: `${scenario.title} 副本`,
+                description: scenario.description,
+                copyOpenings: true,
+              })
+            }
+          >
+            <Copy className="h-3 w-3" />
+          </button>
+          {scenarios.length > 1 && (
+            <button
+              type="button"
+              className="df-btn-ghost df-btn-ghost-danger h-6 w-6 p-0"
+              title="删除场景"
+              aria-label={`删除场景 ${scenario.title}`}
+              onClick={() => onDeleteScenario(scenario.id)}
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="flex-1 overflow-y-auto p-3 sm:p-6" data-testid="worldpack-opening-panel">
@@ -183,7 +447,131 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
           )}
         </section>
 
-        {/* 2. 作品默认开局初始状态（折叠） */}
+        {/* 2. 开局场景（单场景无感 / 多场景管理） */}
+        <section className="df-card space-y-3 p-4 sm:p-5" data-testid="worldpack-scenario-section">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
+                开局场景（{scenarios.length}）
+              </div>
+              <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                每个场景持有独立完整的历史状态；共享设定改一次全部场景生效
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {!multiScenario && (
+                <button
+                  type="button"
+                  className="df-btn-ghost h-8 gap-1 px-3 text-xs"
+                  onClick={() => setScenarioSettingsOpen((v) => !v)}
+                >
+                  {scenarioSettingsOpen ? '收起场景设置' : '场景设置'}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="add-scenario-btn"
+                className="df-btn-primary h-8 gap-1 px-3 text-xs"
+                onClick={() => setCreatingScenario((v) => !v)}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{multiScenario ? '新增场景' : '新增独立场景（可复制当前）'}</span>
+              </button>
+            </div>
+          </div>
+
+          {multiScenario && (
+            <div className="flex flex-wrap gap-2" data-testid="worldpack-scenario-cards">
+              {scenarios.map((sc, idx) => renderScenarioCard(sc, idx))}
+            </div>
+          )}
+
+          {creatingScenario && (
+            <div
+              className="space-y-2 rounded-xl border p-3"
+              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-page)' }}
+            >
+              <div className="text-xs font-semibold">新增独立开局场景</div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  value={newScenarioTitle}
+                  onChange={(e) => setNewScenarioTitle(e.target.value)}
+                  placeholder="场景标题（如：后期分堂立足期）"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+                <input
+                  value={newScenarioDescription}
+                  onChange={(e) => setNewScenarioDescription(e.target.value)}
+                  placeholder="场景简介（可选）"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                <input
+                  type="checkbox"
+                  checked={copyCurrentScenario}
+                  onChange={(e) => setCopyCurrentScenario(e.target.checked)}
+                />
+                复制当前场景的初始状态与开场白（取消则新建独立空场景 + 默认序幕）
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="df-btn-primary h-8 px-3 text-xs"
+                  disabled={!newScenarioTitle.trim() || submittingScenario}
+                  onClick={() => void submitCreateScenario()}
+                >
+                  {submittingScenario ? '创建中…' : '创建场景'}
+                </button>
+                <button
+                  type="button"
+                  className="df-btn-ghost h-8 px-3 text-xs"
+                  disabled={submittingScenario}
+                  onClick={() => setCreatingScenario(false)}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(multiScenario || scenarioSettingsOpen) && activeScenario && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1.5">
+                <span className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  当前场景标题
+                  {scenarioDirty && (
+                    <span
+                      className="df-pill h-4 px-1.5 text-[10px] font-medium"
+                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--log-warn)' }}
+                    >
+                      未保存
+                    </span>
+                  )}
+                </span>
+                <input
+                  value={scenarioDraft.title}
+                  onChange={(e) => onScenarioDraftChange({ ...scenarioDraft, title: e.target.value })}
+                  placeholder="场景标题（必填）"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  当前场景简介
+                </span>
+                <input
+                  value={scenarioDraft.description}
+                  onChange={(e) => onScenarioDraftChange({ ...scenarioDraft, description: e.target.value })}
+                  placeholder="场景简介（可选）"
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </label>
+            </div>
+          )}
+        </section>
+
+        {/* 3. 当前场景初始状态（折叠） */}
         <section className="df-card space-y-4 p-4 sm:p-5">
           <div className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border-subtle)' }}>
             <button
@@ -195,7 +583,7 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
             >
               <span className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-main)' }}>
                 {initialExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                <span>作品默认开局初始状态</span>
+                <span>{activeScenario ? `「${scenarioDraft.title || activeScenario.title}」初始状态` : '场景初始状态'}</span>
                 {initialStateDirty && (
                   <span
                     className="df-pill h-4.5 px-1.5 text-[10px] font-medium"
@@ -217,15 +605,17 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
           </div>
         </section>
 
-        {/* 3. 开场白列表 */}
+        {/* 4. 当前场景开场白列表 */}
         <section className="df-card space-y-4 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-sm font-bold" style={{ color: 'var(--accent-primary)' }}>
-                开场白（{detail.openings.length}）
+                开场白（{scenarioOpenings.length}）
               </div>
               <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                每条开场白可按需覆盖时间、阶段、主角与初始人物状态；未覆盖项自动继承作品默认初始状态
+                {activeScenario
+                  ? `属于场景「${scenarioDraft.title || activeScenario.title}」；可局部指定首幕落点与天气，其余继承场景初始状态`
+                  : '每条开场白归属于一个开局场景'}
               </p>
             </div>
             <button
@@ -250,9 +640,16 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
 
           <div className="space-y-2" data-testid="worldpack-openings-list">
             {orderedOpenings.map((op, index) => {
+              const previewScenario: WorldPackScenario = activeScenario
+                ? {
+                    ...activeScenario,
+                    title: scenarioDraft.title || activeScenario.title,
+                    initialState: initialStateDraft,
+                  }
+                : { id: '', title: '', initialState: initialStateDraft };
               const eff = resolveEffectiveOpeningPreview({
                 meta: metaDraft,
-                initialState: initialStateDraft,
+                scenario: previewScenario,
                 opening: op,
                 allEntities: detail.entities,
               });
@@ -290,14 +687,6 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
                           默认开局
                         </span>
                       )}
-                      {eff.hasOverrides && (
-                        <span
-                          className="df-pill h-4.5 px-1.5 text-[10px] font-medium"
-                          style={{ background: 'var(--accent-primary-soft)', color: 'var(--accent-primary)' }}
-                        >
-                          已覆盖开局
-                        </span>
-                      )}
                       {!eff.regionMatched && (
                         <span
                           className="df-pill h-4.5 gap-1 px-1.5 text-[10px] font-medium"
@@ -316,22 +705,22 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
                     <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
                       <span>
                         时间：<strong>{eff.effectiveEraDate || '未设置'}</strong>
-                        <span className="ml-1 opacity-70">({eff.eraDateSource === 'override' ? '本开场覆盖' : '继承默认'})</span>
+                        <span className="ml-1 opacity-70">(继承场景)</span>
                       </span>
                       <span className="opacity-35">·</span>
                       <span>
                         阶段：<strong>第 {eff.effectivePhase} 阶段{eff.phaseName ? ` · ${eff.phaseName}` : ''}</strong>
-                        <span className="ml-1 opacity-70">({eff.phaseSource === 'override' ? '本开场覆盖' : '继承默认'})</span>
+                        <span className="ml-1 opacity-70">(继承场景)</span>
                       </span>
                       <span className="opacity-35">·</span>
                       <span>
                         地点：<strong>{eff.effectiveLocation || '未设置'}</strong>
-                        <span className="ml-1 opacity-70">({eff.locationSource === 'override' ? '本开场覆盖' : '继承默认'})</span>
+                        <span className="ml-1 opacity-70">({eff.locationSource === 'override' ? '本开场指定' : '继承场景'})</span>
                       </span>
                       <span className="opacity-35">·</span>
                       <span>
                         天气：<strong>{eff.effectiveWeather || '未设置'}</strong>
-                        <span className="ml-1 opacity-70">({eff.weatherSource === 'override' ? '本开场覆盖' : '继承默认'})</span>
+                        <span className="ml-1 opacity-70">({eff.weatherSource === 'override' ? '本开场指定' : '继承场景'})</span>
                       </span>
                     </div>
                   </button>
@@ -347,7 +736,7 @@ export const WorldPackOpeningPanel: React.FC<Props> = ({
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
-                    {detail.openings.length > 1 && (
+                    {scenarioOpenings.length > 1 && (
                       <button
                         type="button"
                         onClick={() => onDeleteOpening(op.id)}

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowLeft, GitFork, Save, Trash2, X } from 'lucide-react';
 import type { WorldPackRelation } from '../../shared/types.js';
 import { RelationNameCombobox } from './RelationNameCombobox.js';
+import { ScenarioScopeField } from './ScenarioScopeField.js';
 
 export interface WorldPackRelationDrawerProps {
   relation: WorldPackRelation;
@@ -11,6 +12,7 @@ export interface WorldPackRelationDrawerProps {
   dirty: boolean;
   saving: boolean;
   showStoryPhases: boolean;
+  scenarios: Array<{ id: string; title: string }>;
   suggestions: string[];
   onClose: () => void;
   onSave: () => void;
@@ -25,6 +27,7 @@ export const WorldPackRelationDrawer: FC<WorldPackRelationDrawerProps> = ({
   dirty,
   saving,
   showStoryPhases,
+  scenarios,
   suggestions,
   onClose,
   onSave,
@@ -156,6 +159,12 @@ export const WorldPackRelationDrawer: FC<WorldPackRelationDrawerProps> = ({
               className="df-input w-full p-3 text-xs leading-relaxed"
             />
           </label>
+
+          <ScenarioScopeField
+            scenarios={scenarios}
+            value={relation.scenarioIds}
+            onChange={(next) => onPatch({ scenarioIds: next })}
+          />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {showStoryPhases && (

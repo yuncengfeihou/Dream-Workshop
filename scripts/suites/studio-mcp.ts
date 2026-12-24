@@ -2,7 +2,7 @@
  * DreamForge 创作工坊零依赖 Stdio MCP Server（JSON-RPC 2.0，NDJSON on stdin/stdout）。
  *
  * 边界铁律：
- * - 严格暴露 16 个高内聚创作工坊工具，100% 复用 studio-bridge.ts；
+ * - 严格暴露 17 个高内聚创作工坊工具，100% 复用 studio-bridge.ts；
  * - 绝不直连 SQLite，不暴露删存档、推演写存档或读写 API Key 接口；
  * - stdout 仅输出合法 JSON-RPC 消息，一切错误/诊断日志只写 stderr。
  */
@@ -65,7 +65,7 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
   },
   {
     name: 'df_worldpack_get',
-    description: '读取指定世界包的元信息、能力开关与词条/关系/开场白摘要（可选返回完整实体数组）。',
+    description: '读取指定世界包的元信息、能力开关、开局场景与词条/关系/开场白摘要（可选返回完整实体数组）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -78,11 +78,11 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
   },
   {
     name: 'df_worldpack_validate_json',
-    description: '离线校验 WorldPack JSON v5（严格 Zod + 23 项 WorldPackLinter），无需启动服务端。',
+    description: '离线校验 WorldPack JSON v6（严格 Zod + 26 项 WorldPackLinter），无需启动服务端。',
     inputSchema: {
       type: 'object',
       properties: {
-        payload: { type: 'object', description: 'WorldPack JSON v5 对象（与 filePath 二选一）' },
+        payload: { type: 'object', description: 'WorldPack JSON v6 对象（与 filePath 二选一）' },
         filePath: { type: 'string', description: '本地 JSON 文件路径（与 payload 二选一）' },
       },
       additionalProperties: false,
@@ -90,11 +90,11 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
   },
   {
     name: 'df_worldpack_import_json',
-    description: '先离线校验再导入 WorldPack JSON v5（始终分配新作品 ID，不覆盖源作品）。',
+    description: '先离线校验再导入 WorldPack JSON v6（始终分配新作品 ID，不覆盖源作品）。',
     inputSchema: {
       type: 'object',
       properties: {
-        payload: { type: 'object', description: 'WorldPack JSON v5 对象（与 filePath 二选一）' },
+        payload: { type: 'object', description: 'WorldPack JSON v6 对象（与 filePath 二选一）' },
         filePath: { type: 'string', description: '本地 JSON 文件路径（与 payload 二选一）' },
       },
       additionalProperties: false,
@@ -102,15 +102,33 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
   },
   {
     name: 'df_worldpack_patch',
-    description: '增量更新世界包的 meta 和/或 initialState（清空可空字段请显式传 null 或 ""）。',
+    description: '增量更新世界包的 meta 和/或指定场景 initialState（清空可空字段请显式传 null 或 ""）。',
     inputSchema: {
       type: 'object',
       properties: {
         worldPackId: { type: 'string', description: '世界包 ID' },
         metaPatch: { type: 'object', description: 'PATCH /api/worldpacks/:id/meta 补丁对象' },
-        initialStatePatch: { type: 'object', description: 'PATCH /api/worldpacks/:id/initial-state 补丁对象' },
+        scenarioId: { type: 'string', description: '目标场景 ID（配合 scenarioPatch 使用）' },
+        scenarioPatch: { type: 'object', description: 'PATCH /api/worldpacks/:id/scenarios/:scenarioId 补丁对象' },
       },
       required: ['worldPackId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'df_worldpack_scenarios',
+    description: '管理世界包开局场景：list / create / update / clone / delete / reorder。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        worldPackId: { type: 'string' },
+        action: { type: 'string', enum: ['list', 'create', 'update', 'clone', 'delete', 'reorder'] },
+        scenarioId: { type: 'string' },
+        scenario: { type: 'object', description: 'create 场景对象（含 firstOpening）或 update 补丁' },
+        cloneOptions: { type: 'object', description: 'clone 参数（title / copyOpenings / firstOpening）' },
+        orderedIds: { type: 'array', items: { type: 'string' }, description: 'reorder 完整场景 ID 顺序' },
+      },
+      required: ['worldPackId', 'action'],
       additionalProperties: false,
     },
   },
@@ -160,6 +178,7 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
         opening: { type: 'object' },
         openings: { type: 'array', items: { type: 'object' } },
         openingId: { type: 'string' },
+        scenarioId: { type: 'string', description: 'list 时按所属场景筛选' },
       },
       required: ['worldPackId', 'action'],
       additionalProperties: false,
@@ -167,7 +186,7 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
   },
   {
     name: 'df_worldpack_lint',
-    description: '对世界包运行 23 项静态契约体检（可传 draft 做无副作用差量预检并获取 blockingErrors）。',
+    description: '对世界包运行 26 项静态契约体检（可传 draft 做无副作用差量预检并获取 blockingErrors）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -187,6 +206,8 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
         worldPackId: { type: 'string' },
         draftMeta: { type: 'object' },
         baseSaveId: { type: 'string' },
+        scenarioId: { type: 'string' },
+        openingId: { type: 'string' },
         overrides: {
           type: 'object',
           description: '可选状态覆写：{ phase?, elapsedDays?, currentRegion?, metrics?, modules?, worldEntities?, characters?, directiveStates? }',
@@ -345,14 +366,47 @@ async function dispatchToolCall(
     case 'df_worldpack_patch': {
       const wpId = reqString(args, 'worldPackId');
       const metaPatch = optObject(args, 'metaPatch');
-      const initialStatePatch = optObject(args, 'initialStatePatch');
-      if (!metaPatch && !initialStatePatch) {
-        throw new Error('metaPatch 与 initialStatePatch 至少需提供一项');
+      const scenarioId = optString(args, 'scenarioId');
+      const scenarioPatch = optObject(args, 'scenarioPatch');
+      if (!metaPatch && !scenarioPatch) {
+        throw new Error('metaPatch 与 scenarioPatch 至少需提供一项');
       }
       const out: Record<string, unknown> = {};
       if (metaPatch) out.meta = await client.patchWorldPackMeta(wpId, metaPatch);
-      if (initialStatePatch) out.initialState = await client.patchWorldPackInitialState(wpId, initialStatePatch);
+      if (scenarioPatch) {
+        if (!scenarioId) throw new Error('scenarioPatch 必须同时提供 scenarioId');
+        out.scenario = await client.updateScenario(wpId, scenarioId, scenarioPatch);
+      }
       result = out;
+      break;
+    }
+
+    case 'df_worldpack_scenarios': {
+      const wpId = reqString(args, 'worldPackId');
+      const action = reqString(args, 'action');
+      if (action === 'list') {
+        result = await client.listScenarios(wpId);
+      } else if (action === 'create') {
+        const scenario = optObject(args, 'scenario');
+        if (!scenario) throw new Error('create 需提供 scenario（含 title / initialState / firstOpening）');
+        result = await client.createScenario(wpId, scenario);
+      } else if (action === 'update') {
+        const scenarioId = reqString(args, 'scenarioId');
+        const scenario = optObject(args, 'scenario');
+        if (!scenario) throw new Error('update 需提供 scenario 补丁');
+        result = await client.updateScenario(wpId, scenarioId, scenario);
+      } else if (action === 'clone') {
+        const scenarioId = reqString(args, 'scenarioId');
+        const cloneOptions = optObject(args, 'cloneOptions') ?? {};
+        result = await client.cloneScenario(wpId, scenarioId, cloneOptions);
+      } else if (action === 'delete') {
+        result = await client.deleteScenario(wpId, reqString(args, 'scenarioId'));
+      } else if (action === 'reorder') {
+        if (!Array.isArray(args.orderedIds)) throw new Error('reorder 需提供 orderedIds 数组');
+        result = await client.reorderScenarios(wpId, args.orderedIds.map((x) => String(x)));
+      } else {
+        throw new Error(`非法 action：${action}`);
+      }
       break;
     }
 
@@ -407,7 +461,11 @@ async function dispatchToolCall(
       const wpId = reqString(args, 'worldPackId');
       const action = reqString(args, 'action');
       if (action === 'list') {
-        result = await client.listOpenings(wpId);
+        const listed = await client.listOpenings(wpId);
+        const scenarioFilter = optString(args, 'scenarioId');
+        result = scenarioFilter
+          ? { openings: listed.openings.filter((o) => isPlainObject(o) && o.scenarioId === scenarioFilter) }
+          : listed;
       } else if (action === 'upsert') {
         if (Array.isArray(args.openings)) {
           result = await client.upsertOpenings(wpId, args.openings.filter(isPlainObject));
@@ -433,9 +491,13 @@ async function dispatchToolCall(
       const body: Record<string, unknown> = {};
       const draftMeta = optObject(args, 'draftMeta');
       const baseSaveId = optString(args, 'baseSaveId');
+      const scenarioId = optString(args, 'scenarioId');
+      const openingId = optString(args, 'openingId');
       const overrides = optObject(args, 'overrides');
       if (draftMeta) body.draftMeta = draftMeta;
       if (baseSaveId) body.baseSaveId = baseSaveId;
+      if (scenarioId) body.scenarioId = scenarioId;
+      if (openingId) body.openingId = openingId;
       if (overrides) body.overrides = overrides;
       result = await client.simulateWorldPack(wpId, body);
       break;
@@ -554,7 +616,7 @@ export async function handleJsonRpcMessage(
         capabilities: { tools: {} },
         serverInfo: {
           name: 'dreamforge-studio-mcp',
-          version: '0.16.0',
+          version: '0.17.0',
         },
       },
     };

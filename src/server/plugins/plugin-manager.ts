@@ -24,6 +24,7 @@ import {
   writeMediaAtomically,
 } from '../db/save-media.js';
 import type { WorldPackStore } from '../db/worldpack.js';
+import { filterWorldPackForScenario } from '../../shared/opening-state.js';
 import { projectSaveStateWithIdentity } from '../engine/opening-state.js';
 import { SaveLifecycleHttpError, type SaveLifecycleService } from '../engine/save-lifecycle.js';
 import { SaveBusyError } from '../engine/orchestrator.js';
@@ -1525,12 +1526,16 @@ export class PluginManager {
     const store = this.openSave(saveId);
     const meta = store.getMeta();
     const wp = this.openWorldPack(meta.worldPackId);
+    const scoped = filterWorldPackForScenario(
+      { meta: wp.getMeta(), entities: wp.listEntities() },
+      meta.scenarioId,
+    );
     const targetTurnId =
       typeof params.turnId === 'string' && params.turnId.trim() ? params.turnId.trim() : meta.headTurnId;
     const projected = projectSaveStateWithIdentity({
       saveStore: store,
-      meta: wp.getMeta(),
-      allEntities: wp.listEntities(),
+      meta: scoped.meta,
+      allEntities: scoped.entities,
       targetTurnId,
     });
     return projected.state;

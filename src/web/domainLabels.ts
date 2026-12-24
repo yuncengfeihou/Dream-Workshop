@@ -182,6 +182,9 @@ const LINT_CODE_LABELS: Record<WorldPackLintIssue['code'], string> = {
   EFFECT_DANGLING_REF: '结算效果引用不存在',
   EFFECT_CAPABILITY_DISABLED: '结算效果依赖的能力未开启',
   UNREACHABLE_AUTO_ENTITY: '自动触发词条无法命中',
+  UNKNOWN_SCENARIO_REF: '引用了不存在的开局场景',
+  SCENARIO_WITHOUT_OPENING: '开局场景缺少开场白',
+  SCENARIO_STATE_INVALID: '开局场景初始状态非法',
 };
 
 const LINT_MESSAGE_TERM_REPLACEMENTS: Array<[RegExp, string]> = [
@@ -222,7 +225,8 @@ const LINT_MESSAGE_TERM_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bstoryDirectives\b/g, '剧情触发器'],
   [/\bcharacterMetrics\b/g, '角色数值条'],
   [/\bfactionMetrics\b/g, '势力数值条'],
-  [/\binitialStateOverrides\b/g, '开局初始状态覆盖'],
+  [/\bscenarioIds\b/g, '适用场景'],
+  [/\bscenarioId\b/g, '开局场景'],
   [/\bregionAssets\b/g, '大区背景'],
   [/\buiExtensions\b/g, '作品微件'],
   [/\bguardrailRules\b/g, '成文质检规则'],

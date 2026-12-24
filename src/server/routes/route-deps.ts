@@ -7,6 +7,7 @@ import type {
   WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
+  WorldPackScenario,
 } from '../../shared/types.js';
 import type { CanonRagStore } from '../db/canon-rag.js';
 import type { SaveStore } from '../db/save-store.js';
@@ -26,12 +27,13 @@ import type { PluginTaskEpochManager } from '../plugins/task-epoch.js';
 
 export type WorldPackEntityInput = Omit<
   Partial<WorldPackEntity>,
-  'region' | 'triggers' | 'maxPhase' | 'physiologyAnchor'
+  'region' | 'triggers' | 'maxPhase' | 'physiologyAnchor' | 'scenarioIds'
 > & {
   region?: string | null;
   triggers?: EntityTriggers | null;
   maxPhase?: number | string | null;
   physiologyAnchor?: string | null;
+  scenarioIds?: string[] | null;
 };
 
 export interface LogRouteDeps {
@@ -104,6 +106,8 @@ export interface WorldPackCrudRouteDeps {
 export interface WorldPackEditorRouteDeps {
   app: Hono;
   openWorldPack: (rawId: string) => WorldPackStore;
+  savesDir: string;
+  openSave: (rawId: string) => SaveStore;
   presetEngine: PresetEngine;
   normalizeWorldPackEntityInput: <T extends WorldPackEntityInput>(raw: T) => T;
   formatZodIssues: (error: z.ZodError) => Array<{ path: string; message: string }>;
@@ -119,6 +123,7 @@ export interface SaveDetailResponse {
   };
   worldPackMeta: WorldPackMeta;
   worldPackOpenings: WorldPackOpening[];
+  worldPackScenarios?: WorldPackScenario[];
   hasReferenceCanon: boolean;
   turns: ReturnType<SaveStore['getTurnsByIds']>;
   eventsByTurn: ReturnType<SaveStore['getTurnEventsBatch']>;

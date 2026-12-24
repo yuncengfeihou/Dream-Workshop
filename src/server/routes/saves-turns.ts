@@ -14,6 +14,7 @@ import { validateUserStateEventsAgainstMeta } from '../engine/context/user-state
 import { computeSaveLiveDiagnostics } from '../engine/context/live-diagnostics.js';
 import { resolveEffectiveNarrativeCadence } from '../engine/context/story-director.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../engine/entity-canonicalizer.js';
+import { filterWorldPackForScenario } from '../../shared/opening-state.js';
 import { getSaveRuntimeWorldPackMeta, projectSaveStateWithIdentity } from '../engine/opening-state.js';
 import { resolveStickyCurrentRegion } from '../engine/pass0-compiler.js';
 import { parseManualStateInstruction, resyncTurnAftermath } from '../engine/pass3-aftermath.js';
@@ -221,7 +222,11 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
       run: async (store, meta, validated) => {
         const saveId = meta.id;
         const { wp, preset, turn } = validated;
-        const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
+        const scopedWp = filterWorldPackForScenario(
+          { meta: wp.getMeta(), entities: wp.listEntities() },
+          meta.scenarioId,
+        );
+        const wpMeta = getSaveRuntimeWorldPackMeta(store, scopedWp.meta, scopedWp.entities, meta.headTurnId);
         const resyncHolder: { resynced: Awaited<ReturnType<typeof resyncTurnAftermath>> | null } = {
           resynced: null,
         };
@@ -234,7 +239,7 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
           task: async (signal) => {
             resyncHolder.resynced = await resyncTurnAftermath({
               meta: wpMeta,
-              worldPackEntities: wp.listEntities(),
+              worldPackEntities: scopedWp.entities,
               preset,
               presetEngine,
               saveStore: store,
@@ -312,10 +317,14 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
       abortCopilot: true,
       run: async (store, meta) => {
         const wp = openWorldPack(meta.worldPackId);
-        const allEntities = wp.listEntities();
+        const scopedWp = filterWorldPackForScenario(
+          { meta: wp.getMeta(), entities: wp.listEntities() },
+          meta.scenarioId,
+        );
+        const allEntities = scopedWp.entities;
         const projected = projectSaveStateWithIdentity({
           saveStore: store,
-          meta: wp.getMeta(),
+          meta: scopedWp.meta,
           allEntities,
           targetTurnId: meta.headTurnId,
         });
@@ -517,15 +526,19 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
           );
         }
         const wp = openWorldPack(meta.worldPackId);
-        const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
+        const scopedWp = filterWorldPackForScenario(
+          { meta: wp.getMeta(), entities: wp.listEntities() },
+          meta.scenarioId,
+        );
+        const wpMeta = getSaveRuntimeWorldPackMeta(store, scopedWp.meta, scopedWp.entities, meta.headTurnId);
         const refCheck = validateUserStateEventsAgainstMeta(parsedPayloads, wpMeta);
         if (!refCheck.ok) {
           throw new SaveLifecycleHttpError(refCheck.error, 400, 'INVALID_STATE_EVENT_REF');
         }
-        return { wp, wpMeta };
+        return { wp, wpMeta, scopedEntities: scopedWp.entities };
       },
-      run: (store, meta, { wp, wpMeta }) => {
-        const allEntities = wp.listEntities();
+      run: (store, meta, { wp, wpMeta, scopedEntities }) => {
+        const allEntities = scopedEntities;
         const curState = projectCanonicalState(store, wp, meta.headTurnId);
         const canon = new EntityCanonicalizer({ entities: allEntities, state: curState });
         const weCanon = new WorldEntityCanonicalizer({ entities: allEntities, state: curState });

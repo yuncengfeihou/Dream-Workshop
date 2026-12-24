@@ -1673,6 +1673,7 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
                   bookmarked={bookmarkedTurnIds.has(turn.id)}
                   totalTurns={headTurn?.turnIndex ?? -1}
                   worldPackOpenings={activeSave.worldPackOpenings}
+                  worldPackScenarios={activeSave.worldPackScenarios}
                   activeOpeningId={activeSave.meta.openingId}
                   switchingOpening={switchingOpening}
                   onSwitchOpening={(openingId) => void onSwitchOpening(openingId)}
@@ -1880,6 +1881,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
           <div className="h-full shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <SandboxDrawer
               worldPackMeta={activeSave.worldPackMeta}
+              scenarioCount={activeSave.worldPackScenarios?.length ?? 1}
+              currentScenarioTitle={activeSave.worldPackScenarios?.find((sc) => sc.id === activeSave.meta.scenarioId)?.title}
               hasReferenceCanon={activeSave.hasReferenceCanon}
               currentRegion={activeSave.currentRegion}
               state={activeSave.state}
@@ -1911,6 +1914,8 @@ export const PlayWorkspace: React.FC<Props> = React.memo(({
       {drawerOpen && !isCompactViewport && (
         <SandboxDrawer
           worldPackMeta={activeSave.worldPackMeta}
+          scenarioCount={activeSave.worldPackScenarios?.length ?? 1}
+          currentScenarioTitle={activeSave.worldPackScenarios?.find((sc) => sc.id === activeSave.meta.scenarioId)?.title}
           hasReferenceCanon={activeSave.hasReferenceCanon}
           currentRegion={activeSave.currentRegion}
           state={activeSave.state}

@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）创作工坊资产 Schema 与开发规范
 
-> **适用版本**：`DreamForge v0.16.0`\
-> **版本常量真源**：`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5` / WorldPack 导入导出 JSON `version = 5` / 静态业务路由 `144` 条\
+> **适用版本**：`DreamForge v0.17.0`\
+> **版本常量真源**：`SAVE_SCHEMA_VERSION = 11` / `WORLDPACK_SCHEMA_VERSION = 7` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5` / WorldPack 导入导出 JSON `version = 6` / 静态业务路由 `150` 条\
 > **源码真源**：[`worldpack-schemas.ts`](../../src/shared/worldpack-schemas.ts)、[`worldpack-initial-state.ts`](../../src/shared/worldpack-initial-state.ts)、[`worldpack-linter.ts`](../../src/shared/worldpack-linter.ts)、[`types.ts`](../../src/shared/types.ts)、[`text-rules.ts`](../../src/shared/text-rules.ts)、[`preset-engine.ts`](../../src/server/preset/preset-engine.ts)\
 > **文档定位**：面向**高级创作者与 AI Agent** 的精确字段契约、校验规则与 REST API 速查表。若需了解产品心智模型与交互流程，请先阅读 [造梦工坊产品与创作手册.md](./造梦工坊产品与创作手册.md)。
 
@@ -16,52 +16,66 @@
 3. **常驻词条与静态基因**：`activationPolicy: "always"` 仅承载永不腐烂的世界公理与硬规则，严禁挂载易变条件；人物词条坚持一实体一行、静动剥离。
 4. **冷热槽位缓存隔离**：预设 `system_top` / `before_history` 属 L0 极冷前缀，严禁使用随机宏；动态扰动与临笔自查放 `after_history` / `post_action`。
 5. **占位符与身份解耦**：作品默认主角放 `protagonistMode` + `defaultProtagonistProfile`，文本与关系端点统一使用 `{{user}}` / `{{protagonist}}`。
-6. **写前契约守卫**：所有 WorldPack 资产须通过 Zod 校验与 23 项 `WorldPackLinter`（`error = 0`）方可导入运行。
+6. **写前契约守卫**：所有 WorldPack 资产须通过 Zod 校验与 26 项 `WorldPackLinter`（`error = 0`）方可导入运行。
 
 ---
 
-## 一、WorldPack JSON v5 整体结构树与最小合法模板
+## 一、WorldPack JSON v6 整体结构树与最小合法模板
 
 ### 1.1 层级结构树
 
 ```text
 worldpack.json (WorldPackJsonImportSchema)
 ├── format: "dreamforge-worldpack-json"         # 必填字面量
-├── version: 5                                  # 必填字面量（对应内部 WORLDPACK_SCHEMA_VERSION = 6）
+├── version: 6                                  # 必填字面量（对应内部 WORLDPACK_SCHEMA_VERSION = 7）
 ├── exportedAt?: number                         # 可选时间戳（毫秒）
 ├── meta (WorldPackMetaSchema, id 可选)          # 作品档案、7项能力开关、指标、模块、指令、技能、UI与质检
-├── initialState (LiveWorldStateSchema)         # 开局世界态（world / protagonist / characters / worldEntities / buckets / modules / openLoops / tombstones / historyDeviations / epistemicFacts）
-├── openings[] (≥1 条, WorldPackOpeningSchema)  # 首条即默认开局，支持稀疏覆盖 initialStateOverrides
-├── entities[] (WorldPackEntitySchema)          # 设定词条（人物 / 机构 / 事件 / 秘辛 / 地点 / 规则 / 文化 / 道具）
-├── relations[] (WorldPackRelationSchema)       # 实体关系边（支持 autoPull 与 {{user}}）
+├── scenarios[] (≥1 条, WorldPackScenarioSchema)# 独立开局场景：id / title / description? / initialState 完整世界态
+├── openings[] (≥1 条, WorldPackOpeningSchema)  # 必填 scenarioId 绑定所属场景；initialLocation / initialWeather 局部指定
+├── entities[] (WorldPackEntitySchema)          # 设定词条；可选 scenarioIds 限定适用场景（省略或 [] = 全场景共享）
+├── relations[] (WorldPackRelationSchema)       # 实体关系边（支持 autoPull、{{user}} 与 scenarioIds）
 └── bundledPreset? (BundledPresetDocumentSchema)# 可选，随包绑定并导入为该作品专属 PresetDocument v5
 ```
 
 > **导入行为**：`POST /api/worldpacks/import-json` 会执行严格 Zod 校验 + `lintWorldPack`（存在任何 `error` 返回 HTTP 400），并始终分配新作品 ID（绝不覆盖源作品）。若含 `bundledPreset`，自动创建专属预设且强制将其名称对齐 `meta.title`。
 
-### 1.2 最小合法可导入 JSON v5 模板（0 error / 0 warn）
+### 1.2 最小合法可导入 JSON v6 模板（0 error / 0 warn）
 
 以下示例以原创虚构故事《霜港雾灯》构建，**可直接通过 `WorldPackJsonImportSchema.safeParse` 与 `lintWorldPack`（0 error / 0 warn）**：
 
 ```json
 {
   "format": "dreamforge-worldpack-json",
-  "version": 5,
+  "version": 6,
   "meta": {
-    "schemaVersion": 6,
+    "schemaVersion": 7,
     "id": "wp_frostharbor_demo",
     "title": "霜港雾灯",
     "description": "原创悬疑调查示例作品：围绕旧港区雾灯与失踪船日志展开。",
     "author": "DreamForge",
-    "tags": ["悬疑", "调查"],
+    "tags": [
+      "悬疑",
+      "调查"
+    ],
     "workKind": "original",
     "capabilities": {
       "referenceTimeline": false,
       "storyPhases": true,
       "calendarAging": false,
       "regions": true,
-      "worldEntities": { "enabled": true, "kinds": ["place", "item", "rule"] },
-      "entityMetrics": { "protagonist": true, "character": false, "faction": false },
+      "worldEntities": {
+        "enabled": true,
+        "kinds": [
+          "place",
+          "item",
+          "rule"
+        ]
+      },
+      "entityMetrics": {
+        "protagonist": true,
+        "character": false,
+        "faction": false
+      },
       "directives": true
     },
     "protagonistName": "陆寻",
@@ -94,8 +108,16 @@ worldpack.json (WorldPackJsonImportSchema)
         "label": "调查笔记",
         "schema": "kv_map",
         "fields": [
-          { "key": "lighthouse_log", "label": "灯塔日志", "chroniclerWrite": "full" },
-          { "key": "suspect_note", "label": "嫌疑推断", "chroniclerWrite": "full" }
+          {
+            "key": "lighthouse_log",
+            "label": "灯塔日志",
+            "chroniclerWrite": "full"
+          },
+          {
+            "key": "suspect_note",
+            "label": "嫌疑推断",
+            "chroniclerWrite": "full"
+          }
         ],
         "chroniclerRule": "仅记录本回已查明的客观线索，不得凭空猜测未揭晓真相。",
         "showInPrompt": true,
@@ -111,9 +133,16 @@ worldpack.json (WorldPackJsonImportSchema)
         "kind": "condition_rule",
         "lifecycle": "once",
         "condition": {
-          "requiredRegions": ["旧港区"],
+          "requiredRegions": [
+            "旧港区"
+          ],
           "metricChecks": [
-            { "scope": "protagonist", "key": "clue", "op": "gte", "value": 3 }
+            {
+              "scope": "protagonist",
+              "key": "clue",
+              "op": "gte",
+              "value": 3
+            }
           ]
         },
         "instruction": "当调查逼近核心时，港口巡防宣布旧港区夜间戒严，灯塔入口增派暗哨。",
@@ -129,8 +158,24 @@ worldpack.json (WorldPackJsonImportSchema)
       }
     ],
     "regions": [
-      { "id": "reg_harbor", "name": "旧港区", "aliases": ["码头", "灯塔"], "description": "潮湿的货运旧码头与雾灯所在" },
-      { "id": "reg_uptown", "name": "上城区", "aliases": ["钟楼", "档案局"], "description": "报社与市政档案集中地" }
+      {
+        "id": "reg_harbor",
+        "name": "旧港区",
+        "aliases": [
+          "码头",
+          "灯塔"
+        ],
+        "description": "潮湿的货运旧码头与雾灯所在"
+      },
+      {
+        "id": "reg_uptown",
+        "name": "上城区",
+        "aliases": [
+          "钟楼",
+          "档案局"
+        ],
+        "description": "报社与市政档案集中地"
+      }
     ],
     "uiConfig": {
       "themePreset": "classic_ink",
@@ -145,50 +190,69 @@ worldpack.json (WorldPackJsonImportSchema)
     "guardrailEnabled": false,
     "guardrailRules": []
   },
-  "initialState": {
-    "world": {
-      "phase": 1,
-      "phaseName": "起雾初查",
-      "scriptState": "",
-      "eraDate": "雾历 104 年 11 月 3 日",
-      "elapsedDays": 0,
-      "elapsedYears": 0,
-      "location": "旧港区·雾灯码头",
-      "region": "旧港区",
-      "weather": "大雾微雨"
-    },
-    "protagonist": {
-      "name": "陆寻",
-      "baseAge": 26,
-      "age": 26,
-      "meters": { "clue": 1 },
-      "currentFocus": "查明昨晚雾灯短暂熄灭的原因"
-    },
-    "characters": {
-      "沈砚": {
-        "status": "活跃",
-        "role": "旧港区守灯人",
-        "attitude": "礼貌克制，对公会来人保持距离",
-        "delta": "",
-        "region": "旧港区",
-        "tier": "core",
-        "cse": { "core": "沉默寡言，极重规矩", "adaptive": "只在确认对方守信后才透出口风", "situational": "刚熬完夜班，眉宇间藏着疲惫" },
-        "directedStances": {},
-        "cseHistory": []
+  "scenarios": [
+    {
+      "id": "scenario_default",
+      "title": "默认开局",
+      "description": "雾夜码头起步的完整初始世界态",
+      "initialState": {
+        "world": {
+          "phase": 1,
+          "phaseName": "起雾初查",
+          "scriptState": "",
+          "eraDate": "雾历 104 年 11 月 3 日",
+          "elapsedDays": 0,
+          "elapsedYears": 0,
+          "location": "旧港区·雾灯码头",
+          "region": "旧港区",
+          "weather": "大雾微雨"
+        },
+        "protagonist": {
+          "name": "陆寻",
+          "baseAge": 26,
+          "age": 26,
+          "meters": {
+            "clue": 1
+          },
+          "currentFocus": "查明昨晚雾灯短暂熄灭的原因"
+        },
+        "characters": {
+          "沈砚": {
+            "status": "活跃",
+            "role": "旧港区守灯人",
+            "attitude": "礼貌克制，对公会来人保持距离",
+            "delta": "",
+            "region": "旧港区",
+            "tier": "core",
+            "cse": {
+              "core": "沉默寡言，极重规矩",
+              "adaptive": "只在确认对方守信后才透出口风",
+              "situational": "刚熬完夜班，眉宇间藏着疲惫"
+            },
+            "directedStances": {},
+            "cseHistory": []
+          }
+        },
+        "worldEntities": {},
+        "buckets": {},
+        "modules": {
+          "case_notes": {
+            "kind": "kv_map",
+            "entries": {
+              "lighthouse_log": "11 月 2 日夜雾灯熄灭 14 分钟"
+            }
+          }
+        },
+        "openLoops": [],
+        "tombstones": [],
+        "historyDeviations": [],
+        "epistemicFacts": []
       }
-    },
-    "worldEntities": {},
-    "buckets": {},
-    "modules": {
-      "case_notes": { "kind": "kv_map", "entries": { "lighthouse_log": "11 月 2 日夜雾灯熄灭 14 分钟" } }
-    },
-    "openLoops": [],
-    "tombstones": [],
-    "historyDeviations": [],
-    "epistemicFacts": []
-  },
+    }
+  ],
   "openings": [
     {
+      "scenarioId": "scenario_default",
       "id": "opening_harbor_mist",
       "title": "雾夜码头",
       "description": "从旧港区码头开始调查灯塔异常。",
@@ -225,16 +289,26 @@ worldpack.json (WorldPackJsonImportSchema)
       "entityScope": "single",
       "minPhase": 1,
       "maxPhase": null,
-      "mvuNames": ["沈砚"],
-      "aliases": ["老沈", "守灯人"],
-      "keywords": ["灯塔", "守灯"],
+      "mvuNames": [
+        "沈砚"
+      ],
+      "aliases": [
+        "老沈",
+        "守灯人"
+      ],
+      "keywords": [
+        "灯塔",
+        "守灯"
+      ],
       "card": "旧港区资深守灯人，说话言简意赅，握有近十年灯塔值守日志，对公会调查员心存戒备。",
       "content": "沈砚守了旧港区雾灯十六年，左手指节有陈年冻伤。说话多用短句，习惯把关键话埋在天气与潮汐提醒里。",
       "activationPolicy": "semantic",
       "directoryVisibility": "auto",
       "shortHook": "旧港区守灯人，握有值守日志",
       "region": "旧港区",
-      "attachedLocations": ["雾灯码头"],
+      "attachedLocations": [
+        "雾灯码头"
+      ],
       "triggers": null,
       "priority": 80
     },
@@ -245,16 +319,25 @@ worldpack.json (WorldPackJsonImportSchema)
       "entityScope": "single",
       "minPhase": 1,
       "maxPhase": null,
-      "mvuNames": ["林雾"],
-      "aliases": ["林编辑"],
-      "keywords": ["报社", "档案"],
+      "mvuNames": [
+        "林雾"
+      ],
+      "aliases": [
+        "林编辑"
+      ],
+      "keywords": [
+        "报社",
+        "档案"
+      ],
       "card": "上城区港闻报编辑，消息灵通，擅长从旧报纸版面与船期表里拼凑线索。",
       "content": "林雾掌管港闻报社会版，语速快、讲交换条件，愿意用档案室通行条换取一手现场消息。",
       "activationPolicy": "semantic",
       "directoryVisibility": "auto",
       "shortHook": "上城区报社编辑，情报交换者",
       "region": "上城区",
-      "attachedLocations": ["港闻报社"],
+      "attachedLocations": [
+        "港闻报社"
+      ],
       "triggers": null,
       "priority": 60
     }
@@ -275,20 +358,20 @@ worldpack.json (WorldPackJsonImportSchema)
 
 ### 1.3 `PATCH` 可空清空协议（重要）
 
-在所有增量更新端点（`PATCH /api/worldpacks/:id/meta`、`PATCH /api/worldpacks/:id/initial-state`、`PATCH /api/presets/:id`、`PATCH /api/saves/:id/open-loops/:loopId` 等）中：
+在所有增量更新端点（`PATCH /api/worldpacks/:id/meta`、`PATCH /api/worldpacks/:id/scenarios/:scenarioId`、`PATCH /api/presets/:id`、`PATCH /api/saves/:id/open-loops/:loopId` 等）中：
 
 - **JSON 会自动剥离 `undefined`**：想保留原值时省略该键；
 - **想清空/删键回落默认时，必须显式传 `null` 或 `""`**（如 `description: null`、`defaultProtagonistProfile: null`、`uiConfig.coverAsset: null`、`uiConfig.ambientAsset: null`、`protagonist.meters[key]: null`、`targetMaxChars: null`、`narrativeCadence: "auto"` 或 `null`、`maxIncreasePerTurn: null`）。
 
 ---
 
-## 二、`WorldPackMeta`（v6）全字段规格
+## 二、`WorldPackMeta`（v7）全字段规格
 
 ### 2.1 基础信息与主角解耦
 
 | 字段 | 类型 / 约束 | 必填 | 说明 |
 | :--- | :--- | :---: | :--- |
-| `schemaVersion` | 字面量 `6` | 是 | 当前内部表结构版本 |
+| `schemaVersion` | 字面量 `7` | 是 | 当前内部表结构版本 |
 | `id` | `string` (min 1) | 是（导入 JSON 可选） | 世界包唯一标识 |
 | `title` | `string` (min 1) | 是 | 作品名；专属预设名称强制同步等于此值 |
 | `description` | `string` (max 2000)，PATCH 支持 `null` | 否 | 仅书架与工坊展示，**不注入 AI 上下文** |
@@ -377,6 +460,7 @@ worldpack.json (WorldPackJsonImportSchema)
 | 字段 | 类型 / 枚举 | 约束 |
 | :--- | :--- | :--- |
 | `id` / `title` | `string` (min 1) | 唯一指令 ID / 标题 |
+| `scenarioIds` | `string[]?` | 适用场景白名单：省略或 `[]` = 永久全场景共享（含未来新建场景）；非空仅对列出场景可见 |
 | `kind` | `"scheduled_event" \| "stage_shift" \| "condition_rule" \| "ending" \| "custom"` | 未开天眼的灵感助手（Copilot）仅透出 `"condition_rule"` |
 | `lifecycle` | `"once" \| "persistent" \| "until_resolved"` | `persistent` 不写入 `directiveStates` |
 | `priority` | `number?` | 排序权重 |
@@ -423,33 +507,42 @@ worldpack.json (WorldPackJsonImportSchema)
 | `triggers` | `ConditionSpec \| null \| undefined` | 硬防剧透门控条件 |
 | `priority` | `number` | 越高越靠前（`listEntities()` 与 `renderConstantLore()` 均按 `priority DESC, id ASC`） |
 | `physiologyAnchor` | `string \| null \| undefined` | 可选外貌/生理锚点 |
+| `scenarioIds` | `string[]?` | 适用场景白名单：省略或 `[]` = 永久全场景共享（含未来新建场景）；非空仅对列出场景可见 |
 
 ### 4.2 `WorldPackRelation`（关系边）
 
-- `id`、`fromName`、`toName`、`relationType`、`description`、`minPhase` (`int >= 1`)、`autoPull?: boolean`（为 `true` 时 1-hop 确定性自动跟进）。
+- `id`、`fromName`、`toName`、`relationType`、`description`、`minPhase` (`int >= 1`)、`autoPull?: boolean`（为 `true` 时 1-hop 确定性自动跟进）、`scenarioIds?: string[]`（同实体可见性规则）。
 - `fromName` / `toName` 允许填写 `{{user}}` 或 `{{protagonist}}`。
 
-### 4.3 `WorldPackOpening` 与稀疏覆盖 `initialStateOverrides`
+### 4.3 `WorldPackScenario` 与 `WorldPackOpening`
+
+v0.17.0 起每个开局场景（`WorldPackScenario`）持有完整独立的 `initialState`（`world / protagonist / characters / worldEntities / modules / openLoops / tombstones / historyDeviations / epistemicFacts`），旧 `WorldPackOpening.initialStateOverrides` 已彻底移除。
 
 ```json
 {
-  "id": "opening_alt",
-  "title": "暴风雨夜·二阶段开局",
-  "description": "可选简介",
-  "content": "正文（非空，支持 {{user}} / {{protagonist}}）",
-  "initialLocation": "上城区·档案局",
-  "initialWeather": "雷暴",
-  "initialStateOverrides": {
-    "eraDate": "雾历 104 年 11 月 9 日",
-    "phase": 2,
-    "protagonist": { "baseAge": 26, "age": 26, "rankTitle": "特别调查员", "health": "轻伤", "currentFocus": "追查假日志", "meters": { "clue": 3 } },
-    "characters": {
-      "沈砚": { "status": "活跃", "role": "停职守灯人", "attitude": "转为怀疑一切", "location": "上城区·档案局", "region": "上城区", "metrics": {} }
+  "scenarios": [
+    {
+      "id": "scenario_default",
+      "title": "默认开局",
+      "description": "可选简介",
+      "initialState": { "world": { "phase": 1, "...": "完整 LiveWorldState" } }
     }
-  }
+  ],
+  "openings": [
+    {
+      "id": "opening_alt",
+      "scenarioId": "scenario_default",
+      "title": "雾夜码头",
+      "description": "可选简介",
+      "content": "正文（非空，支持 {{user}} / {{protagonist}}）",
+      "initialLocation": "旧港区·雾灯码头",
+      "initialWeather": "大雾微雨"
+    }
+  ]
 }
 ```
-> 约束：`initialStateOverrides` 为 `.strict()`；`phase` 须在 `1..20` 且已于 `meta.phaseNames` 声明；`baseAge/age` 上限 `10000`；全空属性保存前自动裁剪为 `null`。
+
+> 约束：`scenarioId` 必填且必须指向已存在场景；每个场景至少保留 1 条开场白（删除或跨场景 `PUT` 移走最后 1 条返回 `400 LAST_OPENING_IN_SCENARIO_PROTECTED`）；`scenarios` 初始 `phase` 须在 `1..20`（当 `capabilities.storyPhases: true` 且 `meta.phaseNames` 非空时须已在其中声明）；场景可见性由实体 / 关系 / `storyDirectives` 的 `scenarioIds` 控制（省略或 `[]` = 永久全场景共享，非空仅限列出场景；严禁将用户手动全选压缩为 `[]`）；建档、`switchOpening`、`/simulate` 与预览统一由 `resolveScenarioOpeningState` 组装。
 
 ### 4.4 `LiveWorldState` 核心枚举速查
 
@@ -538,7 +631,7 @@ worldpack.json (WorldPackJsonImportSchema)
 
 ---
 
-## 七、23 项 `WorldPackLinter` 体检规则完整速查表
+## 七、26 项 `WorldPackLinter` 体检规则完整速查表
 
 规则总数与 [`worldpack-linter.ts`](../../src/shared/worldpack-linter.ts) 的 `WORLDPACK_LINT_RULE_CODES` 严格一致：
 
@@ -561,12 +654,17 @@ worldpack.json (WorldPackJsonImportSchema)
 | 15 | `DUPLICATE_ID` | `error` | 指标/账本/模块/指令/实体中存在空 ID 或重复 ID | 填唯一非空标识 |
 | 16 | `INVALID_MODULE_WRITE_POLICY` | `error` | `kv_map` 配置了 `increase_only`，或字段 `min > max` | 改用 `full`/`readonly` 并保证 `min <= max` |
 | 17 | `INVALID_METER_TURN_LIMIT` | `error` | `maxIncreasePerTurn` / `maxDecreasePerTurn` 非有限数字或 `< 0` | 填 `>= 0` 的有限数字或删除/置 `null` |
-| 18 | `CAPABILITY_CONFIG_MISMATCH` | `warn` | 配了大区/指标/指令但对应开关未开、同时开启 `item` 与 `item_list`、或开场覆盖 `phase` 非法/未声明 | 开启对应开关、统一道具存储处或修正阶段号 |
+| 18 | `CAPABILITY_CONFIG_MISMATCH` | `warn` | 配了大区/指标/指令但对应开关未开、同时开启 `item` 与 `item_list` | 开启对应开关或统一道具存储处 |
 | 19 | `TOO_MANY_ALWAYS_ON_MODULES` | `warn` | 无 `activeWhen` 且 `showInPrompt !== false` 的常驻模块 `> 4` 个 | 为次要模块加 `activeWhen` 或设 `showInPrompt: false` |
 | 20 | `EFFECT_FORBIDDEN_ON_PERSISTENT` | `error` | `persistent` 指令挂载了 `onFireEffects` | 移走 `onFireEffects` 或改为 `once`/`until_resolved` |
 | 21 | `EFFECT_DANGLING_REF` | `error`/`warn` | 效果引用了未声明指标/模块/阶段/账本/不兼容 `op`/缺 `value`/同时写 `count` 与 `countDelta`（`error`）；未找到静态人物/势力/物主（`warn`） | 按报错逐项补声明、统一 `op` 或消除字段冲突 |
 | 22 | `EFFECT_CAPABILITY_DISABLED` | `warn` | 效果操作的目标能力开关未开启（运行时将被裁剪跳过） | 开启对应 `capabilities` 开关或删掉无效效果 |
 | 23 | `UNREACHABLE_AUTO_ENTITY` | `warn` | `activationPolicy: "auto"` 既无 `attachedLocations` 也无 `triggers` | 补关联地点/条件，或改设为 `"semantic"` |
+| 24 | `UNKNOWN_SCENARIO_REF` | `error` | 开场白 `scenarioId` 或实体/关系/剧情指令 `scenarioIds` 指向不存在的开局场景 | 修正场景 ID 或在 `scenarios[]` 补建场景 |
+| 25 | `SCENARIO_WITHOUT_OPENING` | `error` | 某个 `WorldPackScenario` 名下没有任何开场白 | 为该场景补建至少 1 条开场白 |
+| 26 | `SCENARIO_STATE_INVALID` | `error` | 场景初始 `phase` 非 1..20，或 `storyPhases: true` 且 `phaseNames` 非空时未在其中声明，或引用了未注册大区 | 修正场景初始 `phase` / 大区或补声明 |
+
+> v0.17 起 `DUPLICATE_CHAR_MVU_NAME` / `DANGLING_RELATION_NAME` / `DIRECTIVE_CYCLE` 亦按场景可见资产逐场景校验；开场白多区匹配 `OPENING_REGION_UNMATCHED` 以所属场景 `initialState.world.location` 作为回退地点。
 
 ---
 
@@ -579,10 +677,10 @@ worldpack.json (WorldPackJsonImportSchema)
 | 领域 | 方法与路径 | 用途 / 关键契约 |
 | :--- | :--- | :--- |
 | **世界包读写** | `GET /api/worldpacks`、`GET /api/worldpacks/templates`、`POST /api/worldpacks`、`GET /api/worldpacks/:id`、`DELETE /api/worldpacks/:id` | 列表（含 `tagsExplicit`）、5 套模板、创建、详情、删除（返回 `deleted: boolean`） |
-| **JSON v5 导入导出** | `GET /api/worldpacks/:id/export-json`、`POST /api/worldpacks/import-json` | 无损导出/导入（含可选 `bundledPreset`；导入做 Zod + lint） |
-| **元信息与初始态** | `PATCH /api/worldpacks/:id/meta`、`PATCH /api/worldpacks/:id/initial-state` | 增量更新并支持 `null`/`""` 删键 |
-| **词条/关系/开场白** | `/api/worldpacks/:id/{entities,relations,openings}`（`GET`/`POST`/`PUT /:itemId`/`DELETE /:itemId`）＋ `PUT .../entities/reorder`、`PUT .../openings/reorder` | 完整 CRUD 与保序事务重排 |
-| **体检与 0 费试演** | `GET /api/worldpacks/:id/lint`、`POST /api/worldpacks/:id/lint`、`POST /api/worldpacks/:id/simulate` | `POST /lint` 传 `{ meta?, entity?, opening?, relation? }` 做无副作用预检并返回 **`report` 与 `blockingErrors`**（仅含相对基线新增 `error` 或命中当前修改对象的 `error`）；`POST /simulate` 传 `{ draftMeta?, baseSaveId?, overrides? }`（`baseSaveId` 必须同作品）零模型调用实时模拟激活结果 |
+| **JSON v6 导入导出** | `GET /api/worldpacks/:id/export-json`、`POST /api/worldpacks/import-json` | 无损导出/导入 `version: 6` + `scenarios[]` + `scenarioIds`（含可选 `bundledPreset`；严格拒收旧 `version: 5` 返回 400；导入做 Zod + 26 项 lint） |
+| **元信息与开局场景** | `PATCH /api/worldpacks/:id/meta`、`GET/POST /api/worldpacks/:id/scenarios`、`PUT .../scenarios/reorder`、`PATCH/DELETE /api/worldpacks/:id/scenarios/:scenarioId`、`POST .../scenarios/:scenarioId/clone`、`GET .../scenarios/:scenarioId/initial-state` | 场景 CRUD / 排序 / 复制（原子绑定 `firstOpening`）；`PATCH` 用 `initialStatePatch`（与 `initialState` 互斥）并支持 `null`/`""` 删键；旧 `PATCH /initial-state` 已移除 |
+| **词条/关系/开场白** | `/api/worldpacks/:id/{entities,relations,openings}`（`GET`/`POST`/`PUT /:itemId`/`DELETE /:itemId`）＋ `PUT .../entities/reorder`、`PUT .../openings/reorder` | 完整 CRUD 与保序事务重排；开场白必填 `scenarioId`；每场景最后 1 条开场白受 `400 LAST_OPENING_IN_SCENARIO_PROTECTED` 保护；词条/关系/剧情指令支持可选 `scenarioIds` |
+| **体检与 0 费试演** | `GET /api/worldpacks/:id/lint`、`POST /api/worldpacks/:id/lint`、`POST /api/worldpacks/:id/simulate` | `POST /lint` 传 `{ meta?, entity?, opening?, relation? }` 做无副作用预检并返回 **`report` 与 `blockingErrors`**（仅含相对基线新增 `error` 或命中当前修改对象的 `error`）；`POST /simulate` 传 `{ draftMeta?, baseSaveId?, scenarioId?, openingId?, overrides? }`（`baseSaveId` 必须同作品且强制继承原存档场景，冲突返回 `400 SIMULATE_BASE_SAVE_SCENARIO_MISMATCH`；省略场景取首场景）零模型调用实时模拟激活结果 |
 | **写作预设** | `GET /api/presets`、`POST /api/presets`、`POST /api/presets/import`、`GET /api/presets/:id/export`、`PATCH /api/presets/:id`、`DELETE /api/presets/:id`、`PUT /api/presets/:id/default`、`GET /api/presets/:id/preview`、`POST /api/presets/:id/modules/{reorder,copy-from}`、`POST /api/presets/:id/sync-builtin-modules` | `GET /api/presets` 为纯只读；`PATCH` 支持原子批量草稿（`name/description/textRules/spec/moduleStates/orderedModuleIds`） |
 | **系统与面具** | `GET /api/health`、`GET/PATCH /api/settings`、`POST /api/settings/test-models`、`GET/POST/PUT/DELETE /api/personas`、`GET/POST/DELETE /api/assets/:scope` | `test-models` 支持 `draftModels` 无副作用探测 |
 | **应用插件** | `GET /api/plugins`、`POST /api/plugins/rescan`、`POST /api/plugins/host/restart`、`POST /api/plugins/:pluginId/{enable,disable,reload,actions/:actionName}`、`PUT /api/plugins/:pluginId/settings` | 静态检查用 CLI：`pnpm run plugin:check plugins/<id>` |
@@ -590,7 +688,7 @@ worldpack.json (WorldPackJsonImportSchema)
 ### 8.2 Agent 生成资产的推荐 4 步闭环
 
 1. **规划与拆解**：依据题材选定 1 套模板与最小必要的 `capabilities`（能不开就不开）；人物严格一实体一行、静动剥离、`always` 禁易变条件。
-2. **产出合规产物**：按本规范生成 `worldpack.json`（`format: "dreamforge-worldpack-json"`, `version: 5`）及可选 `PresetDocument v5` JSON。
+2. **产出合规产物**：按本规范生成 `worldpack.json`（`format: "dreamforge-worldpack-json"`, `version: 6`, `scenarios[]`）及可选 `PresetDocument v5` JSON。
 3. **体检与导入**：调用 `POST /api/worldpacks/import-json`（或先 `POST /api/worldpacks/:id/lint`）；确认 **`report.ok === true` 且 `error = 0`**，并逐项核验 `warn`。若改动的是磁盘世界包，可额外跑 `pnpm run lint:worldpack`。
 4. **0 费试演验收**：调用 `POST /api/worldpacks/:id/simulate` 分别覆盖初始态、跨区切换、高阶段/指标阈值等关键场景，核对活体目录、`entities` 激活列表、`customModules` 与 `storyDirectives` 状态符合预期。
 
@@ -605,7 +703,8 @@ pnpm run df -- health
 pnpm run df -- wp validate ./worldpack.json
 pnpm run df -- wp import ./worldpack.json --json
 pnpm run df -- wp lint <worldPackId>
-pnpm run df -- wp simulate <worldPackId> --phase 2 --region 旧港区
+pnpm run df -- wp scenarios <worldPackId>
+pnpm run df -- wp simulate <worldPackId> --scenario scenario_default --opening opening_1 --phase 2 --region 旧港区
 pnpm run df -- preset validate ./preset.json
 pnpm run df -- plugin scaffold my-plugin --name "示例插件" --mode fullstack
 pnpm run df -- plugin check plugins/my-plugin
@@ -613,7 +712,7 @@ pnpm run df -- plugin check plugins/my-plugin
 
 > 若服务端开启了 `DF_ACCESS_TOKEN` 或监听在其他地址，可传 `--url` / `--token` 或设置环境变量 `DF_API_URL` / `DF_ACCESS_TOKEN`。
 
-- **零依赖 Stdio MCP Server（`pnpm run mcp`）**：暴露 16 个高内聚创作工坊工具，支持标准 MCP 客户端（如 Claude Desktop / IDE Agent）挂载：
+- **零依赖 Stdio MCP Server（`pnpm run mcp`）**：暴露 17 个高内聚创作工坊工具（含 `df_worldpack_scenarios` 场景管理），支持标准 MCP 客户端（如 Claude Desktop / IDE Agent）挂载：
 
 ```json
 {

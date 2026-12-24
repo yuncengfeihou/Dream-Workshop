@@ -2,7 +2,7 @@
 
 > **文档定位**：面向人类创作者及配备 `st-workshop` 技能的 AI Agent，速查如何将 SillyTavern 的**角色卡、世界书、MVU 变量、对话预设、正则脚本与内嵌前端 UI**，干净重构为造梦工坊（DreamForge）原生格式。
 > **核心原则**：**“取其创作资产，舍其单 Pass 胶水”**——造梦工坊由 Pass 0–3 多段管线 + SQLite Event Sourcing 接管状态、记忆与流式正文，迁移时切忌把 ST 里为了绕过单 Pass 缺陷写的补丁原样搬运。
-> **适用基线**：`DreamForge v0.16.0`（`WorldPack v6` / `PresetDocument v5` / `Save v10`，支持 JSON 导入导出格式 `version: 5`）。
+> **适用基线**：`DreamForge v0.17.0`（`WorldPack v7` / `PresetDocument v5` / `Save v11`，支持 JSON 导入导出格式 `version: 6`）。
 
 ---
 
@@ -28,13 +28,13 @@
   * **作品简介**：简短介绍放 `meta.description`（≤2000 字，仅用于书架与工坊展示，不发给 AI）；
   * **主角默认档案**：配置 `meta.protagonistMode`（`'fixed' | 'customizable'`）与 `meta.defaultProtagonistProfile`（≤8000 字，支持 `{{user}}`）；**不要**再在词条中手建 `ent_core_protagonist` 重复塞入主角；
   * **世界公理 / 沙盒规则 / 脑内系统规范 / 核心同伴静底卡**：全部拆分为 `activationPolicy: 'always'` 的独立 `WorldPackEntity`（`category: 'rule' | 'character' | 'scene_geo' | ...`，`content` 非空；非人物 `always` 词条允许 `card: ''`）；
-  * **开头格式化提醒**：如有硬性格式约束（如系统方括号），放进 `meta.headerFormatHint`；
-  * **开场白与多开局**：`first_mes` + `alternate_greetings` → `openings[]`（剥离 `<StatusPlaceHolderImpl/>` 等 ST 占位符，补充 `initialLocation`、`initialWeather` 及可选的稀疏局部覆盖 `initialStateOverrides`：`eraDate / phase / protagonist / characters`）。
+  * **开头格式化提醒**：如有硬性格式约束（如系统方括号），放进 presets 的 `before_history` / `post_action` 模块或常驻 `rule` 词条。
+  * **开场白与多开局**：按时期/平行起点拆分为 `scenarios[]`（各持完整独立 `initialState`），`first_mes` + `alternate_greetings` → `openings[]`（绑 `scenarioId`，剥离 `<StatusPlaceHolderImpl/>` 等 ST 占位符，补充 `initialLocation`、`initialWeather`；特定时期的词条/关系/指令标 `scenarioIds`）。
 * **断舍离**：ST 的 `mes_example`、`post_history_instructions`、`system_prompt` 中的破限/防截断壳全部丢弃；已淘汰的旧 `meta` 静态长文本字段（`storyFramework / sandboxRules / protagonistProfile / companionProfile / systemRules / styleFingerprint / subtitle / genre`）已彻底移除，勿再写入。
 
 ### 2. 世界书 → 实体图谱与三层激活（`entities` + `entity_relations`）
 
-按四步重构即可（历史作品专用导入器已于 v0.8 移除，请直接用 `POST /api/worldpacks`、五套 `worldpack-templates.ts` 开局模板、`POST /api/worldpacks/import-json`（`version: 5`）或世界百科工坊录入）：
+按四步重构即可（历史作品专用导入器已于 v0.8 移除，请直接用 `POST /api/worldpacks`、五套 `worldpack-templates.ts` 开局模板、`POST /api/worldpacks/import-json`（`version: 6`）或世界百科工坊录入）：
 
 1. **先做减法（直接丢弃以下 ST 世界书条目）**：
    * `[initvar]`、`[mvu_update]`、`变量当前状态`、`变量输出格式`（已由 Event Sourcing 与 Pass 3 接管）；
@@ -42,7 +42,7 @@
    * 全局性文风条目（移交给 `PresetDocument v5` 的七槽模块与 `NarrativeSpec`）。
 2. **一实体一行 ＋ 静动剥离**：
    * 把 ST 里常见的“XX家族全员 / XX势力群像”拆成**单人独立实体**（`entityScope: 'single'`），让在场打分、死亡墓碑静默与 CSE 演变精准到个人；
-   * 实体 `content` **只保留永不腐烂的基因层**（出身、外貌神韵、生理锚点 `physiologyAnchor`、性格因果链、说话腔调）；开局初始身份/官阶放 `initialState.characters`（或某条开场白的 `initialStateOverrides`）；原著后期剧透或跨卷轨迹剥离进 `canonArcHints: [{ minPhase, note }]`。
+   * 实体 `content` **只保留永不腐烂的基因层**（出身、外貌神韵、生理锚点 `physiologyAnchor`、性格因果链、说话腔调）；开局初始身份/官阶放对应 `Scenario.initialState.characters`；原著后期剧透或跨卷轨迹剥离进 `canonArcHints: [{ minPhase, note }]`。
 3. **归入三层激活策略与分域活体目录**：
    * **`always`（常驻锚点 · 永驻 L0）**：世界公理/红线规则、核心非主角同伴静底卡、核心大本营/常驻舞台；**严禁挂载易变条件**（Linter `ALWAYS_VOLATILE_CONDITION` 会直接拦截报错）；
    * **`auto`（图谱/条件联动）**：填写 `region`（所属大区）、`attachedLocations`（驻地）与 `ConditionSpec` 声明式条件；同时把人物间的血缘/师门/敌对/贴身主仆抽进 `entity_relations` 表（强绑定可标 `autoPull: true`，关系端名支持 `{{user}}`）；
@@ -120,5 +120,5 @@ ST 预设中真正值钱的是**文风滤镜、去油腻校准卡、人物本心
 
 1. **读包拆解**：提供 ST 角色卡 PNG/JSON、绑定世界书 JSON 与（可选）ST 预设 JSON，让 Agent 按本文第一、二节自动分类清单（保留 / 拆分 / 剥离 / 丢弃）；
 2. **静态提纯**：重点核对四项——① 多人群像是否全部拆成 `single` 单人实体；② `content` 是否已剥离后期剧透进 `canonArcHints`；③ 是否未滥用 `always` 挂载易变条件；④ 预设中是否残留具体作品人名或脏宏；
-3. **生成原生产物**：输出标准化 JSON 并经 `POST /api/worldpacks/import-json`（`version: 5`）与 `POST /api/presets/import`（`schemaVersion: 5`）导入，零侵入原 ST 资产；
-4. **验收自检**：运行 `pnpm run lint:worldpack` 确认 23 项体检 **0 error**，并在造梦工坊开新存档跑 **5 轮标准检验**（开场白呈现与占位符替换、常驻核心锚点不掉线、图谱/语义激活精准、护栏 0 误报、物理回滚状态原子归零）。
+3. **生成原生产物**：输出标准化 JSON 并经 `POST /api/worldpacks/import-json`（`version: 6`）与 `POST /api/presets/import`（`schemaVersion: 5`）导入，零侵入原 ST 资产；
+4. **验收自检**：运行 `pnpm run lint:worldpack` 确认 26 项体检 **0 error**，并在造梦工坊开新存档跑 **5 轮标准检验**（开场白呈现与占位符替换、常驻核心锚点不掉线、图谱/语义激活精准、护栏 0 误报、物理回滚状态原子归零）。

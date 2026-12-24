@@ -21,6 +21,7 @@ import type { GapBridgeTurnItem } from '../../llm/retrieval.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../entity-canonicalizer.js';
 import { evaluateEntityAccess, resolveStickyCurrentRegion } from './entity-gate.js';
 import { projectSaveStateWithIdentity } from '../opening-state.js';
+import { filterWorldPackForScenario } from '../../../shared/opening-state.js';
 
 export interface SharedContextFrame {
   wpMeta: WorldPackMeta;
@@ -61,8 +62,13 @@ export function buildSharedContextFrame(params: {
 }): SharedContextFrame {
   const { saveStore, worldPack, targetTurnId, presetTextRules, unlockHiddenLore = false } = params;
   const cfg = getEngineConfig();
-  const baseWpMeta = worldPack.getMeta();
-  const allWpEntities = worldPack.listEntities();
+  const scenarioId = saveStore.getMeta().scenarioId;
+  const scopedPack = filterWorldPackForScenario(
+    { meta: worldPack.getMeta(), entities: worldPack.listEntities() },
+    scenarioId,
+  );
+  const baseWpMeta = scopedPack.meta;
+  const allWpEntities = scopedPack.entities;
   const protagonistPersona = saveStore.getPersonaSnapshot();
 
   const lineageTurns = saveStore.getLineageTurns(targetTurnId);

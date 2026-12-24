@@ -44,6 +44,8 @@ function parseArgs(rawArgv: string[]): ParsedArgs {
     'phase',
     'region',
     'days',
+    'scenario',
+    'opening',
     'category',
     'q',
     'name',
@@ -142,8 +144,9 @@ function printHelp(): void {
       '  health',
       '  wp list | templates | show <id> [--full] | export <id> [--out <file>]',
       '  wp validate <file> | import <file> | lint <id> [--draft <file>]',
-      '  wp simulate <id> [--input <file>] [--phase <n>] [--region <r>] [--days <n>]',
-      '  wp patch-meta <id> <file> | patch-state <id> <file>',
+      '  wp simulate <id> [--input <file>] [--scenario <id>] [--opening <id>] [--phase <n>] [--region <r>] [--days <n>]',
+      '  wp patch-meta <id> <file>',
+      '  wp scenarios <id> | upsert-scenario <id> [scenarioId] <file> | clone-scenario <id> <scenarioId> <file> | delete-scenario <id> <scenarioId>',
       '  wp entities <id> [--category <c>] [--region <r>] [--q <q>]',
       '  wp upsert-entity <id> <file> | delete-entity <id> <entityId>',
       '  wp relations <id> | upsert-relation <id> <file> | delete-relation <id> <relId>',
@@ -164,7 +167,7 @@ async function runCli(argv: string[]): Promise<number> {
     return 0;
   }
 
-  const [group, sub, arg1, arg2] = parsed.positionals;
+  const [group, sub, arg1, arg2, arg3] = parsed.positionals;
   const client = new DreamForgeStudioClient({
     baseUrl: parsed.url,
     accessToken: parsed.token,
@@ -184,7 +187,7 @@ async function runCli(argv: string[]): Promise<number> {
           const list = res.worldpacks ?? [];
           if (list.length === 0) return '暂无作品世界包。';
           return list
-            .map((w) => `- [${String(w.id)}] ${String(w.title)}（词条 ${String(w.entityCount ?? '?')} / 开场 ${String(w.openingCount ?? '?')}）`)
+            .map((w) => `- [${String(w.id)}] ${String(w.title)}（词条 ${String(w.entityCount ?? '?')} / 场景 ${String(w.scenarioCount ?? '?')} / 开场 ${Array.isArray(w.openings) ? w.openings.length : '?'}）`)
             .join('\n');
         });
         return 0;
@@ -273,6 +276,10 @@ async function runCli(argv: string[]): Promise<number> {
         if (daysStr !== undefined) overrides.elapsedDays = Number(daysStr);
         const req: Record<string, unknown> = { ...baseReq };
         if (Object.keys(overrides).length > 0) req.overrides = overrides;
+        const scenarioId = getStringFlag(parsed.flags, 'scenario');
+        const openingId = getStringFlag(parsed.flags, 'opening');
+        if (scenarioId !== undefined) req.scenarioId = scenarioId;
+        if (openingId !== undefined) req.openingId = openingId;
         const res = await client.simulateWorldPack(id, req);
         writeOut(res, parsed.json);
         return 0;
@@ -284,11 +291,41 @@ async function runCli(argv: string[]): Promise<number> {
         writeOut(res, parsed.json, () => `已更新世界包 [${id}] meta。`);
         return 0;
       }
-      case 'patch-state': {
+      case 'scenarios': {
         const id = requireArg(arg1, 'worldPackId');
-        const file = requireArg(arg2, 'initialState patch JSON 路径');
-        const res = await client.patchWorldPackInitialState(id, requireObjectJson(file, 'initialState patch'));
-        writeOut(res, parsed.json, () => `已更新世界包 [${id}] initialState。`);
+        const res = await client.listScenarios(id);
+        writeOut(res, parsed.json, () =>
+          res.scenarios.map((s) => `- [${String(s.id)}] ${String(s.title)}`).join('\n') || '暂无开局场景。',
+        );
+        return 0;
+      }
+      case 'upsert-scenario': {
+        const id = requireArg(arg1, 'worldPackId');
+        if (arg3 !== undefined) {
+          const scenarioId = requireArg(arg2, 'scenarioId');
+          const file = requireArg(arg3, '场景更新 JSON 路径');
+          const res = await client.updateScenario(id, scenarioId, requireObjectJson(file, '场景更新'));
+          writeOut(res, parsed.json, () => `已更新场景 [${scenarioId}]。`);
+        } else {
+          const file = requireArg(arg2, '场景创建 JSON 路径');
+          const res = await client.createScenario(id, requireObjectJson(file, '场景创建'));
+          writeOut(res, parsed.json, () => `已创建场景 [${String((res.scenario as Record<string, unknown> | undefined)?.id ?? '')}]。`);
+        }
+        return 0;
+      }
+      case 'clone-scenario': {
+        const id = requireArg(arg1, 'worldPackId');
+        const scenarioId = requireArg(arg2, 'scenarioId');
+        const file = requireArg(arg3, '场景复制 JSON 路径');
+        const res = await client.cloneScenario(id, scenarioId, requireObjectJson(file, '场景复制'));
+        writeOut(res, parsed.json, () => `已复制场景 [${scenarioId}]。`);
+        return 0;
+      }
+      case 'delete-scenario': {
+        const id = requireArg(arg1, 'worldPackId');
+        const scenarioId = requireArg(arg2, 'scenarioId');
+        const res = await client.deleteScenario(id, scenarioId);
+        writeOut(res, parsed.json, () => `已删除场景 ${scenarioId}。`);
         return 0;
       }
       case 'entities': {

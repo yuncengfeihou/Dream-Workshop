@@ -64,7 +64,13 @@ const EXPECTED_API_ROUTES = [
   ['POST', '/api/worldpacks/:id/lint'],
   ['GET', '/api/worldpacks/:id/meta'],
   ['PATCH', '/api/worldpacks/:id/meta'],
-  ['PATCH', '/api/worldpacks/:id/initial-state'],
+  ['GET', '/api/worldpacks/:id/scenarios'],
+  ['PUT', '/api/worldpacks/:id/scenarios/reorder'],
+  ['POST', '/api/worldpacks/:id/scenarios'],
+  ['POST', '/api/worldpacks/:id/scenarios/:scenarioId/clone'],
+  ['PATCH', '/api/worldpacks/:id/scenarios/:scenarioId'],
+  ['DELETE', '/api/worldpacks/:id/scenarios/:scenarioId'],
+  ['GET', '/api/worldpacks/:id/scenarios/:scenarioId/initial-state'],
   ['GET', '/api/worldpacks/:id/entities'],
   ['PUT', '/api/worldpacks/:id/entities/reorder'],
   ['POST', '/api/worldpacks/:id/entities'],
@@ -176,15 +182,15 @@ const EXPECTED_API_ROUTES = [
 ] as const satisfies ReadonlyArray<readonly [string, string]>;
 
 function assertRouteInventory(app: Hono): void {
-  assert.equal(EXPECTED_API_ROUTES.length, 144, '静态预期表必须固定为 144 条');
+  assert.equal(EXPECTED_API_ROUTES.length, 150, '静态预期表必须固定为 150 条');
   const expectedKeys = EXPECTED_API_ROUTES.map(([method, routePath]) => `${method} ${routePath}`);
   assert.equal(new Set(expectedKeys).size, expectedKeys.length, '静态预期表自身不得重复');
   const businessRoutes = app.routes.filter(
     (route) => route.method !== 'ALL' && route.path.startsWith('/api/') && !route.path.includes('*'),
   );
-  assert.equal(businessRoutes.length, 144, 'Hono 业务路由总数必须严格等于 144');
+  assert.equal(businessRoutes.length, 150, 'Hono 业务路由总数必须严格等于 150');
   const actualKeys = businessRoutes.map((route) => `${route.method} ${route.path}`);
-  assert.equal(new Set(actualKeys).size, 144, 'Hono 业务路由不得重复');
+  assert.equal(new Set(actualKeys).size, 150, 'Hono 业务路由不得重复');
   const expectedCounts = new Map<string, number>();
   const actualCounts = new Map<string, number>();
   for (const key of expectedKeys) expectedCounts.set(key, (expectedCounts.get(key) || 0) + 1);
@@ -202,6 +208,11 @@ function assertRouteInventory(app: Hono): void {
   assert.ok(
     routeIndex('PUT', '/api/worldpacks/:id/openings/reorder') < routeIndex('PUT', '/api/worldpacks/:id/openings/:openingId'),
     '开场 reorder 必须注册在单条开场编辑之前',
+  );
+  assert.ok(
+    routeIndex('PUT', '/api/worldpacks/:id/scenarios/reorder') <
+      routeIndex('PATCH', '/api/worldpacks/:id/scenarios/:scenarioId'),
+    'v0.17: /scenarios/reorder 必须注册在 /scenarios/:scenarioId 之前',
   );
   assert.ok(
     routeIndex('POST', '/api/plugins/rescan') < routeIndex('POST', '/api/plugins/:pluginId/enable'),
@@ -264,8 +275,9 @@ function createIsolatedFixture(root: string, name: string) {
     title: `${name} worldpack`,
     protagonistName: `${name} protagonist`,
   });
-  bundle.initialState.world.location = `${name} location`;
+  bundle.scenarios[0].initialState.world.location = `${name} location`;
   bundle.openings.push({
+    scenarioId: bundle.scenarios[0].id,
     id: 'opening_second',
     title: `${name} second opening`,
     description: 'M1 isolation fixture',
@@ -289,7 +301,7 @@ function createIsolatedFixture(root: string, name: string) {
       presetId,
       openingId: bundle.openings[0].id,
       openingProse: bundle.openings[0].content,
-      initialState: bundle.initialState,
+      initialState: bundle.scenarios[0].initialState,
     });
   } finally {
     saveStore.close();
@@ -365,6 +377,7 @@ async function verifyM1RouteBaseline(): Promise<void> {
       {
         method: 'PUT',
         body: JSON.stringify({
+          scenarioId: editedOpening.scenarioId,
           title: editedOpening.title,
           description: editedOpening.description,
           content: 'M1 edited opening prose',
@@ -621,7 +634,7 @@ async function verifyM1RouteBaseline(): Promise<void> {
     await pendingTask;
     pendingTask = undefined;
     await fixtureA.aftermathQueue.waitForSaveIdle(saveId);
-    console.log('✅ M1-0a/b：144 条独立静态路由基线、高风险真实命中与同进程双实例隔离全部通过！\n');
+    console.log('✅ M1-0a/b：150 条独立静态路由基线、高风险真实命中与同进程双实例隔离全部通过！\n');
   } finally {
     releaseTask?.();
     if (pendingTask) await pendingTask;
@@ -1361,7 +1374,7 @@ async function main() {
   const tempWpPath = path.join(WORLDPACKS_DIR, `${tempWpId}.worldpack.sqlite`);
   const tempWpStore = new WorldPackStore(tempWpPath);
   const tempMeta: WorldPackMeta = {
-    schemaVersion: 6,
+    schemaVersion: 7,
     protagonistMode: 'customizable',
     id: tempWpId,
     title: '霓虹终端 · Phase3 验证卡',
@@ -1420,7 +1433,7 @@ async function main() {
     epistemicFacts: [],
       };
   const tempOpenings: WorldPackOpening[] = [
-    {
+    { scenarioId: 'scenario_default',
       id: 'op_1',
       title: '酸雨旧港',
       description: '赛博开局',
@@ -1451,7 +1464,7 @@ async function main() {
   ];
   tempWpStore.writeBundle({
     meta: tempMeta,
-    initialState: tempInitState,
+    scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: tempInitState }],
     openings: tempOpenings,
     entities: tempEntities,
     relations: [],
@@ -1601,13 +1614,16 @@ async function main() {
       format: string;
       version: number;
       meta: WorldPackMeta;
-      initialState: LiveWorldState;
+      scenarios: Array<{ id: string; title: string; description?: string; initialState: LiveWorldState }>;
       openings: WorldPackOpening[];
       entities: WorldPackEntity[];
     }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
     assert.equal(exportedForImport.format, 'dreamforge-worldpack-json');
-    assert.equal(exportedForImport.version, 5, 'v0.15: WorldPack JSON 导出必须为 version 5');
-    assert.equal(exportedForImport.meta.schemaVersion, 6, 'v0.15: 导出 meta.schemaVersion 必须为 6');
+    assert.equal(exportedForImport.version, 6, 'v0.17: WorldPack JSON 导出必须为 version 6');
+    assert.equal(exportedForImport.meta.schemaVersion, 7, 'v0.17: 导出 meta.schemaVersion 必须为 7');
+    assert.equal(exportedForImport.scenarios.length, 1, 'v0.17: 导出必须包含 scenarios 数组');
+    assert.equal(exportedForImport.scenarios[0].id, 'scenario_default');
+    assert.equal(Object.hasOwn(exportedForImport as object, 'initialState'), false, 'v0.17: 导出不得保留顶层 initialState');
     assert.equal(Object.hasOwn(exportedForImport.meta, 'subtitle'), false);
     assert.equal(Object.hasOwn(exportedForImport.meta, 'genre'), false);
     const rejectedThemeRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
@@ -1646,6 +1662,12 @@ async function main() {
       body: JSON.stringify({ ...exportedForImport, version: 4 }),
     });
     assert.equal(oldJsonVersion4ImportRes.status, 400, 'v0.15: JSON version=4 旧作品包导入必须返回 400');
+    const oldJsonVersion5ImportRes = await fetch(`${baseUrl}/api/worldpacks/import-json`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...exportedForImport, version: 5 }),
+    });
+    assert.equal(oldJsonVersion5ImportRes.status, 400, 'v0.17: JSON version=5 旧作品包导入必须返回 400');
 
     const updatedMeta = await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}/meta`, {
       method: 'PATCH',
@@ -1705,6 +1727,7 @@ async function main() {
     const newOp = await reqJson<{ opening: WorldPackOpening }>(`${baseUrl}/api/worldpacks/${tempWpId}/openings`, {
       method: 'POST',
       body: JSON.stringify({
+        scenarioId: 'scenario_default',
         title: '第二开场：浮空塔渗透',
         description: '夜潜浮空塔',
         content: '〔2099-11-05 · 浮空塔停机坪 · 狂风〕\n探照灯扫过停机坪。',
@@ -1729,126 +1752,122 @@ async function main() {
       body: JSON.stringify({ orderedIds: ['op_1', newOp.opening.id] }),
     });
 
-    // v0.14: 开场白 initialStateOverrides 正常落盘、null 清空与非法值 400
-    const overrideOpeningCreated = await reqJson<{ opening: WorldPackOpening }>(
-      `${baseUrl}/api/worldpacks/${tempWpId}/openings`,
+    // v0.17: 场景列表 / 新建（原子绑定首条开场白）/ 复制 / 初始态局部 PATCH / 删除
+    const scenariosList = await reqJson<{ scenarios: Array<{ id: string; title: string }> }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/scenarios`,
+    );
+    assert.equal(scenariosList.scenarios.length, 1, '初始包必须恰有 1 个默认场景');
+    assert.equal(scenariosList.scenarios[0].id, 'scenario_default');
+
+    const baseScenarioState = await reqJson<{ scenarioId: string; initialState: LiveWorldState }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/scenarios/scenario_default/initial-state`,
+    );
+    assert.equal(baseScenarioState.scenarioId, 'scenario_default');
+
+    const createdScenarioRes = await reqJson<{
+      scenario: { id: string; title: string; initialState: LiveWorldState };
+      opening: WorldPackOpening;
+    }>(`${baseUrl}/api/worldpacks/${tempWpId}/scenarios`, {
+      method: 'POST',
+      body: JSON.stringify({
+        id: 'scenario_second',
+        title: '第二场景',
+        description: '用于测试新建场景',
+        initialState: baseScenarioState.initialState,
+        firstOpening: { title: '第二场景开场', content: '第二场景正文。' },
+      }),
+    });
+    assert.equal(createdScenarioRes.scenario.id, 'scenario_second');
+    assert.equal(createdScenarioRes.opening.scenarioId, 'scenario_second', '新建场景首条开场白必须绑定新场景');
+    const createdScenarioOpeningId = createdScenarioRes.opening.id;
+
+    const clonedScenarioRes = await reqJson<{
+      scenario: { id: string; title: string };
+      openings: WorldPackOpening[];
+    }>(`${baseUrl}/api/worldpacks/${tempWpId}/scenarios/scenario_second/clone`, {
+      method: 'POST',
+      body: JSON.stringify({ id: 'scenario_cloned', title: '复制场景' }),
+    });
+    assert.equal(clonedScenarioRes.scenario.id, 'scenario_cloned');
+    assert.equal(clonedScenarioRes.openings.length, 1, '复制场景默认复制其开场白');
+    assert.equal(clonedScenarioRes.openings[0].scenarioId, 'scenario_cloned');
+
+    const reorderedScenarios = await reqJson<{ scenarios: Array<{ id: string }> }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/scenarios/reorder`,
       {
-        method: 'POST',
+        method: 'PUT',
+        body: JSON.stringify({ orderedIds: ['scenario_cloned', 'scenario_second', 'scenario_default'] }),
+      },
+    );
+    assert.deepEqual(
+      reorderedScenarios.scenarios.map((sc) => sc.id),
+      ['scenario_cloned', 'scenario_second', 'scenario_default'],
+      '场景排序必须按 orderedIds 持久化（反转序）',
+    );
+    const reorderedPersisted = await reqJson<{ scenarios: Array<{ id: string }> }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/scenarios`,
+    );
+    assert.deepEqual(
+      reorderedPersisted.scenarios.map((sc) => sc.id),
+      ['scenario_cloned', 'scenario_second', 'scenario_default'],
+      'GET /scenarios 必须返回反转后持久化顺序',
+    );
+
+    const deletedClonedScenario = await reqJson<{ ok: boolean; removedOpenings: number }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/scenarios/scenario_cloned`,
+      { method: 'DELETE' },
+    );
+    assert.equal(deletedClonedScenario.ok, true);
+    assert.equal(deletedClonedScenario.removedOpenings, 1, '删除场景必须级联删除其开场白');
+
+    const deletedScenarioRes = await reqJson<{ ok: boolean; removedOpenings: number }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/scenarios/scenario_second`,
+      { method: 'DELETE' },
+    );
+    assert.equal(deletedScenarioRes.removedOpenings, 1);
+    assert.ok(createdScenarioOpeningId, '新建场景开场白 ID 必须已生成');
+
+    // v0.17: 场景初始态局部 PATCH、清空可空字段与非法值 400
+    const patchedInitialState = await reqJson<{
+      scenario: { initialState: LiveWorldState };
+      meta: WorldPackMeta;
+    }>(`${baseUrl}/api/worldpacks/${tempWpId}/scenarios/scenario_default`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        initialStatePatch: {
+          protagonist: {
+            health: '轻度疲劳',
+            currentFocus: '核查失窃核心芯片线索与浮空塔停机坪的入侵记录',
+          },
+        },
+      }),
+    });
+    assert.equal(patchedInitialState.scenario.initialState.protagonist.currentFocus, '核查失窃核心芯片线索与浮空塔停机坪的入侵记录');
+
+    const invalidInitialStateRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/scenarios/scenario_default`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ initialStatePatch: { world: { phase: 0 } } }),
+    });
+    assert.equal(invalidInitialStateRes.status, 400, '非法初始状态必须被 Zod 校验拦截');
+
+    const clearedInitialState = await reqJson<{ scenario: { initialState: LiveWorldState } }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/scenarios/scenario_default`,
+      {
+        method: 'PATCH',
         body: JSON.stringify({
-          title: '覆盖开局',
-          description: '带稀疏覆盖',
-          content: '覆盖正文。',
-          initialStateOverrides: {
-            eraDate: '  新春·初三  ',
-            phase: 1,
-            protagonist: { baseAge: 22, rankTitle: ' 行者 ', meters: { credits: 88 } },
-            characters: {
-              零号: { status: '活跃', attitude: ' 戒备 ', metrics: { trust: 55 } },
-              新客: { status: '活跃', location: '旧港' },
-            },
+          initialStatePatch: {
+            world: { region: null },
+            protagonist: { age: 25, baseAge: 25, rankTitle: null, health: null },
           },
         }),
       },
     );
-    const overrideCreatedId = overrideOpeningCreated.opening.id;
-    assert.equal(overrideOpeningCreated.opening.initialStateOverrides?.eraDate, '新春·初三');
-    assert.equal(overrideOpeningCreated.opening.initialStateOverrides?.protagonist?.rankTitle, '行者');
-    assert.equal(overrideOpeningCreated.opening.initialStateOverrides?.characters?.['零号']?.attitude, '戒备');
-    const overrideReread = await reqJson<{ openings: WorldPackOpening[] }>(`${baseUrl}/api/worldpacks/${tempWpId}/openings`);
-    const rereadOverrideOpening = overrideReread.openings.find((o) => o.id === overrideCreatedId);
-    assert.ok(rereadOverrideOpening?.initialStateOverrides, 'v0.14: initialStateOverrides 必须持久化并由 GET 返回');
-    assert.equal(rereadOverrideOpening.initialStateOverrides?.phase, 1);
-    assert.equal(rereadOverrideOpening.initialStateOverrides?.protagonist?.meters?.credits, 88);
-    const overridePutCleared = await reqJson<{ opening: WorldPackOpening }>(
-      `${baseUrl}/api/worldpacks/${tempWpId}/openings/${overrideCreatedId}`,
-      {
-        method: 'PUT',
-        body: JSON.stringify({
-          title: '覆盖开局',
-          description: '清空覆盖',
-          content: '覆盖正文。',
-          initialStateOverrides: null,
-        }),
-      },
-    );
-    assert.equal(overridePutCleared.opening.initialStateOverrides, undefined, 'v0.14: initialStateOverrides 传 null 必须清空');
-    const overrideRereadAfterClear = await reqJson<{ openings: WorldPackOpening[] }>(`${baseUrl}/api/worldpacks/${tempWpId}/openings`);
-    assert.equal(
-      overrideRereadAfterClear.openings.find((o) => o.id === overrideCreatedId)?.initialStateOverrides,
-      undefined,
-      'v0.14: 清空覆盖后重读不得残留 initialStateOverrides',
-    );
-    const badOverridePostRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/openings`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        title: '非法覆盖',
-        description: '',
-        content: '正文',
-        initialStateOverrides: { phase: 0 },
-      }),
-    });
-    assert.equal(badOverridePostRes.status, 400, 'v0.14: POST openings phase=0 越界必须返回 400');
-    const badOverrideStatusRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/openings/${overrideCreatedId}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        title: '非法覆盖',
-        description: '',
-        content: '正文',
-        initialStateOverrides: { characters: { 零号: { status: '不存在的状态' } } },
-      }),
-    });
-    assert.equal(badOverrideStatusRes.status, 400, 'v0.14: PUT openings 非法角色状态必须返回 400');
-    const badOverrideDigitsRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/openings/${overrideCreatedId}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        title: '非法覆盖',
-        description: '',
-        content: '正文',
-        initialStateOverrides: { protagonist: { age: '二十' } },
-      }),
-    });
-    assert.equal(badOverrideDigitsRes.status, 400, 'v0.14: PUT openings 非数字 age 必须返回 400');
-    await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/openings/${overrideCreatedId}`, { method: 'DELETE' });
-
-    const patchedInitialState = await reqJson<{
-      initialState: LiveWorldState;
-      meta: WorldPackMeta;
-    }>(`${baseUrl}/api/worldpacks/${tempWpId}/initial-state`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        protagonist: {
-          health: '轻度疲劳',
-          currentFocus: '核查失窃核心芯片线索与浮空塔停机坪的入侵记录',
-        },
-      }),
-    });
-    assert.equal(patchedInitialState.initialState.protagonist.currentFocus, '核查失窃核心芯片线索与浮空塔停机坪的入侵记录');
-
-    const invalidInitialStateRes = await fetch(`${baseUrl}/api/worldpacks/${tempWpId}/initial-state`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ world: { phase: 0 } }),
-    });
-    assert.equal(invalidInitialStateRes.status, 400, '非法初始状态必须被 Zod 校验拦截');
-
-    const clearedInitialState = await reqJson<{ initialState: LiveWorldState }>(
-      `${baseUrl}/api/worldpacks/${tempWpId}/initial-state`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({
-          world: { region: null },
-          protagonist: { age: 25, baseAge: 25, rankTitle: null, health: null },
-        }),
-      },
-    );
-    assert.equal(clearedInitialState.initialState.world.region, undefined);
-    assert.equal(clearedInitialState.initialState.protagonist.rankTitle, undefined);
-    assert.equal(clearedInitialState.initialState.protagonist.health, undefined);
-    assert.equal(clearedInitialState.initialState.protagonist.age, 25);
-    assert.equal(clearedInitialState.initialState.protagonist.baseAge, 25);
+    assert.equal(clearedInitialState.scenario.initialState.world.region, undefined);
+    assert.equal(clearedInitialState.scenario.initialState.protagonist.rankTitle, undefined);
+    assert.equal(clearedInitialState.scenario.initialState.protagonist.health, undefined);
+    assert.equal(clearedInitialState.scenario.initialState.protagonist.age, 25);
+    assert.equal(clearedInitialState.scenario.initialState.protagonist.baseAge, 25);
 
     const setNullableMeta = await reqJson<{ meta: WorldPackMeta }>(
       `${baseUrl}/api/worldpacks/${tempWpId}/meta`,
@@ -1879,16 +1898,21 @@ async function main() {
     );
     assert.equal(clearedNullableMeta.meta.calendarConfig.fallbackRuleText, undefined);
     assert.equal(clearedNullableMeta.meta.calendarConfig.childTracker, undefined);
-    const rereadAfterClear = await reqJson<{ meta: WorldPackMeta; initialState: LiveWorldState }>(
-      `${baseUrl}/api/worldpacks/${tempWpId}`,
-    );
+    const rereadAfterClear = await reqJson<{
+      meta: WorldPackMeta;
+      scenarios: Array<{ id: string; initialState: LiveWorldState }>;
+    }>(`${baseUrl}/api/worldpacks/${tempWpId}`);
     assert.equal(rereadAfterClear.meta.calendarConfig.fallbackRuleText, undefined);
     assert.equal(rereadAfterClear.meta.calendarConfig.childTracker, undefined);
-    assert.equal(rereadAfterClear.initialState.world.region, undefined);
-    assert.equal(rereadAfterClear.initialState.protagonist.rankTitle, undefined);
-    assert.equal(rereadAfterClear.initialState.protagonist.health, undefined);
+    const rereadDefaultScenario = rereadAfterClear.scenarios.find((sc) => sc.id === 'scenario_default');
+    assert.ok(rereadDefaultScenario);
+    assert.equal(rereadDefaultScenario.initialState.world.region, undefined);
+    assert.equal(rereadDefaultScenario.initialState.protagonist.rankTitle, undefined);
+    assert.equal(rereadDefaultScenario.initialState.protagonist.health, undefined);
 
     const simRes = await reqJson<{
+      scenarioId: string;
+      openingId: string;
       currentRegion: string;
       directoryText: string;
       estTokens: number;
@@ -1899,34 +1923,38 @@ async function main() {
       method: 'POST',
       body: JSON.stringify({}),
     });
+    assert.equal(simRes.scenarioId, 'scenario_default', 'simulate 省略场景时必须默认首场景');
+    assert.equal(simRes.openingId, 'op_1', 'simulate 省略开场白时必须默认首条开场白');
     assert.equal(simRes.currentRegion, '下城九区');
     assert.ok(simRes.directoryText.includes('零号') && simRes.directoryText.includes('已更新的单行钩子'));
     assert.equal(simRes.directoryText.includes('{{user}}'), false, 'simulate directoryText 不得残留未展开的 {{user}}');
     assert.ok(Array.isArray(simRes.entities.alwaysAndAuto) && Array.isArray(simRes.entities.semantic));
 
-    const patchedInitialCharacters = await reqJson<{ initialState: LiveWorldState }>(
-      `${baseUrl}/api/worldpacks/${tempWpId}/initial-state`,
+    const patchedInitialCharacters = await reqJson<{ scenario: { initialState: LiveWorldState } }>(
+      `${baseUrl}/api/worldpacks/${tempWpId}/scenarios/scenario_default`,
       {
         method: 'PATCH',
         body: JSON.stringify({
-          characters: {
-            零号: {
-              status: '活跃',
-              role: '黑市黑客',
-              attitude: '审慎观望',
-              delta: '正在旧港地下机房活动',
-              location: '下城九区·旧港地下机房',
-              region: '下城九区',
-              tier: 'vip',
-              cse: { core: '谨慎', adaptive: '保持距离', situational: '等待交易' },
-              directedStances: {},
-              cseHistory: [],
+          initialStatePatch: {
+            characters: {
+              零号: {
+                status: '活跃',
+                role: '黑市黑客',
+                attitude: '审慎观望',
+                delta: '正在旧港地下机房活动',
+                location: '下城九区·旧港地下机房',
+                region: '下城九区',
+                tier: 'vip',
+                cse: { core: '谨慎', adaptive: '保持距离', situational: '等待交易' },
+                directedStances: {},
+                cseHistory: [],
+              },
             },
           },
         }),
       },
     );
-    assert.equal(patchedInitialCharacters.initialState.characters['零号'].role, '黑市黑客');
+    assert.equal(patchedInitialCharacters.scenario.initialState.characters['零号'].role, '黑市黑客');
 
     // 常驻词条 priority DESC 排序与 PUT /api/worldpacks/:id/entities/reorder 验证
     const entReorderA = await reqJson<{ entity: WorldPackEntity }>(`${baseUrl}/api/worldpacks/${tempWpId}/entities`, {
@@ -2127,7 +2155,7 @@ async function main() {
       entities: WorldPackEntity[];
       bundledPreset?: { id: string; name: string; ownerWorldPackId?: string };
     }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
-    assert.equal(v5Export.version, 5);
+    assert.equal(v5Export.version, 6);
     assert.equal(v5Export.bundledPreset?.id, createdPresetId, 'v5 JSON 导出必须随包打包专属预设');
 
     const v5ImportRes = await reqJson<{ id: string; bundledPresetId?: string }>(`${baseUrl}/api/worldpacks/import-json`, {

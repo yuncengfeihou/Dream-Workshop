@@ -38,6 +38,8 @@ export type PromoteEntityTarget =
 interface Props {
   target: PromoteEntityTarget;
   worldPackMeta: WorldPackMeta;
+  scenarioCount?: number;
+  currentScenarioTitle?: string;
   currentRegion?: string;
   onClose: () => void;
   onSubmit: (payload: PromoteEntityPayload) => Promise<void>;
@@ -75,6 +77,8 @@ function splitAliases(raw: string): string[] {
 export const PromoteEntityModal: React.FC<Props> = ({
   target,
   worldPackMeta,
+  scenarioCount = 1,
+  currentScenarioTitle,
   currentRegion,
   onClose,
   onSubmit,
@@ -129,6 +133,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
   }));
 
   const [mode, setMode] = useState<'save_only' | 'worldpack'>('save_only');
+  const [scenarioScope, setScenarioScope] = useState<'current_scenario' | 'all_scenarios'>('current_scenario');
   const [name, setName] = useState(initName);
   const [comment, setComment] = useState(initName);
   const [commentManuallyEdited, setCommentManuallyEdited] = useState(false);
@@ -214,6 +219,7 @@ export const PromoteEntityModal: React.FC<Props> = ({
       targetType: target.targetType,
       mode,
       onConflict,
+      ...(mode === 'worldpack' ? { scenarioScope } : {}),
       name: name.trim(),
       comment: comment.trim() || name.trim(),
       aliases: splitAliases(aliasesText),
@@ -561,6 +567,31 @@ export const PromoteEntityModal: React.FC<Props> = ({
                   className="df-input h-8 px-2 text-xs"
                 />
               </label>
+              {scenarioCount > 1 && (
+                <div className="space-y-1.5 rounded-lg border p-2.5 text-[11px]" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-elevated)' }}>
+                  <div className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    新建词条适用场景（合并既有词条时保留原范围）
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        checked={scenarioScope === 'current_scenario'}
+                        onChange={() => setScenarioScope('current_scenario')}
+                      />
+                      <span>仅当前场景{currentScenarioTitle ? `「${currentScenarioTitle}」` : ''}（推荐）</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        checked={scenarioScope === 'all_scenarios'}
+                        onChange={() => setScenarioScope('all_scenarios')}
+                      />
+                      <span>永久全场景共享（含未来新建）</span>
+                    </label>
+                  </div>
+                </div>
+              )}
               <button type="button" onClick={() => setAdvancedOpen((value) => !value)} className="text-[11px] font-medium hover:underline" style={{ color: 'var(--accent-primary)' }}>
                 {advancedOpen ? '收起高级设置' : '展开高级设置（别名、触发与可见性）'}
               </button>

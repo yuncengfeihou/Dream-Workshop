@@ -39,6 +39,7 @@ import type { PluginTaskEpochManager } from '../plugins/task-epoch.js';
 import { stepDirectorOnTurn } from './context/story-director.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import { projectSaveStateWithIdentity } from './opening-state.js';
+import { filterWorldPackForScenario } from '../../shared/opening-state.js';
 import { runPass0Compiler, type CompiledTurnContext } from './pass0-compiler.js';
 import type { InjectedRecallMemory } from '../llm/retrieval.js';
 import {
@@ -684,6 +685,7 @@ async function generateTurnFromParent(
     worldPack,
     meta: wpMeta,
     saveStore,
+    scenarioId: saveStore.getMeta().scenarioId,
     state: stateBefore,
     lineageTurns,
     actionIntent,
@@ -862,6 +864,7 @@ async function generateTurnFromParent(
           allEntities: allWpEntities,
           state: stateBefore,
           meta: wpMeta,
+          scenarioId: saveStore.getMeta().scenarioId,
         })
       : compiled;
 
@@ -1392,10 +1395,15 @@ async function runRegenerateTurnPipeline(
   }
 
   // 进入 generateTurnFromParent 之前即完成对继承 stagedStateEvents / 扩展载荷的安全清洗与双归并器归一化
-  const regenAllEntities = worldPack.listEntities();
+  const regenScenarioId = saveStore.getMeta().scenarioId;
+  const regenScopedPack = filterWorldPackForScenario(
+    { meta: worldPack.getMeta(), entities: worldPack.listEntities() },
+    regenScenarioId,
+  );
+  const regenAllEntities = regenScopedPack.entities;
   const regenProjected = projectSaveStateWithIdentity({
     saveStore,
-    meta: worldPack.getMeta(),
+    meta: regenScopedPack.meta,
     allEntities: regenAllEntities,
     targetTurnId: targetTurn.parentId,
   });

@@ -330,6 +330,7 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
       return (
         <WorldPackCapabilitiesPanel
           meta={meta}
+          scenarios={detail.scenarios}
           onlyCard={currentPanel}
           savedRegionAssets={savedRegionAssets}
           savedRegionNames={(detail.meta.regions || []).map((r) => (r.name || '').trim()).filter(Boolean)}
@@ -400,7 +401,13 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
           </div>
 
           {caps.directives ? (
-            <StoryDirectivesEditor meta={meta} onChange={onChange} characterNames={characterNames} onToast={onToast} />
+            <StoryDirectivesEditor
+              meta={meta}
+              onChange={onChange}
+              characterNames={characterNames}
+              scenarios={detail.scenarios.map((sc) => ({ id: sc.id, title: sc.title }))}
+              onToast={onToast}
+            />
           ) : directiveCount > 0 || directiveCleanupOpen ? (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
@@ -415,7 +422,13 @@ export const WorldPackMechanicsPanel: React.FC<Props> = ({
                 </button>
               </div>
               {directiveCleanupOpen && (
-                <StoryDirectivesEditor meta={meta} onChange={onChange} characterNames={characterNames} onToast={onToast} />
+                <StoryDirectivesEditor
+                  meta={meta}
+                  onChange={onChange}
+                  characterNames={characterNames}
+                  scenarios={detail.scenarios.map((sc) => ({ id: sc.id, title: sc.title }))}
+                  onToast={onToast}
+                />
               )}
             </div>
           ) : null}

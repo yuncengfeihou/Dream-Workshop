@@ -60,6 +60,8 @@ import { PluginMountSlot, useOptionalPluginRuntime } from '../plugins/plugin-run
 
 interface Props {
   worldPackMeta: WorldPackMeta;
+  scenarioCount?: number;
+  currentScenarioTitle?: string;
   hasReferenceCanon: boolean;
   currentRegion?: string;
   state: LiveWorldState;
@@ -130,6 +132,8 @@ function clampMeterValue(value: number, min?: number, max?: number): number {
 
 export const SandboxDrawer: React.FC<Props> = ({
   worldPackMeta,
+  scenarioCount = 1,
+  currentScenarioTitle,
   hasReferenceCanon,
   currentRegion,
   state,
@@ -1704,6 +1708,8 @@ export const SandboxDrawer: React.FC<Props> = ({
         <PromoteEntityModal
           target={promoteTarget}
           worldPackMeta={worldPackMeta}
+          scenarioCount={scenarioCount}
+          currentScenarioTitle={currentScenarioTitle}
           currentRegion={effectiveRegion}
           onClose={() => setPromoteTarget(null)}
           onSubmit={onPromoteEntity}

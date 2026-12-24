@@ -1,8 +1,9 @@
 /**
  * DreamForge 上下文生命周期与世界包契约不变量对抗测试套件（零作品硬编码）
- * 覆盖 T1–T90：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13–v0.16 交互/缺陷修复契约回归。
+ * 覆盖 T1–T105：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13–v0.16 交互/缺陷修复契约回归。
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,15 +56,17 @@ import type {
   WorldPackMeta,
   WorldPackOpening,
   WorldPackRelation,
+  WorldPackScenario,
   WorldPackUiExtension,
 } from '../../src/shared/types.js';
 import { compileStateEffectsToEvents, summarizeStateEffects } from '../../src/shared/state-effects.js';
-import { lintWorldPack } from '../../src/shared/worldpack-linter.js';
+import { lintWorldPack, WORLDPACK_LINT_RULE_COUNT } from '../../src/shared/worldpack-linter.js';
 import { ConditionSpecSchema } from '../../src/shared/worldpack-schemas.js';
 import { mergeInitialStatePatch } from '../../src/shared/worldpack-initial-state.js';
 import { scanProtagonistRenameReferences } from '../../src/shared/protagonist-rename.js';
 import { resolveTargetCharBounds, resolveWorldCapabilities } from '../../src/shared/world-capabilities.js';
 import { buildWorldPackBundleFromTemplate } from '../../src/shared/worldpack-templates.js';
+import { upgradeWorldPackV6ToV7 } from './upgrade-local-assets-v7.js';
 import { buildWidgetSnapshot } from '../../src/shared/widget-sdk.js';
 import { DomainEventSchema, type StateEffect } from '../../src/shared/types.js';
 import {
@@ -86,8 +89,10 @@ import { AftermathQueueManager } from '../../src/server/engine/aftermath-queue.j
 import {
   alignInitialStateRename,
   alignInitialStateWithMeta,
+  filterWorldPackForScenario,
+  isVisibleInScenario,
   resolveEffectiveOpeningPreview,
-  resolveOpeningState,
+  resolveScenarioOpeningState,
 } from '../../src/server/engine/opening-state.js';
 import { mergeCopilotDeepProbeEvidence, runCopilotTurn } from '../../src/server/engine/copilot-chat.js';
 import { assembleCopilotPrompt } from '../../src/server/engine/copilot-context.js';
@@ -203,8 +208,6 @@ import {
 } from '../../src/shared/cadence-prompts.js';
 import {
   alignInitialStateProtagonist,
-  hasOpeningInitialStateOverrides,
-  normalizeOpeningInitialStateOverrides,
 } from '../../src/shared/opening-state.js';
 import {
   isProtagonistPlaceholder,
@@ -241,7 +244,7 @@ function createTempDir(): string {
 
 function makeGenericMeta(withRegions = true): WorldPackMeta {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     protagonistMode: 'customizable',
     id: 'test_inv_wp',
     title: '星环测试世界',
@@ -461,14 +464,14 @@ function makeInspectSnapshot(params: {
 
 function seedWorldPack(fp: string, meta: WorldPackMeta, initState: LiveWorldState, entities: WorldPackEntity[], relations: WorldPackRelation[], openings: WorldPackOpening[]): WorldPackStore {
   const wp = new WorldPackStore(fp);
-  wp.writeBundle({ meta, initialState: initState, entities, relations, openings });
+  wp.writeBundle({ meta, scenarios: [{ id: 'scenario_default', title: '默认开局', initialState: initState }], entities, relations, openings });
   return wp;
 }
 
 /** v0.7 最小通用微内核原创卡：7 项能力全关、无伴侣、无显式技能、短句篇幅 120–300 */
 function makeMinimalKernelMeta(): WorldPackMeta {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     protagonistMode: 'customizable',
     id: 'test_inv_minimal',
     title: '极简内核测试世界',
@@ -941,7 +944,7 @@ async function runV016RegressionTests(
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.16.0 不变量与资产契约对抗测试（T1–T90）...\n');
+    console.log('🛡️ 启动 DreamForge v0.17.0 不变量与资产契约对抗测试（T1–T105）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -1034,7 +1037,7 @@ async function runTests() {
       initState,
       baseEntities,
       [{ id: 'rel_1', fromName: '沈砚', toName: '陆青', relationType: '搭档', description: '同查北境旧案', minPhase: 1, autoPull: true }],
-      [{ id: 'op_1', title: '雪夜抵驿', description: '序幕', content: '〔新历元年 · 北境·雪原驿 · 雪〕二人抵达驿站。', initialLocation: '北境·雪原驿' }],
+      [{ scenarioId: 'scenario_default', id: 'op_1', title: '雪夜抵驿', description: '序幕', content: '〔新历元年 · 北境·雪原驿 · 雪〕二人抵达驿站。', initialLocation: '北境·雪原驿' }],
     );
     openStores.push(wp);
     const presetEngine = new PresetEngine(path.join(tmpDir, 'presets'));
@@ -1544,10 +1547,10 @@ async function runTests() {
       ];
       const badReport = lintWorldPack({
         meta: badMeta,
-        initialState: initState,
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: initState }],
         entities: badEntities,
         relations: [{ id: 'bad_rel', fromName: '沈砚', toName: '空气人', relationType: 'r', description: 'd', minPhase: 1, autoPull: false }],
-        openings: [{ id: 'op_bad', title: '未配区开局', description: 'd', content: 'c', initialLocation: '火星基地' }],
+        openings: [{ scenarioId: 'scenario_default', id: 'op_bad', title: '未配区开局', description: 'd', content: 'c', initialLocation: '火星基地' }],
       });
       assert.equal(badReport.ok, false);
       const errCodes = new Set(badReport.errors.map((e) => e.code));
@@ -1579,10 +1582,10 @@ async function runTests() {
       });
       const alwaysEmptyCardReport = lintWorldPack({
         meta: alwaysEmptyCardMeta,
-        initialState: makeGenericState('雪原驿'),
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: makeGenericState('雪原驿') }],
         entities: [alwaysEmptyCard],
         relations: [],
-        openings: [{ id: 'op_always', title: '序', description: 'd', content: 'c' }],
+        openings: [{ scenarioId: 'scenario_default', id: 'op_always', title: '序', description: 'd', content: 'c' }],
       });
       assert.equal(alwaysEmptyCardReport.ok, true, 'T11: always 非人物 card 为空但 content 非空必须通过 lint');
       assert.equal(
@@ -1610,7 +1613,7 @@ async function runTests() {
         try {
           const realReport = lintWorldPack({
             meta: realWp.getMeta(),
-            initialState: realWp.getInitialState(),
+            scenarios: realWp.listScenarios(),
             entities: realWp.listEntities(),
             relations: realWp.listRelations(),
             openings: realWp.listOpenings(),
@@ -2267,7 +2270,7 @@ async function runTests() {
         minState,
         minEntities,
         [],
-        [{ id: 'op_min', title: '山居序幕', description: '开篇', content: '〔暮春·清晨·山间木屋〕阿禾醒来。', initialLocation: '山间木屋' }],
+        [{ scenarioId: 'scenario_default', id: 'op_min', title: '山居序幕', description: '开篇', content: '〔暮春·清晨·山间木屋〕阿禾醒来。', initialLocation: '山间木屋' }],
       );
       openStores.push(minWp);
       const s = new SaveStore(path.join(tmpDir, 't21.sqlite'));
@@ -2415,7 +2418,7 @@ async function runTests() {
         }),
       ];
       const t22Wp = seedWorldPack(path.join(tmpDir, 't22_wp.sqlite'), t22Meta, t22State, t22Entities, [], [
-        { id: 'op_t22', title: '红月序幕', description: '开篇', content: '〔红月城·塔下广场〕阿禾抵达。', initialLocation: '红月城·塔下广场' },
+        { scenarioId: 'scenario_default', id: 'op_t22', title: '红月序幕', description: '开篇', content: '〔红月城·塔下广场〕阿禾抵达。', initialLocation: '红月城·塔下广场' },
       ]);
       openStores.push(t22Wp);
 
@@ -2610,7 +2613,7 @@ async function runTests() {
         }),
       ];
       const t23Wp = seedWorldPack(path.join(tmpDir, 't23_wp.sqlite'), t23Meta, t23State, t23Entities, [], [
-        { id: 'op_t23', title: '序幕', description: 'd', content: 'c', initialLocation: '红月城·塔下广场' },
+        { scenarioId: 'scenario_default', id: 'op_t23', title: '序幕', description: 'd', content: 'c', initialLocation: '红月城·塔下广场' },
       ]);
       openStores.push(t23Wp);
 
@@ -2707,7 +2710,7 @@ async function runTests() {
       const clearedMeter = mergeWorldPackMetaPatch(limitedMeta, patchParsed as unknown as Partial<WorldPackMeta>).meters.find((m) => m.key === 'drive');
       assert.equal(clearedMeter?.maxIncreasePerTurn, undefined, 'T23: null 清空必须删除单轮增幅键');
       assert.equal(clearedMeter?.maxDecreasePerTurn, undefined, 'T23: 空串清空必须删除单轮减幅键');
-      assert.ok(lintWorldPack({ meta: { ...limitedMeta, meters: [{ key: 'bad', label: '坏指标', maxIncreasePerTurn: -1 }] }, initialState: t23State, entities: t23Entities, relations: [], openings: [] }).errors.some((i) => i.code === 'INVALID_METER_TURN_LIMIT'), 'T23: 非法单轮限幅必须被 Linter 拦截');
+      assert.ok(lintWorldPack({ meta: { ...limitedMeta, meters: [{ key: 'bad', label: '坏指标', maxIncreasePerTurn: -1 }] }, scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: t23State }], entities: t23Entities, relations: [], openings: [] }).errors.some((i) => i.code === 'INVALID_METER_TURN_LIMIT'), 'T23: 非法单轮限幅必须被 Linter 拦截');
       console.log('✅ T23 (V-3) 三作用域 METER_CHANGED：负下限/水合基准/幻觉拦截/sanitize 防呆/禁降护栏 PASSED');
     }
 
@@ -2759,7 +2762,7 @@ async function runTests() {
         }),
       ];
       const t24Wp = seedWorldPack(path.join(tmpDir, 't24_wp.sqlite'), t24Meta, t24State, t24Entities, [], [
-        { id: 'op_t24', title: '序幕', description: 'd', content: 'c', initialLocation: '山间木屋' },
+        { scenarioId: 'scenario_default', id: 'op_t24', title: '序幕', description: 'd', content: 'c', initialLocation: '山间木屋' },
       ]);
       openStores.push(t24Wp);
 
@@ -3041,7 +3044,7 @@ async function runTests() {
 
       // 2. parseTriggersSafe 无损回读仅含新字段的 triggers
       const t25Wp = seedWorldPack(path.join(tmpDir, 't25_wp.sqlite'), t25Meta, t25State, t25Entities, [], [
-        { id: 'op_t25', title: '序幕', description: 'd', content: 'c', initialLocation: '红月城·塔下广场' },
+        { scenarioId: 'scenario_default', id: 'op_t25', title: '序幕', description: 'd', content: 'c', initialLocation: '红月城·塔下广场' },
       ]);
       openStores.push(t25Wp);
       const newFieldTriggers: ConditionSpec = {
@@ -3214,7 +3217,7 @@ async function runTests() {
         }),
       ];
       const t26Wp = seedWorldPack(path.join(tmpDir, 't26_wp.sqlite'), t26Meta, t26State, t26Entities, [], [
-        { id: 'op_t26', title: '序幕', description: 'd', content: 'c', initialLocation: '红月城·塔下广场' },
+        { scenarioId: 'scenario_default', id: 'op_t26', title: '序幕', description: 'd', content: 'c', initialLocation: '红月城·塔下广场' },
       ]);
       openStores.push(t26Wp);
 
@@ -3439,7 +3442,7 @@ async function runTests() {
         }),
       ];
       const t27Wp = seedWorldPack(path.join(tmpDir, 't27_wp.sqlite'), t27Meta, t27State, t27Entities, [], [
-        { id: 'op_t27', title: '序幕', description: 'd', content: 'c', initialLocation: '主神空间·广场' },
+        { scenarioId: 'scenario_default', id: 'op_t27', title: '序幕', description: 'd', content: 'c', initialLocation: '主神空间·广场' },
       ]);
       openStores.push(t27Wp);
       const s27 = new SaveStore(path.join(tmpDir, 't27.sqlite'));
@@ -3620,10 +3623,10 @@ async function runTests() {
       ];
       const t28Report = lintWorldPack({
         meta: t28Meta,
-        initialState: t28State,
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: t28State }],
         entities: t28Entities,
         relations: [],
-        openings: [{ id: 'op_t28', title: '序幕', description: 'd', content: 'c', initialLocation: '测试据点' }],
+        openings: [{ scenarioId: 'scenario_default', id: 'op_t28', title: '序幕', description: 'd', content: 'c', initialLocation: '测试据点' }],
       });
       assert.equal(t28Report.ok, false, 'T28: 违例 WorldPack 必须整体判定不通过');
       const errIssues = t28Report.errors;
@@ -3706,10 +3709,10 @@ async function runTests() {
       };
       const fixedReport = lintWorldPack({
         meta: fixedMeta,
-        initialState: t28State,
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: t28State }],
         entities: fixedEntities,
         relations: [],
-        openings: [{ id: 'op_t28', title: '序幕', description: 'd', content: 'c', initialLocation: '测试据点' }],
+        openings: [{ scenarioId: 'scenario_default', id: 'op_t28', title: '序幕', description: 'd', content: 'c', initialLocation: '测试据点' }],
       });
       assert.equal(fixedReport.errors.length, 0, `T28: 逐项修复后必须 0 error（实际：${fixedReport.errors.map((e) => e.code).join(',')}）`);
       console.log('✅ T28 (V-4) WorldPackLinter C-4 十大静态契约精准捕获 + 修复后零误伤 PASSED');
@@ -3755,7 +3758,7 @@ async function runTests() {
     }): Promise<ScenarioE2eResult> {
       const lintReport = lintWorldPack({
         meta: params.meta,
-        initialState: params.initState,
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: params.initState }],
         entities: params.entities,
         relations: params.relations ?? [],
         openings: [params.opening],
@@ -3845,9 +3848,9 @@ async function runTests() {
       openStores.push(jdWp);
       const jdMeta = jdWp.getMeta();
       const jdEntities = jdWp.listEntities();
-      const jdInit = jdWp.getInitialState();
+      const jdInit = jdWp.listScenarios()[0].initialState;
       const jdReport = lintWorldPack({
-        meta: jdMeta, initialState: jdInit, entities: jdEntities,
+        meta: jdMeta, scenarios: jdWp.listScenarios(), entities: jdEntities,
         relations: jdWp.listRelations(), openings: jdWp.listOpenings(),
       });
       assert.equal(jdReport.errors.length, 0, `T29①: 《姜大人》升级库必须 0 error（实际：${jdReport.errors.map((e) => e.code).join(',')}）`);
@@ -3863,6 +3866,7 @@ async function runTests() {
       const jdSheet = makeScenarioSheet(jdMeta.protagonistName, { targetMinChars: 2200 });
       const { rootTurn: jdRoot } = jdSave.initNewSave({
         id: 't29_jd', title: '姜大人复验', worldPackId: jdMeta.id, presetId: preset.id,
+        scenarioId: jdWp.listScenarios()[0].id,
         openingId: 'opening_1', openingProse: '序幕', initialState: jdState,
       });
       const jdTurn = jdSave.appendTurn({
@@ -3944,7 +3948,7 @@ async function runTests() {
       // 无结局自由模式：好感 25 时无任何结局命中，仅条件规则演出
       const loveFree = await runScenarioE2E({
         label: '恋爱养成', meta: loveMeta, initState: loveState, entities: loveEntities,
-        opening: { id: 'op_love', title: '梅园初逢', description: 'd', content: '〔书院·梅园〕林砚与苏晚初逢。', initialLocation: '书院·梅园' },
+        opening: { scenarioId: 'scenario_default', id: 'op_love', title: '梅园初逢', description: 'd', content: '〔书院·梅园〕林砚与苏晚初逢。', initialLocation: '书院·梅园' },
         actionText: '递上生辰礼', proseText: '林砚将生辰礼递到苏晚面前，梅瓣落在礼盒上。',
         fileBase: 't29_love',
       });
@@ -4028,7 +4032,7 @@ async function runTests() {
       };
       const schemeRun = await runScenarioE2E({
         label: '自由群像权谋', meta: schemeMeta, initState: schemeLive, entities: schemeEntities,
-        opening: { id: 'op_scheme', title: '入京', description: 'd', content: '〔京城·皇宫〕萧衡入京赴考。', initialLocation: '京城·皇宫' },
+        opening: { scenarioId: 'scenario_default', id: 'op_scheme', title: '入京', description: 'd', content: '〔京城·皇宫〕萧衡入京赴考。', initialLocation: '京城·皇宫' },
         actionText: '与岑台密议扩盟', proseText: '萧衡与岑台在值房中密议寒门盟的扩盟事宜。',
         fileBase: 't29_scheme',
       });
@@ -4126,7 +4130,7 @@ async function runTests() {
       assert.equal(rpgDir.includes('传送石'), true, 'T30④: 主角随身道具必须跨大区随行可见');
       const rpgRun = await runScenarioE2E({
         label: 'RPG 跑团冒险', meta: rpgMeta, initState: rpgCrossState, entities: rpgEntities,
-        opening: { id: 'op_rpg', title: '集结新手村', description: 'd', content: '〔新手村·广场〕旅人与米拉集结。', initialLocation: '新手村·广场' },
+        opening: { scenarioId: 'scenario_default', id: 'op_rpg', title: '集结新手村', description: 'd', content: '〔新手村·广场〕旅人与米拉集结。', initialLocation: '新手村·广场' },
         actionText: '检查技能熟练度后出发', proseText: '旅人翻开技能册，米拉校准了火球术的熟练度。',
         fileBase: 't30_rpg',
       });
@@ -4196,7 +4200,7 @@ async function runTests() {
       assert.equal(growthEvalBase.activeDirectives.some((d) => d.id === 'stage_base'), true, 'T30⑤: 筑基期 + 经验 600 必须触发高阶跃迁指令');
       const growthRun = await runScenarioE2E({
         label: '升级冒险', meta: growthMeta, initState: growthState, entities: growthEntities,
-        opening: { id: 'op_growth', title: '入宗', description: 'd', content: '〔青云宗·演武场〕陈渊入宗修行。', initialLocation: '青云宗·演武场' },
+        opening: { scenarioId: 'scenario_default', id: 'op_growth', title: '入宗', description: 'd', content: '〔青云宗·演武场〕陈渊入宗修行。', initialLocation: '青云宗·演武场' },
         actionText: '冲击凝气瓶颈', proseText: '陈渊在演武场冲击瓶颈，气息节节攀升。',
         fileBase: 't30_growth',
       });
@@ -4279,7 +4283,7 @@ async function runTests() {
       // 端到端（副本内）：模块激活 + 生效 rule 免提及展开
       const horrorRun = await runScenarioE2E({
         label: '规则怪谈与无限流', meta: horrorMeta, initState: horrorLow, entities: horrorEntities,
-        opening: { id: 'op_horror', title: '坠入红月公寓', description: 'd', content: '〔红月公寓·404室〕阿禾坠入副本。', initialLocation: '红月公寓·404室' },
+        opening: { scenarioId: 'scenario_default', id: 'op_horror', title: '坠入红月公寓', description: 'd', content: '〔红月公寓·404室〕阿禾坠入副本。', initialLocation: '红月公寓·404室' },
         actionText: '对照守则检查房门', proseText: '阿禾对照守则检查房门，敲门声恰好在此时响起第三声。',
         fileBase: 't30_horror',
       });
@@ -4297,7 +4301,7 @@ async function runTests() {
       };
       const horrorMainRun = await runScenarioE2E({
         label: '规则怪谈与无限流·主神空间', meta: horrorMeta, initState: horrorMainState, entities: horrorEntities,
-        opening: { id: 'op_horror_main', title: '回归主神空间', description: 'd', content: '〔主神空间·广场〕阿禾脱离副本。', initialLocation: '主神空间·广场' },
+        opening: { scenarioId: 'scenario_default', id: 'op_horror_main', title: '回归主神空间', description: 'd', content: '〔主神空间·广场〕阿禾脱离副本。', initialLocation: '主神空间·广场' },
         actionText: '清点收获', proseText: '阿禾回到主神空间广场，副本的守则再也想不真切。',
         fileBase: 't30_horror_main',
       });
@@ -4707,8 +4711,8 @@ async function runTests() {
       fs.mkdirSync(t32SaveDir, { recursive: true });
       const t32WpStore = new WorldPackStore(path.join(t32WpDir, `${t32Meta.id}.worldpack.sqlite`));
       t32WpStore.writeBundle({
-        meta: t32Meta, initialState: t32Init,
-        openings: [{ id: 'op1', title: '初入', description: 'd', content: '青石镇初晴。', initialLocation: '青石镇·坊市' }],
+        meta: t32Meta, scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: t32Init }],
+        openings: [{ scenarioId: 'scenario_default', id: 'op1', title: '初入', description: 'd', content: '青石镇初晴。', initialLocation: '青石镇·坊市' }],
         entities: [], relations: [],
       });
       t32WpStore.close();
@@ -4978,8 +4982,8 @@ async function runTests() {
       ];
       const wpAStore = new WorldPackStore(path.join(t33WpDir, 'wp_t33_a.worldpack.sqlite'));
       wpAStore.writeBundle({
-        meta: wpAMeta, initialState: wpAInit,
-        openings: [{ id: 'op_a', title: '开篇', description: 'd', content: '王城清晨。', initialLocation: '王城·书局' }],
+        meta: wpAMeta, scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: wpAInit }],
+        openings: [{ scenarioId: 'scenario_default', id: 'op_a', title: '开篇', description: 'd', content: '王城清晨。', initialLocation: '王城·书局' }],
         entities: wpAEntities, relations: [],
       });
       wpAStore.close();
@@ -4987,8 +4991,8 @@ async function runTests() {
       const wpBMeta: WorldPackMeta = { ...makeMinimalKernelMeta(), id: 'wp_t33_b', title: '试演作品 B' };
       const wpBStore = new WorldPackStore(path.join(t33WpDir, 'wp_t33_b.worldpack.sqlite'));
       wpBStore.writeBundle({
-        meta: wpBMeta, initialState: makeMinimalKernelState('港口'),
-        openings: [{ id: 'op_b', title: 'B', description: 'd', content: '港口。' }],
+        meta: wpBMeta, scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: makeMinimalKernelState('港口') }],
+        openings: [{ scenarioId: 'scenario_default', id: 'op_b', title: 'B', description: 'd', content: '港口。' }],
         entities: [], relations: [],
       });
       wpBStore.close();
@@ -5281,7 +5285,7 @@ async function runTests() {
         ],
       };
       const lint34 = lintWorldPack({
-        meta: badEffectsMeta, initialState: st34, entities: [], relations: [], openings: [],
+        meta: badEffectsMeta, scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: st34 }], entities: [], relations: [], openings: [],
       });
       assert.ok(lint34.errors.some((e) => e.code === 'EFFECT_FORBIDDEN_ON_PERSISTENT'), 'T34: 必须检出 EFFECT_FORBIDDEN_ON_PERSISTENT error');
       assert.ok(lint34.errors.some((e) => e.code === 'EFFECT_DANGLING_REF'), 'T34: 必须检出 EFFECT_DANGLING_REF error');
@@ -5830,7 +5834,7 @@ async function runTests() {
         t39State,
         t39Entities,
         [],
-        [{ id: 'op_39', title: '序幕', description: 'd', content: '雪原驿风雪大作。', initialLocation: '北境·雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'op_39', title: '序幕', description: 'd', content: '雪原驿风雪大作。', initialLocation: '北境·雪原驿' }],
       );
       openStores.push(wp39);
       const sv39 = new SaveStore(path.join(t39SaveDir, 'sv_39.sqlite'));
@@ -5896,7 +5900,7 @@ async function runTests() {
       const anomWp = seedWorldPack(
         path.join(t39WpDir, `${anomalyBundle.meta.id}.worldpack.sqlite`),
         anomalyBundle.meta,
-        anomalyBundle.initialState,
+        anomalyBundle.scenarios[0].initialState,
         anomalyBundle.entities,
         anomalyBundle.relations,
         anomalyBundle.openings,
@@ -5911,13 +5915,13 @@ async function runTests() {
         presetId: DEFAULT_NATIVE_PRESET_ID,
         openingId: anomalyBundle.openings[0].id,
         openingProse: anomalyBundle.openings[0].content,
-        initialState: anomalyBundle.initialState,
+        initialState: anomalyBundle.scenarios[0].initialState,
       });
       const anomPass0 = await runPass0Compiler({
         worldPack: anomWp,
         meta: anomalyBundle.meta,
         saveStore: anomSv,
-        state: anomalyBundle.initialState,
+        state: anomalyBundle.scenarios[0].initialState,
         lineageTurns: [anomRoot],
         actionIntent: { text: '查看前台守则', directorMode: 'turbo' },
         l1WindowTurnIds: new Set([anomRoot.id]),
@@ -6049,7 +6053,7 @@ async function runTests() {
         t40State,
         allEnts40,
         [],
-        [{ id: 'op_40', title: '序幕', description: 'd', content: '开场正文。', initialLocation: '雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'op_40', title: '序幕', description: 'd', content: '开场正文。', initialLocation: '雪原驿' }],
       );
       openStores.push(wp40);
 
@@ -6395,7 +6399,7 @@ async function runTests() {
         t41State,
         [],
         [],
-        [{ id: 'op_41', title: '序幕', description: 'd', content: '序幕。', initialLocation: '雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'op_41', title: '序幕', description: 'd', content: '序幕。', initialLocation: '雪原驿' }],
       );
       openStores.push(wp41);
 
@@ -6947,7 +6951,7 @@ async function runTests() {
         t44State,
         t44Entities,
         [],
-        [{ id: 'op_44', title: '序幕', description: 'd', content: '开场。', initialLocation: '北境·雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'op_44', title: '序幕', description: 'd', content: '开场。', initialLocation: '北境·雪原驿' }],
       );
       wp44.close();
 
@@ -7005,11 +7009,11 @@ async function runTests() {
       const getWp44 = (await getWp44Res.json()) as {
         meta: WorldPackMeta;
         entities: WorldPackEntity[];
-        initialState: LiveWorldState;
+        scenarios: WorldPackScenario[];
       };
-      assert.equal(getWp44.initialState.protagonist.name, '顾白', 'T44: 改 protagonistName 后 initial_state 必须联动更新');
-      assert.equal(getWp44.initialState.worldEntities?.['item:信标']?.owner, '顾白', 'T44: 主角持有道具 owner 必须同步改名');
-      assert.equal(getWp44.initialState.world.phaseName, '新启篇章', 'T44: 阶段名修改必须同步 initial_state');
+      assert.equal(getWp44.scenarios[0].initialState.protagonist.name, '顾白', 'T44: 改 protagonistName 后 initial_state 必须联动更新');
+      assert.equal(getWp44.scenarios[0].initialState.worldEntities?.['item:信标']?.owner, '顾白', 'T44: 主角持有道具 owner 必须同步改名');
+      assert.equal(getWp44.scenarios[0].initialState.world.phaseName, '新启篇章', 'T44: 阶段名修改必须同步 initial_state');
       const clearedEnt = getWp44.entities.find((e) => e.id === 'ent_t44_clearable')!;
       assert.equal(clearedEnt.region, undefined);
       assert.equal(clearedEnt.triggers, undefined);
@@ -7021,13 +7025,13 @@ async function runTests() {
         format: string;
         version: number;
         meta: WorldPackMeta;
-        initialState: LiveWorldState;
+        scenarios: WorldPackScenario[];
         openings: WorldPackOpening[];
         entities: WorldPackEntity[];
         relations: WorldPackRelation[];
       };
       assert.equal(export44.format, 'dreamforge-worldpack-json');
-      assert.equal(export44.version, 5);
+      assert.equal(export44.version, 6);
       const jsonImportRes = await t44Ctx.app.request('/api/worldpacks/import-json', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -7190,7 +7194,7 @@ async function runTests() {
       };
       const evilSqlite = path.join(tmpDir, 'evil_import.worldpack.sqlite');
       const evilStore = seedWorldPack(evilSqlite, evilMeta, makeGenericState('雪原驿'), [], [], [
-        { id: 'op_e', title: '序', description: 'd', content: 'c' },
+        { scenarioId: 'scenario_default', id: 'op_e', title: '序', description: 'd', content: 'c' },
       ]);
       evilStore.close();
       const evilForm = new FormData();
@@ -7205,12 +7209,12 @@ async function runTests() {
       const brokenSqlite = path.join(tmpDir, 'broken_import.worldpack.sqlite');
       fs.copyFileSync(evilSqlite, brokenSqlite);
       const brokenDb = new DatabaseSync(brokenSqlite);
-      brokenDb.prepare("DELETE FROM kv_store WHERE key = 'initial_state'").run();
+      brokenDb.prepare('DELETE FROM scenarios').run();
       brokenDb.close();
       const brokenForm = new FormData();
       brokenForm.append('file', new File([fs.readFileSync(brokenSqlite)], 'broken.worldpack.sqlite'));
       const brokenRes = await t44Ctx.app.request('/api/worldpacks/import', { method: 'POST', body: brokenForm });
-      assert.equal(brokenRes.status, 400, 'T44: 缺 initial_state 的损坏世界包必须拦截 400');
+      assert.equal(brokenRes.status, 400, 'T44: 缺开局场景的损坏世界包必须拦截 400');
 
       // 5. worldpack-linter 4 处补漏 + UNREACHABLE_AUTO_ENTITY
       const lintMeta44 = makeGenericMeta(true);
@@ -7246,7 +7250,7 @@ async function runTests() {
       ];
       const lintRep44 = lintWorldPack({
         meta: lintMeta44,
-        initialState: makeGenericState('北境·雪原驿'),
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: makeGenericState('北境·雪原驿') }],
         entities: [
           makeStaticEntity({
             id: 'ent_orphan_auto',
@@ -7257,7 +7261,7 @@ async function runTests() {
           }),
         ],
         relations: [],
-        openings: [{ id: 'op1', title: '序', description: 'd', content: 'c', initialLocation: '北境·雪原驿' }],
+        openings: [{ scenarioId: 'scenario_default', id: 'op1', title: '序', description: 'd', content: 'c', initialLocation: '北境·雪原驿' }],
       });
       const errCodes44 = new Set(lintRep44.errors.map((e) => e.code));
       const warnCodes44 = new Set(lintRep44.warnings.map((w) => w.code));
@@ -7358,7 +7362,7 @@ async function runTests() {
       const clearOpeningLocRes44 = await t44Ctx.app.request(`/api/worldpacks/${t44Meta.id}/openings/op_44`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title: '序幕', description: 'd', content: '开场。', initialLocation: null }),
+        body: JSON.stringify({ scenarioId: 'scenario_default', title: '序幕', description: 'd', content: '开场。', initialLocation: null }),
       });
       assert.equal(clearOpeningLocRes44.status, 200);
       const clearOpeningLoc44 = (await clearOpeningLocRes44.json()) as { opening: WorldPackOpening };
@@ -7612,7 +7616,7 @@ async function runTests() {
         makeGenericState('北境·雪原驿'),
         [],
         [],
-        [{ id: 'op_45', title: '序幕', description: 'd', content: '开场。', initialLocation: '北境·雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'op_45', title: '序幕', description: 'd', content: '开场。', initialLocation: '北境·雪原驿' }],
       );
       wp45Store.close();
 
@@ -7701,7 +7705,7 @@ async function runTests() {
       const opWeatherRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/openings/op_45`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title: '序幕', description: 'd', content: '开场。', initialWeather: '微雪转晴' }),
+        body: JSON.stringify({ scenarioId: 'scenario_default', title: '序幕', description: 'd', content: '开场。', initialWeather: '微雪转晴' }),
       });
       assert.equal(opWeatherRes.status, 200);
       assert.equal(((await opWeatherRes.json()) as { opening: WorldPackOpening }).opening.initialWeather, '微雪转晴');
@@ -7709,7 +7713,7 @@ async function runTests() {
       const clearOpWeatherRes = await t45AppCtx.app.request(`/api/worldpacks/${t45Meta.id}/openings/op_45`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title: '序幕', description: 'd', content: '开场。', initialWeather: null }),
+        body: JSON.stringify({ scenarioId: 'scenario_default', title: '序幕', description: 'd', content: '开场。', initialWeather: null }),
       });
       assert.equal(clearOpWeatherRes.status, 200);
       assert.equal(((await clearOpWeatherRes.json()) as { opening: WorldPackOpening }).opening.initialWeather, undefined);
@@ -7742,7 +7746,7 @@ async function runTests() {
     const characterTemplate = Object.values(recallState.characters)[0];
     recallState.characters = { 配角乙: { ...characterTemplate }, 常客丙: { ...characterTemplate } };
     const recallWp = seedWorldPack(path.join(tmpDir, 'recall_wp.sqlite'), recallMeta, recallState, recallEntities, [], [
-      { id: 'recall_op', title: '序幕', description: 'd', content: '序幕。', initialLocation: '常驻地点' },
+      { scenarioId: 'scenario_default', id: 'recall_op', title: '序幕', description: 'd', content: '序幕。', initialLocation: '常驻地点' },
     ]);
     openStores.push(recallWp);
     const recallStore = new SaveStore(path.join(tmpDir, 'recall.sqlite'));
@@ -8092,7 +8096,7 @@ async function runTests() {
       for (const invalid of [-1, Number.POSITIVE_INFINITY]) {
         const report = lintWorldPack({
           meta: { ...meterMeta, meters: [{ key: 'bad', label: '非法指标', maxIncreasePerTurn: invalid }] },
-          initialState: meterState, entities: [], relations: [], openings: [],
+          scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: meterState }], entities: [], relations: [], openings: [],
         });
         assert.ok(report.errors.some((issue) => issue.code === 'INVALID_METER_TURN_LIMIT'), 'T50: 非法单轮限幅必须被 Linter 捕获');
       }
@@ -8276,7 +8280,7 @@ async function runTests() {
         makeStaticEntity({ id: 'ent_t53_auto', comment: '未命中自动词条', category: 'item', activationPolicy: 'auto' }),
         makeStaticEntity({ id: 'ent_t53_hidden_idle', comment: '隐藏未激活词条', category: 'item', directoryVisibility: 'hidden' }),
       ];
-      const wp53 = seedWorldPack(path.join(tmpDir, 't53_wp.sqlite'), meta53, state53, entities53, [], [{ id: 'op_1', title: '序幕', description: 'd', content: '序幕', initialLocation: '北境·雪原驿' }]);
+      const wp53 = seedWorldPack(path.join(tmpDir, 't53_wp.sqlite'), meta53, state53, entities53, [], [{ scenarioId: 'scenario_default', id: 'op_1', title: '序幕', description: 'd', content: '序幕', initialLocation: '北境·雪原驿' }]);
       openStores.push(wp53);
       const store53 = new SaveStore(path.join(tmpDir, 't53_compile.sqlite'));
       openStores.push(store53);
@@ -8623,7 +8627,7 @@ async function runTests() {
       const state58 = makeGenericState('雪原驿');
       const wp58 = seedWorldPack(
         path.join(dirs58[0], `${meta58.id}.worldpack.sqlite`), meta58, state58, [], [],
-        [{ id: 'op58', title: '序幕', description: 'd', content: '序幕正文。', initialLocation: '雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'op58', title: '序幕', description: 'd', content: '序幕正文。', initialLocation: '雪原驿' }],
       );
       wp58.close();
       const queue58 = new AftermathQueueManager();
@@ -8895,7 +8899,7 @@ async function runTests() {
     // ==================== T60: 前端重抽单调合入与正文版本基准 ====================
     {
       const detail60: SaveDetailPayload = {
-        meta: { id: 'save60', title: 't60', worldPackId: 'wp60', presetId: 'p60', headTurnId: 'turn60', timelineRevision: 1, contentRevision: 5, attachmentRevision: 0, openingId: 'op60', persona: { source: 'worldpack_default', name: '主角', profile: '' }, createdAt: 1, updatedAt: 1 },
+        meta: { scenarioId: 'scenario_default', id: 'save60', title: 't60', worldPackId: 'wp60', presetId: 'p60', headTurnId: 'turn60', timelineRevision: 1, contentRevision: 5, attachmentRevision: 0, openingId: 'op60', persona: { source: 'worldpack_default', name: '主角', profile: '' }, createdAt: 1, updatedAt: 1 },
         worldPackMeta: makeGenericMeta(false), hasReferenceCanon: false,
         turns: [{ id: 'turn60', parentId: 'root60', turnIndex: 1, proseVersion: 3, userInput: '继续', actionIntent: null, proseText: '正文', directorSheet: null, options: [], guardrailAlerts: [], activatedLoreIds: [], metrics: {}, aftermathStatus: 'complete', createdAt: 1 }],
         eventsByTurn: { turn60: [] }, totalTurns: 1, hasMoreBefore: false, hasMoreAfter: false,
@@ -8934,20 +8938,21 @@ async function runTests() {
         'item:星灯': { key: 'item:星灯', name: '星灯', kind: 'item', status: 'active', owner: '旧主角', summary: '星灯', createdTurnId: 'root', updatedTurnId: 'root' },
         'item:旧钥': { key: 'item:旧钥', name: '旧钥', kind: 'item', status: 'active', owner: '旧主角', summary: '旧钥', createdTurnId: 'root', updatedTurnId: 'root' },
       };
-      const opening61: WorldPackOpening = { id: 'op61', title: '序幕', description: 'd', content: '开场', initialLocation: '   ', initialWeather: ' 雪 ' };
-      const inherited61 = resolveOpeningState({ initialState: state61, meta: meta61, opening: { ...opening61, initialWeather: undefined }, allEntities: [] });
+      const opening61: WorldPackOpening = { scenarioId: 'scenario_default', id: 'op61', title: '序幕', description: 'd', content: '开场', initialLocation: '   ', initialWeather: ' 雪 ' };
+      const scenario61: WorldPackScenario = { id: 'scenario_default', title: '默认场景', description: '', initialState: state61 };
+      const inherited61 = resolveScenarioOpeningState({ scenario: scenario61, meta: meta61, opening: { ...opening61, initialWeather: undefined }, allEntities: [] });
       assert.equal(inherited61.world.location, state61.world.location, 'T61: 空地点必须继承作品初始地点');
       assert.equal(inherited61.world.weather, state61.world.weather, 'T61: 空天气必须继承作品初始天气');
       assert.equal(inherited61.world.region, '北境', 'T61: 继承地点时保持作品初始大区');
-      const weatherOnly61 = resolveOpeningState({ initialState: state61, meta: meta61, opening: opening61, allEntities: [] });
+      const weatherOnly61 = resolveScenarioOpeningState({ scenario: scenario61, meta: meta61, opening: opening61, allEntities: [] });
       assert.equal(weatherOnly61.world.location, state61.world.location, 'T61: 仅指定天气不得改动地点');
       assert.equal(weatherOnly61.world.weather, '雪', 'T61: 天气覆盖必须去首尾空白');
-      const locationOnly61 = resolveOpeningState({ initialState: state61, meta: meta61, opening: { ...opening61, initialWeather: undefined, initialLocation: '北境·新驿站' }, allEntities: [] });
+      const locationOnly61 = resolveScenarioOpeningState({ scenario: scenario61, meta: meta61, opening: { ...opening61, initialWeather: undefined, initialLocation: '北境·新驿站' }, allEntities: [] });
       assert.equal(locationOnly61.world.location, '北境·新驿站', 'T61: 仅指定地点必须覆盖地点');
       assert.equal(locationOnly61.world.weather, state61.world.weather, 'T61: 仅指定地点不得改动天气');
       assert.equal(locationOnly61.world.region, '北境', 'T61: 启用多区且匹配时更新大区');
-      const noRegions61 = resolveOpeningState({
-        initialState: state61,
+      const noRegions61 = resolveScenarioOpeningState({
+        scenario: scenario61,
         meta: { ...meta61, capabilities: { ...meta61.capabilities, regions: false } },
         opening: { ...opening61, initialLocation: '南境·新驿站' },
         allEntities: [],
@@ -9017,7 +9022,7 @@ async function runTests() {
         ...impactEntity61, id: 'geo61', comment: '地点词条', category: 'scene_geo', mvuNames: [], aliases: [],
         triggers: { worldEntityChecks: [{ name: '地理灯', owner: '旧主角' }] },
       };
-      const impact61 = scanProtagonistRenameReferences({ meta: impactMeta61, initialState: state61, entities: [impactEntity61, nonCharacterEntity61], from: '旧主角', to: '新主角' });
+      const impact61 = scanProtagonistRenameReferences({ meta: impactMeta61, scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: state61 }], entities: [impactEntity61, nonCharacterEntity61], from: '旧主角', to: '新主角' });
       assert.ok(impact61.literal.some((item) => item.includes('anyOf')), 'T61: 影响扫描必须命中 anyOf 条件');
       assert.ok(impact61.literal.some((item) => item.includes('条件模块')), 'T61: 影响扫描必须命中自定义模块 activeWhen');
       assert.ok(impact61.literal.some((item) => item.includes('地点词条')), 'T61: 影响扫描必须命中非人物词条 triggers');
@@ -9025,7 +9030,7 @@ async function runTests() {
       assert.ok(impact61.literal.some((item) => item.includes('人物档案')), 'T61: 影响扫描必须命中人物档案名称或别名');
       const mismatchedInitial61 = { ...state61, protagonist: { ...state61.protagonist, name: '其他主角' } };
       assert.deepEqual(
-        scanProtagonistRenameReferences({ meta: impactMeta61, initialState: mismatchedInitial61, from: '旧主角', to: '新主角' }).structural,
+        scanProtagonistRenameReferences({ meta: impactMeta61, scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: mismatchedInitial61 }], from: '旧主角', to: '新主角' }).structural,
         [],
         'T61: 初始主角与旧元数据名不一致时不得宣称会同步结构化姓名或物主',
       );
@@ -9045,7 +9050,7 @@ async function runTests() {
       });
       try {
         const wpPath61 = path.join(dirs61[1], `${meta61.id}.worldpack.sqlite`);
-        const wp61 = seedWorldPack(wpPath61, meta61, state61, [], [], [{ id: 'op61', title: '序幕', description: 'd', content: '开场' }]);
+        const wp61 = seedWorldPack(wpPath61, meta61, state61, [], [], [{ scenarioId: 'scenario_default', id: 'op61', title: '序幕', description: 'd', content: '开场' }]);
         wp61.close();
         const createdSave61 = await request61('/api/saves', 'POST', { worldPackId: meta61.id, openingId: 'op61' });
         assert.equal(createdSave61.status, 200, 'T61: 单开场建档必须成功');
@@ -9053,9 +9058,9 @@ async function runTests() {
         assert.equal(createdSaveBody61.state.world.location, state61.world.location, 'T61: 单开场建档必须继承作品地点');
         assert.equal(createdSaveBody61.state.world.weather, state61.world.weather, 'T61: 单开场建档必须继承作品天气');
 
-        const weatherRes61 = await request61(`/api/worldpacks/${meta61.id}/openings/op61`, 'PUT', { title: '序幕', description: 'd', content: '开场', initialWeather: ' 大雪 ' });
+        const weatherRes61 = await request61(`/api/worldpacks/${meta61.id}/openings/op61`, 'PUT', { scenarioId: 'scenario_default', title: '序幕', description: 'd', content: '开场', initialWeather: ' 大雪 ' });
         assert.equal(weatherRes61.status, 200);
-        const clearLocationRes61 = await request61(`/api/worldpacks/${meta61.id}/openings/op61`, 'PUT', { title: '序幕', description: 'd', content: '开场', initialLocation: null, initialWeather: '大雪' });
+        const clearLocationRes61 = await request61(`/api/worldpacks/${meta61.id}/openings/op61`, 'PUT', { scenarioId: 'scenario_default', title: '序幕', description: 'd', content: '开场', initialLocation: null, initialWeather: '大雪' });
         assert.equal(clearLocationRes61.status, 200);
         const openingAfterClear61 = (await clearLocationRes61.json()) as { opening: WorldPackOpening };
         assert.equal(openingAfterClear61.opening.initialLocation, undefined, 'T61: 地点逐项恢复继承必须落为 undefined');
@@ -9076,7 +9081,7 @@ async function runTests() {
 
         const statePathMeta61 = { ...meta61, id: 'wp_t61_state' };
         const statePath61 = path.join(dirs61[1], `${statePathMeta61.id}.worldpack.sqlite`);
-        const stateWp61 = seedWorldPack(statePath61, statePathMeta61, state61, [], [], [{ id: 'op61', title: '序幕', description: 'd', content: '开场', initialLocation: '北境·雪原驿' }]);
+        const stateWp61 = seedWorldPack(statePath61, statePathMeta61, state61, [], [], [{ scenarioId: 'scenario_default', id: 'op61', title: '序幕', description: 'd', content: '开场', initialLocation: '北境·雪原驿' }]);
         stateWp61.close();
         const statePatch61 = {
           protagonist: { name: '新主角' },
@@ -9085,19 +9090,19 @@ async function runTests() {
             'item:星灯': { ...state61.worldEntities!['item:星灯'], owner: '明确另改' },
           },
         };
-        const stateRenameRes61 = await request61(`/api/worldpacks/${statePathMeta61.id}/initial-state`, 'PATCH', statePatch61);
-        assert.equal(stateRenameRes61.status, 200, 'T61: PATCH initial-state 改名必须成功');
-        const stateRenameBody61 = await stateRenameRes61.json() as { initialState: LiveWorldState; meta: WorldPackMeta };
-        assert.equal(stateRenameBody61.initialState.protagonist.name, '新主角');
-        assert.equal(stateRenameBody61.initialState.worldEntities?.['item:星灯'].owner, '明确另改', 'T61: HTTP 改名路径不得覆盖显式物主');
-        assert.equal(stateRenameBody61.initialState.worldEntities?.['item:旧钥'].owner, '新主角', 'T61: HTTP 改名路径须同步其余精确旧名物主');
+        const stateRenameRes61 = await request61(`/api/worldpacks/${statePathMeta61.id}/scenarios/scenario_default`, 'PATCH', { initialStatePatch: statePatch61 });
+        assert.equal(stateRenameRes61.status, 200, 'T61: PATCH scenario initial-state 改名必须成功');
+        const stateRenameBody61 = await stateRenameRes61.json() as { scenario: { initialState: LiveWorldState }; meta: WorldPackMeta };
+        assert.equal(stateRenameBody61.scenario.initialState.protagonist.name, '新主角');
+        assert.equal(stateRenameBody61.scenario.initialState.worldEntities?.['item:星灯'].owner, '明确另改', 'T61: HTTP 改名路径不得覆盖显式物主');
+        assert.equal(stateRenameBody61.scenario.initialState.worldEntities?.['item:旧钥'].owner, '新主角', 'T61: HTTP 改名路径须同步其余精确旧名物主');
         assert.equal(stateRenameBody61.meta.protagonistName, '新主角');
 
         const failMeta61 = { ...meta61, id: 'wp_t61_fail' };
         const failPath61 = path.join(dirs61[1], `${failMeta61.id}.worldpack.sqlite`);
-        const failWp61 = seedWorldPack(failPath61, failMeta61, state61, [impactEntity61], [], [{ id: 'op61', title: '序幕', description: 'd', content: '开场' }]);
+        const failWp61 = seedWorldPack(failPath61, failMeta61, state61, [impactEntity61], [], [{ scenarioId: 'scenario_default', id: 'op61', title: '序幕', description: 'd', content: '开场' }]);
         failWp61.close();
-        const failRes61 = await request61(`/api/worldpacks/${failMeta61.id}/initial-state`, 'PATCH', { world: { phase: 99 } });
+        const failRes61 = await request61(`/api/worldpacks/${failMeta61.id}/scenarios/scenario_default`, 'PATCH', { initialStatePatch: { world: { phase: 99 } } });
         assert.equal(failRes61.status, 400, 'T61: 初始状态格式非法必须 400');
         const failWpAfter61 = new WorldPackStore(failPath61);
         assert.equal(failWpAfter61.getMeta().protagonistName, '旧主角', 'T61: 格式失败不得写 meta');
@@ -9105,7 +9110,7 @@ async function runTests() {
         failWpAfter61.close();
 
         // v0.16 差量体检：已有无关基线 error 不得阻塞对初始状态的合法修改
-        const deltaBaselineRes61 = await request61(`/api/worldpacks/${failMeta61.id}/initial-state`, 'PATCH', { protagonist: { name: '新主角' } });
+        const deltaBaselineRes61 = await request61(`/api/worldpacks/${failMeta61.id}/scenarios/scenario_default`, 'PATCH', { initialStatePatch: { protagonist: { name: '新主角' } } });
         assert.equal(deltaBaselineRes61.status, 200, 'T61: 无关基线 error 不得阻塞 initial-state 合法修改');
         const failWpAfterDelta61 = new WorldPackStore(failPath61);
         assert.equal(failWpAfterDelta61.getMeta().protagonistName, '新主角', 'T61: 差量通过后必须写 meta');
@@ -9156,8 +9161,8 @@ async function runTests() {
         };
         const wpPath62 = path.join(dirs62[1], `${meta62.id}.worldpack.sqlite`);
         const seeded62 = seedWorldPack(wpPath62, meta62, state62, [], [], [
-          { id: 'op_default', title: '默认序幕', description: 'd', content: '默认开场' },
-          { id: 'op_alt', title: '另一序幕', description: 'd', content: '另一开场', initialLocation: '王都·金钟巷', initialWeather: '雨' },
+          { scenarioId: 'scenario_default', id: 'op_default', title: '默认序幕', description: 'd', content: '默认开场' },
+          { scenarioId: 'scenario_default', id: 'op_alt', title: '另一序幕', description: 'd', content: '另一开场', initialLocation: '王都·金钟巷', initialWeather: '雨' },
         ]);
         seeded62.close();
 
@@ -9173,8 +9178,8 @@ async function runTests() {
         });
         assert.equal(newSaveRes62.status, 200);
         const newSave62 = (await newSaveRes62.json()) as { meta: SaveMeta };
-        const stateRenameRes62 = await request62(`/api/worldpacks/${meta62.id}/initial-state`, 'PATCH', {
-          protagonist: { name: '第三主角' },
+        const stateRenameRes62 = await request62(`/api/worldpacks/${meta62.id}/scenarios/scenario_default`, 'PATCH', {
+          initialStatePatch: { protagonist: { name: '第三主角' } },
         });
         assert.equal(stateRenameRes62.status, 200, 'T62: 第二条初始状态改名路径必须成功');
         const thirdSaveRes62 = await request62('/api/saves', 'POST', {
@@ -9433,7 +9438,7 @@ async function runTests() {
         state63,
         [],
         [],
-        [{ id: 'op63', title: '序幕', description: 'd', content: '序幕正文。', initialLocation: '雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'op63', title: '序幕', description: 'd', content: '序幕正文。', initialLocation: '雪原驿' }],
       );
       wp63.close();
       const ctx63 = createAppContext({
@@ -11393,7 +11398,7 @@ async function runTests() {
         state68,
         [],
         [],
-        [{ id: 'op68', title: '序幕', description: 'd', content: '序幕正文。', initialLocation: '雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'op68', title: '序幕', description: 'd', content: '序幕正文。', initialLocation: '雪原驿' }],
       );
       wp68.close();
       const ctx68 = createAppContext({
@@ -11496,7 +11501,7 @@ async function runTests() {
           engine: string;
           models: { writer: { contextWindowTokens?: number } };
         };
-        assert.ok(health68.engine.includes('v0.16.0'), 'T68: 引擎版本必须收口到 v0.16.0');
+        assert.ok(health68.engine.includes('v0.17.0'), 'T68: 引擎版本必须收口到 v0.17.0');
         assert.equal(health68.models.writer.contextWindowTokens, 200000, 'T68: /api/health 必须暴露当前窗口上限');
 
         const inspect68 = await request68(`/api/saves/${created68.meta.id}/turns/${t2.id}/inspect`);
@@ -12226,199 +12231,117 @@ async function runTests() {
       }
     }
 
-    // ==================== T74 (v0.14): 开场白稀疏覆盖同源解析与建档/切换生效 ====================
+    // ==================== T74 (v0.17): 场景初始态同源解析、预览与第 0 回跨场景切换 ====================
     {
       const meta74 = makeGenericMeta(true);
       meta74.id = 'wp_t74';
       meta74.protagonistName = '沈砚';
       meta74.phaseNames = { 1: '第一阶段', 2: '第二阶段', 3: '第三阶段' };
-      const base74 = makeGenericState('北境·雪原驿');
-      base74.world.region = '北境';
-      base74.protagonist.baseAge = 18;
-      base74.protagonist.age = 18;
-      base74.protagonist.rankTitle = '学徒';
-      base74.protagonist.health = '健康';
-      base74.protagonist.currentFocus = '赶路';
-      base74.protagonist.meters = { hp: 100, mp: 50, focus: 80 };
-      base74.characters['陆青'] = {
-        ...base74.characters['陆青'],
+      const early74 = makeGenericState('北境·雪原驿');
+      early74.world.phase = 1;
+      early74.world.region = '北境';
+      early74.protagonist.baseAge = 18;
+      early74.protagonist.age = 18;
+      early74.protagonist.rankTitle = '学徒';
+      early74.protagonist.health = '健康';
+      early74.protagonist.currentFocus = '赶路';
+      early74.protagonist.meters = { hp: 100, mp: 50, focus: 80 };
+      early74.characters['陆青'] = {
+        ...early74.characters['陆青'],
         metrics: { affection: 30, trust: 40 },
       };
-      const baseSnapshot74 = structuredClone(base74);
+      const earlySnapshot74 = structuredClone(early74);
 
-      const inherited74 = resolveOpeningState({
-        initialState: base74,
-        meta: meta74,
-        opening: { id: 'op_inherit74', title: '继承', description: '', content: 'c' },
-        allEntities: [],
-      });
-      assert.equal(inherited74.world.eraDate, base74.world.eraDate, 'T74: 未覆盖时继承默认时间');
-      assert.equal(inherited74.world.phase, base74.world.phase, 'T74: 未覆盖时继承默认阶段');
-      assert.equal(inherited74.protagonist.age, 18, 'T74: 未覆盖时继承默认年龄');
-
-      const overrideOpening74: WorldPackOpening = {
-        id: 'op_override74',
-        title: '覆盖开局',
-        description: '',
-        content: '覆盖正文。',
-        initialStateOverrides: {
-          eraDate: '  新春·初三  ',
-          phase: 2,
-          protagonist: {
-            baseAge: 22,
-            rankTitle: '行者',
-            health: '轻伤',
-            currentFocus: '探案',
-            meters: { hp: 80 },
-          },
-          characters: {
-            陆青: { status: '外放退场', attitude: '戒备', location: '北城门', metrics: { affection: 20 } },
-            新客: { status: '活跃', location: '驿站', metrics: { trust: 35 } },
-          },
-        },
+      const late74 = structuredClone(early74);
+      late74.world.eraDate = '新春·初三';
+      late74.world.phase = 2;
+      late74.world.phaseName = '第二阶段';
+      late74.protagonist.baseAge = 22;
+      late74.protagonist.age = 22;
+      late74.protagonist.rankTitle = '行者';
+      late74.protagonist.health = '轻伤';
+      late74.protagonist.currentFocus = '探案';
+      late74.protagonist.meters = { hp: 80, mp: 50, focus: 80 };
+      late74.characters['陆青'] = {
+        ...late74.characters['陆青'],
+        status: '外放退场',
+        attitude: '戒备',
+        location: '北城门',
+        metrics: { affection: 20, trust: 40 },
       };
-      const resolved74 = resolveOpeningState({
-        initialState: base74,
-        meta: meta74,
-        opening: overrideOpening74,
-        allEntities: [],
-      });
-      assert.equal(resolved74.world.eraDate, '新春·初三', 'T74: 覆盖时间必须 trim 生效');
-      assert.equal(resolved74.world.phase, 2, 'T74: 覆盖阶段必须生效');
-      assert.equal(resolved74.world.phaseName, '第二阶段', 'T74: phase 覆盖必须同步 phaseNames');
-      const unmappedPhase74 = resolveOpeningState({
-        initialState: base74,
-        meta: meta74,
-        opening: {
-          id: 'op_unmapped_phase74',
-          title: '未声明阶段',
-          description: '',
-          content: 'c',
-          initialStateOverrides: { phase: 9 },
-        },
-        allEntities: [],
-      });
-      assert.equal(unmappedPhase74.world.phase, 9, 'T74: 未声明 phaseNames 的覆盖阶段仍须生效');
-      assert.equal(
-        unmappedPhase74.world.phaseName,
-        '',
-        'T74: 覆盖阶段无 phaseNames 映射时不得残留旧阶段名',
-      );
-      assert.equal(resolved74.protagonist.baseAge, 22, 'T74: 主角 baseAge 覆盖必须生效');
-      assert.equal(resolved74.protagonist.age, 22, 'T74: 未填 age 时由 baseAge 同步初始 age');
+
+      const scenarioEarly74: WorldPackScenario = { id: 'scenario_default', title: '早期场景', description: '', initialState: early74 };
+      const scenarioLate74: WorldPackScenario = { id: 'scenario_late74', title: '晚期场景', description: '', initialState: late74 };
+      const openingEarly74: WorldPackOpening = { scenarioId: 'scenario_default', id: 'op_inherit74', title: '继承开局', description: '', content: '继承正文。' };
+      const openingLate74: WorldPackOpening = { scenarioId: 'scenario_late74', id: 'op_late74', title: '晚期开局', description: '', content: '晚期正文。', initialLocation: '北城门' };
+
+      const inherited74 = resolveScenarioOpeningState({ scenario: scenarioEarly74, meta: meta74, opening: openingEarly74, allEntities: [] });
+      assert.equal(inherited74.world.eraDate, early74.world.eraDate, 'T74: 场景初始态时间必须继承');
+      assert.equal(inherited74.world.phase, early74.world.phase, 'T74: 场景初始态阶段必须继承');
+      assert.equal(inherited74.protagonist.age, 18, 'T74: 场景初始态主角年龄必须继承');
+
+      const resolved74 = resolveScenarioOpeningState({ scenario: scenarioLate74, meta: meta74, opening: openingLate74, allEntities: [] });
+      assert.equal(resolved74.world.eraDate, '新春·初三', 'T74: 晚期场景初始态时间必须生效');
+      assert.equal(resolved74.world.phase, 2, 'T74: 晚期场景初始态阶段必须生效');
+      assert.equal(resolved74.world.phaseName, '第二阶段', 'T74: 场景初始态阶段名必须对齐 phaseNames');
+      assert.equal(resolved74.world.location, '北城门', 'T74: 开场白 initialLocation 必须覆盖场景初始地点');
+      assert.equal(resolved74.protagonist.baseAge, 22, 'T74: 晚期场景主角 baseAge 必须生效');
       assert.equal(resolved74.protagonist.rankTitle, '行者');
       assert.equal(resolved74.protagonist.health, '轻伤');
-      assert.equal(resolved74.protagonist.currentFocus, '探案');
-      assert.equal(resolved74.protagonist.meters.hp, 80, 'T74: 主角数值稀疏覆盖必须生效');
-      assert.equal(resolved74.protagonist.meters.mp, 50, 'T74: 未覆盖的主角数值必须保留');
-      assert.equal(resolved74.protagonist.meters.focus, 80);
+      assert.equal(resolved74.protagonist.meters.hp, 80, 'T74: 晚期场景主角数值必须生效');
+      assert.equal(resolved74.protagonist.meters.mp, 50);
       const lu74 = resolved74.characters['陆青'];
       assert.equal(lu74.status, '外放退场');
       assert.equal(lu74.attitude, '戒备');
       assert.equal(lu74.location, '北城门');
-      assert.equal(lu74.role, '同伴协理员', 'T74: 已有角色浅合并必须保留未覆盖字段');
-      assert.equal(lu74.tier, 'core');
+      assert.equal(lu74.role, '同伴协理员', 'T74: 场景初始态已有角色必须保留既有字段');
       assert.equal(lu74.metrics?.affection, 20);
-      assert.equal(lu74.metrics?.trust, 40, 'T74: 已有角色数值必须稀疏合并');
-      const newcomer74 = resolved74.characters['新客'];
-      assert.equal(newcomer74.status, '活跃');
-      assert.equal(newcomer74.role, '');
-      assert.equal(newcomer74.attitude, '');
-      assert.equal(newcomer74.delta, '');
-      assert.equal(newcomer74.tier, 'minor', 'T74: 未知角色必须以标准 CharacterLiveState 骨架水合');
-      assert.equal(newcomer74.location, '驿站');
-      assert.deepEqual(newcomer74.metrics, { trust: 35 });
-      assert.deepEqual(newcomer74.cse, { core: '', adaptive: '', situational: '' });
-      assert.deepEqual(newcomer74.directedStances, {});
-      assert.deepEqual(newcomer74.cseHistory, []);
-      assert.deepEqual(base74, baseSnapshot74, 'T74: 解析不得修改原 WorldPack initialState 对象');
+      assert.equal(lu74.metrics?.trust, 40);
+      assert.deepEqual(early74, earlySnapshot74, 'T74: 解析不得修改原 Scenario initialState 对象');
 
-      assert.equal(
-        normalizeOpeningInitialStateOverrides({
-          eraDate: '   ',
-          phase: 0,
-          protagonist: { baseAge: null, rankTitle: '  ', meters: {} },
-          characters: { '   ': { role: 'x' }, 陆青: { role: ' ', metrics: { bad: Number.NaN } } },
-        }),
-        undefined,
-        'T74: 空值/非法值必须递归剔除并整体归一为 undefined',
-      );
-      assert.equal(hasOpeningInitialStateOverrides({}), false);
-      assert.equal(hasOpeningInitialStateOverrides({ eraDate: '春' }), true);
-      assert.deepEqual(
-        normalizeOpeningInitialStateOverrides({
-          eraDate: ' 春 ',
-          phase: 21,
-          protagonist: { baseAge: 20, age: null, meters: { hp: 70, bad: Number.NaN } },
-          characters: {
-            陆青: { status: '活跃', role: ' ', metrics: {} },
-            '   ': { status: '已故' },
-          },
-        }),
-        { eraDate: '春', protagonist: { baseAge: 20, meters: { hp: 70 } }, characters: { 陆青: { status: '活跃' } } },
-        'T74: 稀疏覆盖归一化必须裁剪空子键与越界 phase',
-      );
-
-      const preview74 = resolveEffectiveOpeningPreview({
-        meta: meta74,
-        initialState: base74,
-        opening: overrideOpening74,
-        allEntities: [],
-      });
+      const preview74 = resolveEffectiveOpeningPreview({ meta: meta74, scenario: scenarioLate74, opening: openingLate74, allEntities: [] });
+      assert.equal(preview74.scenarioId, 'scenario_late74');
+      assert.equal(preview74.scenarioTitle, '晚期场景');
       assert.equal(preview74.effectivePhase, 2);
       assert.equal(preview74.effectiveEraDate, '新春·初三');
-      assert.equal(preview74.phaseSource, 'override');
-      assert.equal(preview74.eraDateSource, 'override');
-      assert.equal(preview74.hasProtagonistOverride, true);
-      assert.deepEqual(preview74.overriddenCharacterNames, ['陆青', '新客']);
-      assert.equal(preview74.hasOverrides, true);
-      const previewInherited74 = resolveEffectiveOpeningPreview({
-        meta: meta74,
-        initialState: base74,
-        opening: { id: 'op_inherit74', title: '继承', description: '', content: 'c' },
-        allEntities: [],
-      });
-      assert.equal(previewInherited74.phaseSource, 'inherited');
-      assert.equal(previewInherited74.eraDateSource, 'inherited');
-      assert.equal(previewInherited74.hasOverrides, false);
-      assert.equal(previewInherited74.hasProtagonistOverride, false);
-      assert.deepEqual(previewInherited74.overriddenCharacterNames, []);
+      assert.equal(preview74.effectiveLocation, '北城门');
+      assert.equal(preview74.locationSource, 'override');
+      assert.equal(preview74.weatherSource, 'inherited');
+      assert.deepEqual(preview74.initialCharacterNames, Object.keys(late74.characters));
+      const previewInherited74 = resolveEffectiveOpeningPreview({ meta: meta74, scenario: scenarioEarly74, opening: openingEarly74, allEntities: [] });
+      assert.equal(previewInherited74.locationSource, 'inherited');
+      assert.equal(previewInherited74.effectiveLocation, early74.world.location);
 
-      // lintWorldPack 对开场白 phase 未声明与越界均给出 CAPABILITY_CONFIG_MISMATCH
+      // lintWorldPack 对场景初始阶段未声明与越界均给出 SCENARIO_STATE_INVALID
+      const unmappedState74 = structuredClone(early74);
+      unmappedState74.world.phase = 9;
+      const oobState74 = structuredClone(early74);
+      oobState74.world.phase = 99;
       const lintReport74 = lintWorldPack({
         meta: meta74,
-        initialState: base74,
+        scenarios: [
+          { id: 'scenario_default', title: '早期场景', description: '', initialState: early74 },
+          { id: 'scenario_unmapped74', title: '未声明阶段', description: '', initialState: unmappedState74 },
+          { id: 'scenario_oob74', title: '越界阶段', description: '', initialState: oobState74 },
+        ],
         entities: [],
         relations: [],
         openings: [
-          {
-            id: 'op_unmapped_phase74',
-            title: '未声明阶段',
-            description: 'd',
-            content: 'c',
-            initialLocation: '北境·雪原驿',
-            initialStateOverrides: { phase: 9 },
-          },
-          {
-            id: 'op_oob_phase74',
-            title: '越界阶段',
-            description: 'd',
-            content: 'c',
-            initialLocation: '北境·雪原驿',
-            initialStateOverrides: { phase: 99 },
-          },
+          { scenarioId: 'scenario_default', id: 'op_inherit74', title: '继承开局', description: 'd', content: 'c', initialLocation: '北境·雪原驿' },
+          { scenarioId: 'scenario_unmapped74', id: 'op_unmapped_phase74', title: '未声明阶段', description: 'd', content: 'c', initialLocation: '北境·雪原驿' },
+          { scenarioId: 'scenario_oob74', id: 'op_oob_phase74', title: '越界阶段', description: 'd', content: 'c', initialLocation: '北境·雪原驿' },
         ],
       });
       assert.ok(
-        lintReport74.warnings.some((w) => w.code === 'CAPABILITY_CONFIG_MISMATCH' && w.targetId === 'op_unmapped_phase74'),
-        'T74: lintWorldPack 必须对未在 phaseNames 声明的开场白 phase 给出 CAPABILITY_CONFIG_MISMATCH',
+        lintReport74.errors.some((e) => e.code === 'SCENARIO_STATE_INVALID' && e.targetId === 'scenario_unmapped74'),
+        'T74: lintWorldPack 必须对未在 phaseNames 声明的场景阶段给出 SCENARIO_STATE_INVALID',
       );
       assert.ok(
-        lintReport74.warnings.some((w) => w.code === 'CAPABILITY_CONFIG_MISMATCH' && w.targetId === 'op_oob_phase74'),
-        'T74: lintWorldPack 必须对越界开场白 phase=99 给出 CAPABILITY_CONFIG_MISMATCH',
+        lintReport74.errors.some((e) => e.code === 'SCENARIO_STATE_INVALID' && e.targetId === 'scenario_oob74'),
+        'T74: lintWorldPack 必须对越界场景 phase=99 给出 SCENARIO_STATE_INVALID',
       );
 
-      // 建档与第 0 回 switchOpening 均由后端 resolveOpeningState 应用覆盖
+      // 建档与第 0 回 switchOpening 均由后端 resolveScenarioOpeningState 应用场景初始态
       const t74Root = path.join(tmpDir, 't74_api');
       const t74Dirs = {
         savesDir: path.join(t74Root, 'saves'),
@@ -12428,17 +12351,14 @@ async function runTests() {
         tmpDir: path.join(t74Root, 'tmp'),
       };
       for (const dir of Object.values(t74Dirs)) fs.mkdirSync(dir, { recursive: true });
-      const wp74 = seedWorldPack(
-        path.join(t74Dirs.worldPacksDir, 'wp_t74.worldpack.sqlite'),
-        meta74,
-        base74,
-        [],
-        [],
-        [
-          { id: 'op_inherit74', title: '继承开局', description: '继承', content: '继承正文。' },
-          overrideOpening74,
-        ],
-      );
+      const wp74 = new WorldPackStore(path.join(t74Dirs.worldPacksDir, 'wp_t74.worldpack.sqlite'));
+      wp74.writeBundle({
+        meta: meta74,
+        scenarios: [scenarioEarly74, scenarioLate74],
+        entities: [],
+        relations: [],
+        openings: [openingEarly74, openingLate74],
+      });
       wp74.close();
       const ctx74 = createAppContext({
         ...t74Dirs,
@@ -12450,37 +12370,42 @@ async function runTests() {
         const createRes74 = await ctx74.app.request('/api/saves', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ worldPackId: 'wp_t74', openingId: 'op_override74' }),
+          body: JSON.stringify({ worldPackId: 'wp_t74', scenarioId: 'scenario_late74', openingId: 'op_late74' }),
         });
-        assert.equal(createRes74.status, 200, 'T74: 带覆盖开场白建档必须成功');
+        assert.equal(createRes74.status, 200, 'T74: 指定晚期场景建档必须成功');
         const created74 = (await createRes74.json()) as {
-          meta: { id: string };
+          meta: { id: string; scenarioId: string };
           state: LiveWorldState;
         };
-        assert.equal(created74.state.world.phase, 2, 'T74: 建档必须生效开场白 phase 覆盖');
-        assert.equal(created74.state.world.phaseName, '第二阶段', 'T74: 建档必须生效 phaseName 同步');
-        assert.equal(created74.state.world.eraDate, '新春·初三', 'T74: 建档必须生效 eraDate 覆盖');
-        assert.equal(created74.state.protagonist.age, 22, 'T74: 建档必须生效主角覆盖');
+        assert.equal(created74.meta.scenarioId, 'scenario_late74', 'T74: 建档 meta.scenarioId 必须写入');
+        assert.equal(created74.state.world.phase, 2, 'T74: 建档必须应用晚期场景 phase');
+        assert.equal(created74.state.world.phaseName, '第二阶段', 'T74: 建档必须对齐 phaseName');
+        assert.equal(created74.state.world.eraDate, '新春·初三', 'T74: 建档必须应用晚期场景 eraDate');
+        assert.equal(created74.state.world.location, '北城门', 'T74: 建档必须应用开场白初始地点');
+        assert.equal(created74.state.protagonist.age, 22, 'T74: 建档必须应用晚期场景主角状态');
         assert.equal(created74.state.protagonist.meters.hp, 80);
         assert.equal(created74.state.characters['陆青'].status, '外放退场');
-        assert.equal(created74.state.characters['新客'].status, '活跃', 'T74: 建档必须水合未知角色覆盖');
 
         const switchRes74 = await ctx74.app.request(`/api/saves/${created74.meta.id}/opening`, {
           method: 'PATCH',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ openingId: 'op_inherit74' }),
         });
-        assert.equal(switchRes74.status, 200, 'T74: 第 0 回切换开场白必须成功');
-        const switched74 = (await switchRes74.json()) as { state: LiveWorldState };
-        assert.equal(switched74.state.world.phase, base74.world.phase, 'T74: 切换至继承开场白后必须恢复默认阶段');
-        assert.equal(switched74.state.world.eraDate, base74.world.eraDate, 'T74: 切换至继承开场白后必须恢复默认时间');
-        assert.equal(switched74.state.protagonist.age, 18, 'T74: 切换后必须恢复默认主角状态');
-        assert.equal(switched74.state.characters['陆青'].attitude, '信任合作', 'T74: 切换后必须恢复默认人物状态');
-        assert.equal(switched74.state.characters['新客'], undefined, 'T74: 切换后不得残留上一开场白水合人物');
+        assert.equal(switchRes74.status, 200, 'T74: 第 0 回跨场景切换开场白必须成功');
+        const switched74 = (await switchRes74.json()) as { meta?: { scenarioId?: string }; state: LiveWorldState };
+        assert.equal(switched74.state.world.phase, early74.world.phase, 'T74: 切回早期场景必须恢复早期 phase');
+        assert.equal(switched74.state.world.eraDate, early74.world.eraDate, 'T74: 切回早期场景必须恢复早期 eraDate');
+        assert.equal(switched74.state.world.location, early74.world.location, 'T74: 切回早期场景必须恢复早期地点');
+        assert.equal(switched74.state.protagonist.age, 18, 'T74: 切回早期场景必须恢复早期主角状态');
+        assert.equal(switched74.state.characters['陆青'].attitude, '信任合作', 'T74: 切回早期场景必须恢复早期人物状态');
+        const detail74Res = await ctx74.app.request(`/api/saves/${created74.meta.id}`);
+        assert.equal(detail74Res.status, 200, 'T74: 切换后读取存档详情必须成功');
+        const detail74 = (await detail74Res.json()) as { meta: { scenarioId: string } };
+        assert.equal(detail74.meta.scenarioId, 'scenario_default', 'T74: 第 0 回跨场景切换必须同步更新 save_meta.scenarioId');
       } finally {
         ctx74.closeAll();
       }
-      console.log('✅ T74 开场白 initialStateOverrides 同源稀疏覆盖 / 归一清空 / 建档与 switchOpening 生效 PASSED');
+      console.log('✅ T74 场景初始态同源解析 / 预览 / lint 场景阶段校验 / 建档与第 0 回跨场景切换 PASSED');
     }
 
     // ==================== T75 (v0.14): Critic 从 always 准入规则词条提取红线 ====================
@@ -12940,10 +12865,10 @@ async function runTests() {
       };
       const lintReport78 = lintWorldPack({
         meta: lintMeta78,
-        initialState: state78,
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: state78 }],
         entities: [constEntity78, charEntity78],
         relations: [rel78User, rel78Both],
-        openings: [{
+        openings: [{ scenarioId: 'scenario_default',
           id: 'op_t78',
           title: '序幕',
           description: '雪原启程',
@@ -13028,7 +12953,7 @@ async function runTests() {
       );
 
       // 第 0 回开场白落盘（POST /api/saves 展开 {{user}} / {{protagonist}}）
-      const opening78: WorldPackOpening = {
+      const opening78: WorldPackOpening = { scenarioId: 'scenario_default',
         id: 'op_t78',
         title: '序幕',
         description: '{{user}}启程',
@@ -13416,8 +13341,8 @@ async function runTests() {
         [],
         [],
         [
-          { id: 'op81a', title: '初章', description: 'd1', content: '初章：{{user}}背着药箱走来。', initialLocation: '雪原驿' },
-          { id: 'op81b', title: '新章', description: 'd2', content: '新序章：{{user}}与{{protagonist}}推开木门。', initialLocation: '雪原驿' },
+          { scenarioId: 'scenario_default', id: 'op81a', title: '初章', description: 'd1', content: '初章：{{user}}背着药箱走来。', initialLocation: '雪原驿' },
+          { scenarioId: 'scenario_default', id: 'op81b', title: '新章', description: 'd2', content: '新序章：{{user}}与{{protagonist}}推开木门。', initialLocation: '雪原驿' },
         ],
       );
       wp81Seed.close();
@@ -13596,7 +13521,7 @@ async function runTests() {
         },
       ];
       const openings82: WorldPackOpening[] = [
-        {
+        { scenarioId: 'scenario_default',
           id: 'op_t82',
           title: '沈砚序幕',
           description: `${from82}的开局描述`,
@@ -13606,7 +13531,7 @@ async function runTests() {
       ];
       const impact82 = scanProtagonistRenameReferences({
         meta: meta82,
-        initialState: state82,
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: state82 }],
         entities: entities82,
         relations: relations82,
         openings: openings82,
@@ -13638,7 +13563,7 @@ async function runTests() {
         'T82: 开场白标题 / 描述 / 正文命中必须全部检出',
       );
       assert.ok(
-        impact82.structural.includes('初始状态主角姓名') &&
+        impact82.structural.some((x) => x.includes('初始状态主角姓名')) &&
           impact82.structural.some((x) => x.includes('初始世界实体物主')) &&
           impact82.structural.some((x) => x.includes('定向态度')) &&
           impact82.structural.some((x) => x.includes('悬念')) &&
@@ -13652,7 +13577,7 @@ async function runTests() {
       };
       const shortImpact82 = scanProtagonistRenameReferences({
         meta: { ...meta82, protagonistName: '林' },
-        initialState: shortState82,
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: shortState82 }],
         entities: [],
         relations: [],
         openings: [],
@@ -13686,7 +13611,7 @@ async function runTests() {
         fixedState83,
         [],
         [],
-        [{ id: 'opf83', title: '固定序幕', description: 'd', content: '固定开场。', initialLocation: '雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'opf83', title: '固定序幕', description: 'd', content: '固定开场。', initialLocation: '雪原驿' }],
       );
       fixedSeed83.close();
 
@@ -13707,8 +13632,8 @@ async function runTests() {
         [],
         [],
         [
-          { id: 'opa83_1', title: '年龄篇', description: 'd1', content: '年龄篇：{{user}}。', initialLocation: '雪原驿' },
-          { id: 'opa83_2', title: '重开篇', description: 'd2', content: '重开篇：{{protagonist}}年方二五。', initialLocation: '雪原驿' },
+          { scenarioId: 'scenario_default', id: 'opa83_1', title: '年龄篇', description: 'd1', content: '年龄篇：{{user}}。', initialLocation: '雪原驿' },
+          { scenarioId: 'scenario_default', id: 'opa83_2', title: '重开篇', description: 'd2', content: '重开篇：{{protagonist}}年方二五。', initialLocation: '雪原驿' },
         ],
       );
       ageSeed83.close();
@@ -13843,7 +13768,7 @@ async function runTests() {
         renamedLiteralState83,
         [],
         [],
-        [{ id: 'opr83', title: '序幕', description: 'd', content: '开场。', initialLocation: '雪原驿' }],
+        [{ scenarioId: 'scenario_default', id: 'opr83', title: '序幕', description: 'd', content: '开场。', initialLocation: '雪原驿' }],
       );
       renamedLiteralSeed83.close();
       const renamedLiteralRes83 = await req83('/api/saves', {
@@ -13869,7 +13794,8 @@ async function runTests() {
 
     await runV016RegressionTests(meta, initState, baseEntities);
 
-    console.log('\n🎉 DreamForge v0.16.0 应用插件系统与全站缺陷修复契约对抗套件（T1–T90）全部通过！');
+    await runV017ScenarioTests({ tmpDir, openStores, preset, presetEngine, makeScenarioSheet });
+    console.log('\n🎉 DreamForge v0.17.0 Scenario 架构与全站契约对抗套件（T1–T105）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }
@@ -14467,8 +14393,1519 @@ async function runT89HardeningRegressions(): Promise<void> {
       } catch { /* ignore Windows handle release delay */ }
     }
   }
+}
 
 
+async function runV017ScenarioTests(params: {
+  tmpDir: string;
+  openStores: Array<{ close: () => void }>;
+  preset: ReturnType<typeof buildDefaultNativePreset>;
+  presetEngine: PresetEngine;
+  makeScenarioSheet: (protagonistName: string, extra?: Partial<DirectorBeatSheet>) => DirectorBeatSheet;
+}): Promise<void> {
+  const { tmpDir, openStores, preset, presetEngine, makeScenarioSheet } = params;
+  // ==================== T91–T105 (v0.17): 共享世界设定与独立开局场景 Scenario 架构 ====================
+  {
+    const scRoot = path.join(tmpDir, 't91_105');
+    const scDirs = {
+      savesDir: path.join(scRoot, 'saves'),
+      worldPacksDir: path.join(scRoot, 'worldpacks'),
+      presetsDir: path.join(scRoot, 'presets'),
+      assetsDir: path.join(scRoot, 'assets'),
+      tmpDir: path.join(scRoot, 'tmp'),
+    };
+    for (const d of Object.values(scDirs)) fs.mkdirSync(d, { recursive: true });
+    const scCtx = createAppContext({
+      ...scDirs,
+      aftermathQueue: new AftermathQueueManager(),
+      coordinator: new SaveMutationCoordinator(),
+      skipProcessHooks: true,
+    });
+    const scReq = async (url: string, method: string, body?: unknown) => scCtx.app.request(url, {
+      method,
+      ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    });
+
+    try {
+      const meta91 = makeGenericMeta(true);
+      meta91.id = 'wp_t91';
+      meta91.title = 'Scenario 架构测试世界';
+      meta91.phaseNames = { 1: '早期', 2: '晚期' };
+      meta91.capabilities = {
+        ...meta91.capabilities,
+        directives: true,
+        worldEntities: { enabled: true, kinds: ['item', 'place'] },
+        entityMetrics: { protagonist: true, character: true },
+      };
+      meta91.customModules = [
+        {
+          id: 'mod_a', label: '甲模块', schema: 'kv_map',
+          fields: [{ key: 'note', label: '备注', chroniclerWrite: 'full' }],
+          writerRule: '', chroniclerRule: '', showInPrompt: true, showInSidebar: true, maxEntries: 8,
+        },
+        {
+          id: 'mod_b', label: '乙模块', schema: 'kv_map',
+          fields: [{ key: 'note', label: '备注', chroniclerWrite: 'full' }],
+          writerRule: '', chroniclerRule: '', showInPrompt: true, showInSidebar: true, maxEntries: 8,
+        },
+      ];
+
+      const stateA91 = makeGenericState('北境·雪原驿');
+      stateA91.world.phase = 1;
+      stateA91.world.phaseName = '早期';
+      stateA91.characters['陆青'].cse.situational = 'A_SIT_CANARY';
+      stateA91.openLoops = [{
+        loopId: 'loop_a', kind: 'clue', title: 'A_LOOP_CANARY', detail: '甲场景线索',
+        owner: '沈砚', counterparty: '陆青', status: 'open', createdTurnId: 't0', updatedTurnId: 't0',
+      }];
+      stateA91.epistemicFacts = [{
+        factId: 'fact_a', summary: 'A_FACT_CANARY', visibility: 'private', knownBy: ['沈砚'], turnId: 't0',
+      }];
+      stateA91.worldEntities = {
+        'item:A物': {
+          key: 'item:A物', name: 'A物', kind: 'item', status: 'active', owner: '沈砚',
+          summary: 'A_ITEM_CANARY', createdTurnId: 't0', updatedTurnId: 't0',
+        },
+      };
+      stateA91.modules = { mod_a: { kind: 'kv_map', entries: { note: 'A_MOD_CANARY' } } };
+
+      const stateB91 = structuredClone(stateA91);
+      stateB91.world.phase = 2;
+      stateB91.world.phaseName = '晚期';
+      stateB91.world.location = '王都·金钟巷';
+      stateB91.world.region = '王都';
+      stateB91.characters['陆青'].cse.situational = 'B_SIT_CANARY';
+      stateB91.openLoops = [{
+        loopId: 'loop_b', kind: 'clue', title: 'B_LOOP_CANARY', detail: '乙场景线索',
+        owner: '沈砚', counterparty: '陆青', status: 'open', createdTurnId: 't0', updatedTurnId: 't0',
+      }];
+      stateB91.epistemicFacts = [{
+        factId: 'fact_b', summary: 'B_FACT_CANARY', visibility: 'private', knownBy: ['沈砚'], turnId: 't0',
+      }];
+      stateB91.worldEntities = {
+        'item:B物': {
+          key: 'item:B物', name: 'B物', kind: 'item', status: 'active', owner: '沈砚',
+          summary: 'B_ITEM_CANARY', createdTurnId: 't0', updatedTurnId: 't0',
+        },
+      };
+      stateB91.modules = { mod_b: { kind: 'kv_map', entries: { note: 'B_MOD_CANARY' } } };
+
+      const ent91Shared = makeStaticEntity({
+        id: 'ent91_shared', comment: '共享常驻规则', category: 'rule',
+        activationPolicy: 'always', directoryVisibility: 'hidden',
+        card: '', content: '共享规则正文_SHARED_RULE',
+      });
+      const ent91LateShared = makeStaticEntity({
+        id: 'ent91_late_shared', comment: '共享后期词条', category: 'item',
+        minPhase: 2, card: '共享后期卡面_SHARED_LATE_CANARY', content: '共享后期正文_SHARED_LATE_CANARY',
+        shortHook: '共享后期词条',
+      });
+      const ent91A = makeStaticEntity({
+        id: 'ent91_a', comment: '甲场景词条', category: 'item',
+        scenarioIds: ['scenario_a'], card: '甲场景卡面_A_ENT_CANARY', content: '甲场景正文_A_ENT_CANARY',
+        shortHook: '甲场景词条',
+      });
+      const ent91B = makeStaticEntity({
+        id: 'ent91_b', comment: '乙场景词条', category: 'item',
+        scenarioIds: ['scenario_b'], card: '乙场景卡面_B_ENT_CANARY', content: '乙场景正文_B_ENT_CANARY',
+        shortHook: '乙场景词条',
+      });
+      const rel91Shared: WorldPackRelation = {
+        id: 'rel91_shared', fromName: '陆青', toName: '白羽', relationType: '同僚', description: '共享关系',
+        minPhase: 1, autoPull: false,
+      };
+      const rel91B: WorldPackRelation = {
+        id: 'rel91_b', fromName: '陆青', toName: '白羽', relationType: '旧识',
+        description: '乙场景独占关系_B_REL_CANARY', minPhase: 1, autoPull: false, scenarioIds: ['scenario_b'],
+      };
+      const opA91: WorldPackOpening = {
+        scenarioId: 'scenario_a', id: 'op_a91', title: '甲场景开场', description: 'A 开场描述',
+        content: 'A 开场正文_OPENING_A', initialLocation: '北境·雪原驿',
+      };
+      const opB91: WorldPackOpening = {
+        scenarioId: 'scenario_b', id: 'op_b91', title: '乙场景开场', description: 'B 开场描述',
+        content: 'B 开场正文_OPENING_B', initialLocation: '王都·金钟巷', initialWeather: '雨',
+      };
+      const scenarios91: WorldPackScenario[] = [
+        { id: 'scenario_a', title: '早期甲场景', description: '', initialState: stateA91 },
+        { id: 'scenario_b', title: '晚期乙场景', description: '', initialState: stateB91 },
+      ];
+      const entities91: WorldPackEntity[] = [ent91Shared, ent91LateShared, ent91A, ent91B];
+      const relations91: WorldPackRelation[] = [rel91Shared, rel91B];
+      const openings91: WorldPackOpening[] = [opA91, opB91];
+
+      const scWpPath = path.join(scDirs.worldPacksDir, `${meta91.id}.worldpack.sqlite`);
+      const wp91seed = new WorldPackStore(scWpPath);
+      wp91seed.writeBundle({
+        meta: meta91,
+        scenarios: scenarios91,
+        openings: openings91,
+        entities: entities91,
+        relations: relations91,
+      });
+      wp91seed.close();
+      const wp91 = new WorldPackStore(scWpPath);
+      openStores.push(wp91);
+
+      const lint91 = lintWorldPack({
+        meta: meta91, scenarios: scenarios91, entities: entities91, relations: relations91, openings: openings91,
+      });
+      assert.equal(
+        lint91.errors.length,
+        0,
+        `T91: 双场景世界包必须 0 error（实际：${lint91.errors.map((e) => `${e.code}@${e.targetId}`).join(',')}）`,
+      );
+
+      // ---------- T91 双场景零串线污染 ----------
+      const createA91Res = await scReq('/api/saves', 'POST', {
+        worldPackId: meta91.id, scenarioId: 'scenario_a', openingId: 'op_a91',
+      });
+      assert.equal(createA91Res.status, 200, 'T91: 甲场景建档必须成功');
+      const saveA91 = (await createA91Res.json()) as { meta: SaveMeta; state: LiveWorldState };
+      const createB91Res = await scReq('/api/saves', 'POST', {
+        worldPackId: meta91.id, scenarioId: 'scenario_b', openingId: 'op_b91',
+      });
+      assert.equal(createB91Res.status, 200, 'T91: 乙场景建档必须成功');
+      const saveB91 = (await createB91Res.json()) as { meta: SaveMeta; state: LiveWorldState };
+      assert.equal(saveA91.meta.scenarioId, 'scenario_a', 'T91: 甲档 scenarioId 必须写入');
+      assert.equal(saveB91.meta.scenarioId, 'scenario_b', 'T91: 乙档 scenarioId 必须写入');
+
+      assert.equal(saveA91.state.world.phase, 1);
+      assert.equal(saveA91.state.world.location, '北境·雪原驿');
+      assert.equal(saveA91.state.characters['陆青'].cse.situational, 'A_SIT_CANARY', 'T91: 甲档必须持有甲场景 situational');
+      assert.ok(saveA91.state.openLoops.some((l) => l.title === 'A_LOOP_CANARY'), 'T91: 甲档必须持有甲场景悬念');
+      assert.equal(saveA91.state.openLoops.some((l) => l.title === 'B_LOOP_CANARY'), false, 'T91: 甲档不得串入乙场景悬念');
+      assert.ok(saveA91.state.epistemicFacts.some((f) => f.summary === 'A_FACT_CANARY'));
+      assert.equal(saveA91.state.epistemicFacts.some((f) => f.summary === 'B_FACT_CANARY'), false);
+      assert.equal(saveA91.state.worldEntities?.['item:A物']?.summary, 'A_ITEM_CANARY');
+      assert.equal(saveA91.state.worldEntities?.['item:B物'], undefined, 'T91: 甲档不得串入乙场景世界实体');
+      assert.equal(saveA91.state.modules?.mod_a?.kind, 'kv_map');
+      assert.equal(saveA91.state.modules?.mod_b, undefined, 'T91: 甲档不得串入乙场景模块');
+
+      assert.equal(saveB91.state.world.phase, 2);
+      assert.equal(saveB91.state.world.location, '王都·金钟巷');
+      assert.equal(saveB91.state.world.weather, '雨', 'T91: 乙开场白 initialWeather 必须生效');
+      assert.equal(saveB91.state.characters['陆青'].cse.situational, 'B_SIT_CANARY');
+      assert.ok(saveB91.state.openLoops.some((l) => l.title === 'B_LOOP_CANARY'));
+      assert.equal(saveB91.state.openLoops.some((l) => l.title === 'A_LOOP_CANARY'), false, 'T91: 乙档不得串入甲场景悬念');
+      assert.ok(saveB91.state.epistemicFacts.some((f) => f.summary === 'B_FACT_CANARY'));
+      assert.equal(saveB91.state.epistemicFacts.some((f) => f.summary === 'A_FACT_CANARY'), false);
+      assert.equal(saveB91.state.worldEntities?.['item:B物']?.summary, 'B_ITEM_CANARY');
+      assert.equal(saveB91.state.worldEntities?.['item:A物'], undefined, 'T91: 乙档不得串入甲场景世界实体');
+      assert.equal(saveB91.state.modules?.mod_b?.kind, 'kv_map');
+      assert.equal(saveB91.state.modules?.mod_a, undefined, 'T91: 乙档不得串入甲场景模块');
+
+      const saveStoreA91 = new SaveStore(path.join(scDirs.savesDir, `${saveA91.meta.id}.sqlite`));
+      const saveStoreB91 = new SaveStore(path.join(scDirs.savesDir, `${saveB91.meta.id}.sqlite`));
+      openStores.push(saveStoreA91, saveStoreB91);
+      const turnsA91 = saveStoreA91.getLineageTurns(saveA91.meta.headTurnId);
+      const turnsB91 = saveStoreB91.getLineageTurns(saveB91.meta.headTurnId);
+      const compiledA91 = await runPass0Compiler({
+        worldPack: wp91, meta: meta91, saveStore: saveStoreA91, state: saveA91.state,
+        lineageTurns: turnsA91, actionIntent: { text: '查看甲场景词条与乙场景词条' },
+        l1WindowTurnIds: new Set(), routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+      });
+      const compiledB91 = await runPass0Compiler({
+        worldPack: wp91, meta: meta91, saveStore: saveStoreB91, state: saveB91.state,
+        lineageTurns: turnsB91, actionIntent: { text: '查看乙场景词条与甲场景词条' },
+        l1WindowTurnIds: new Set(), routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+      });
+      assert.equal(
+        `${compiledA91.liveRosterText}\n${compiledA91.liveEntitiesText}\n${compiledA91.relationsText}`.includes('B_ENT_CANARY'),
+        false,
+        'T91: 甲档 Pass 0 上下文不得出现乙场景词条',
+      );
+      assert.equal(compiledA91.relationsText.includes('B_REL_CANARY'), false, 'T91: 甲档 Pass 0 上下文不得出现乙场景关系');
+      assert.equal(
+        `${compiledB91.liveRosterText}\n${compiledB91.liveEntitiesText}`.includes('A_ENT_CANARY'),
+        false,
+        'T91: 乙档 Pass 0 上下文不得出现甲场景词条',
+      );
+      console.log('✅ T91 双场景零串线污染（cse.situational / openLoops / epistemicFacts / worldEntities / modules）PASSED');
+
+      // ---------- T92 scenarioIds 隔离、共享与不压缩 ----------
+      assert.equal(isVisibleInScenario(undefined, 'any'), true, 'T92: scenarioIds 缺省必须全场景共享');
+      assert.equal(isVisibleInScenario({ scenarioIds: [] }, 'scenario_new'), true, 'T92: [] 必须包含未来新建场景');
+      assert.equal(isVisibleInScenario({ scenarioIds: ['scenario_a', 'scenario_b'] }, 'scenario_c'), false, 'T92: 显式列表不得包含未列出的新场景');
+      assert.equal(isVisibleInScenario({ scenarioIds: ['scenario_a'] }, 'scenario_a'), true);
+
+      const ent91AllBeforeCRes = await scReq(`/api/worldpacks/${meta91.id}/entities`, 'POST', {
+        id: 'ent91_ab_explicit',
+        comment: '甲乙显式全选词条',
+        category: 'item',
+        scenarioIds: ['scenario_a', 'scenario_b'],
+        card: '甲乙显式卡面_AB_EXPLICIT_CANARY',
+        content: '甲乙显式正文_AB_EXPLICIT_CANARY',
+      });
+      assert.equal(ent91AllBeforeCRes.status, 201, 'T92: 创建显式全选 ["A","B"] 词条必须成功');
+      const ent91AbDb = new DatabaseSync(scWpPath, { readOnly: true });
+      const ent91AbRow = ent91AbDb
+        .prepare('SELECT scenario_ids_json FROM entities WHERE id = ?')
+        .get('ent91_ab_explicit') as { scenario_ids_json?: string } | undefined;
+      ent91AbDb.close();
+      assert.deepEqual(
+        JSON.parse(ent91AbRow?.scenario_ids_json || '[]'),
+        ['scenario_a', 'scenario_b'],
+        'T92: 手动全选当前全部已有场景 ["A","B"] 严禁被服务端压缩成 []',
+      );
+
+      const createdC91Res = await scReq(`/api/worldpacks/${meta91.id}/scenarios`, 'POST', {
+        id: 'scenario_c',
+        title: '新建丙场景',
+        description: 'T92 新建场景',
+        initialState: stateA91,
+        firstOpening: { title: '丙场景开场', content: '丙场景开场正文_C_OPENING' },
+      });
+      assert.equal(createdC91Res.status, 201, 'T92: 新建场景必须原子创建成功');
+      const detail91Res = await scReq(`/api/worldpacks/${meta91.id}`, 'GET');
+      const detail91 = (await detail91Res.json()) as {
+        meta: WorldPackMeta;
+        scenarios: WorldPackScenario[];
+        entities: WorldPackEntity[];
+        relations: WorldPackRelation[];
+        openings: WorldPackOpening[];
+      };
+      assert.equal(detail91.scenarios.length, 3, 'T92: 新建后应含 3 个场景');
+      const filteredC91 = filterWorldPackForScenario(
+        { meta: detail91.meta, entities: detail91.entities, relations: detail91.relations },
+        'scenario_c',
+      );
+      const visibleIdsC91 = filteredC91.entities.map((e) => e.id);
+      assert.ok(visibleIdsC91.includes('ent91_shared'), 'T92: 共享词条必须对新增场景 C 可见');
+      assert.ok(visibleIdsC91.includes('ent91_late_shared'), 'T92: 无 scenarioIds 的后期词条必须对新增场景 C 可见');
+      assert.equal(visibleIdsC91.includes('ent91_a'), false, 'T92: 限定 A 的词条不得对 C 可见');
+      assert.equal(visibleIdsC91.includes('ent91_b'), false, 'T92: 限定 B 的词条不得对 C 可见');
+      assert.equal(visibleIdsC91.includes('ent91_ab_explicit'), false, 'T92: 落库显式 ["A","B"] 词条不得对未来新建场景 C 可见');
+      assert.deepEqual(filteredC91.relations?.map((r) => r.id), ['rel91_shared'], 'T92: 限定 B 的关系不得对 C 可见');
+
+      const frameA91 = buildSharedContextFrame({
+        saveStore: saveStoreA91, worldPack: wp91, targetTurnId: saveA91.meta.headTurnId,
+      });
+      const p2A91 = assemblePass2WriterPrompt({
+        meta: frameA91.wpMeta,
+        constantEntities: frameA91.constantEntities,
+        demotedAlwaysEntities: frameA91.demotedAlwaysEntities,
+        preset, presetEngine, state: saveA91.state, l2Volumes: [], windowTurns: turnsA91,
+        compiled: compiledA91, directorSheet: makeScenarioSheet(meta91.protagonistName),
+        actionIntent: { text: '查看乙场景词条' },
+      });
+      const p2AText91 = flattenPromptText([p2A91]);
+      assert.equal(p2AText91.includes('B_ENT_CANARY'), false, 'T92: A 档 Pass 2 不得出现限定 B 的历史前提词条');
+      assert.equal(p2AText91.includes('B_REL_CANARY'), false, 'T92: A 档 Pass 2 不得出现限定 B 的关系');
+
+      const copA91 = assembleCopilotPrompt({
+        meta: frameA91.wpMeta,
+        constantEntities: frameA91.constantEntities,
+        demotedAlwaysEntities: frameA91.demotedAlwaysEntities,
+        preset, state: saveA91.state, l2Volumes: [], windowTurns: turnsA91,
+        compiled: compiledA91, history: [], question: '乙场景词条里写了什么？',
+      });
+      const copAText91 = flattenPromptText([copA91]);
+      assert.equal(copAText91.includes('B_ENT_CANARY'), false, 'T92: A 档 Copilot 上下文不得出现限定 B 的历史前提词条');
+
+      const lateEntity91 = ent91LateShared;
+      const earlyAccess91 = evaluateEntityAccess(lateEntity91, saveA91.state, '北境', {
+        purpose: 'semantic_pool', meta: meta91, allEntities: filteredC91.entities.filter((e) => e.scenarioIds?.includes('scenario_a') || !e.scenarioIds?.length),
+      });
+      assert.equal(earlyAccess91.allowed, false, 'T92: 阶段 1 时共享后期词条必须被 minPhase 拦截');
+      const lateState91 = { ...saveA91.state, world: { ...saveA91.state.world, phase: 2, phaseName: '晚期' } };
+      const lateAccess91 = evaluateEntityAccess(lateEntity91, lateState91, '北境', {
+        purpose: 'semantic_pool', meta: meta91, allEntities: filteredC91.entities.filter((e) => e.scenarioIds?.includes('scenario_a') || !e.scenarioIds?.length),
+      });
+      assert.equal(lateAccess91.allowed, true, 'T92: 推进至阶段 2 后 A 档必须按 minPhase 解锁共享后期词条');
+      console.log('✅ T92 scenarioIds 隔离 / 共享 / 不压缩 / A 档 minPhase 解锁 PASSED');
+
+      // ---------- T93 第 0 回跨场景切换 ----------
+      const saveId93Res = await scReq('/api/saves', 'POST', {
+        worldPackId: meta91.id,
+        scenarioId: 'scenario_b',
+        openingId: 'op_b91',
+        title: 'T93 跨场景切换',
+        persona: { mode: 'worldpack_renamed', name: '顾白', profile: 'T93 冻结面具' },
+        initialBaseAge: 33,
+      });
+      assert.equal(saveId93Res.status, 200, 'T93: 带面具与初始年龄的乙场景建档必须成功');
+      const save93 = (await saveId93Res.json()) as { meta: SaveMeta; state: LiveWorldState };
+      assert.equal(save93.meta.scenarioId, 'scenario_b');
+      assert.equal(save93.meta.persona.name, '顾白', 'T93: 建档必须冻结面具姓名');
+      assert.equal(save93.state.protagonist.baseAge, 33, 'T93: 建档必须落盘 initialBaseAge');
+      const store93Path = path.join(scDirs.savesDir, `${save93.meta.id}.sqlite`);
+      const setup93 = new SaveStore(store93Path);
+      setup93.appendDomainEvents(save93.meta.headTurnId, [
+        { source: 'user_edit', payload: { type: 'METER_CHANGED', meterKey: 'focus', delta: 5, reason: '旧场景第0回事件' } },
+      ]);
+      setup93.createBookmark(save93.meta.headTurnId, '旧第0回书签');
+      setup93.createCopilotTopic({ title: '旧第0回话题', anchorTurnId: save93.meta.headTurnId });
+      setup93.close();
+      const seedDb93 = new DatabaseSync(store93Path);
+      seedDb93.prepare(
+        `INSERT INTO plugin_turn_states (id, turn_id, plugin_id, state_key, op, value_json, prompt_text, seq, created_at)
+         VALUES ('pts_t93', ?, 'demo_plugin', 'k1', 'set', '"v1"', '旧插件状态', 0, ?)`,
+      ).run(save93.meta.headTurnId, Date.now());
+      seedDb93.prepare(
+        `INSERT INTO turn_attachments (id, turn_id, turn_prose_version, plugin_id, slot_key, kind, invalidation_policy, text_content, created_at)
+         VALUES ('att_t93', ?, 1, 'demo_plugin', 'slot_1', 'markdown', 'turn_bound', '旧附件', ?)`,
+      ).run(save93.meta.headTurnId, Date.now());
+      seedDb93.prepare(
+        `INSERT INTO memory_l1 (id, turn_id, turn_index, era_date, location, summary, source, created_at)
+         VALUES ('mem_t93', ?, 0, '旧日', '旧地', '旧第0回记忆', 'ai', ?)`,
+      ).run(save93.meta.headTurnId, Date.now());
+      seedDb93.close();
+
+      const switch93Res = await scReq(`/api/saves/${save93.meta.id}/opening`, 'PATCH', { openingId: 'op_a91' });
+      assert.equal(switch93Res.status, 200, 'T93: 第 0 回跨场景切换必须成功');
+      const switched93 = (await switch93Res.json()) as { meta: SaveMeta; state: LiveWorldState; eventsByTurn: Record<string, unknown[]> };
+      assert.equal(switched93.meta.scenarioId, 'scenario_a', 'T93: 跨场景切换必须同步更新 save_meta.scenarioId');
+      assert.equal(switched93.meta.persona.name, '顾白', 'T93: 跨场景切换必须保留冻结面具');
+      assert.equal(switched93.meta.persona.profile, 'T93 冻结面具');
+      assert.equal(switched93.meta.persona.source, 'worldpack_renamed');
+      assert.equal(switched93.state.protagonist.name, '顾白', 'T93: 新场景主角名必须对齐冻结面具名');
+      assert.equal(switched93.state.protagonist.baseAge, 33, 'T93: 跨场景切换必须保留冻结 initialBaseAge');
+      assert.equal(switched93.state.world.phase, 1, 'T93: 切换后必须应用甲场景初始态');
+      assert.equal(switched93.state.characters['陆青'].cse.situational, 'A_SIT_CANARY');
+      assert.equal(switched93.state.characters['陆青'].cse.situational.includes('B_'), false);
+      assert.equal((switched93.eventsByTurn[save93.meta.headTurnId] || []).length, 0, 'T93: 旧第 0 回事件必须全清');
+      const verify93 = new SaveStore(store93Path);
+      assert.equal(verify93.getTurnEvents(save93.meta.headTurnId).length, 0, 'T93: 第 0 回事件必须落盘清空');
+      assert.equal(verify93.listBookmarksWithTurn().length, 0, 'T93: 第 0 回书签必须全清');
+      assert.equal(verify93.listCopilotTopics().length, 0, 'T93: 第 0 回 Copilot 主题必须全清');
+      assert.equal(verify93.getMeta().scenarioId, 'scenario_a');
+      verify93.close();
+      const verifyDb93 = new DatabaseSync(store93Path, { readOnly: true });
+      assert.equal(
+        Number((verifyDb93.prepare('SELECT COUNT(*) AS c FROM plugin_turn_states').get() as { c: number }).c),
+        0,
+        'T93: 第 0 回 plugin_turn_states 必须全清',
+      );
+      assert.equal(
+        Number((verifyDb93.prepare('SELECT COUNT(*) AS c FROM turn_attachments').get() as { c: number }).c),
+        0,
+        'T93: 第 0 回 turn_attachments 必须全清',
+      );
+      assert.equal(
+        Number((verifyDb93.prepare('SELECT COUNT(*) AS c FROM memory_l1').get() as { c: number }).c),
+        0,
+        'T93: 第 0 回 memory_l1 必须全清',
+      );
+      verifyDb93.close();
+      console.log('✅ T93 第 0 回跨场景切换（scenario_id 更新 / 事件全清 / persona 与 initialBaseAge 保留）PASSED');
+
+      // ---------- T94 /simulate 与建档语义等价及 baseSaveId 守卫 ----------
+      const simA91Res = await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', {
+        scenarioId: 'scenario_a', openingId: 'op_a91',
+      });
+      assert.equal(simA91Res.status, 200, 'T94: 指定场景与开场白试演必须成功');
+      const simA91 = (await simA91Res.json()) as {
+        scenarioId: string;
+        openingId: string;
+        effectiveState: LiveWorldState;
+        entities: { alwaysAndAuto: Array<{ id: string }>; semantic: Array<{ id: string }> };
+      };
+      assert.equal(simA91.scenarioId, 'scenario_a');
+      assert.equal(simA91.openingId, 'op_a91');
+      assert.deepEqual(simA91.effectiveState, saveA91.state, 'T94: 相同场景/开场白下 simulate 与建档有效初始态必须语义等价');
+      const simA91Ids = new Set([...simA91.entities.alwaysAndAuto, ...simA91.entities.semantic].map((e) => e.id));
+      assert.equal(simA91Ids.has('ent91_a'), true, 'T94: A 场景试演可见资产必须含 A 专属词条');
+      assert.equal(simA91Ids.has('ent91_b'), false, 'T94: A 场景试演可见资产不得含 B 专属词条');
+      assert.equal(simA91Ids.has('ent91_shared'), true, 'T94: A 场景试演可见资产必须含共享词条');
+      const simB91Res = await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', {
+        scenarioId: 'scenario_b', openingId: 'op_b91',
+      });
+      assert.equal(simB91Res.status, 200);
+      const simB91 = (await simB91Res.json()) as { effectiveState: LiveWorldState };
+      assert.deepEqual(simB91.effectiveState, saveB91.state, 'T94: 含 initialWeather 的乙场景试演必须与建档完全一致');
+      const simOnlyOpRes = await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', { openingId: 'op_b91' });
+      assert.equal(simOnlyOpRes.status, 200, 'T94: 仅传 openingId 未传 scenarioId 时必须自动反查所属场景');
+      assert.equal(((await simOnlyOpRes.json()) as { scenarioId: string }).scenarioId, 'scenario_b');
+
+      const simMismatchRes = await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', {
+        scenarioId: 'scenario_a', openingId: 'op_b91',
+      });
+      assert.equal(simMismatchRes.status, 400, 'T94: scenarioId 与 openingId 不匹配必须返回 400');
+      const simBaseConflictRes = await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', {
+        baseSaveId: saveA91.meta.id, scenarioId: 'scenario_b',
+      });
+      assert.equal(simBaseConflictRes.status, 400, 'T94: baseSaveId 携带冲突 scenarioId 必须返回 400');
+      assert.equal(
+        ((await simBaseConflictRes.json()) as { code?: string }).code,
+        'SIMULATE_BASE_SAVE_SCENARIO_MISMATCH',
+      );
+      const simBaseOpeningRes = await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', {
+        baseSaveId: saveA91.meta.id, openingId: 'op_b91',
+      });
+      assert.equal(simBaseOpeningRes.status, 400, 'T94: baseSaveId 携带跨场景 openingId 必须返回 400');
+      assert.equal(
+        ((await simBaseOpeningRes.json()) as { code?: string }).code,
+        'SIMULATE_BASE_SAVE_SCENARIO_MISMATCH',
+      );
+      const simBaseOkRes = await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', {
+        baseSaveId: saveA91.meta.id,
+      });
+      assert.equal(simBaseOkRes.status, 200, 'T94: baseSaveId 省略场景参数时必须强制继承原存档场景');
+      const simBaseOk = (await simBaseOkRes.json()) as { scenarioId: string; openingId: string; source: string; baseSaveId: string };
+      assert.equal(simBaseOk.scenarioId, 'scenario_a');
+      assert.equal(simBaseOk.openingId, 'op_a91');
+      assert.equal(simBaseOk.source, 'save_live');
+      assert.equal(simBaseOk.baseSaveId, saveA91.meta.id);
+      // 重排场景顺序后，省略 openingId/scenarioId 建档必须与 /simulate 一致落入新首场景，并验证自定义开场白 baseSaveId 回传 openingId='custom'
+      const curScOrder94 = ((await (await scReq(`/api/worldpacks/${meta91.id}/scenarios`, 'GET')).json()) as {
+        scenarios: Array<{ id: string }>;
+      }).scenarios.map((s) => s.id);
+      const reordered94 = ['scenario_b', ...curScOrder94.filter((id) => id !== 'scenario_b')];
+      assert.equal(
+        (await scReq(`/api/worldpacks/${meta91.id}/scenarios/reorder`, 'PUT', { orderedIds: reordered94 })).status,
+        200,
+      );
+      const saveDefaultReordered94 = (await (await scReq('/api/saves', 'POST', {
+        worldPackId: meta91.id, title: 'T94 重排默认场景档',
+      })).json()) as { meta: SaveMeta };
+      assert.equal(saveDefaultReordered94.meta.scenarioId, 'scenario_b', 'T94: 重排后省略参数建档必须默认落入 scenarios[0]');
+      const simDefaultReordered94 = (await (await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', {})).json()) as {
+        scenarioId: string;
+      };
+      assert.equal(simDefaultReordered94.scenarioId, 'scenario_b', 'T94: 重排后省略参数试演必须默认落入 scenarios[0]');
+      const saveCustom94 = (await (await scReq('/api/saves', 'POST', {
+        worldPackId: meta91.id,
+        scenarioId: 'scenario_b',
+        customOpening: { title: '自定义开局', content: '自定义开场正文' },
+      })).json()) as { meta: SaveMeta };
+      const simCustomBase94 = (await (await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', {
+        baseSaveId: saveCustom94.meta.id,
+      })).json()) as { openingId: string; scenarioId: string };
+      assert.equal(simCustomBase94.scenarioId, 'scenario_b');
+      assert.equal(simCustomBase94.openingId, 'custom', 'T94: baseSaveId 为自定义开场白时 simulate 必须回传原 openingId=custom');
+      await scReq(`/api/saves/${saveDefaultReordered94.meta.id}`, 'DELETE');
+      await scReq(`/api/saves/${saveCustom94.meta.id}`, 'DELETE');
+      assert.equal(
+        (await scReq(`/api/worldpacks/${meta91.id}/scenarios/reorder`, 'PUT', { orderedIds: curScOrder94 })).status,
+        200,
+      );
+      console.log('✅ T94 /simulate 与建档语义等价 + baseSaveId 场景继承/openingId + 重排默认场景一致 PASSED');
+
+      // ---------- T95 删除场景基础保护（最后 1 个场景保护 + 级联删开场白 + 多共享资产安全剥离） ----------
+      const wp95Meta = makeGenericMeta(true);
+      wp95Meta.id = 'wp_t95_single';
+      wp95Meta.title = 'T95 单场景保护世界';
+      wp95Meta.phaseNames = { 1: '早期', 2: '晚期' };
+      wp95Meta.capabilities = { ...wp95Meta.capabilities, directives: true };
+      const wp95SinglePath = path.join(scDirs.worldPacksDir, `${wp95Meta.id}.worldpack.sqlite`);
+      const wp95SingleSeed = new WorldPackStore(wp95SinglePath);
+      wp95SingleSeed.writeBundle({
+        meta: wp95Meta,
+        scenarios: [{ id: 'scenario_only', title: '唯一场景', description: '', initialState: stateA91 }],
+        openings: [{ scenarioId: 'scenario_only', id: 'op_only', title: '唯一开场', description: '', content: '唯一开场正文' }],
+        entities: [],
+        relations: [],
+      });
+      wp95SingleSeed.close();
+      const deleteLast95 = await scReq(`/api/worldpacks/${wp95Meta.id}/scenarios/scenario_only`, 'DELETE');
+      assert.equal(deleteLast95.status, 400, 'T95: 删除最后 1 个场景必须返回 400');
+      assert.equal(((await deleteLast95.json()) as { code?: string }).code, 'LAST_SCENARIO_PROTECTED');
+      const wp95SingleProbe = new WorldPackStore(wp95SinglePath);
+      assert.equal(wp95SingleProbe.listScenarios().length, 1, 'T95: 最后 1 个场景保护失败后必须保留场景');
+      wp95SingleProbe.close();
+
+      const wp95Meta2 = makeGenericMeta(true);
+      wp95Meta2.id = 'wp_t95_multi';
+      wp95Meta2.title = 'T95 多共享资产剥离世界';
+      wp95Meta2.phaseNames = { 1: '早期', 2: '晚期' };
+      wp95Meta2.capabilities = { ...wp95Meta2.capabilities, directives: true };
+      wp95Meta2.storyDirectives = [
+        {
+          id: 'dir95_multi',
+          title: 'T95 多场景共享指令',
+          kind: 'condition_rule',
+          lifecycle: 'once',
+          priority: 10,
+          condition: { requiredRegions: ['北境'] },
+          instruction: 'T95 多场景共享指令正文',
+          scenarioIds: ['scenario_a', 'scenario_b'],
+        },
+      ];
+      const wp95MultiPath = path.join(scDirs.worldPacksDir, `${wp95Meta2.id}.worldpack.sqlite`);
+      const wp95MultiSeed = new WorldPackStore(wp95MultiPath);
+      wp95MultiSeed.writeBundle({
+        meta: wp95Meta2,
+        scenarios: [
+          { id: 'scenario_a', title: '甲场景', description: '', initialState: stateA91 },
+          { id: 'scenario_b', title: '乙场景', description: '', initialState: stateB91 },
+        ],
+        openings: [
+          { scenarioId: 'scenario_a', id: 'op95_a', title: '甲开场', description: '', content: '甲开场正文' },
+          { scenarioId: 'scenario_b', id: 'op95_b', title: '乙开场', description: '', content: '乙开场正文' },
+        ],
+        entities: [
+          makeStaticEntity({
+            id: 'ent95_multi',
+            comment: 'T95 多场景共享词条',
+            category: 'item',
+            scenarioIds: ['scenario_a', 'scenario_b'],
+            card: 'T95 多场景共享卡面',
+            content: 'T95 多场景共享正文',
+          }),
+        ],
+        relations: [
+          {
+            id: 'rel95_multi',
+            fromName: '陆青',
+            toName: '白羽',
+            relationType: '多场景共享关系',
+            description: 'T95 多场景共享关系描述',
+            minPhase: 1,
+            autoPull: false,
+            scenarioIds: ['scenario_a', 'scenario_b'],
+          },
+        ],
+      });
+      wp95MultiSeed.close();
+      const deleteLegal95 = await scReq(`/api/worldpacks/${wp95Meta2.id}/scenarios/scenario_b`, 'DELETE');
+      assert.equal(deleteLegal95.status, 200, 'T95: 删除无依赖且无独占资产的场景必须成功');
+      const deleteLegal95Body = (await deleteLegal95.json()) as {
+        removedOpenings: number;
+        updatedSharedRefs: number;
+      };
+      assert.equal(deleteLegal95Body.removedOpenings, 1, 'T95: 删除场景必须原子级联删除其开场白');
+      const wp95MultiAfter = new WorldPackStore(wp95MultiPath);
+      const wp95ScenariosAfter = wp95MultiAfter.listScenarios();
+      const wp95OpeningsAfter = wp95MultiAfter.listOpenings();
+      const wp95EntitiesAfter = wp95MultiAfter.listEntities();
+      const wp95RelationsAfter = wp95MultiAfter.listRelations();
+      const wp95MetaAfter = wp95MultiAfter.getMeta();
+      wp95MultiAfter.close();
+      assert.deepEqual(wp95ScenariosAfter.map((s) => s.id), ['scenario_a'], 'T95: 删除后必须只剩甲场景');
+      assert.equal(wp95OpeningsAfter.some((o) => o.id === 'op95_b'), false, 'T95: 乙场景开场白必须级联删除');
+      assert.deepEqual(
+        wp95EntitiesAfter.find((e) => e.id === 'ent95_multi')?.scenarioIds,
+        ['scenario_a'],
+        'T95: 多场景共享词条 ["A","B"] 删除 B 后必须安全剥离为 ["A"]',
+      );
+      assert.deepEqual(
+        wp95RelationsAfter.find((r) => r.id === 'rel95_multi')?.scenarioIds,
+        ['scenario_a'],
+        'T95: 多场景共享关系 ["A","B"] 删除 B 后必须安全剥离为 ["A"]',
+      );
+      assert.deepEqual(
+        wp95MetaAfter.storyDirectives?.find((d) => d.id === 'dir95_multi')?.scenarioIds,
+        ['scenario_a'],
+        'T95: 多场景共享指令 ["A","B"] 删除 B 后必须安全剥离为 ["A"]',
+      );
+      console.log('✅ T95 删除场景基础保护（最后 1 个场景 400 / 级联删开场白 / 多共享资产 ["A","B"]→["A"]）PASSED');
+
+      // ---------- T96 JSON v6 导出导入闭环与 v5 拒收 ----------
+      const export91Res = await scReq(`/api/worldpacks/${meta91.id}/export-json`, 'GET');
+      assert.equal(export91Res.status, 200);
+      const export91 = (await export91Res.json()) as {
+        format: string;
+        version: number;
+        meta: WorldPackMeta;
+        scenarios: WorldPackScenario[];
+        entities: WorldPackEntity[];
+        relations: WorldPackRelation[];
+        openings: WorldPackOpening[];
+      };
+      assert.equal(export91.version, 6, 'T96: JSON 导出必须为 version 6');
+      assert.equal(export91.meta.schemaVersion, 7, 'T96: JSON 导出 meta.schemaVersion 必须为 7');
+      assert.equal(export91.scenarios.length, 3, 'T96: 导出必须包含全部 3 个场景');
+      assert.equal(Object.hasOwn(export91 as object, 'initialState'), false, 'T96: 导出不得保留顶层 initialState');
+      assert.equal(
+        export91.entities.find((e) => e.id === 'ent91_b')?.scenarioIds?.[0],
+        'scenario_b',
+        'T96: 导出必须保留实体 scenarioIds',
+      );
+      assert.equal(
+        export91.openings.find((o) => o.id === 'op_b91')?.scenarioId,
+        'scenario_b',
+        'T96: 导出必须保留开场白 scenarioId',
+      );
+
+      const import96Res = await scReq('/api/worldpacks/import-json', 'POST', export91);
+      assert.equal(import96Res.status, 201, 'T96: JSON v6 导入必须返回 201');
+      const imported96 = (await import96Res.json()) as { id: string };
+      const imported96Detail = (await (await scReq(`/api/worldpacks/${imported96.id}`, 'GET')).json()) as {
+        scenarios: WorldPackScenario[];
+        entities: WorldPackEntity[];
+        relations: WorldPackRelation[];
+        openings: WorldPackOpening[];
+        meta: WorldPackMeta;
+      };
+      assert.deepEqual(
+        imported96Detail.scenarios.map((s) => s.id).sort(),
+        ['scenario_a', 'scenario_b', 'scenario_c'],
+        'T96: 往返必须无损保留全部场景 ID',
+      );
+      assert.deepEqual(
+        imported96Detail.scenarios.find((s) => s.id === 'scenario_b')?.initialState.characters['陆青'].cse.situational,
+        'B_SIT_CANARY',
+        'T96: 往返必须无损保留各场景独立初始态',
+      );
+      assert.deepEqual(
+        imported96Detail.entities.find((e) => e.id === 'ent91_b')?.scenarioIds,
+        ['scenario_b'],
+        'T96: 往返必须无损保留实体 scenarioIds',
+      );
+      assert.deepEqual(
+        imported96Detail.relations.find((r) => r.id === 'rel91_b')?.scenarioIds,
+        ['scenario_b'],
+        'T96: 往返必须无损保留关系 scenarioIds',
+      );
+      assert.equal(imported96Detail.openings.find((o) => o.id === 'op_b91')?.scenarioId, 'scenario_b');
+
+      const import96V5Res = await scReq('/api/worldpacks/import-json', 'POST', { ...export91, version: 5 });
+      assert.equal(import96V5Res.status, 400, 'T96: 旧 version=5 JSON 必须返回 HTTP 400');
+      await scReq(`/api/worldpacks/${imported96.id}`, 'DELETE');
+      console.log('✅ T96 JSON v6 导出导入闭环（多场景 + scenarioIds 无损）与 v5 拒收 PASSED');
+
+      // ---------- T97 物理分叉继承 scenario_id ----------
+      const forkB91Res = await scReq(`/api/saves/${saveB91.meta.id}/fork`, 'POST', {
+        turnId: saveB91.meta.headTurnId, title: 'T97 乙场景分叉',
+      });
+      assert.equal(forkB91Res.status, 200, 'T97: 乙场景存档分叉必须成功');
+      const forkB91 = (await forkB91Res.json()) as { newSaveId: string; detail: { meta: SaveMeta } };
+      assert.equal(forkB91.detail.meta.scenarioId, 'scenario_b', 'T97: 分叉返回 detail 必须继承 scenarioId=B');
+      const forkB91Store = new SaveStore(path.join(scDirs.savesDir, `${forkB91.newSaveId}.sqlite`));
+      assert.equal(forkB91Store.getMeta().scenarioId, 'scenario_b', 'T97: 分叉落盘存档必须继承 scenario_id=B');
+      forkB91Store.close();
+      console.log('✅ T97 物理分叉继承 scenario_id PASSED');
+
+      // ---------- T98 26 项 Linter 3 条新规则 ----------
+      const lint98Unknown = lintWorldPack({
+        meta: meta91,
+        scenarios: [{ id: 'scenario_a', title: '甲场景', description: '', initialState: stateA91 }],
+        entities: [],
+        relations: [],
+        openings: [{ scenarioId: 'scenario_missing', id: 'op_x', title: '坏开场', description: '', content: '正文' }],
+      });
+      assert.ok(
+        lint98Unknown.errors.some((e) => e.code === 'UNKNOWN_SCENARIO_REF' && e.targetId === 'op_x'),
+        'T98: 开场白引用不存在场景必须报 UNKNOWN_SCENARIO_REF',
+      );
+      const lint98UnknownAssets = lintWorldPack({
+        meta: {
+          ...meta91,
+          storyDirectives: [
+            {
+              id: 'dir_bad_ref', title: '坏引用指令', kind: 'condition_rule', lifecycle: 'once',
+              condition: {}, instruction: 'x', scenarioIds: ['scenario_missing'],
+            },
+          ],
+        },
+        scenarios: [{ id: 'scenario_a', title: '甲场景', description: '', initialState: stateA91 }],
+        entities: [makeStaticEntity({ id: 'ent_bad_ref', comment: '坏引用词条', category: 'item', scenarioIds: ['scenario_missing'] })],
+        relations: [{ id: 'rel_bad_ref', fromName: '陆青', toName: '白羽', relationType: 'x', description: '', minPhase: 1, scenarioIds: ['scenario_missing'] }],
+        openings: [{ scenarioId: 'scenario_a', id: 'op_a', title: '甲开场', description: '', content: '正文' }],
+      });
+      for (const tid of ['ent_bad_ref', 'rel_bad_ref', 'dir_bad_ref']) {
+        assert.ok(
+          lint98UnknownAssets.errors.some((e) => e.code === 'UNKNOWN_SCENARIO_REF' && e.targetId === tid),
+          `T98: ${tid} 引用不存在场景必须报 UNKNOWN_SCENARIO_REF`,
+        );
+      }
+      const lint98DupIds = lintWorldPack({
+        meta: meta91,
+        scenarios: [
+          { id: 'scenario_dup', title: '重复1', description: '', initialState: stateA91 },
+          { id: 'scenario_dup', title: '重复2', description: '', initialState: stateA91 },
+        ],
+        entities: [],
+        relations: [{ id: 'rel_dup', fromName: '陆青', toName: '白羽', relationType: 'a', description: '', minPhase: 1 }, { id: 'rel_dup', fromName: '陆青', toName: '白羽', relationType: 'b', description: '', minPhase: 1 }],
+        openings: [
+          { scenarioId: 'scenario_dup', id: 'op_dup', title: '开1', description: '', content: '正文' },
+          { scenarioId: 'scenario_dup', id: 'op_dup', title: '开2', description: '', content: '正文' },
+        ],
+      });
+      for (const tid of ['scenario_dup', 'op_dup', 'rel_dup']) {
+        assert.ok(
+          lint98DupIds.errors.some((e) => e.code === 'DUPLICATE_ID' && e.targetId === tid),
+          `T98: 重复 ${tid} 必须报 DUPLICATE_ID`,
+        );
+      }
+      const lint98PhasesOff = lintWorldPack({
+        meta: { ...meta91, capabilities: { ...meta91.capabilities, storyPhases: false }, phaseNames: { 1: '早期' } },
+        scenarios: [{ id: 'scenario_phase_draft', title: '阶段停用草稿', description: '', initialState: { ...stateA91, world: { ...stateA91.world, phase: 2 } } }],
+        entities: [],
+        relations: [],
+        openings: [{ scenarioId: 'scenario_phase_draft', id: 'op_pd', title: '开场', description: '', content: '正文' }],
+      });
+      assert.equal(
+        lint98PhasesOff.errors.some((e) => e.code === 'SCENARIO_STATE_INVALID'),
+        false,
+        'T98: storyPhases 关闭时不应因残留 phaseNames 误报 SCENARIO_STATE_INVALID',
+      );
+      const lint98PhasesOnEmpty = lintWorldPack({
+        meta: { ...meta91, capabilities: { ...meta91.capabilities, storyPhases: true }, phaseNames: {} },
+        scenarios: [{ id: 'scenario_phase_empty', title: '空阶段名表', description: '', initialState: { ...stateA91, world: { ...stateA91.world, phase: 2 } } }],
+        entities: [],
+        relations: [],
+        openings: [{ scenarioId: 'scenario_phase_empty', id: 'op_pe', title: '开场', description: '', content: '正文' }],
+      });
+      assert.equal(
+        lint98PhasesOnEmpty.errors.some((e) => e.code === 'SCENARIO_STATE_INVALID'),
+        false,
+        'T98: storyPhases 开启但 phaseNames 为空时允许 1..20 数值阶段',
+      );
+      const lint98PhasesOnUndeclared = lintWorldPack({
+        meta: { ...meta91, capabilities: { ...meta91.capabilities, storyPhases: true }, phaseNames: { 1: '早期' } },
+        scenarios: [{ id: 'scenario_phase_undeclared', title: '未声明阶段', description: '', initialState: { ...stateA91, world: { ...stateA91.world, phase: 2 } } }],
+        entities: [],
+        relations: [],
+        openings: [{ scenarioId: 'scenario_phase_undeclared', id: 'op_pu', title: '开场', description: '', content: '正文' }],
+      });
+      assert.ok(
+        lint98PhasesOnUndeclared.errors.some((e) => e.code === 'SCENARIO_STATE_INVALID' && e.targetId === 'scenario_phase_undeclared'),
+        'T98: storyPhases 开启且 phaseNames 非空时未声明阶段必须报 SCENARIO_STATE_INVALID',
+      );
+      const lint98PhaseOutOfRangeOff = lintWorldPack({
+        meta: { ...meta91, capabilities: { ...meta91.capabilities, storyPhases: false }, phaseNames: {} },
+        scenarios: [{ id: 'scenario_phase_oor', title: '越界阶段', description: '', initialState: { ...stateA91, world: { ...stateA91.world, phase: 21 } } }],
+        entities: [],
+        relations: [],
+        openings: [{ scenarioId: 'scenario_phase_oor', id: 'op_oor', title: '开场', description: '', content: '正文' }],
+      });
+      assert.ok(
+        lint98PhaseOutOfRangeOff.errors.some((e) => e.code === 'SCENARIO_STATE_INVALID' && e.targetId === 'scenario_phase_oor'),
+        'T98: storyPhases 关闭时 phase=21 仍必须报 SCENARIO_STATE_INVALID',
+      );
+      const lint98NoOpening = lintWorldPack({
+        meta: meta91,
+        scenarios: [
+          { id: 'scenario_a', title: '甲场景', description: '', initialState: stateA91 },
+          { id: 'scenario_empty', title: '无开场场景', description: '', initialState: stateA91 },
+        ],
+        entities: [],
+        relations: [],
+        openings: [{ scenarioId: 'scenario_a', id: 'op_a', title: '甲开场', description: '', content: '正文' }],
+      });
+      assert.ok(
+        lint98NoOpening.errors.some((e) => e.code === 'SCENARIO_WITHOUT_OPENING' && e.targetId === 'scenario_empty'),
+        'T98: 无开场白的场景必须报 SCENARIO_WITHOUT_OPENING',
+      );
+      const badPhaseState98 = structuredClone(stateA91);
+      badPhaseState98.world.phase = 9;
+      const lint98BadPhase = lintWorldPack({
+        meta: meta91,
+        scenarios: [{ id: 'scenario_bad', title: '坏阶段场景', description: '', initialState: badPhaseState98 }],
+        entities: [],
+        relations: [],
+        openings: [{ scenarioId: 'scenario_bad', id: 'op_bad', title: '坏开场', description: '', content: '正文' }],
+      });
+      assert.ok(
+        lint98BadPhase.errors.some((e) => e.code === 'SCENARIO_STATE_INVALID' && e.targetId === 'scenario_bad'),
+        'T98: 场景 phase 未声明必须报 SCENARIO_STATE_INVALID',
+      );
+      const badRegionState98 = structuredClone(stateA91);
+      badRegionState98.world.region = '未知荒域';
+      const lint98BadRegion = lintWorldPack({
+        meta: meta91,
+        scenarios: [{ id: 'scenario_bad_region', title: '坏大区场景', description: '', initialState: badRegionState98 }],
+        entities: [],
+        relations: [],
+        openings: [{ scenarioId: 'scenario_bad_region', id: 'op_badr', title: '坏大区开场', description: '', content: '正文' }],
+      });
+      assert.ok(
+        lint98BadRegion.errors.some((e) => e.code === 'SCENARIO_STATE_INVALID' && e.targetId === 'scenario_bad_region'),
+        'T98: 场景引用未注册大区必须报 SCENARIO_STATE_INVALID',
+      );
+      const placeInState98 = structuredClone(stateA91);
+      placeInState98.worldEntities = {
+        ...(placeInState98.worldEntities || {}),
+        'place:黑石客栈': {
+          key: 'place:黑石客栈',
+          name: '黑石客栈',
+          kind: 'place',
+          status: 'active',
+          region: '北境',
+          summary: '北境驿道旁的客栈',
+          createdTurnId: 'init',
+          updatedTurnId: 'init',
+        },
+      };
+      const lint98DynPlace = lintWorldPack({
+        meta: meta91,
+        scenarios: [{ id: 'scenario_dyn_place', title: '动态地点场景', description: '', initialState: placeInState98 }],
+        entities: [],
+        relations: [],
+        openings: [{ scenarioId: 'scenario_dyn_place', id: 'op_dynp', title: '客栈开场', description: '', content: '正文', initialLocation: '黑石客栈' }],
+      });
+      assert.equal(
+        lint98DynPlace.warnings.some((w) => w.code === 'OPENING_REGION_UNMATCHED' && w.targetId === 'op_dynp'),
+        false,
+        'T98: 场景 initialState.worldEntities 已声明带 region 的 place 时不得误报 OPENING_REGION_UNMATCHED',
+      );
+      assert.equal(WORLDPACK_LINT_RULE_COUNT, 26, 'T98: Linter 规则总数必须为 26');
+      console.log('✅ T98 26 项 Linter 3 条新规则正负例 PASSED');
+      // ---------- T99 原子创建 / 复制 / 保护每场景最后 1 条开场白 ----------
+      const scenariosBefore99 = (await (await scReq(`/api/worldpacks/${meta91.id}/scenarios`, 'GET')).json()) as {
+        scenarios: Array<{ id: string }>;
+      };
+      const badState99 = structuredClone(stateA91);
+      badState99.world.phase = 9; // 合法 Zod 1..20，未在 phaseNames 声明，验证 Linter 阻断 + 整事务回滚
+      const createBad99 = await scReq(`/api/worldpacks/${meta91.id}/scenarios`, 'POST', {
+        id: 'scenario_bad99',
+        title: '非法场景',
+        initialState: badState99,
+        firstOpening: { title: '非法开场', content: '非法正文' },
+      });
+      assert.equal(createBad99.status, 400, 'T99: 非法初始态新建场景必须 400');
+      const scenariosAfterBad99 = (await (await scReq(`/api/worldpacks/${meta91.id}/scenarios`, 'GET')).json()) as {
+        scenarios: Array<{ id: string }>;
+      };
+      assert.deepEqual(
+        scenariosAfterBad99.scenarios.map((s) => s.id),
+        scenariosBefore99.scenarios.map((s) => s.id),
+        'T99: 新建场景失败必须整体回滚，不得残留半成品场景',
+      );
+      const openingsAfterBad99 = (await (await scReq(`/api/worldpacks/${meta91.id}/openings`, 'GET')).json()) as {
+        openings: WorldPackOpening[];
+      };
+      assert.equal(
+        openingsAfterBad99.openings.some((o) => o.title === '非法开场'),
+        false,
+        'T99: 新建场景失败不得残留首条开场白',
+      );
+      const dupScenario99 = await scReq(`/api/worldpacks/${meta91.id}/scenarios`, 'POST', {
+        id: 'scenario_a',
+        title: '重复场景',
+        initialState: stateA91,
+        firstOpening: { title: '重复开场', content: '重复正文' },
+      });
+      assert.equal(dupScenario99.status, 409, 'T99: 重复场景 ID 必须返回 409');
+
+      const cloneMissingFirst99 = await scReq(`/api/worldpacks/${meta91.id}/scenarios/scenario_c/clone`, 'POST', {
+        id: 'scenario_clone99',
+        title: '复制缺开场',
+        copyOpenings: false,
+      });
+      assert.equal(cloneMissingFirst99.status, 400, 'T99: clone copyOpenings=false 缺 firstOpening 必须 400');
+      const cloneOk99 = await scReq(`/api/worldpacks/${meta91.id}/scenarios/scenario_c/clone`, 'POST', {
+        id: 'scenario_clone99',
+        title: '复制成功场景',
+        copyOpenings: false,
+        firstOpening: { title: '复制首开场', content: '复制首开场正文' },
+      });
+      assert.equal(cloneOk99.status, 201, 'T99: clone copyOpenings=false 带 firstOpening 必须成功');
+      const cloneOkBody99 = (await cloneOk99.json()) as { scenario: { id: string }; openings: WorldPackOpening[] };
+      assert.equal(cloneOkBody99.scenario.id, 'scenario_clone99');
+      assert.equal(cloneOkBody99.openings[0]?.scenarioId, 'scenario_clone99');
+      const cloneScenarioOpeningId99 = cloneOkBody99.openings[0].id;
+
+      const openings99 = (await (await scReq(`/api/worldpacks/${meta91.id}/openings`, 'GET')).json()) as {
+        openings: WorldPackOpening[];
+      };
+      const openingC99 = openings99.openings.find((o) => o.scenarioId === 'scenario_c')!;
+      assert.ok(openingC99, 'T99: 丙场景必须有 1 条开场白');
+      const deleteLastOpeningC99 = await scReq(`/api/worldpacks/${meta91.id}/openings/${openingC99.id}`, 'DELETE');
+      assert.equal(deleteLastOpeningC99.status, 400, 'T99: 删除某场景最后 1 条开场白必须返回 400');
+      assert.equal(
+        ((await deleteLastOpeningC99.json()) as { code?: string }).code,
+        'LAST_OPENING_IN_SCENARIO_PROTECTED',
+      );
+      const moveLastOpeningA99 = await scReq(`/api/worldpacks/${meta91.id}/openings/op_a91`, 'PUT', {
+        scenarioId: 'scenario_b',
+        title: opA91.title,
+        description: opA91.description,
+        content: opA91.content,
+      });
+      assert.equal(moveLastOpeningA99.status, 400, 'T99: PUT 移走某场景最后 1 条开场白必须返回 400');
+      assert.equal(
+        ((await moveLastOpeningA99.json()) as { code?: string }).code,
+        'LAST_OPENING_IN_SCENARIO_PROTECTED',
+      );
+      const delClone99 = await scReq(`/api/worldpacks/${meta91.id}/scenarios/scenario_clone99`, 'DELETE');
+      assert.equal(delClone99.status, 200, 'T99: 删除无依赖的复制场景必须成功');
+      assert.equal(((await delClone99.json()) as { removedOpenings: number }).removedOpenings, 1);
+      assert.ok(cloneScenarioOpeningId99);
+      const cloneSteal99 = await scReq(`/api/worldpacks/${meta91.id}/scenarios/scenario_c/clone`, 'POST', {
+        id: 'scenario_steal99',
+        title: '劫持开场白测试',
+        copyOpenings: false,
+        firstOpening: { id: 'op_a91', title: '试图劫持', content: '劫持正文' },
+      });
+      assert.equal(cloneSteal99.status, 409, 'T99: clone(copyOpenings:false) 使用已有开场白 ID 必须返回 409');
+      const postOpeningDup99 = await scReq(`/api/worldpacks/${meta91.id}/openings`, 'POST', {
+        id: 'op_a91',
+        scenarioId: 'scenario_c',
+        title: '试图覆盖开场白',
+        content: '覆盖正文',
+      });
+      assert.equal(postOpeningDup99.status, 409, 'T99: POST /openings 使用已有 ID 必须返回 409');
+      const nullClearEnt99 = await scReq(`/api/worldpacks/${meta91.id}/entities/ent91_a`, 'PUT', {
+        scenarioIds: null,
+      });
+      assert.equal(nullClearEnt99.status, 200, 'T99: PUT /entities 传 scenarioIds: null 必须放行并清空为全场景共享');
+      assert.equal(((await nullClearEnt99.json()) as { entity: WorldPackEntity }).entity.scenarioIds, undefined);
+      await scReq(`/api/worldpacks/${meta91.id}/entities/ent91_a`, 'PUT', { scenarioIds: ['scenario_a'] });
+      console.log('✅ T99 原子创建回滚 / clone 缺首开场 400 / ID 冲突 409 / null 清空 / 最后 1 条开场白保护 PASSED');
+
+      // ---------- T100 删除被存档/分叉引用的场景返回 409 SCENARIO_IN_USE ----------
+      const deleteInUse99 = await scReq(`/api/worldpacks/${meta91.id}/scenarios/scenario_a`, 'DELETE');
+      assert.equal(deleteInUse99.status, 409, 'T100: 删除被存档引用的场景必须返回 409');
+      const deleteInUseBody99 = (await deleteInUse99.json()) as {
+        code?: string;
+        referencingSaves?: Array<{ saveId: string }>;
+      };
+      assert.equal(deleteInUseBody99.code, 'SCENARIO_IN_USE');
+      assert.ok(
+        (deleteInUseBody99.referencingSaves || []).some((s) => s.saveId === saveA91.meta.id),
+        'T100: 409 必须附引用存档信息',
+      );
+      const saveAAfter100 = await scReq(`/api/saves/${saveA91.meta.id}`, 'GET');
+      assert.equal(saveAAfter100.status, 200, 'T100: 被引用存档必须可继续正常读取');
+      const simAAfter100 = await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', {
+        baseSaveId: saveA91.meta.id,
+      });
+      assert.equal(simAAfter100.status, 200, 'T100: 被引用存档必须可继续正常推演/试演');
+      const deleteInUseB100 = await scReq(`/api/worldpacks/${meta91.id}/scenarios/scenario_b`, 'DELETE');
+      assert.equal(deleteInUseB100.status, 409, 'T100: 删除含分叉存档的场景必须返回 409');
+      const deleteInUseBBody = (await deleteInUseB100.json()) as {
+        code?: string;
+        referencingSaves?: Array<{ saveId: string; forkedFromSaveId?: string | null }>;
+      };
+      assert.equal(deleteInUseBBody.code, 'SCENARIO_IN_USE');
+      assert.ok(
+        (deleteInUseBBody.referencingSaves || []).some((s) => s.saveId === forkB91.newSaveId),
+        'T100: referencingSaves 必须包含分叉存档',
+      );
+      assert.equal((await scReq(`/api/saves/${forkB91.newSaveId}`, 'GET')).status, 200);
+      assert.equal((await scReq(`/api/worldpacks/${meta91.id}/simulate`, 'POST', { baseSaveId: forkB91.newSaveId })).status, 200);
+      console.log('✅ T100 删除被存档/分叉引用场景返回 409 SCENARIO_IN_USE 且原/分叉存档均可继续使用 PASSED');
+
+      // ---------- T101 独占资产禁止自动变共享 ----------
+      const createD101 = await scReq(`/api/worldpacks/${meta91.id}/scenarios`, 'POST', {
+        id: 'scenario_d',
+        title: '独占资产场景',
+        initialState: stateA91,
+        firstOpening: { title: '丁场景开场', content: '丁场景开场正文' },
+      });
+      assert.equal(createD101.status, 201);
+      const entD101Res = await scReq(`/api/worldpacks/${meta91.id}/entities`, 'POST', {
+        id: 'ent91_d_exclusive',
+        comment: '丁场景独占词条',
+        category: 'item',
+        card: '丁场景独占卡面',
+        content: '丁场景独占正文',
+        scenarioIds: ['scenario_d'],
+      });
+      assert.equal(entD101Res.status, 201, 'T101: 带 scenarioIds 的新建词条必须成功');
+      assert.deepEqual(((await entD101Res.json()) as { entity: WorldPackEntity }).entity.scenarioIds, ['scenario_d']);
+      const relD101Res = await scReq(`/api/worldpacks/${meta91.id}/relations`, 'POST', {
+        fromName: '陆青',
+        toName: '白羽',
+        relationType: '丁场景独占关系',
+        description: '丁场景独占关系描述',
+        minPhase: 1,
+        autoPull: false,
+        scenarioIds: ['scenario_d'],
+      });
+      assert.equal(relD101Res.status, 201, 'T101: 带 scenarioIds 的新建关系必须成功');
+      const metaD101Res = await scReq(`/api/worldpacks/${meta91.id}/meta`, 'PATCH', {
+        storyDirectives: [
+          {
+            id: 'dir91_d',
+            title: '丁场景独占指令',
+            kind: 'condition_rule',
+            lifecycle: 'once',
+            priority: 10,
+            condition: { requiredRegions: ['北境'] },
+            instruction: '丁场景独占指令正文',
+            scenarioIds: ['scenario_d', 'scenario_d'],
+          },
+        ],
+      });
+      assert.equal(metaD101Res.status, 200, 'T101: 带重复 scenarioIds 的剧情指令 PATCH 必须自动去重');
+      const delD101 = await scReq(`/api/worldpacks/${meta91.id}/scenarios/scenario_d`, 'DELETE');
+      assert.equal(delD101.status, 409, 'T101: 存在独占资产时删除场景必须返回 409');
+      const delD101Body = (await delD101.json()) as {
+        code?: string;
+        blockingAssets?: Array<{ kind: string; id: string }>;
+      };
+      assert.equal(delD101Body.code, 'SCENARIO_EXCLUSIVE_ASSETS_EXIST');
+      const blockingKinds101 = new Set((delD101Body.blockingAssets || []).map((a) => a.kind));
+      assert.ok(blockingKinds101.has('entity'), 'T101: 必须列出独占词条');
+      assert.ok(blockingKinds101.has('relation'), 'T101: 必须列出独占关系');
+      assert.ok(blockingKinds101.has('directive'), 'T101: 必须列出独占指令');
+      const detailAfter101 = (await (await scReq(`/api/worldpacks/${meta91.id}`, 'GET')).json()) as {
+        scenarios: Array<{ id: string }>;
+        entities: WorldPackEntity[];
+        relations: WorldPackRelation[];
+        meta: WorldPackMeta;
+      };
+      assert.ok(detailAfter101.scenarios.some((s) => s.id === 'scenario_d'), 'T101: 删除失败后场景必须保留');
+      assert.deepEqual(
+        detailAfter101.entities.find((e) => e.id === 'ent91_d_exclusive')?.scenarioIds,
+        ['scenario_d'],
+        'T101: 独占词条 scenarioIds 绝不可被自动剥离成共享 []',
+      );
+      assert.deepEqual(
+        detailAfter101.relations.find((r) => r.relationType === '丁场景独占关系')?.scenarioIds,
+        ['scenario_d'],
+      );
+      assert.deepEqual(
+        detailAfter101.meta.storyDirectives?.find((d) => d.id === 'dir91_d')?.scenarioIds,
+        ['scenario_d'],
+      );
+      console.log('✅ T101 独占资产禁止自动变共享（409 SCENARIO_EXCLUSIVE_ASSETS_EXIST）PASSED');
+
+      // ---------- T103 存档升格默认隔离当前场景 ----------
+      const promoteB103Res = await scReq(`/api/saves/${saveB91.meta.id}/promote-entity`, 'POST', {
+        targetType: 'character',
+        mode: 'worldpack',
+        name: '乙档专属NPC',
+        card: '乙档升格摘要',
+        content: '乙档升格详卡',
+        region: '王都',
+      });
+      assert.equal(promoteB103Res.status, 200, 'T103: B 档升格 NPC 必须成功');
+      const promoteB103 = (await promoteB103Res.json()) as { persistedEntity: WorldPackEntity };
+      assert.deepEqual(
+        promoteB103.persistedEntity.scenarioIds,
+        ['scenario_b'],
+        'T103: 升格默认必须隔离写入当前场景 scenarioIds=[B]',
+      );
+      const detailAfterPromote103 = (await (await scReq(`/api/worldpacks/${meta91.id}`, 'GET')).json()) as {
+        entities: WorldPackEntity[];
+      };
+      const promotedNpc103 = detailAfterPromote103.entities.find((e) => e.id === promoteB103.persistedEntity.id);
+      assert.deepEqual(promotedNpc103?.scenarioIds, ['scenario_b']);
+      const frameA103 = buildSharedContextFrame({
+        saveStore: saveStoreA91, worldPack: wp91, targetTurnId: saveA91.meta.headTurnId,
+      });
+      assert.equal(
+        frameA103.allWpEntities.some((e) => e.id === promoteB103.persistedEntity.id),
+        false,
+        'T103: A 档上下文/目录中绝不得出现 B 场景专属升格 NPC',
+      );
+
+      const promoteAll103Res = await scReq(`/api/saves/${saveB91.meta.id}/promote-entity`, 'POST', {
+        targetType: 'character',
+        mode: 'worldpack',
+        name: '全场景共享NPC',
+        card: '全场景摘要',
+        content: '全场景详卡',
+        region: '王都',
+        scenarioScope: 'all_scenarios',
+      });
+      assert.equal(promoteAll103Res.status, 200, 'T103: 显式 all_scenarios 升格必须成功');
+      const promoteAll103 = (await promoteAll103Res.json()) as { persistedEntity: WorldPackEntity };
+      assert.equal(
+        (promoteAll103.persistedEntity.scenarioIds || []).length,
+        0,
+        'T103: 仅显式 all_scenarios 方写全场景共享（scenarioIds=[] 读回省略）',
+      );
+      const promoteAll103Db = new DatabaseSync(scWpPath, { readOnly: true });
+      const promoteAll103Row = promoteAll103Db
+        .prepare('SELECT scenario_ids_json FROM entities WHERE id = ?')
+        .get(promoteAll103.persistedEntity.id) as { scenario_ids_json?: string } | undefined;
+      promoteAll103Db.close();
+      assert.equal(promoteAll103Row?.scenario_ids_json, '[]', 'T103: all_scenarios 必须落盘 scenario_ids_json=[]');
+
+      const promoteMerge103Res = await scReq(`/api/saves/${saveB91.meta.id}/promote-entity`, 'POST', {
+        targetType: 'character',
+        mode: 'worldpack',
+        name: '全场景共享NPC',
+        card: '更新后的摘要',
+        content: '更新后的详卡',
+        onConflict: 'merge',
+      });
+      assert.equal(promoteMerge103Res.status, 200, 'T103: 并入既有共享词条必须成功');
+      const promoteMerge103 = (await promoteMerge103Res.json()) as {
+        persistedEntity: WorldPackEntity;
+        scopeWarning?: string;
+      };
+      assert.ok(promoteMerge103.scopeWarning, 'T103: 并入共享词条时必须返回 scopeWarning 提示污染风险');
+      assert.equal(
+        (promoteMerge103.persistedEntity.scenarioIds || []).length,
+        0,
+        'T103: 合并共享词条严禁被当前默认 scenarioScope 劫持为单场景',
+      );
+      const mergeDb103 = new DatabaseSync(scWpPath, { readOnly: true });
+      const mergeRow103 = mergeDb103
+        .prepare('SELECT scenario_ids_json FROM entities WHERE id = ?')
+        .get(promoteMerge103.persistedEntity.id) as { scenario_ids_json?: string } | undefined;
+      mergeDb103.close();
+      assert.equal(mergeRow103?.scenario_ids_json, '[]', 'T103: 合并共享词条后数据库 scenario_ids_json 必须仍为 []');
+
+      // 跨场景同名互斥角色与动态实体独立升格及本场景 merge（不得误撞或污染 A 场景）
+      assert.equal(
+        (await scReq(`/api/worldpacks/${meta91.id}/entities`, 'POST', {
+          id: 'ent103_dual_char_a',
+          comment: '同名双态人',
+          category: 'character',
+          mvuNames: ['同名双态人'],
+          priority: 200,
+          card: '甲场景原始摘要',
+          content: '甲场景原始详卡',
+          scenarioIds: ['scenario_a'],
+        })).status,
+        201,
+      );
+      const promoteDualCharB = await scReq(`/api/saves/${saveB91.meta.id}/promote-entity`, 'POST', {
+        targetType: 'character',
+        mode: 'worldpack',
+        name: '同名双态人',
+        card: '乙场景独立摘要',
+        content: '乙场景独立详卡',
+        region: '王都',
+      });
+      assert.equal(promoteDualCharB.status, 200, 'T103: B 场景 default current_scenario 升格同名角色不得撞 A 场景独占词条');
+      const dualCharBBody = (await promoteDualCharB.json()) as { persistedEntity: WorldPackEntity };
+      assert.notEqual(dualCharBBody.persistedEntity.id, 'ent103_dual_char_a');
+      assert.deepEqual(dualCharBBody.persistedEntity.scenarioIds, ['scenario_b']);
+
+      const mergeDualCharB = await scReq(`/api/saves/${saveB91.meta.id}/promote-entity`, 'POST', {
+        targetType: 'character',
+        mode: 'worldpack',
+        name: '同名双态人',
+        card: '乙场景合并摘要',
+        content: '乙场景合并详卡',
+        region: '王都',
+        onConflict: 'merge',
+      });
+      assert.equal(mergeDualCharB.status, 200, 'T103: B 场景 merge 同名角色必须精确合并 B 词条，不得误撞 A 报 DUPLICATE_CHAR_MVU_NAME');
+      const mergeDualCharBBody = (await mergeDualCharB.json()) as { persistedEntity: WorldPackEntity };
+      assert.equal(mergeDualCharBBody.persistedEntity.id, dualCharBBody.persistedEntity.id);
+      assert.deepEqual(mergeDualCharBBody.persistedEntity.scenarioIds, ['scenario_b']);
+
+      assert.equal(
+        (await scReq(`/api/worldpacks/${meta91.id}/entities`, 'POST', {
+          id: 'ent103_dual_item_a',
+          comment: '同名双态物',
+          category: 'item',
+          priority: 200,
+          card: '甲场景原始器物',
+          content: '甲场景原始器物详卡',
+          scenarioIds: ['scenario_a'],
+        })).status,
+        201,
+      );
+      const promoteDualItemB = await scReq(`/api/saves/${saveB91.meta.id}/promote-entity`, 'POST', {
+        targetType: 'world_entity',
+        kind: 'item',
+        mode: 'worldpack',
+        name: '同名双态物',
+        card: '乙场景独立器物',
+        content: '乙场景独立器物详卡',
+        region: '王都',
+      });
+      assert.equal(promoteDualItemB.status, 200, 'T103: B 场景升格同名器物不得撞 A 场景独占器物');
+      const dualItemBBody = (await promoteDualItemB.json()) as { persistedEntity: WorldPackEntity };
+      assert.notEqual(dualItemBBody.persistedEntity.id, 'ent103_dual_item_a');
+      assert.deepEqual(dualItemBBody.persistedEntity.scenarioIds, ['scenario_b']);
+      const mergeDualItemB = await scReq(`/api/saves/${saveB91.meta.id}/promote-entity`, 'POST', {
+        targetType: 'world_entity',
+        kind: 'item',
+        mode: 'worldpack',
+        name: '同名双态物',
+        card: '乙场景合并器物',
+        content: '乙场景合并器物详卡',
+        region: '王都',
+        onConflict: 'merge',
+      });
+      assert.equal(mergeDualItemB.status, 200);
+      assert.equal(((await mergeDualItemB.json()) as { persistedEntity: WorldPackEntity }).persistedEntity.id, dualItemBBody.persistedEntity.id);
+
+      const verifyDual103 = (await (await scReq(`/api/worldpacks/${meta91.id}`, 'GET')).json()) as {
+        entities: WorldPackEntity[];
+      };
+      const charA103After = verifyDual103.entities.find((e) => e.id === 'ent103_dual_char_a');
+      const itemA103After = verifyDual103.entities.find((e) => e.id === 'ent103_dual_item_a');
+      assert.equal(charA103After?.card, '甲场景原始摘要');
+      assert.deepEqual(charA103After?.scenarioIds, ['scenario_a']);
+      assert.equal(itemA103After?.card, '甲场景原始器物');
+      assert.deepEqual(itemA103After?.scenarioIds, ['scenario_a']);
+      console.log('✅ T103 升格默认隔离当前场景 / 显式全场景写 [] / 并入共享不劫持 / 跨场景同名独立升格与本场景 merge PASSED');
+
+      // ---------- T104 同阶段不同历史金丝雀零泄露（Pass 0/1/2/3 + Copilot + state-events + repair） ----------
+      await scReq(`/api/worldpacks/${meta91.id}/entities`, 'POST', {
+        id: 'ent91_b_rule',
+        comment: '乙场景常驻规则',
+        category: 'rule',
+        activationPolicy: 'always',
+        directoryVisibility: 'hidden',
+        card: '',
+        content: '乙场景常驻红线_B_RULE_CANARY',
+        scenarioIds: ['scenario_b'],
+      });
+      const existingDirectives104 = ((await (await scReq(`/api/worldpacks/${meta91.id}`, 'GET')).json()) as { meta: WorldPackMeta }).meta.storyDirectives || [];
+      const dir104Res = await scReq(`/api/worldpacks/${meta91.id}/meta`, 'PATCH', {
+        storyDirectives: [
+          ...existingDirectives104,
+          {
+            id: 'dir91_b_canary',
+            title: '乙场景独占指令_B_DIR_CANARY',
+            kind: 'condition_rule',
+            lifecycle: 'until_resolved',
+            priority: 20,
+            condition: { minPhase: 2 },
+            resolvedCondition: { minPhase: 2 },
+            instruction: '乙场景独占指令正文_B_DIR_CANARY',
+            scenarioIds: ['scenario_b'],
+          },
+        ],
+      });
+      assert.equal(dir104Res.status, 200);
+      const wp104Fresh = new WorldPackStore(scWpPath);
+      openStores.push(wp104Fresh);
+
+      const saveA104Res = await scReq('/api/saves', 'POST', {
+        worldPackId: meta91.id, scenarioId: 'scenario_a', openingId: 'op_a91', title: 'T104 同阶段金丝雀',
+      });
+      assert.equal(saveA104Res.status, 200);
+      const saveA104 = (await saveA104Res.json()) as { meta: SaveMeta; state: LiveWorldState };
+      const saveStoreA104 = new SaveStore(path.join(scDirs.savesDir, `${saveA104.meta.id}.sqlite`));
+      openStores.push(saveStoreA104);
+      const advanced104: LiveWorldState = {
+        ...saveA104.state,
+        world: { ...saveA104.state.world, phase: 2, phaseName: '晚期' },
+      };
+      const turnsA104 = saveStoreA104.getLineageTurns(saveA104.meta.headTurnId);
+      const frameA104 = buildSharedContextFrame({
+        saveStore: saveStoreA104, worldPack: wp104Fresh, targetTurnId: saveA104.meta.headTurnId,
+      });
+      const compiledA104 = await runPass0Compiler({
+        worldPack: wp104Fresh, meta: frameA104.wpMeta, saveStore: saveStoreA104, state: advanced104,
+        lineageTurns: turnsA104, actionIntent: { text: '查找乙场景词条、乙场景关系与乙场景指令' },
+        l1WindowTurnIds: new Set(), routerProviderOverride: 'local_graph_fts', queryRewriteModeOverride: 'off',
+      });
+      const deepReconciled104 = reconcileDeepDirectorCast({
+        compiled: compiledA104,
+        directorSheet: { ...makeScenarioSheet(frameA104.wpMeta.protagonistName), generatedBy: 'deep_director', presentCharacters: ['沈砚', '陆青', '白羽'] },
+        worldPack: wp104Fresh,
+        allEntities: frameA104.allWpEntities,
+        state: advanced104,
+        meta: frameA104.wpMeta,
+        scenarioId: 'scenario_a',
+      });
+      const p2A104 = assemblePass2WriterPrompt({
+        meta: frameA104.wpMeta,
+        constantEntities: frameA104.constantEntities,
+        demotedAlwaysEntities: frameA104.demotedAlwaysEntities,
+        preset, presetEngine, state: advanced104, l2Volumes: [], windowTurns: turnsA104,
+        compiled: deepReconciled104, directorSheet: makeScenarioSheet(frameA104.wpMeta.protagonistName),
+        actionIntent: { text: '查找乙场景词条、乙场景关系与乙场景指令' },
+      });
+      const p3A104 = buildChroniclerPromptInputs({
+        meta: frameA104.wpMeta, state: advanced104,
+        actionIntent: { text: '查找乙场景词条、乙场景关系与乙场景指令' },
+        directorSheet: makeScenarioSheet(frameA104.wpMeta.protagonistName),
+        proseText: '沈砚在王都查阅旧档，未发现任何异常。',
+        presentHints: [frameA104.wpMeta.protagonistName],
+      });
+      const copA104 = assembleCopilotPrompt({
+        meta: frameA104.wpMeta,
+        constantEntities: frameA104.constantEntities,
+        demotedAlwaysEntities: frameA104.demotedAlwaysEntities,
+        preset, state: advanced104, l2Volumes: [], windowTurns: turnsA104,
+        compiled: deepReconciled104, history: [], question: '乙场景词条、乙场景关系与乙场景指令内容是什么？',
+      });
+      const criticRules104 = collectAdmittedCriticConstantEntities({
+        entities: frameA104.allWpEntities, state: advanced104, currentRegion: '王都', meta: frameA104.wpMeta,
+      });
+      const pass0Text104 = `${compiledA104.liveRosterText}\n${compiledA104.liveEntitiesText}\n${compiledA104.relationsText}\n${compiledA104.storyDirectivesText}\n${compiledA104.openLoopsText}`;
+      const pass1Text104 = `${deepReconciled104.relationsText}\n${deepReconciled104.liveEntitiesText}\n${deepReconciled104.storyDirectivesText}`;
+      const pass2Text104 = flattenPromptText([p2A104]);
+      const pass3Text104 = JSON.stringify(p3A104);
+      const copText104 = flattenPromptText([copA104]);
+      const criticText104 = JSON.stringify(criticRules104);
+      for (const [label, text] of [
+        ['Pass 0', pass0Text104],
+        ['Pass 1 (Deep Cast)', pass1Text104],
+        ['Pass 2', pass2Text104],
+        ['Pass 3', pass3Text104],
+        ['Copilot', copText104],
+        ['Critic 准入', criticText104],
+      ] as const) {
+        assert.equal(text.includes('B_ENT_CANARY'), false, `T104: A 档推进至阶段 2 后 ${label} 不得泄露乙场景专属词条金丝雀`);
+        assert.equal(text.includes('B_REL_CANARY'), false, `T104: A 档推进至阶段 2 后 ${label} 不得泄露乙场景专属关系金丝雀`);
+        assert.equal(text.includes('B_DIR_CANARY'), false, `T104: A 档推进至阶段 2 后 ${label} 不得泄露乙场景独占指令金丝雀`);
+        assert.equal(text.includes('B_RULE_CANARY'), false, `T104: A 档推进至阶段 2 后 ${label} 不得泄露乙场景常驻规则金丝雀`);
+        assert.equal(text.includes('B_LOOP_CANARY'), false, `T104: A 档推进至阶段 2 后 ${label} 不得泄露乙场景悬念金丝雀`);
+        assert.equal(text.includes('B_MOD_CANARY'), false, `T104: A 档推进至阶段 2 后 ${label} 不得泄露乙场景模块金丝雀`);
+        assert.equal(text.includes('B_SIT_CANARY'), false, `T104: A 档推进至阶段 2 后 ${label} 不得泄露乙场景 situational 金丝雀`);
+      }
+      // 验证 POST /state-events 在 A 档推进到 phase 2 后不会自动核销并写入 B 场景独占指令事件，也不会泄露到 directiveEvaluations
+      const stateEv104Res = await scReq(`/api/saves/${saveA104.meta.id}/state-events`, 'POST', {
+        events: [{ type: 'CLOCK_ADVANCED', phase: 2, scriptState: '晚期' }],
+      });
+      assert.equal(stateEv104Res.status, 200);
+      const stateEv104 = (await stateEv104Res.json()) as {
+        events: Array<{ payload: Record<string, unknown> }>;
+        directiveEvaluations: Array<{ id: string }>;
+      };
+      assert.equal(
+        stateEv104.events.some((e) => e.payload.directiveId === 'dir91_b_canary'),
+        false,
+        'T104: /state-events 严禁将乙场景独占指令核销写入甲档 domain_events',
+      );
+      assert.equal(
+        stateEv104.directiveEvaluations.some((d) => d.id === 'dir91_b_canary'),
+        false,
+        'T104: /state-events directiveEvaluations 严禁泄露乙场景独占指令',
+      );
+      assert.equal(pass0Text104.includes('SHARED_LATE_CANARY'), true, 'T104: 对照：同阶段共享后期词条必须正常可见');
+      console.log('✅ T104 同阶段不同历史金丝雀零泄露（Pass 0/1/2/3 / Copilot / state-events / Critic）PASSED');
+
+      // ---------- T105 极简最小能力世界包体检通过 ----------
+      const bundle105 = buildWorldPackBundleFromTemplate({
+        templateId: 'blank',
+        id: 'wp_t105_minimal',
+        title: '极简最小能力世界',
+        protagonistName: '阿禾',
+      });
+      bundle105.meta.capabilities = {};
+      const wp105Path = path.join(scDirs.worldPacksDir, `${bundle105.meta.id}.worldpack.sqlite`);
+      const wp105seed = new WorldPackStore(wp105Path);
+      wp105seed.writeBundle(bundle105);
+      wp105seed.close();
+      const lint105 = lintWorldPack(bundle105);
+      assert.equal(lint105.errors.length, 0, `T105: 极简最小能力世界包必须 0 error（实际：${lint105.errors.map((e) => e.code).join(',')}）`);
+      assert.equal(lint105.warnings.length, 0, `T105: 极简最小能力世界包必须 0 warn（实际：${lint105.warnings.map((w) => w.code).join(',')}）`);
+      assert.equal(bundle105.scenarios.length, 1, 'T105: 极简包必须为单场景');
+      assert.equal(bundle105.meta.capabilities && Object.values(bundle105.meta.capabilities).some((v) => (typeof v === 'object' ? v?.enabled : v)), false);
+      const save105Res = await scReq('/api/saves', 'POST', {
+        worldPackId: bundle105.meta.id,
+        openingId: bundle105.openings[0].id,
+      });
+      assert.equal(save105Res.status, 200, 'T105: 极简最小能力世界包必须可正常建档');
+      const save105 = (await save105Res.json()) as { meta: SaveMeta; state: LiveWorldState };
+      assert.equal(save105.meta.scenarioId, 'scenario_default', 'T105: 未传 scenarioId 时必须默认首个场景');
+      console.log('✅ T105 极简最小能力世界包 26 项体检 0 error / 0 warn 且可建档 PASSED');
+
+      // ---------- T102 旧版多开局覆盖离线升级不丢差异 ----------
+      const legacyRoot102 = path.join(scRoot, 'legacy102');
+      fs.mkdirSync(legacyRoot102, { recursive: true });
+      const buildLegacyV6 = (filePath: string, openings: Array<{ id: string; title: string; content: string; overrides?: unknown }>) => {
+        fs.rmSync(filePath, { force: true });
+        const db = new DatabaseSync(filePath);
+        db.exec(`
+          CREATE TABLE kv_store (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+          CREATE TABLE entities (
+            id TEXT PRIMARY KEY, comment TEXT, category TEXT, entity_scope TEXT,
+            min_phase INTEGER, max_phase INTEGER, mvu_names_json TEXT, aliases_json TEXT,
+            keywords_json TEXT, card TEXT, content TEXT, canon_arc_hints_json TEXT,
+            activation_policy TEXT, directory_visibility TEXT, short_hook TEXT, region TEXT,
+            attached_locations_json TEXT, triggers_json TEXT, priority INTEGER,
+            physiology_anchor TEXT, constant INTEGER DEFAULT 0
+          );
+          CREATE TABLE entity_relations (
+            id TEXT PRIMARY KEY, from_name TEXT, to_name TEXT, relation_type TEXT,
+            description TEXT, min_phase INTEGER, auto_pull INTEGER
+          );
+          CREATE TABLE openings (
+            id TEXT PRIMARY KEY, seq INTEGER, title TEXT, description TEXT, content TEXT,
+            initial_location TEXT, initial_weather TEXT, initial_state_overrides_json TEXT
+          );
+          PRAGMA user_version = 6;
+        `);
+        const legacyMeta = { ...makeGenericMeta(true), id: 'wp_legacy102', schemaVersion: 6 };
+        const legacyState = makeGenericState('北境·雪原驿');
+        legacyState.world.phase = 1;
+        legacyState.world.phaseName = '早期';
+        legacyState.protagonist.meters = { focus: 80 };
+        legacyState.characters['陆青'].metrics = { trust: 40 };
+        db.prepare('INSERT INTO kv_store (key, value_json) VALUES (?, ?)').run('meta', JSON.stringify(legacyMeta));
+        db.prepare('INSERT INTO kv_store (key, value_json) VALUES (?, ?)').run('initial_state', JSON.stringify(legacyState));
+        const insOpening = db.prepare(
+          'INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather, initial_state_overrides_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        );
+        openings.forEach((op, idx) => {
+          insOpening.run(
+            op.id, idx, op.title, '', op.content, '北境·雪原驿', null,
+            op.overrides ? JSON.stringify(op.overrides) : null,
+          );
+        });
+        db.close();
+      };
+
+      const legacyPlain102 = path.join(legacyRoot102, 'legacy_plain.worldpack.sqlite');
+      buildLegacyV6(legacyPlain102, [
+        { id: 'op_plain', title: '朴素开场', content: '朴素开场正文' },
+      ]);
+      const plainOut102 = path.join(legacyRoot102, 'legacy_plain.v7.worldpack.sqlite');
+      const plainResult102 = upgradeWorldPackV6ToV7(legacyPlain102, { outputPath: plainOut102 });
+      assert.equal(plainResult102.status, 'upgraded', 'T102: 无覆盖旧包必须转为单场景');
+      assert.equal(plainResult102.outputPath, plainOut102);
+      const plainProbe = new DatabaseSync(legacyPlain102, { readOnly: true });
+      assert.equal(Number(plainProbe.prepare('PRAGMA user_version').get()?.user_version || 0), 6, 'T102: 升级不得修改原文件');
+      plainProbe.close();
+      const plainStore102 = new WorldPackStore(plainOut102);
+      const plainScenarios102 = plainStore102.listScenarios();
+      const plainOpenings102 = plainStore102.listOpenings();
+      assert.equal(plainScenarios102.length, 1, 'T102: 无覆盖旧包必须生成 1 个默认场景');
+      assert.equal(plainScenarios102[0].id, 'scenario_default');
+      assert.equal(plainOpenings102[0].scenarioId, 'scenario_default');
+      plainStore102.close();
+
+      const legacyOverride102 = path.join(legacyRoot102, 'legacy_override.worldpack.sqlite');
+      buildLegacyV6(legacyOverride102, [
+        { id: 'op_base', title: '基础开场', content: '基础开场正文' },
+        {
+          id: 'op_late', title: '晚期开场', content: '晚期开场正文',
+          overrides: {
+            eraDate: '新春·初三',
+            phase: 2,
+            protagonist: { baseAge: 30, age: 30, rankTitle: '行者', meters: { focus: 55 } },
+            characters: { 陆青: { status: '外放退场', attitude: '戒备', metrics: { trust: 90 } } },
+          },
+        },
+      ]);
+      const skipOut102 = path.join(legacyRoot102, 'legacy_override.v7.worldpack.sqlite');
+      const skipResult102 = upgradeWorldPackV6ToV7(legacyOverride102, { outputPath: skipOut102 });
+      assert.equal(skipResult102.status, 'skipped', 'T102: 含非空覆盖旧包默认必须跳过');
+      assert.ok(skipResult102.report.some((line) => line.includes('initialStateOverrides')), 'T102: 跳过报告必须说明覆盖字段');
+      assert.equal(fs.existsSync(skipOut102), false, 'T102: 默认跳过不得产出新文件');
+      const splitOut102 = path.join(legacyRoot102, 'legacy_override_split.v7.worldpack.sqlite');
+      const splitResult102 = upgradeWorldPackV6ToV7(legacyOverride102, {
+        splitOverrides: true,
+        outputPath: splitOut102,
+      });
+      assert.equal(splitResult102.status, 'split', 'T102: --split-overrides 必须拆分生成独立 Scenario');
+      const splitProbe102 = new DatabaseSync(legacyOverride102, { readOnly: true });
+      assert.equal(Number(splitProbe102.prepare('PRAGMA user_version').get()?.user_version || 0), 6, 'T102: 拆分升级不得修改原文件');
+      splitProbe102.close();
+      const splitStore102 = new WorldPackStore(splitOut102);
+      const splitScenarios102 = splitStore102.listScenarios();
+      const splitOpenings102 = splitStore102.listOpenings();
+      assert.equal(splitScenarios102.length, 2, 'T102: 拆分必须保留基础与晚期 2 个独立场景');
+      const lateScenario102 = splitScenarios102.find((sc) => sc.initialState.world.phase === 2);
+      assert.ok(lateScenario102, 'T102: 必须保留 phase=2 的晚期场景');
+      assert.equal(lateScenario102.initialState.world.eraDate, '新春·初三', 'T102: 必须保留 eraDate 覆盖差异');
+      assert.equal(lateScenario102.initialState.protagonist.baseAge, 30, 'T102: 必须保留主角 baseAge 覆盖差异');
+      assert.equal(lateScenario102.initialState.protagonist.meters.focus, 55, 'T102: 必须保留主角数值覆盖差异');
+      assert.equal(lateScenario102.initialState.characters['陆青'].status, '外放退场', 'T102: 必须保留角色覆盖差异');
+      assert.equal(lateScenario102.initialState.characters['陆青'].metrics?.trust, 90);
+      const lateOpening102 = splitOpenings102.find((o) => o.id === 'op_late');
+      assert.equal(lateOpening102?.scenarioId, lateScenario102.id, 'T102: 覆盖开场白必须绑定到拆分场景');
+      const baseScenario102 = splitScenarios102.find((sc) => sc.initialState.world.phase === 1);
+      assert.ok(baseScenario102, 'T102: 必须保留基础场景');
+      assert.equal(splitOpenings102.find((o) => o.id === 'op_base')?.scenarioId, baseScenario102.id);
+      splitStore102.close();
+      const splitLint102 = lintWorldPack({
+        meta: meta91,
+        scenarios: splitScenarios102,
+        entities: [],
+        relations: [],
+        openings: splitOpenings102,
+      });
+      assert.equal(splitLint102.errors.length, 0, 'T102: 拆分输出必须通过 26 项体检');
+      // 子进程验证 CLI 入口（不传 --out 不得丢弃 args[0]，同路径 --out 必须拒绝覆盖）
+      const tsxCli = path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
+      const v7Script = path.join(process.cwd(), 'scripts', 'suites', 'upgrade-local-assets-v7.ts');
+      const cliPlainSrc = path.join(legacyRoot102, 'cli_plain.worldpack.sqlite');
+      buildLegacyV6(cliPlainSrc, [{ id: 'op_cli_p', title: 'CLI开场', content: '正文' }]);
+      execFileSync(process.execPath, [tsxCli, v7Script, cliPlainSrc], { stdio: 'pipe' });
+      assert.equal(fs.existsSync(cliPlainSrc.replace(/\.worldpack\.sqlite$/, '.v7.worldpack.sqlite')), true, 'T102: 不传 --out 的 CLI 必须正确输出 .v7 文件');
+      let samePathBlocked = false;
+      try {
+        execFileSync(process.execPath, [tsxCli, v7Script, cliPlainSrc, '--out', cliPlainSrc], { stdio: 'pipe' });
+      } catch {
+        samePathBlocked = true;
+      }
+      assert.equal(samePathBlocked, true, 'T102: --out 与输入同路径时 CLI 必须拒绝覆盖并退出非 0');
+      console.log('✅ T102 旧版多开局覆盖离线升级（含 CLI 默认输出与同路径拒覆）PASSED');
+    } finally {
+      scCtx.closeAll();
+    }
+  }
 }
 
 runTests().catch((err) => {

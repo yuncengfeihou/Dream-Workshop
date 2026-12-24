@@ -264,6 +264,7 @@ export class SaveStore {
         content_revision INTEGER NOT NULL DEFAULT 0,
         attachment_revision INTEGER NOT NULL DEFAULT 0,
         opening_id TEXT NOT NULL,
+        scenario_id TEXT NOT NULL,
         initial_state_json TEXT NOT NULL,
         persona_json TEXT NOT NULL,
         forked_from_save_id TEXT,
@@ -509,6 +510,7 @@ export class SaveStore {
     worldPackId: string;
     presetId: string;
     openingId: string;
+    scenarioId?: string;
     openingProse: string;
     initialState: LiveWorldState;
     persona?: SavePersonaSnapshot;
@@ -540,8 +542,8 @@ export class SaveStore {
         .prepare(
           `INSERT INTO save_meta (
             id, title, world_pack_id, preset_id, head_turn_id, timeline_revision, content_revision,
-            opening_id, initial_state_json, persona_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`,
+            opening_id, scenario_id, initial_state_json, persona_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           params.id,
@@ -550,6 +552,7 @@ export class SaveStore {
           params.presetId,
           rootTurnId,
           params.openingId,
+          params.scenarioId || 'scenario_default',
           JSON.stringify(params.initialState),
           JSON.stringify(persona),
           now,
@@ -604,6 +607,7 @@ export class SaveStore {
       contentRevision: Number(r.content_revision ?? 0),
       attachmentRevision: Number(r.attachment_revision ?? 0),
       openingId: String(r.opening_id),
+      scenarioId: String(r.scenario_id),
       persona: normalizeSavePersonaSnapshot(personaRaw, fallbackName),
       forkedFromSaveId: r.forked_from_save_id ? String(r.forked_from_save_id) : null,
       forkedFromTitle: r.forked_from_title ? String(r.forked_from_title) : null,
@@ -653,6 +657,7 @@ export class SaveStore {
    */
   public switchOpening(params: {
     openingId: string;
+    scenarioId?: string;
     openingProse: string;
     initialState: LiveWorldState;
     title?: string;
@@ -685,18 +690,19 @@ export class SaveStore {
         .all(root.id) as Array<{ media_file: string }>;
       const removedMediaFiles = mediaRows.map((r) => String(r.media_file));
       const now = Date.now();
+      const nextScenarioId = params.scenarioId?.trim() || curMeta.scenarioId;
       if (params.title?.trim()) {
         this.db
           .prepare(
-            'UPDATE save_meta SET opening_id = ?, initial_state_json = ?, title = ?, timeline_revision = timeline_revision + 1, content_revision = content_revision + 1, updated_at = ?',
+            'UPDATE save_meta SET opening_id = ?, scenario_id = ?, initial_state_json = ?, title = ?, timeline_revision = timeline_revision + 1, content_revision = content_revision + 1, updated_at = ?',
           )
-          .run(params.openingId, JSON.stringify(params.initialState), params.title.trim(), now);
+          .run(params.openingId, nextScenarioId, JSON.stringify(params.initialState), params.title.trim(), now);
       } else {
         this.db
           .prepare(
-            'UPDATE save_meta SET opening_id = ?, initial_state_json = ?, timeline_revision = timeline_revision + 1, content_revision = content_revision + 1, updated_at = ?',
+            'UPDATE save_meta SET opening_id = ?, scenario_id = ?, initial_state_json = ?, timeline_revision = timeline_revision + 1, content_revision = content_revision + 1, updated_at = ?',
           )
-          .run(params.openingId, JSON.stringify(params.initialState), now);
+          .run(params.openingId, nextScenarioId, JSON.stringify(params.initialState), now);
       }
       // 切换开场白等价于重置第 0 回起点：清空锚定在旧序幕上的状态事件、记忆、收藏、Copilot 话题、插件状态/附件及草稿
       this.db.prepare('DELETE FROM domain_events WHERE turn_id = ?').run(root.id);

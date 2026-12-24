@@ -2,7 +2,7 @@
 name: dreamforge-st-migrate
 description: >-
   Guides clean migration of SillyTavern character cards, worldbooks, MVU variables,
-  presets, regex scripts, and inline UI into native DreamForge (造梦工坊) WorldPack JSON v5
+  presets, regex scripts, and inline UI into native DreamForge (造梦工坊) WorldPack JSON v6
   and PresetDocument v5 assets. Use when asked to convert or import SillyTavern assets
   into DreamForge.
 ---
@@ -23,13 +23,13 @@ description: >-
    - 直接丢弃：`[initvar]`、`[mvu_update]`、`变量当前状态`、`变量输出格式`、`@@preprocessing`、`setvar/getvar/addvar` 宏、破限/防截断壳、隐藏 `<Thoughtchain>/<UpdateVariable>/<mirror_options>` 的旧正则、普通纯展示状态栏 HTML/JS。
    - 严禁修改外层只读归档目录 `../SillyTavern资源归档/` 或 `../参考资料/`。
 2. **静态提纯与结构重构**：
-   - **角色主体**：简介放 `meta.description`；默认主角档案放 `meta.protagonistMode` + `meta.defaultProtagonistProfile`（使用 `{{user}}`）；开场白迁入 `openings[]` 并剥离 `<StatusPlaceHolderImpl/>` 等占位符。
+   - **角色主体**：简介放 `meta.description`；默认主角档案放 `meta.protagonistMode` + `meta.defaultProtagonistProfile`（使用 `{{user}}`）；开局状态按时代/设定拆为 `scenarios[].initialState`，开场白迁入 `openings[]`（绑 `scenarioId`）并剥离 `<StatusPlaceHolderImpl/>` 等占位符。
    - **世界书**：群像条目拆为单人 `entityScope: "single"`；正文静动剥离（基因层留 `content`，后期剧透进 `canonArcHints`）；蓝灯总索引拆回各自实体的 `shortHook` 与 `region`；`always` 词条严禁挂载易变条件。
    - **MVU 变量**：按需勾选 `capabilities` 的最小开关集合，映射至 `meters / characterMetrics / factionMetrics / worldEntities / customModules / storyDirectives`。
    - **预设**：文风与校准模块提纯进 `PresetDocument v5` 七槽（冷槽禁随机宏），剥离具体作品人名。
    - **正则**：保留纯展示标签并优先映射为 6 种内置语义组件（配 `markdownFallback`）或 `sandbox_html`。
    - **强交互 UI**：作品内专用面板迁入 `uiExtensions`（`DreamForgeUI` SDK）；跨作品服务端能力改按 `dreamforge-extensions` 写应用插件。
-3. **生成原生 v5 JSON 并离线校验**：
+3. **生成原生 v6 JSON 并离线校验**：
    - 产出符合 `WorldPackJsonImportSchema` 的 `worldpack.json` 与可选 `preset.json`。
    - 跑 `pnpm run df -- wp validate ./worldpack.json` 与 `pnpm run df -- preset validate ./preset.json`，修复至 **0 error**。
 4. **导入与试演验收**：

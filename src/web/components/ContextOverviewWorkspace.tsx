@@ -590,7 +590,7 @@ export const ContextOverviewWorkspace: React.FC<Props> = ({
           : `包含人物状态、时间阶段、自定义模块（${meta.customModules?.length ?? 0}）与触发指令（${meta.storyDirectives?.length ?? 0}）。`,
         fullText: simulateData
           ? simulateData.directoryText || JSON.stringify(simulateData.effectiveState, null, 2)
-          : JSON.stringify(wpDetail.initialState, null, 2).slice(0, 1800),
+          : JSON.stringify(wpDetail.scenarios[0]?.initialState ?? {}, null, 2).slice(0, 1800),
         jump: { section: 'world', worldPackId: meta.id, worldTab: 'mechanics', mechanicsSub: 'directives' },
       });
 

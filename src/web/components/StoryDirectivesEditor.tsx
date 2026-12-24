@@ -11,11 +11,13 @@ import type {
 import { ConditionSpecEditor, summarizeConditionSpec } from './ConditionSpecEditor.js';
 import { StateEffectEditor } from './StateEffectEditor.js';
 import { DIRECTIVE_KIND_LABELS, DIRECTIVE_LIFECYCLE_LABELS } from '../domainLabels.js';
+import { ScenarioScopeField } from './ScenarioScopeField.js';
 
 interface Props {
   meta: WorldPackMeta;
   onChange: (next: WorldPackMeta) => void;
   characterNames?: string[];
+  scenarios?: Array<{ id: string; title: string }>;
   onToast?: (message: string) => void;
 }
 
@@ -33,7 +35,7 @@ const LIFECYCLE_OPTIONS: Array<{ value: StoryDirectiveLifecycle; label: string; 
   { value: 'persistent', label: DIRECTIVE_LIFECYCLE_LABELS.persistent, hint: '条件成立时每回合生效，条件不再成立自动熄灭' },
 ];
 
-export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange, characterNames = [], onToast }) => {
+export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange, characterNames = [], scenarios = [], onToast }) => {
   const directives = meta.storyDirectives || [];
   const [expandedIndices, setExpandedIndices] = useState<Set<number>>(() => new Set());
   const [advancedIndices, setAdvancedIndices] = useState<Set<number>>(() => new Set());
@@ -249,6 +251,12 @@ export const StoryDirectivesEditor: React.FC<Props> = ({ meta, onChange, charact
                   <DfSelect value={dir.lifecycle} onChange={(next) => updateAt(idx, { lifecycle: next as StoryDirectiveLifecycle })} options={[...LIFECYCLE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))]} size="sm" className="text-xs" />
                 </label>
               </div>
+
+              <ScenarioScopeField
+                scenarios={scenarios}
+                value={dir.scenarioIds}
+                onChange={(next) => updateAt(idx, { scenarioIds: next })}
+              />
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
                 <label className="flex flex-col gap-1 sm:col-span-3">

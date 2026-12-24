@@ -11,11 +11,14 @@ import {
   RotateCcw,
   Sliders,
 } from 'lucide-react';
+import { isVisibleInScenario } from '../../shared/opening-state.js';
 import { resolveMeterDefault, resolveModuleFieldDefault, resolveWorldCapabilities } from '../../shared/world-capabilities.js';
 import type {
   CustomModuleLiveState,
   DirectiveStateEntry,
   WorldPackMeta,
+  WorldPackOpening,
+  WorldPackScenario,
   WorldPackSimulateOverrides,
   WorldPackSimulateResponse,
 } from '../../shared/types.js';
@@ -77,6 +80,10 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
       : '';
 
   const [baseSaveId, setBaseSaveId] = useState<string>(defaultBaseSaveId);
+  const [scenarios, setScenarios] = useState<WorldPackScenario[]>([]);
+  const [openings, setOpenings] = useState<WorldPackOpening[]>([]);
+  const [scenarioId, setScenarioId] = useState('');
+  const [openingId, setOpeningId] = useState('');
   const [phaseOverride, setPhaseOverride] = useState<number | undefined>(undefined);
   const [daysOverride, setDaysOverride] = useState<number | undefined>(undefined);
   const [regionOverride, setRegionOverride] = useState<string | undefined>(undefined);
@@ -114,10 +121,43 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
         ? activeSaveId
         : '';
     setBaseSaveId(nextDefault);
+    setScenarios([]);
+    setOpenings([]);
+    setScenarioId('');
+    setOpeningId('');
     resetAllOverrides();
     setResult(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [worldPackId, resetAllOverrides]);
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .getWorldPack(worldPackId)
+      .then((res) => {
+        if (!active) return;
+        const loadedScenarios = res.scenarios || [];
+        const loadedOpenings = res.openings || [];
+        setScenarios(loadedScenarios);
+        setOpenings(loadedOpenings);
+        const baseSave = defaultBaseSaveId
+          ? matchingSaves.find((s) => s.id === defaultBaseSaveId)
+          : undefined;
+        const initialScenarioId =
+          loadedScenarios.find((sc) => sc.id === baseSave?.scenarioId)?.id || loadedScenarios[0]?.id || '';
+        const initialOpeningId =
+          loadedOpenings.find((op) => op.id === baseSave?.openingId && op.scenarioId === initialScenarioId)?.id ||
+          loadedOpenings.find((op) => op.scenarioId === initialScenarioId)?.id ||
+          '';
+        setScenarioId(initialScenarioId);
+        setOpeningId(initialOpeningId);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [worldPackId]);
 
   useEffect(() => {
     if (baseSaveId && !saves.some((s) => s.id === baseSaveId && s.worldPackId === worldPackId)) {
@@ -129,6 +169,18 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
     setBaseSaveId(nextSaveId);
     // 切换底板时强制重置全部手工覆盖态，绝不将旧覆盖带入新底板
     resetAllOverrides();
+    const nextSave = matchingSaves.find((s) => s.id === nextSaveId);
+    if (nextSave) {
+      setScenarioId(nextSave.scenarioId);
+      setOpeningId(nextSave.openingId);
+    } else {
+      const validScenario = scenarios.find((sc) => sc.id === scenarioId) || scenarios[0];
+      const nextScId = validScenario?.id || '';
+      setScenarioId(nextScId);
+      const validOpening = openings.find((op) => op.id === openingId && op.scenarioId === nextScId)
+        || openings.find((op) => op.scenarioId === nextScId);
+      setOpeningId(validOpening?.id || '');
+    }
   };
 
   const hasAnyOverrides =
@@ -182,6 +234,8 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
     try {
       const res = await api.simulateWorldPack(worldPackId, {
         ...(baseSaveId ? { baseSaveId } : {}),
+        ...(!baseSaveId && scenarioId ? { scenarioId } : {}),
+        ...(!baseSaveId && openingId ? { openingId } : {}),
         draftMeta: effectiveMeta,
         ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
       });
@@ -202,6 +256,8 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
   }, [
     worldPackId,
     baseSaveId,
+    scenarioId,
+    openingId,
     effectiveMeta,
     phaseOverride,
     daysOverride,
@@ -266,6 +322,42 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
                       description: `${s.phaseName || s.eraDate} · ${s.location}`,
                     })),
                   ]}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  开局场景{baseSaveId ? '（底板锁定）' : ''}
+                </span>
+                <DfSelect
+                  value={scenarioId}
+                  onChange={(value) => {
+                    setScenarioId(value);
+                    const firstOpening = openings.find((op) => op.scenarioId === value);
+                    setOpeningId(firstOpening?.id || '');
+                  }}
+                  disabled={Boolean(baseSaveId)}
+                  size="sm"
+                  className="w-56"
+                  options={scenarios.map((sc) => ({ value: sc.id, label: sc.title }))}
+                  emptyText="暂无开局场景"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  开场白{baseSaveId ? '（底板锁定）' : ''}
+                </span>
+                <DfSelect
+                  value={openingId}
+                  onChange={setOpeningId}
+                  disabled={Boolean(baseSaveId)}
+                  size="sm"
+                  className="w-56"
+                  options={openings
+                    .filter((op) => op.scenarioId === scenarioId)
+                    .map((op) => ({ value: op.id, label: op.title }))}
+                  emptyText="该场景暂无开场白"
                 />
               </div>
 
@@ -391,6 +483,56 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
             )}
           </div>
 
+          {effectiveState && (
+            <div
+              className="space-y-2 rounded-xl border p-3 text-[11px]"
+              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-page)' }}
+              data-testid="simulate-live-state-summary"
+            >
+              <div className="font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                组装后 LiveWorldState 摘要
+              </div>
+              <div style={{ color: 'var(--text-secondary)' }}>
+                {effectiveState.world.eraDate} · 第 {effectiveState.world.phase} 阶段
+                {effectiveState.world.phaseName ? `（${effectiveState.world.phaseName}）` : ''} ·{' '}
+                {effectiveState.world.location}
+                {effectiveState.world.region ? ` [${effectiveState.world.region}]` : ''} ·{' '}
+                {effectiveState.world.weather}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(effectiveState.characters || {}).map(([name, ch]) => (
+                  <span
+                    key={name}
+                    className="rounded px-2 py-0.5"
+                    style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                    title={ch.cse?.situational || ''}
+                  >
+                    {name} · {ch.status}
+                    {ch.cse?.situational ? ` · ${ch.cse.situational.slice(0, 24)}` : ''}
+                  </span>
+                ))}
+                {Object.keys(effectiveState.characters || {}).length === 0 && (
+                  <span style={{ color: 'var(--text-muted)' }}>无初始人物</span>
+                )}
+              </div>
+              <div style={{ color: 'var(--text-secondary)' }}>
+                未决悬念：
+                {(effectiveState.openLoops || []).filter((l) => l.status === 'open').length > 0
+                  ? (effectiveState.openLoops || [])
+                      .filter((l) => l.status === 'open')
+                      .map((l) => l.title)
+                      .join('、')
+                  : '无'}
+              </div>
+              <div style={{ color: 'var(--text-secondary)' }}>
+                自定义模块：
+                {Object.keys(effectiveState.modules || {}).length > 0
+                  ? Object.keys(effectiveState.modules || {}).join('、')
+                  : '无'}
+              </div>
+            </div>
+          )}
+
           {/* 主角数值条快捷覆写 */}
           {caps.protagonistMetrics && (effectiveMeta.meters || []).length > 0 && (
             <div className="space-y-1.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -515,7 +657,7 @@ export const WorldPackSimulatorPanel: React.FC<Props> = ({
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {(effectiveMeta.storyDirectives || [])
-                  .filter((d) => d.lifecycle !== 'persistent')
+                  .filter((d) => d.lifecycle !== 'persistent' && (!scenarioId || isVisibleInScenario(d, scenarioId)))
                   .map((d) => {
                     const hasOv = Object.prototype.hasOwnProperty.call(directiveStatesOverride, d.id);
                     const ov = hasOv ? directiveStatesOverride[d.id] : undefined;

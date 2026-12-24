@@ -12,7 +12,6 @@ import {
   PLUGIN_ID_RE,
   PluginManifestSchema,
 } from '../../src/shared/plugin-types.js';
-import { normalizeOpeningInitialStateOverrides } from '../../src/shared/opening-state.js';
 import type { WorldPackEntity, WorldPackOpening } from '../../src/shared/types.js';
 import {
   lintWorldPack as runLintWorldPack,
@@ -133,19 +132,14 @@ export function validateWorldPackJson(payload: unknown): WorldPackValidationResu
     triggers: entity.triggers ?? undefined,
     physiologyAnchor: entity.physiologyAnchor?.trim() || undefined,
   }));
-  const openings: WorldPackOpening[] = parsed.data.openings.map((opening) => {
-    const { initialStateOverrides: rawOverrides, ...restOpening } = opening;
-    const initialStateOverrides = normalizeOpeningInitialStateOverrides(rawOverrides);
-    return {
-      ...restOpening,
-      initialLocation: opening.initialLocation?.trim() || undefined,
-      initialWeather: opening.initialWeather?.trim() || undefined,
-      ...(initialStateOverrides ? { initialStateOverrides } : {}),
-    };
-  });
+  const openings: WorldPackOpening[] = parsed.data.openings.map((opening) => ({
+    ...opening,
+    initialLocation: opening.initialLocation?.trim() || undefined,
+    initialWeather: opening.initialWeather?.trim() || undefined,
+  }));
   const report = runLintWorldPack({
     meta: { ...parsed.data.meta, id: parsed.data.meta.id || 'wp_validation_preview' },
-    initialState: parsed.data.initialState,
+    scenarios: parsed.data.scenarios,
     entities,
     relations: parsed.data.relations,
     openings,
@@ -448,19 +442,27 @@ export class DreamForgeStudioClient {
     const entities = Array.isArray(full.entities) ? full.entities : [];
     const relations = Array.isArray(full.relations) ? full.relations : [];
     const openings = Array.isArray(full.openings) ? full.openings : [];
+    const scenarios = Array.isArray(full.scenarios) ? full.scenarios : [];
     const meta = isPlainObject(full.meta) ? full.meta : {};
-    const initialState = isPlainObject(full.initialState) ? full.initialState : {};
 
     return {
       meta,
-      initialState: {
-        world: initialState.world ?? null,
-        protagonist: initialState.protagonist ?? null,
-        characterNames: isPlainObject(initialState.characters) ? Object.keys(initialState.characters) : [],
-        worldEntityKeys: isPlainObject(initialState.worldEntities) ? Object.keys(initialState.worldEntities) : [],
-        moduleIds: isPlainObject(initialState.modules) ? Object.keys(initialState.modules) : [],
-      },
+      scenarios: scenarios.map((item) => {
+        const sc = isPlainObject(item) ? item : {};
+        const initialState = isPlainObject(sc.initialState) ? sc.initialState : {};
+        return {
+          id: sc.id,
+          title: sc.title,
+          description: sc.description,
+          world: initialState.world ?? null,
+          protagonist: initialState.protagonist ?? null,
+          characterNames: isPlainObject(initialState.characters) ? Object.keys(initialState.characters) : [],
+          worldEntityKeys: isPlainObject(initialState.worldEntities) ? Object.keys(initialState.worldEntities) : [],
+          moduleIds: isPlainObject(initialState.modules) ? Object.keys(initialState.modules) : [],
+        };
+      }),
       counts: {
+        scenarios: scenarios.length,
         entities: entities.length,
         relations: relations.length,
         openings: openings.length,
@@ -471,6 +473,7 @@ export class DreamForgeStudioClient {
           id: e.id,
           comment: e.comment,
           category: e.category,
+          ...(Array.isArray(e.scenarioIds) && e.scenarioIds.length > 0 ? { scenarioIds: e.scenarioIds } : {}),
           activationPolicy: e.activationPolicy,
           directoryVisibility: e.directoryVisibility,
           region: e.region,
@@ -485,16 +488,17 @@ export class DreamForgeStudioClient {
           toName: r.toName,
           relationType: r.relationType,
           autoPull: Boolean(r.autoPull),
+          ...(Array.isArray(r.scenarioIds) && r.scenarioIds.length > 0 ? { scenarioIds: r.scenarioIds } : {}),
         };
       }),
       openings: openings.map((item) => {
         const o = isPlainObject(item) ? item : {};
         return {
           id: o.id,
+          scenarioId: o.scenarioId,
           title: o.title,
           initialLocation: o.initialLocation,
           initialWeather: o.initialWeather,
-          hasOverrides: Boolean(o.initialStateOverrides),
         };
       }),
     };
@@ -520,8 +524,56 @@ export class DreamForgeStudioClient {
     return this.request('PATCH', `/api/worldpacks/${encodeURIComponent(id)}/meta`, { body: patch });
   }
 
-  patchWorldPackInitialState(id: string, patch: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return this.request('PATCH', `/api/worldpacks/${encodeURIComponent(id)}/initial-state`, { body: patch });
+  listScenarios(id: string): Promise<{ scenarios: Array<Record<string, unknown>> }> {
+    return this.request('GET', `/api/worldpacks/${encodeURIComponent(id)}/scenarios`);
+  }
+
+  createScenario(id: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request('POST', `/api/worldpacks/${encodeURIComponent(id)}/scenarios`, { body });
+  }
+
+  updateScenario(
+    id: string,
+    scenarioId: string,
+    patch: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      'PATCH',
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios/${encodeURIComponent(scenarioId)}`,
+      { body: patch },
+    );
+  }
+
+  cloneScenario(
+    id: string,
+    scenarioId: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      'POST',
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios/${encodeURIComponent(scenarioId)}/clone`,
+      { body },
+    );
+  }
+
+  deleteScenario(id: string, scenarioId: string): Promise<Record<string, unknown>> {
+    return this.request(
+      'DELETE',
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios/${encodeURIComponent(scenarioId)}`,
+    );
+  }
+
+  reorderScenarios(id: string, orderedIds: string[]): Promise<{ scenarios: Array<Record<string, unknown>> }> {
+    return this.request('PUT', `/api/worldpacks/${encodeURIComponent(id)}/scenarios/reorder`, {
+      body: { orderedIds },
+    });
+  }
+
+  getScenarioInitialState(id: string, scenarioId: string): Promise<Record<string, unknown>> {
+    return this.request(
+      'GET',
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios/${encodeURIComponent(scenarioId)}/initial-state`,
+    );
   }
 
   listEntities(

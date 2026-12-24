@@ -225,6 +225,14 @@ export function buildInitialStatePatchPayload(state: LiveWorldState): InitialSta
   };
 }
 
+function scenarioScopesOverlap(a?: string[], b?: string[]): boolean {
+  const normA = Array.isArray(a) ? a.map((x) => x.trim()).filter(Boolean) : [];
+  const normB = Array.isArray(b) ? b.map((x) => x.trim()).filter(Boolean) : [];
+  if (normA.length === 0 || normB.length === 0) return true;
+  const setB = new Set(normB);
+  return normA.some((id) => setB.has(id));
+}
+
 export function syncInitialStateProtagonist(state: LiveWorldState, from: string, to: string): LiveWorldState {
   const target = typeof to === 'string' ? to.trim() : '';
   if (!target) return state;
@@ -261,6 +269,7 @@ export function validateQuickEntityDraft(
         (candidate) =>
           candidate.id !== entity.id &&
           candidate.category === 'character' &&
+          scenarioScopesOverlap(entity.scenarioIds, candidate.scenarioIds) &&
           candidate.mvuNames.some((name) => names.includes(name.trim())),
       )
     ) {

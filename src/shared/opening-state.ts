@@ -1,115 +1,14 @@
 import type {
-  CharacterLiveState,
   DirectedStance,
   LiveWorldState,
-  OpeningCharacterOverride,
-  OpeningInitialStateOverrides,
-  OpeningProtagonistOverride,
   WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
+  WorldPackRelation,
+  WorldPackScenario,
 } from './types.js';
 import { isProtagonistPlaceholder } from './protagonist-placeholders.js';
 import { resolveCurrentRegion, resolveWorldCapabilities } from './world-capabilities.js';
-
-const VALID_LIFE_STATUSES = new Set(['未登场', '活跃', '外放退场', '已故']);
-
-function cleanNonEmptyString(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const clean = raw.trim();
-  return clean || undefined;
-}
-
-function cleanFiniteNumber(raw: unknown, opts?: { min?: number; max?: number }): number | undefined {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
-  if (opts?.min !== undefined && raw < opts.min) return undefined;
-  if (opts?.max !== undefined && raw > opts.max) return undefined;
-  return raw;
-}
-
-function cleanNumberRecord(raw: unknown): Record<string, number> | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const out: Record<string, number> = {};
-  for (const [rawKey, value] of Object.entries(raw as Record<string, unknown>)) {
-    const key = rawKey.trim();
-    const num = cleanFiniteNumber(value);
-    if (!key || num === undefined) continue;
-    out[key] = num;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function normalizeOpeningCharacterOverride(raw: unknown): OpeningCharacterOverride | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const src = raw as Record<string, unknown>;
-  const out: OpeningCharacterOverride = {};
-  if (typeof src.status === 'string' && VALID_LIFE_STATUSES.has(src.status.trim())) {
-    out.status = src.status.trim() as NonNullable<OpeningCharacterOverride['status']>;
-  }
-  for (const key of ['role', 'attitude', 'delta', 'location', 'region'] as const) {
-    const clean = cleanNonEmptyString(src[key]);
-    if (clean !== undefined) out[key] = clean;
-  }
-  const metrics = cleanNumberRecord(src.metrics);
-  if (metrics) out.metrics = metrics;
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function normalizeOpeningProtagonistOverride(raw: unknown): OpeningProtagonistOverride | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const src = raw as Record<string, unknown>;
-  const out: OpeningProtagonistOverride = {};
-  const baseAge = cleanFiniteNumber(src.baseAge, { min: 0 });
-  if (baseAge !== undefined) out.baseAge = baseAge;
-  const age = cleanFiniteNumber(src.age, { min: 0 });
-  if (age !== undefined) out.age = age;
-  for (const key of ['rankTitle', 'health', 'currentFocus'] as const) {
-    const clean = cleanNonEmptyString(src[key]);
-    if (clean !== undefined) out[key] = clean;
-  }
-  const meters = cleanNumberRecord(src.meters);
-  if (meters) out.meters = meters;
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-/**
- * 归一化开场白稀疏局部覆盖：递归剔除空字段、空 protagonist、空 meters、空 characters；
- * 全部为空时返回 undefined（SQLite 落 NULL，不保留空对象）。
- */
-export function normalizeOpeningInitialStateOverrides(
-  raw: unknown,
-): OpeningInitialStateOverrides | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const src = raw as Record<string, unknown>;
-  const out: OpeningInitialStateOverrides = {};
-
-  const eraDate = cleanNonEmptyString(src.eraDate);
-  if (eraDate !== undefined) out.eraDate = eraDate;
-
-  if (typeof src.phase === 'number' && Number.isInteger(src.phase) && src.phase >= 1 && src.phase <= 20) {
-    out.phase = src.phase;
-  }
-
-  const protagonist = normalizeOpeningProtagonistOverride(src.protagonist);
-  if (protagonist) out.protagonist = protagonist;
-
-  if (src.characters && typeof src.characters === 'object' && !Array.isArray(src.characters)) {
-    const characters: Record<string, OpeningCharacterOverride> = {};
-    for (const [rawName, rawOverride] of Object.entries(src.characters as Record<string, unknown>)) {
-      const name = rawName.trim();
-      if (!name) continue;
-      const override = normalizeOpeningCharacterOverride(rawOverride);
-      if (override) characters[name] = override;
-    }
-    if (Object.keys(characters).length > 0) out.characters = characters;
-  }
-
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-export function hasOpeningInitialStateOverrides(raw: unknown): boolean {
-  return normalizeOpeningInitialStateOverrides(raw) !== undefined;
-}
 
 function collectPreviousProtagonistNames(
   initialState: LiveWorldState,
@@ -226,82 +125,72 @@ export function alignInitialStateRename(params: {
   return next;
 }
 
-function applyOpeningOverridesToState(
-  next: LiveWorldState,
-  meta: WorldPackMeta,
-  overrides: OpeningInitialStateOverrides,
-): void {
-  if (overrides.eraDate) next.world.eraDate = overrides.eraDate;
-  if (overrides.phase !== undefined) {
-    next.world.phase = overrides.phase;
-    const phaseName = meta.phaseNames?.[overrides.phase]?.trim();
-    next.world.phaseName = phaseName || '';
-  }
-
-  const prot = overrides.protagonist;
-  if (prot) {
-    if (prot.baseAge !== undefined) next.protagonist.baseAge = prot.baseAge;
-    if (prot.age !== undefined) next.protagonist.age = prot.age;
-    else if (prot.baseAge !== undefined) next.protagonist.age = prot.baseAge;
-    if (prot.rankTitle !== undefined) next.protagonist.rankTitle = prot.rankTitle;
-    if (prot.health !== undefined) next.protagonist.health = prot.health;
-    if (prot.currentFocus !== undefined) next.protagonist.currentFocus = prot.currentFocus;
-    if (prot.meters) {
-      next.protagonist.meters = { ...(next.protagonist.meters || {}), ...prot.meters };
-    }
-  }
-
-  if (overrides.characters) {
-    const characters = { ...(next.characters || {}) };
-    for (const [name, ov] of Object.entries(overrides.characters)) {
-      const existing = characters[name];
-      const base: CharacterLiveState = existing
-        ? structuredClone(existing)
-        : {
-            status: '活跃',
-            role: '',
-            attitude: '',
-            delta: '',
-            tier: 'minor',
-            cse: { core: '', adaptive: '', situational: '' },
-            directedStances: {},
-            cseHistory: [],
-          };
-      const merged: CharacterLiveState = { ...base };
-      if (ov.status !== undefined) merged.status = ov.status;
-      if (ov.role !== undefined) merged.role = ov.role;
-      if (ov.attitude !== undefined) merged.attitude = ov.attitude;
-      if (ov.delta !== undefined) merged.delta = ov.delta;
-      if (ov.location !== undefined) merged.location = ov.location;
-      if (ov.region !== undefined) merged.region = ov.region;
-      if (ov.metrics !== undefined) {
-        merged.metrics = { ...(base.metrics || {}), ...ov.metrics };
-      }
-      characters[name] = merged;
-    }
-    next.characters = characters;
-  }
+/**
+ * 场景可见性统一判定：
+ * - scenarioIds 省略或为空数组 [] → 全场景永久共享（含未来新建场景）
+ * - scenarioIds 非空 → 仅限显式列出的场景可见
+ */
+export function isVisibleInScenario(
+  item: { scenarioIds?: string[] } | null | undefined,
+  scenarioId: string,
+): boolean {
+  const ids = item?.scenarioIds;
+  if (!ids || ids.length === 0) return true;
+  const target = typeof scenarioId === 'string' ? scenarioId.trim() : '';
+  if (!target) return false;
+  return ids.some((id) => typeof id === 'string' && id.trim() === target);
 }
 
-export function resolveOpeningState(params: {
-  initialState: LiveWorldState;
+export interface ScenarioFilterableWorldPack {
   meta: WorldPackMeta;
+  entities: WorldPackEntity[];
+  relations?: WorldPackRelation[];
+}
+
+/** 按场景裁剪世界包共享资产（实体、关系、剧情指令），返回新对象不修改入参 */
+export function filterWorldPackForScenario<T extends ScenarioFilterableWorldPack>(
+  pack: T,
+  scenarioId: string,
+): T {
+  const id = typeof scenarioId === 'string' ? scenarioId.trim() : '';
+  const meta: WorldPackMeta = {
+    ...pack.meta,
+    ...(pack.meta.storyDirectives
+      ? { storyDirectives: pack.meta.storyDirectives.filter((d) => isVisibleInScenario(d, id)) }
+      : {}),
+  };
+  return {
+    ...pack,
+    meta,
+    entities: pack.entities.filter((e) => isVisibleInScenario(e, id)),
+    ...(pack.relations !== undefined
+      ? { relations: pack.relations.filter((r) => isVisibleInScenario(r, id)) }
+      : {}),
+  };
+}
+
+/**
+ * 唯一开局解析入口：由选定 Scenario 的完整 initialState + Opening 局部落点/天气 + meta 对齐组装。
+ * 所有建档、第 0 回切换、试演与前端预览均必须同源调用本函数。
+ */
+export function resolveScenarioOpeningState(params: {
+  scenario: WorldPackScenario;
   opening: WorldPackOpening;
+  meta: WorldPackMeta;
   allEntities?: WorldPackEntity[];
 }): LiveWorldState {
-  const next = alignInitialStateWithMeta(params.initialState, params.meta);
+  const next = alignInitialStateWithMeta(params.scenario.initialState, params.meta);
+  const scopedEntities = params.allEntities?.filter((e) => isVisibleInScenario(e, params.scenario.id));
   const location = params.opening.initialLocation?.trim();
   const weather = params.opening.initialWeather?.trim();
   if (location) {
     next.world.location = location;
     if (resolveWorldCapabilities(params.meta).regions) {
-      const region = resolveCurrentRegion(location, params.meta, params.allEntities, next.worldEntities);
+      const region = resolveCurrentRegion(location, params.meta, scopedEntities, next.worldEntities);
       if (region) next.world.region = region;
     }
   }
   if (weather) next.world.weather = weather;
-  const overrides = normalizeOpeningInitialStateOverrides(params.opening.initialStateOverrides);
-  if (overrides) applyOpeningOverridesToState(next, params.meta, overrides);
   return next;
 }
 
@@ -312,11 +201,6 @@ export interface EffectiveOpeningPreview {
   phaseName: string;
   effectivePhase: number;
   effectiveEraDate: string;
-  phaseSource: 'override' | 'inherited';
-  eraDateSource: 'override' | 'inherited';
-  hasProtagonistOverride: boolean;
-  overriddenCharacterNames: string[];
-  hasOverrides: boolean;
   effectiveLocation: string;
   locationSource: 'override' | 'inherited';
   effectiveWeather: string;
@@ -325,6 +209,8 @@ export interface EffectiveOpeningPreview {
   resolvedRegion: string;
   regionMatched: boolean;
   initialCharacterNames: string[];
+  scenarioId: string;
+  scenarioTitle: string;
 }
 
 /**
@@ -332,17 +218,17 @@ export interface EffectiveOpeningPreview {
  */
 export function resolveEffectiveOpeningPreview(params: {
   meta: WorldPackMeta;
-  initialState: LiveWorldState;
+  scenario: WorldPackScenario;
   opening: WorldPackOpening;
   allEntities?: WorldPackEntity[];
 }): EffectiveOpeningPreview {
-  const resolvedState = resolveOpeningState(params);
-  const overrides = normalizeOpeningInitialStateOverrides(params.opening.initialStateOverrides);
+  const scopedEntities = params.allEntities?.filter((e) => isVisibleInScenario(e, params.scenario.id));
+  const resolvedState = resolveScenarioOpeningState({ ...params, allEntities: scopedEntities });
   const locationOverride = Boolean(params.opening.initialLocation?.trim());
   const weatherOverride = Boolean(params.opening.initialWeather?.trim());
   const regionsEnabled = resolveWorldCapabilities(params.meta).regions;
   const resolvedRegion = regionsEnabled
-    ? resolveCurrentRegion(resolvedState.world.location, params.meta, params.allEntities, resolvedState.worldEntities) ||
+    ? resolveCurrentRegion(resolvedState.world.location, params.meta, scopedEntities, resolvedState.worldEntities) ||
       resolvedState.world.region?.trim() ||
       ''
     : '';
@@ -353,11 +239,6 @@ export function resolveEffectiveOpeningPreview(params: {
     phaseName: resolvedState.world.phaseName,
     effectivePhase: resolvedState.world.phase,
     effectiveEraDate: resolvedState.world.eraDate,
-    phaseSource: overrides?.phase !== undefined ? 'override' : 'inherited',
-    eraDateSource: overrides?.eraDate !== undefined ? 'override' : 'inherited',
-    hasProtagonistOverride: Boolean(overrides?.protagonist),
-    overriddenCharacterNames: Object.keys(overrides?.characters || {}),
-    hasOverrides: Boolean(overrides),
     effectiveLocation: resolvedState.world.location,
     locationSource: locationOverride ? 'override' : 'inherited',
     effectiveWeather: resolvedState.world.weather,
@@ -366,5 +247,7 @@ export function resolveEffectiveOpeningPreview(params: {
     resolvedRegion,
     regionMatched: !regionsEnabled || Boolean(resolvedRegion),
     initialCharacterNames: Object.keys(resolvedState.characters || {}),
+    scenarioId: params.scenario.id,
+    scenarioTitle: params.scenario.title,
   };
 }

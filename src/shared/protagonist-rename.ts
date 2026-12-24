@@ -1,11 +1,11 @@
 import type {
   ConditionSpec,
-  LiveWorldState,
   StateEffect,
   WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
   WorldPackRelation,
+  WorldPackScenario,
 } from './types.js';
 
 export interface ProtagonistRenameImpact {
@@ -46,7 +46,7 @@ function includesName(value: unknown, from: string): boolean {
 
 export function scanProtagonistRenameReferences(params: {
   meta: WorldPackMeta;
-  initialState: LiveWorldState;
+  scenarios: WorldPackScenario[];
   entities?: WorldPackEntity[];
   relations?: WorldPackRelation[];
   openings?: WorldPackOpening[];
@@ -64,29 +64,32 @@ export function scanProtagonistRenameReferences(params: {
     literal.push('作品默认主角档案（defaultProtagonistProfile）');
   }
 
-  if (params.initialState.protagonist.name === from) {
-    structural.push('初始状态主角姓名');
-    const exactOwners = Object.values(params.initialState.worldEntities || {}).filter((entity) => entity.owner === from);
-    if (exactOwners.length > 0) {
-      structural.push(`初始世界实体物主（${exactOwners.map((entity) => entity.name).join('、')}）`);
-    }
-    for (const [charName, character] of Object.entries(params.initialState.characters || {})) {
-      const stances = character.directedStances || {};
-      const hitsStance = Object.entries(stances).some(
-        ([key, stance]) => key === from || stance.toward === from,
-      );
-      if (hitsStance) structural.push(`初始人物「${charName}」的定向态度（directedStances）`);
-    }
-    for (const loop of params.initialState.openLoops || []) {
-      if (loop.owner === from || loop.counterparty === from) {
-        structural.push(`初始悬念「${loop.title}」的关联人物`);
+  for (const scenario of params.scenarios || []) {
+    const initialState = scenario.initialState;
+    if (initialState.protagonist.name === from) {
+      structural.push(`场景「${scenario.title}」初始状态主角姓名`);
+      const exactOwners = Object.values(initialState.worldEntities || {}).filter((entity) => entity.owner === from);
+      if (exactOwners.length > 0) {
+        structural.push(`场景「${scenario.title}」初始世界实体物主（${exactOwners.map((entity) => entity.name).join('、')}）`);
       }
-    }
-    for (const fact of params.initialState.epistemicFacts || []) {
-      const knownHit = (fact.knownBy || []).some((name) => name === from);
-      const misconceptionHit = (fact.misconceptions || []).some((item) => item.holder === from);
-      if (knownHit || misconceptionHit) {
-        structural.push(`初始认知事实「${fact.summary.slice(0, 18)}${fact.summary.length > 18 ? '…' : ''}」`);
+      for (const [charName, character] of Object.entries(initialState.characters || {})) {
+        const stances = character.directedStances || {};
+        const hitsStance = Object.entries(stances).some(
+          ([key, stance]) => key === from || stance.toward === from,
+        );
+        if (hitsStance) structural.push(`场景「${scenario.title}」初始人物「${charName}」的定向态度（directedStances）`);
+      }
+      for (const loop of initialState.openLoops || []) {
+        if (loop.owner === from || loop.counterparty === from) {
+          structural.push(`场景「${scenario.title}」初始悬念「${loop.title}」的关联人物`);
+        }
+      }
+      for (const fact of initialState.epistemicFacts || []) {
+        const knownHit = (fact.knownBy || []).some((name) => name === from);
+        const misconceptionHit = (fact.misconceptions || []).some((item) => item.holder === from);
+        if (knownHit || misconceptionHit) {
+          structural.push(`场景「${scenario.title}」初始认知事实「${fact.summary.slice(0, 18)}${fact.summary.length > 18 ? '…' : ''}」`);
+        }
       }
     }
   }

@@ -17,6 +17,7 @@ import {
   WORLD_ENTITY_TO_STATIC_CATEGORY,
 } from '../../shared/world-capabilities.js';
 import { lintWorldPack } from '../../shared/worldpack-linter.js';
+import { filterWorldPackForScenario, isVisibleInScenario } from '../../shared/opening-state.js';
 import { normalizeRegionName } from '../engine/context/entity-gate.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../engine/entity-canonicalizer.js';
 import { getSaveRuntimeWorldPackMeta } from '../engine/opening-state.js';
@@ -27,6 +28,7 @@ const PromoteCommonShape = {
   name: z.string().trim().min(1, '名称不能为空').max(200),
   mode: z.enum(['save_only', 'worldpack']).optional(),
   onConflict: z.enum(['reject', 'merge']).optional(),
+  scenarioScope: z.enum(['current_scenario', 'all_scenarios']).optional(),
   comment: z.string().max(4000).optional(),
   aliases: z.array(z.string().max(200)).max(100).optional(),
   region: z.string().max(200).nullable().optional(),
@@ -87,6 +89,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
   const targetType = body.targetType;
   const mode = body.mode === 'worldpack' ? 'worldpack' : 'save_only';
   const onConflict = body.onConflict === 'merge' ? 'merge' : 'reject';
+  const scenarioScope = body.scenarioScope === 'all_scenarios' ? 'all_scenarios' : 'current_scenario';
   const rawName = body.name;
 
   return lifecycle.mutateContentInPlace({
@@ -96,9 +99,33 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
     abortCopilot: true,
     run: (store, meta) => {
       const wp = openWorldPack(meta.worldPackId);
+      const rawWpMeta = wp.getMeta();
       const allEntities = wp.listEntities();
-      const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), allEntities, meta.headTurnId);
+      const allScenarios = wp.listScenarios();
+      const scopedWp = filterWorldPackForScenario(
+        { meta: rawWpMeta, entities: allEntities },
+        meta.scenarioId,
+      );
+      const wpMeta = getSaveRuntimeWorldPackMeta(store, scopedWp.meta, scopedWp.entities, meta.headTurnId);
       const curState = projectCanonicalState(store, wp, meta.headTurnId);
+      const targetScenarioIds = scenarioScope === 'all_scenarios' ? [] : [meta.scenarioId];
+      const resolveScopeWarning = (conflict: WorldPackEntity | null | undefined): string | undefined => {
+        if (!conflict) return undefined;
+        const existingIds = conflict.scenarioIds || [];
+        if (existingIds.length === 1 && existingIds[0] === meta.scenarioId) return undefined;
+        return existingIds.length === 0
+          ? '合并目标为全场景共享词条，修改将同步影响所有场景（含未来新建场景）'
+          : `合并目标限定于场景 ${existingIds.join('、')}，修改可能污染其他开局场景`;
+      };
+      const resolveMergedScenarioIds = (conflict: WorldPackEntity | null | undefined): string[] => {
+        if (!conflict) return targetScenarioIds;
+        if (isVisibleInScenario(conflict, meta.scenarioId)) {
+          return conflict.scenarioIds ? [...conflict.scenarioIds] : [];
+        }
+        const existingIds = conflict.scenarioIds;
+        if (!existingIds || existingIds.length === 0) return [];
+        return Array.from(new Set([...existingIds, meta.scenarioId]));
+      };
       const aliases = Array.isArray(body.aliases)
         ? Array.from(new Set(body.aliases.map((x) => String(x || '').trim()).filter(Boolean)))
         : [];
@@ -127,8 +154,8 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
         const lintSig = (issue: { code: string; targetId: string; message: string }) =>
           `${issue.code}::${issue.targetId}::${issue.message}`;
         const baseLint = lintWorldPack({
-          meta: wpMeta,
-          initialState: wp.getInitialState(),
+          meta: rawWpMeta,
+          scenarios: allScenarios,
           entities: allEntities,
           relations: wp.listRelations(),
           openings: wp.listOpenings(),
@@ -138,8 +165,8 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           ? allEntities.map((e) => (e.id === draftEntity.id ? draftEntity : e))
           : [...allEntities, draftEntity];
         const preLint = lintWorldPack({
-          meta: wpMeta,
-          initialState: wp.getInitialState(),
+          meta: rawWpMeta,
+          scenarios: allScenarios,
           entities: draftEntities,
           relations: wp.listRelations(),
           openings: wp.listOpenings(),
@@ -165,32 +192,36 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
         if (!kind || !['place', 'faction', 'item', 'rule'].includes(kind)) {
           return c.json({ error: '动态世界实体必须指定有效 kind（place/faction/item/rule）' }, 400);
         }
-        const staticWeCanon = new WorldEntityCanonicalizer({ entities: allEntities });
-        const weCanon = new WorldEntityCanonicalizer({ entities: allEntities, state: curState });
-        const charCanon = new EntityCanonicalizer({ entities: allEntities, state: curState });
+        const scopedWeCanon = new WorldEntityCanonicalizer({ entities: scopedWp.entities });
+        const allWeCanon = new WorldEntityCanonicalizer({ entities: allEntities });
+        const weCanon = new WorldEntityCanonicalizer({ entities: scopedWp.entities, state: curState });
+        const charCanon = new EntityCanonicalizer({ entities: scopedWp.entities, state: curState });
         const canonicalName = weCanon.canonicalizeName(kind, rawName) || rawName;
         const cleanComment = String(body.comment || '').trim() || canonicalName;
         const caps = resolveWorldCapabilities(wpMeta);
 
         let persistedEntity: WorldPackEntity | null = null;
         let lintReport: ReturnType<typeof lintWorldPack> | null = null;
+        let scopeWarning: string | undefined;
 
         if (mode === 'worldpack') {
           if (!cleanCard || !cleanContent) {
             return c.json({ error: '写回 WorldPack 百科库时，摘要（card）与详卡正文（content）均不可为空' }, 400);
           }
-          // 强制经 WorldEntityCanonicalizer 重名校验（含主名与全部别名）
-          let conflictEntity =
-            staticWeCanon.findStaticEntity(kind, canonicalName) ||
-            staticWeCanon.findStaticEntity(kind, cleanComment);
-          if (!conflictEntity) {
-            for (const al of aliases) {
-              const hit = staticWeCanon.findStaticEntity(kind, al);
-              if (hit) {
-                conflictEntity = hit;
-                break;
+          // 强制经 WorldEntityCanonicalizer 重名校验（含主名与全部别名）；current_scenario 仅在当前场景可见池查重，all_scenarios 优先本场景再查全池
+          const findWeConflictIn = (canon: WorldEntityCanonicalizer): WorldPackEntity | null | undefined => {
+            let hit = canon.findStaticEntity(kind, canonicalName) || canon.findStaticEntity(kind, cleanComment);
+            if (!hit) {
+              for (const al of aliases) {
+                hit = canon.findStaticEntity(kind, al);
+                if (hit) break;
               }
             }
+            return hit;
+          };
+          let conflictEntity = findWeConflictIn(scopedWeCanon);
+          if (!conflictEntity && scenarioScope === 'all_scenarios') {
+            conflictEntity = findWeConflictIn(allWeCanon);
           }
           if (conflictEntity && onConflict !== 'merge') {
             return c.json(
@@ -244,6 +275,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
             id: conflictEntity?.id || `ent_${kind}_${crypto.randomBytes(4).toString('hex')}`,
             comment: conflictEntity ? conflictEntity.comment : cleanComment,
             category: staticCategory,
+            scenarioIds: resolveMergedScenarioIds(conflictEntity),
             entityScope: conflictEntity?.entityScope || (kind === 'faction' ? 'group' : 'single'),
             minPhase: conflictEntity?.minPhase ?? 1,
             maxPhase: conflictEntity?.maxPhase ?? null,
@@ -266,6 +298,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           if (lintOrResp instanceof Response) return lintOrResp;
           persistedEntity = wp.upsertEntity(draftEntity);
           lintReport = lintOrResp;
+          scopeWarning = resolveScopeWarning(conflictEntity);
         }
 
         const existingDyn = curState.worldEntities?.[makeWorldEntityKey(kind, canonicalName)];
@@ -296,46 +329,55 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           targetType,
           persistedEntity,
           lintReport,
+          ...(scopeWarning ? { scopeWarning } : {}),
           events: inserted,
           state: nextState,
         });
       }
 
       // targetType === 'character'
-      const staticCharCanon = new EntityCanonicalizer({ entities: allEntities });
-      const liveCharCanon = new EntityCanonicalizer({ entities: allEntities, state: curState });
+      const scopedCharCanon = new EntityCanonicalizer({ entities: scopedWp.entities });
+      const allCharCanon = new EntityCanonicalizer({ entities: allEntities });
+      const liveCharCanon = new EntityCanonicalizer({ entities: scopedWp.entities, state: curState });
       const canonicalName = liveCharCanon.canonicalizeName(rawName) || rawName;
       const existingChar = curState.characters[canonicalName];
       const cleanComment = String(body.comment || '').trim() || canonicalName;
 
       let persistedEntity: WorldPackEntity | null = null;
       let lintReport: ReturnType<typeof lintWorldPack> | null = null;
+      let scopeWarning: string | undefined;
 
       if (mode === 'worldpack') {
         if (!cleanCard || !cleanContent) {
           return c.json({ error: '写回 WorldPack 百科库时，摘要（card）与详卡正文（content）均不可为空' }, 400);
         }
-        const findStaticCharConflict = (candidate: string): WorldPackEntity | undefined => {
-          if (!candidate.trim() || !staticCharCanon.hasKnownCharacter(candidate)) return undefined;
-          const resolved = staticCharCanon.canonicalizeName(candidate);
-          return allEntities.find(
-            (e) =>
-              e.category === 'character' &&
-              (e.mvuNames.includes(resolved) ||
-                e.aliases.includes(resolved) ||
-                cleanEntityDisplayName(e) === resolved),
-          );
-        };
-        let conflictEntity =
-          findStaticCharConflict(canonicalName) || findStaticCharConflict(cleanComment);
-        if (!conflictEntity) {
-          for (const al of aliases) {
-            const hit = findStaticCharConflict(al);
-            if (hit) {
-              conflictEntity = hit;
-              break;
+        const findCharConflictIn = (
+          canon: EntityCanonicalizer,
+          pool: WorldPackEntity[],
+        ): WorldPackEntity | undefined => {
+          const findOne = (candidate: string): WorldPackEntity | undefined => {
+            if (!candidate.trim() || !canon.hasKnownCharacter(candidate)) return undefined;
+            const resolved = canon.canonicalizeName(candidate);
+            return pool.find(
+              (e) =>
+                e.category === 'character' &&
+                (e.mvuNames.includes(resolved) ||
+                  e.aliases.includes(resolved) ||
+                  cleanEntityDisplayName(e) === resolved),
+            );
+          };
+          let hit = findOne(canonicalName) || findOne(cleanComment);
+          if (!hit) {
+            for (const al of aliases) {
+              hit = findOne(al);
+              if (hit) break;
             }
           }
+          return hit;
+        };
+        let conflictEntity = findCharConflictIn(scopedCharCanon, scopedWp.entities);
+        if (!conflictEntity && scenarioScope === 'all_scenarios') {
+          conflictEntity = findCharConflictIn(allCharCanon, allEntities);
         }
         if (conflictEntity && onConflict !== 'merge') {
           return c.json(
@@ -375,6 +417,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
           id: conflictEntity?.id || `ent_char_${crypto.randomBytes(4).toString('hex')}`,
           comment: conflictEntity ? conflictEntity.comment : cleanComment,
           category: 'character',
+          scenarioIds: resolveMergedScenarioIds(conflictEntity),
           entityScope: conflictEntity?.entityScope || 'single',
           minPhase: conflictEntity?.minPhase ?? 1,
           maxPhase: conflictEntity?.maxPhase ?? null,
@@ -397,6 +440,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
         if (lintOrResp instanceof Response) return lintOrResp;
         persistedEntity = wp.upsertEntity(draftEntity);
         lintReport = lintOrResp;
+        scopeWarning = resolveScopeWarning(conflictEntity);
       }
 
       const nextTier =
@@ -445,6 +489,7 @@ app.post('/api/saves/:id/promote-entity', async (c) => {
         targetType,
         persistedEntity,
         lintReport,
+        ...(scopeWarning ? { scopeWarning } : {}),
         events: inserted,
         state: nextState,
       });

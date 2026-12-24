@@ -246,6 +246,7 @@ function readOpening(row: JsonRecord): WorldPackOpening {
   const initialWeather = cleanText(row.initial_weather);
   return {
     id: cleanText(row.id),
+    scenarioId: 'scenario_default',
     title: cleanText(row.title),
     description: cleanText(row.description),
     content: cleanText(row.content),
@@ -319,7 +320,7 @@ function upgradeWorldPack(source: string, backupDir: string): boolean {
     db.close();
   }
 
-  const report = lintWorldPack({ meta, initialState, entities, openings, relations });
+  const report = lintWorldPack({ meta, scenarios: [{ id: 'scenario_default', title: '默认开局', initialState }], entities, openings, relations });
   if (!report.ok) {
     throw new Error(
       `升级后 WorldPack 未通过 lint 校验 (${source})：${report.errors.map((err) => err.message).join('；')}`,
@@ -330,7 +331,7 @@ function upgradeWorldPack(source: string, backupDir: string): boolean {
   fs.rmSync(temp, { force: true });
   const upgraded = new WorldPackStore(temp);
   try {
-    upgraded.writeBundle({ meta, initialState, entities, openings, relations });
+    upgraded.writeBundle({ meta, scenarios: [{ id: 'scenario_default', title: '默认开局', initialState }], entities, openings, relations });
   } finally {
     upgraded.close();
   }

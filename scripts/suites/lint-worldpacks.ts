@@ -28,7 +28,7 @@ async function main() {
     try {
       const report = lintWorldPack({
         meta: wp.getMeta(),
-        initialState: wp.getInitialState(),
+        scenarios: wp.listScenarios(),
         entities: wp.listEntities(),
         relations: wp.listRelations(),
         openings: wp.listOpenings(),

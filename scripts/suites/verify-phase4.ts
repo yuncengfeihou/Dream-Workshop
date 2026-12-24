@@ -22,6 +22,7 @@ import type {
   WorldPackMeta,
   WorldPackEntity,
   WorldPackOpening,
+  WorldPackScenario,
   WorldPackUiExtension,
   TextTransformRule,
 } from '../../src/shared/types.js';
@@ -506,7 +507,7 @@ function verifyM21DirectSliceBaseline(
   assert.equal(resolveVerifiedWorldPackId({ detailMetaId: 'wp_a', selectedWpId: 'wp_a', loading: false, loadError: null }), 'wp_a', 'R-01: 完全一致的已加载作品必须放行');
 
   const studioSource = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'web', 'components', 'WorldPackStudio.tsx'), 'utf8');
-  assert.equal(WORLDPACK_LINT_RULE_COUNT, 23, 'R-10: WorldPack Lint 规则计数必须与 23 条规则真源一致');
+  assert.equal(WORLDPACK_LINT_RULE_COUNT, 26, 'R-10: WorldPack Lint 规则计数必须与 26 条规则真源一致');
   assert.equal((studioSource.match(/22 项/g) || []).length, 0, 'R-10: WorldPackStudio 不得残留硬编码的 22 项规则计数');
   assert.ok(studioSource.includes('WORLDPACK_LINT_RULE_COUNT'), 'R-10: WorldPackStudio 必须使用统一 Lint 规则计数');
   const lintJumpStart = studioSource.indexOf('const handleLintIssueJump');
@@ -683,9 +684,12 @@ async function verifyM20ApiBaseline(
 ): Promise<void> {
   const detailRoute = `/api/worldpacks/${worldPackId}`;
   const metaRoute = `${detailRoute}/meta`;
-  const readDetail = () => m20Request<{ meta: WorldPackMeta; initialState: LiveWorldState }>(ctx, detailRoute);
+  const readDetail = async () => {
+    const detail = await m20Request<{ meta: WorldPackMeta; scenarios: WorldPackScenario[] }>(ctx, detailRoute);
+    return { meta: detail.meta, scenarios: detail.scenarios, initialState: detail.scenarios[0].initialState };
+  };
   let persisted = (await readDetail()).meta;
-  assert.equal(persisted.schemaVersion, 6, 'M2-0: 落盘 WorldPack 必须为 schemaVersion 6');
+  assert.equal(persisted.schemaVersion, 7, 'M2-0: 落盘 WorldPack 必须为 schemaVersion 7');
 
   // (1) 档案切片：正文写作约定 / 简介 / 标签 / 外观基础字段，不污染机制与隐藏页签
   const configDraft = structuredClone(persisted);
@@ -877,17 +881,22 @@ async function verifyM20ApiBaseline(
   assert.equal(Object.hasOwn(persisted.calendarConfig, 'protagonistAppearance'), false);
   assertM20PreservedMeta(persisted, baseline);
 
-  const initialStateResult = await m20Request<{ initialState: LiveWorldState; meta: WorldPackMeta }>(
-    ctx,
-    `${detailRoute}/initial-state`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({
+  const initialStateResultRaw = await m20Request<{
+    scenario: { initialState: LiveWorldState };
+    meta: WorldPackMeta;
+  }>(ctx, `${detailRoute}/scenarios/scenario_default`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      initialStatePatch: {
         world: { region: null },
         protagonist: { name: '改名后的主角', rankTitle: null, health: null },
-      }),
-    },
-  );
+      },
+    }),
+  });
+  const initialStateResult = {
+    initialState: initialStateResultRaw.scenario.initialState,
+    meta: initialStateResultRaw.meta,
+  };
   assert.equal(Object.hasOwn(initialStateResult.initialState.world, 'region'), false, 'M2-0: 显式 null 必须清空 world.region');
   assert.equal(Object.hasOwn(initialStateResult.initialState.protagonist, 'rankTitle'), false, 'M2-0: 显式 null 必须清空 rankTitle');
   assert.equal(Object.hasOwn(initialStateResult.initialState.protagonist, 'health'), false, 'M2-0: 显式 null 必须清空 health');
@@ -918,14 +927,17 @@ async function verifyM20ApiBaseline(
   assert.equal(syncedStaleState.protagonist.name, nextProtagonistName, 'R-04: 旧初始状态草稿必须同步主角名');
   assert.equal(syncedStaleState.worldEntities?.['item:signal_beacon']?.owner, nextProtagonistName, 'R-04: 旧主角持有物必须同步新主角名');
   assert.equal(syncedStaleState.worldEntities?.['item:sealed_case']?.owner, '手工指定人物', 'R-04: 第三方物品的人工 owner 必须保留');
-  const simultaneousRenameResult = await m20Request<{ initialState: LiveWorldState; meta: WorldPackMeta }>(
-    ctx,
-    `${detailRoute}/initial-state`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(buildInitialStatePatchPayload(syncedStaleState)),
-    },
-  );
+  const simultaneousRenameRaw = await m20Request<{
+    scenario: { initialState: LiveWorldState };
+    meta: WorldPackMeta;
+  }>(ctx, `${detailRoute}/scenarios/scenario_default`, {
+    method: 'PATCH',
+    body: JSON.stringify({ initialStatePatch: buildInitialStatePatchPayload(syncedStaleState) }),
+  });
+  const simultaneousRenameResult = {
+    initialState: simultaneousRenameRaw.scenario.initialState,
+    meta: simultaneousRenameRaw.meta,
+  };
   assert.equal(simultaneousRenameResult.meta.protagonistName, nextProtagonistName, 'R-04: 初始状态保存后元信息主角名必须一致');
   assert.equal(simultaneousRenameResult.initialState.protagonist.name, nextProtagonistName, 'R-04: 初始状态主角名必须同步');
   assert.equal(simultaneousRenameResult.initialState.worldEntities?.['item:signal_beacon']?.owner, nextProtagonistName, 'R-04: 持有物 owner 必须落盘为新主角名');
@@ -1223,7 +1235,7 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     epistemicFacts: [],
       };
   const dummyMeta: WorldPackMeta = {
-    schemaVersion: 6,
+    schemaVersion: 7,
     protagonistMode: 'customizable',
     id: 'test_pack',
     title: '测试世界包',
@@ -1709,8 +1721,9 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
       wpOpeningPanelSource13.includes('开场白顺序有未保存修改') &&
       wpOpeningPanelSource13.includes('useDragReorder') &&
       wpOpeningPanelSource13.includes('≡') &&
-      wpOpeningPanelSource13.includes('已覆盖开局'),
-    'v0.14: 主角与开局页签开场白列表必须保留 ≡ 拖拽排序与覆盖角标，并直达统一底栏',
+      wpOpeningPanelSource13.includes('开局场景') &&
+      wpOpeningPanelSource13.includes('新增独立场景'),
+    'v0.17: 主角与开局页签开场白列表必须保留 ≡ 拖拽排序并支持独立开局场景管理',
   );
 
   // v0.14：叙事模式透明化 / 玩法开关合卡 / 开场白覆盖编辑 / 新五页签界面源码防线
@@ -1760,14 +1773,15 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     'utf8',
   );
   assert.ok(
-    openingDrawerSource14.includes('自定义本开局状态（可选）') &&
-      openingDrawerSource14.includes('eraDate') &&
-      openingDrawerSource14.includes('phase') &&
+    openingDrawerSource14.includes('所属开局场景') &&
+      openingDrawerSource14.includes('initialLocation') &&
+      openingDrawerSource14.includes('initialWeather') &&
       openingDrawerSource14.includes('恢复默认') &&
-      openingDrawerSource14.includes('rowId') &&
-      openingDrawerSource14.includes('hasProtagonistOverride') &&
-      openingDrawerSource14.includes('overriddenCharacterNames'),
-    'v0.14: 开场白抽屉必须提供稀疏覆盖编辑、稳定 rowId key 与同源覆盖预览',
+      openingDrawerSource14.includes('resolveEffectiveOpeningPreview') &&
+      openingDrawerSource14.includes('locationSource') &&
+      openingDrawerSource14.includes('weatherSource') &&
+      !openingDrawerSource14.includes('initialStateOverrides'),
+    'v0.17: 开场白抽屉必须提供所属场景选择、落点/天气局部指定与同源场景组装预览，且不得残留已淘汰覆盖编辑器',
   );
   assert.ok(
     visualAssetsSource14.includes('作品封面') && !visualAssetsSource14.includes('regionAssets'),
@@ -1825,13 +1839,18 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     'v0.14: WorldPackMechanicsPanel 必须向 WorldPackCapabilitiesPanel 透传 onError',
   );
   assert.ok(
-    openingDrawerSource14.includes('pruneEmptyOpeningOverridesDraft') &&
-      !openingDrawerSource14.includes('const clean = normalizeOpeningInitialStateOverrides(draft)'),
-    'v0.14: WorldPackOpeningDrawer patchOverrides 不得在每次按键时调用 .trim() 吞掉空格',
+    !openingDrawerSource14.includes('pruneEmptyOpeningOverridesDraft') &&
+      !openingDrawerSource14.includes('normalizeOpeningInitialStateOverrides') &&
+      !openingDrawerSource14.includes('initialStateOverrides') &&
+      openingDrawerSource14.includes('onPatch({ initialLocation: e.target.value || undefined })') &&
+      openingDrawerSource14.includes('onPatch({ initialWeather: e.target.value || undefined })'),
+    'v0.17: WorldPackOpeningDrawer 不得残留已淘汰覆盖编辑器，落点/天气输入不得在每次按键时调用 .trim() 吞掉空格',
   );
   assert.ok(
-    wpStudioSource13.includes("issue.code === 'CAPABILITY_CONFIG_MISMATCH' && detail.openings.some"),
-    'v0.14: WorldPackStudio 必须支持开场白 phase 覆盖告警跳转至开场白抽屉',
+    wpStudioSource13.includes("issue.code === 'SCENARIO_WITHOUT_OPENING'") &&
+      wpStudioSource13.includes("issue.code === 'SCENARIO_STATE_INVALID'") &&
+      wpStudioSource13.includes("issue.code === 'UNKNOWN_SCENARIO_REF'"),
+    'v0.17: WorldPackStudio 必须支持全部 3 项场景级体检告警跳转',
   );
   assert.ok(
     !contextOverviewSource14.includes('导演/场记/质检规则') &&
@@ -2030,8 +2049,8 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   };
   const inheritedPreview = resolveEffectiveOpeningPreview({
     meta: regionMeta,
-    initialState: testState,
-    opening: {
+    scenario: { id: 'scenario_default', title: '默认场景', description: '', initialState: testState },
+    opening: { scenarioId: 'scenario_default',
       id: 'op_inherit',
       title: '默认承接',
       description: '继承初始地点与天气',
@@ -2043,8 +2062,8 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   assert.equal(inheritedPreview.effectiveLocation, testState.world.location);
   const overridePreview = resolveEffectiveOpeningPreview({
     meta: regionMeta,
-    initialState: testState,
-    opening: {
+    scenario: { id: 'scenario_default', title: '默认场景', description: '', initialState: testState },
+    opening: { scenarioId: 'scenario_default',
       id: 'op_override',
       title: '覆写开局',
       description: '覆写地点与天气',
@@ -2241,8 +2260,8 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     try {
       m20Store.writeBundle({
         meta: m20Meta,
-        initialState: m20InitialState,
-        openings: [{ id: 'op_m20', title: '基线开场', description: '隔离夹具', content: '基线开场正文。' }],
+        scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: m20InitialState }],
+        openings: [{ scenarioId: 'scenario_default', id: 'op_m20', title: '基线开场', description: '隔离夹具', content: '基线开场正文。' }],
         entities: [],
         relations: [],
       });
@@ -2334,7 +2353,7 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   };
 
   const demoOpenings: WorldPackOpening[] = [
-    {
+    { scenarioId: 'scenario_default',
       id: 'op_intel',
       title: '暗频来讯',
       description: '含 inline_widget <intel_phone> 标签的现代终端开场',
@@ -2344,7 +2363,7 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   ];
   tempWp.writeBundle({
     meta: demoMeta,
-    initialState: demoInitState,
+    scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: demoInitState }],
     openings: demoOpenings,
     entities: [],
     relations: [],

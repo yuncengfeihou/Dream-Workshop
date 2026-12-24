@@ -1,6 +1,6 @@
 # 造梦工坊 · DreamForge
 
-> 面向**长篇小说改编**与**纯原创设定集**的本地自研 AI 交互文游独立引擎（当前版本：**`v0.16.0`**，`SAVE_SCHEMA_VERSION = 10` / `WORLDPACK_SCHEMA_VERSION = 6` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，静态业务路由 `144` 条）。
+> 面向**长篇小说改编**与**纯原创设定集**的本地自研 AI 交互文游独立引擎（当前版本：**`v0.17.0`**，`SAVE_SCHEMA_VERSION = 11` / `WORLDPACK_SCHEMA_VERSION = 7` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`，WorldPack JSON `version = 6`，静态业务路由 `150` 条）。
 
 造梦工坊采用 **Pass 0–3 多段式管线 + SQLite Event Sourcing（单根单链线性时间线 + `VACUUM INTO` 独立分叉）+ 6 层千轮上下文与记忆 Harness + 全栈应用插件体系**，将状态投影、长程记忆召回、呼吸节奏导演、纯文学流式正文写作与外部扩展彻底解耦，摆脱传统单 Pass 角色卡的宏胶水与上下文腐烂问题。
 
@@ -15,9 +15,9 @@
 - **Event Sourcing & 线性时间线原子生命周期**：
   - `turns` 与 `domain_events`（`layer = 0/1/2` 分层）分离落库，支持仅保存正文、保存并重抽场记（降级拒落保护）、物理回滚、原子覆盖重续、`VACUUM INTO` 物理分叉与第 0 回原地切开场白；
   - 流式控制/思考标签分流器将 `<think>/<Thoughtchain>` 等思考内容与正文物理隔离，绝不污染历史上下文。
-- **WorldPack v6、全局面具库与静态契约体检**：
-  - 7 项正交能力开关（`referenceTimeline / storyPhases / calendarAging / regions / worldEntities / entityMetrics / directives`）、扁平 `CustomModuleDef`、声明式 `ConditionSpec + StoryDirective`、开场白稀疏局部覆盖 `initialStateOverrides`；
-  - 全局面具库（`data/personas.json` + `/api/personas`）与 `protagonistMode` 解耦，全链路打通 `{{user}}` / `{{protagonist}}` 占位符，23 项 `worldpack-linter` 静态契约体检（0 error 方可保存与运行）；
+- **WorldPack v7（JSON v6）、独立开局场景 Scenario、全局面具库与静态契约体检**：
+  - 7 项正交能力开关（`referenceTimeline / storyPhases / calendarAging / regions / worldEntities / entityMetrics / directives`）、扁平 `CustomModuleDef`、声明式 `ConditionSpec + StoryDirective`、`WorldPackScenario` 独立完整初始态 + `scenarioIds` 显式场景可见性隔离；
+  - 全局面具库（`data/personas.json` + `/api/personas`）与 `protagonistMode` 解耦，全链路打通 `{{user}}` / `{{protagonist}}` 占位符，26 项 `worldpack-linter` 静态契约体检（0 error 方可保存与运行）；
   - 可选离线编译原著/设定集为只读考据库（`*.canon.sqlite`），仅作人类在侧边栏按需查字典，运行时绝不自动注入。
 - **原生七槽写作预设（`PresetDocument v5`）与三作用域文本管线**：
   - `system_top / before_history / after_history / post_action / director / options / critic` 七槽位 + `syncToDirector`、单一真源 `NarrativeSpec`（字数/叙事形态/`cadencePrompts`/动作防复读词表）与 5 风格行动选项单选组；
@@ -106,9 +106,9 @@ pnpm run server:restart
 pnpm run verify:all                               # 全量离线回归门禁（含 typecheck / lint / 全部离线套件 / vite build）
 pnpm run typecheck                                # 全量 TypeScript 类型检查
 pnpm run build                                    # 前端构建 + TS 校验
-pnpm run lint:worldpack                           # WorldPack 23 项静态契约体检
+pnpm run lint:worldpack                           # WorldPack 26 项静态契约体检
 pnpm run test:text-llm                            # 三协议文本 LLM 离线回归
-pnpm run test:invariants                          # 上下文生命周期与世界包契约对抗测试 (T1–T89)
+pnpm run test:invariants                          # 上下文生命周期与世界包契约对抗测试 (T1–T105)
 pnpm run test:batch-d                             # 开局模板、状态抽屉与升格闭环测试
 pnpm run test:lifecycle                           # 生命周期加固并发与负例对抗测试 (H-1–H-12)
 pnpm run test:rollback                            # 线性时间线物理回滚、重续与物理分叉对抗测试 (R-T1–R-T9)
@@ -116,9 +116,9 @@ pnpm run test:v2                                  # 记忆分区、线性时间�
 pnpm run test:plugins                             # v0.16 应用插件系统全量回归 (PL-01 ~ PL-25)
 pnpm run plugin:check scripts/fixtures/stress-test-plugin  # 应用插件清单、路径与禁区静态检查
 pnpm run df -- health                                      # 创作工坊本地 CLI（校验/导入/试演/插件脚手架）
-pnpm run mcp                                               # 零依赖 Stdio MCP Server（16 个创作工坊工具）
+pnpm run mcp                                               # 零依赖 Stdio MCP Server（17 个创作工坊工具）
 pnpm run test:studio-tools                                 # CLI / MCP / Bridge 隔离回归测试
-pnpm run test:phase3                              # 全栈 CRUD（144 路由）、主题与零作品硬编码审计
+pnpm run test:phase3                              # 全栈 CRUD（150 路由）、主题与零作品硬编码审计
 pnpm run test:phase4                              # 沙盒 iframe 安全审计与微件协议校验
 pnpm run server:restart                           # 停止旧进程、后台拉起最新服务并校验 /api/health
 ```

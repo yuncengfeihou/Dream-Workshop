@@ -1,18 +1,19 @@
 import type {
   ConditionSpec,
-  LiveWorldState,
   WorldPackEntity,
   WorldPackMeta,
   WorldPackOpening,
   WorldPackRelation,
+  WorldPackScenario,
 } from './types.js';
 import {
   cleanEntityDisplayName,
   hasAnyCondition,
   hasVolatileCondition,
+  resolveCurrentRegion,
   resolveWorldCapabilities,
 } from './world-capabilities.js';
-import { normalizeOpeningInitialStateOverrides } from './opening-state.js';
+import { isVisibleInScenario, resolveScenarioOpeningState } from './opening-state.js';
 import { isProtagonistPlaceholder } from './protagonist-placeholders.js';
 
 export type WorldPackLintSeverity = 'error' | 'warn' | 'info';
@@ -41,6 +42,9 @@ export const WORLDPACK_LINT_RULE_CODES = [
   'EFFECT_DANGLING_REF',
   'EFFECT_CAPABILITY_DISABLED',
   'UNREACHABLE_AUTO_ENTITY',
+  'UNKNOWN_SCENARIO_REF',
+  'SCENARIO_WITHOUT_OPENING',
+  'SCENARIO_STATE_INVALID',
 ] as const;
 export const WORLDPACK_LINT_RULE_COUNT = WORLDPACK_LINT_RULE_CODES.length;
 
@@ -60,6 +64,7 @@ export interface WorldPackLintReport {
   warnings: WorldPackLintIssue[];
   infos: WorldPackLintIssue[];
   stats: {
+    scenarios: number;
     entities: number;
     characters: number;
     relations: number;
@@ -82,37 +87,18 @@ function collectAtomicConditions(cond?: ConditionSpec): Array<Omit<ConditionSpec
   return out;
 }
 
-function matchRegionByMetaAndEntities(
-  location: string,
-  meta: WorldPackMeta,
-  knownEntityRegions: Set<string>,
-): string {
-  const loc = (location || '').trim();
-  if (!loc) return '';
-  for (const r of meta.regions || []) {
-    if (r.name && loc.includes(r.name)) return r.name;
-    if (r.aliases?.some((al) => al && loc.includes(al))) return r.name;
-  }
-  for (const kr of knownEntityRegions) {
-    if (loc.includes(kr)) return kr;
-  }
-  const prefix = loc.split(/[·/\-—\s]/)[0]?.trim();
-  if (prefix && knownEntityRegions.has(prefix)) return prefix;
-  return '';
-}
-
 /**
  * WorldPack 静态契约体检器（100% 通用，零作品硬编码）：
  * 在导入、编辑保存或离线门禁阶段提前捕获资产配置与引擎契约冲突。
  */
 export function lintWorldPack(input: {
   meta: WorldPackMeta;
-  initialState: LiveWorldState;
+  scenarios: WorldPackScenario[];
   entities: WorldPackEntity[];
   relations: WorldPackRelation[];
   openings: WorldPackOpening[];
 }): WorldPackLintReport {
-  const { meta, initialState, entities, relations, openings } = input;
+  const { meta, scenarios, entities, relations, openings } = input;
   const errors: WorldPackLintIssue[] = [];
   const warnings: WorldPackLintIssue[] = [];
   const infos: WorldPackLintIssue[] = [];
@@ -130,7 +116,6 @@ export function lintWorldPack(input: {
   );
   const isMultiRegion = caps.regions || declaredRegions.size > 0 || entityRegions.size > 0;
 
-  const charMvuOwners = new Map<string, WorldPackEntity[]>();
   const allCharPrimaryNames = new Set<string>();
   const commentSet = new Set<string>();
   const entityIdSet = new Set<string>();
@@ -206,6 +191,18 @@ export function lintWorldPack(input: {
   checkDuplicateKeys(
     '剧情指令(storyDirectives)',
     (meta.storyDirectives || []).map((d) => ({ id: d.id, label: d.title })),
+  );
+  checkDuplicateKeys(
+    '开局场景(scenarios)',
+    (scenarios || []).map((sc) => ({ id: sc.id, label: sc.title })),
+  );
+  checkDuplicateKeys(
+    '开场白(openings)',
+    (openings || []).map((op) => ({ id: op.id, label: op.title })),
+  );
+  checkDuplicateKeys(
+    '人物关系(relations)',
+    (relations || []).map((rel) => ({ id: rel.id, label: `${rel.fromName} ↔ ${rel.toName}` })),
   );
 
   let usesConditionRegions = false;
@@ -440,9 +437,6 @@ export function lintWorldPack(input: {
         const clean = mn.trim();
         if (!clean) continue;
         allCharPrimaryNames.add(clean);
-        const owners = charMvuOwners.get(clean) || [];
-        owners.push(e);
-        charMvuOwners.set(clean, owners);
       }
     }
 
@@ -509,10 +503,10 @@ export function lintWorldPack(input: {
 
   // StoryDirectives 检查（引用校验 + exclusiveGroup + onFireEffects 三项副作用体检 + DFS 循环依赖检测）
   const bucketKeySet = new Set((meta.buckets || []).map((b) => b.key));
-  const staticCharNames = new Set<string>([
-    meta.protagonistName,
-    ...Object.keys(initialState.characters || {}),
-  ]);
+  const staticCharNames = new Set<string>([meta.protagonistName]);
+  for (const scenario of scenarios) {
+    for (const name of Object.keys(scenario.initialState.characters || {})) staticCharNames.add(name);
+  }
   const staticFactionNames = new Set<string>();
   for (const e of entities) {
     if (e.category === 'character') {
@@ -525,8 +519,10 @@ export function lintWorldPack(input: {
       for (const al of e.aliases || []) if (al.trim()) staticFactionNames.add(al.trim());
     }
   }
-  for (const we of Object.values(initialState.worldEntities || {})) {
-    if (we.kind === 'faction' && we.name?.trim()) staticFactionNames.add(we.name.trim());
+  for (const scenario of scenarios) {
+    for (const we of Object.values(scenario.initialState.worldEntities || {})) {
+      if (we.kind === 'faction' && we.name?.trim()) staticFactionNames.add(we.name.trim());
+    }
   }
 
   for (const d of meta.storyDirectives || []) {
@@ -792,44 +788,48 @@ export function lintWorldPack(input: {
     }
   }
 
-  // DFS 循环依赖检测（requiredDirectivesFired / excludedDirectivesFired）
-  const adj = new Map<string, string[]>();
-  for (const d of meta.storyDirectives || []) {
-    const deps = new Set<string>();
-    for (const atom of [...collectAtomicConditions(d.condition), ...collectAtomicConditions(d.resolvedCondition)]) {
-      for (const dep of [...(atom.requiredDirectivesFired || []), ...(atom.excludedDirectivesFired || [])]) {
-        if (directiveById.has(dep)) deps.add(dep);
-      }
-    }
-    adj.set(d.id, [...deps]);
-  }
-  const visitState = new Map<string, 0 | 1 | 2>();
+  // DFS 循环依赖检测（requiredDirectivesFired / excludedDirectivesFired）：按场景逐场景校验
   const reportedCycle = new Set<string>();
-  const dfsCycle = (nodeId: string, stack: string[]) => {
-    visitState.set(nodeId, 1);
-    for (const nextId of adj.get(nodeId) || []) {
-      const st = visitState.get(nextId) ?? 0;
-      if (st === 1) {
-        const cycleKey = [...stack, nextId].slice(stack.indexOf(nextId)).sort().join('->');
-        if (!reportedCycle.has(cycleKey)) {
-          reportedCycle.add(cycleKey);
-          const d = directiveById.get(nodeId);
-          pushIssue({
-            code: 'DIRECTIVE_CYCLE',
-            severity: 'error',
-            targetId: nodeId,
-            targetLabel: d?.title || nodeId,
-            message: `剧情指令存在前置条件循环依赖：${[...stack, nextId].join(' → ')}`,
-          });
+  for (const scenario of scenarios) {
+    const scopedDirectives = (meta.storyDirectives || []).filter((d) => isVisibleInScenario(d, scenario.id));
+    const scopedIds = new Set(scopedDirectives.map((d) => d.id));
+    const adj = new Map<string, string[]>();
+    for (const d of scopedDirectives) {
+      const deps = new Set<string>();
+      for (const atom of [...collectAtomicConditions(d.condition), ...collectAtomicConditions(d.resolvedCondition)]) {
+        for (const dep of [...(atom.requiredDirectivesFired || []), ...(atom.excludedDirectivesFired || [])]) {
+          if (scopedIds.has(dep)) deps.add(dep);
         }
-      } else if (st === 0) {
-        dfsCycle(nextId, [...stack, nextId]);
       }
+      adj.set(d.id, [...deps]);
     }
-    visitState.set(nodeId, 2);
-  };
-  for (const d of meta.storyDirectives || []) {
-    if ((visitState.get(d.id) ?? 0) === 0) dfsCycle(d.id, [d.id]);
+    const visitState = new Map<string, 0 | 1 | 2>();
+    const dfsCycle = (nodeId: string, stack: string[]) => {
+      visitState.set(nodeId, 1);
+      for (const nextId of adj.get(nodeId) || []) {
+        const st = visitState.get(nextId) ?? 0;
+        if (st === 1) {
+          const cycleKey = `${scenario.id}:${[...stack, nextId].slice(stack.indexOf(nextId)).sort().join('->')}`;
+          if (!reportedCycle.has(cycleKey)) {
+            reportedCycle.add(cycleKey);
+            const d = directiveById.get(nodeId);
+            pushIssue({
+              code: 'DIRECTIVE_CYCLE',
+              severity: 'error',
+              targetId: nodeId,
+              targetLabel: d?.title || nodeId,
+              message: `剧情指令存在前置条件循环依赖（场景「${scenario.title}」）：${[...stack, nextId].join(' → ')}`,
+            });
+          }
+        } else if (st === 0) {
+          dfsCycle(nextId, [...stack, nextId]);
+        }
+      }
+      visitState.set(nodeId, 2);
+    };
+    for (const d of scopedDirectives) {
+      if ((visitState.get(d.id) ?? 0) === 0) dfsCycle(d.id, [d.id]);
+    }
   }
 
   // 能力开关与配置一致性检查
@@ -891,16 +891,51 @@ export function lintWorldPack(input: {
     });
   }
 
-  // 2. DUPLICATE_CHAR_MVU_NAME (error)
-  for (const [name, owners] of charMvuOwners.entries()) {
-    if (owners.length > 1) {
-      pushIssue({
-        code: 'DUPLICATE_CHAR_MVU_NAME',
-        severity: 'error',
-        targetId: owners.map((o) => o.id).join(','),
-        targetLabel: name,
-        message: `存在 ${owners.length} 个角色实体声明了相同的状态树主键「${name}」：${owners.map((o) => o.id).join('、')}`,
-      });
+  // ===== 场景引用与场景状态校验（v0.17 Scenario 契约） =====
+  const scenarioIdSet = new Set(scenarios.map((sc) => sc.id));
+  const scenarioById = new Map(scenarios.map((sc) => [sc.id, sc]));
+  const checkScenarioRefs = (ids: string[] | undefined, targetId: string, targetLabel: string) => {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    for (const rawId of ids) {
+      const cleanId = typeof rawId === 'string' ? rawId.trim() : '';
+      if (!cleanId || !scenarioIdSet.has(cleanId)) {
+        pushIssue({
+          code: 'UNKNOWN_SCENARIO_REF',
+          severity: 'error',
+          targetId,
+          targetLabel,
+          message: `「${targetLabel}」引用了未注册的场景 scenarioId「${String(rawId)}」`,
+        });
+      }
+    }
+  };
+  for (const e of entities) checkScenarioRefs(e.scenarioIds, e.id, e.comment);
+  for (const r of relations) checkScenarioRefs(r.scenarioIds, r.id, `${r.fromName} ↔ ${r.toName}`);
+  for (const d of meta.storyDirectives || []) checkScenarioRefs(d.scenarioIds, d.id, d.title);
+
+  // 2. DUPLICATE_CHAR_MVU_NAME (error)：按场景逐场景校验（跨场景互斥角色不误报）
+  for (const scenario of scenarios) {
+    const ownersByMvu = new Map<string, WorldPackEntity[]>();
+    for (const e of entities) {
+      if (e.category !== 'character' || !isVisibleInScenario(e, scenario.id)) continue;
+      for (const mn of e.mvuNames || []) {
+        const clean = mn.trim();
+        if (!clean) continue;
+        const owners = ownersByMvu.get(clean) || [];
+        owners.push(e);
+        ownersByMvu.set(clean, owners);
+      }
+    }
+    for (const [name, owners] of ownersByMvu.entries()) {
+      if (owners.length > 1) {
+        pushIssue({
+          code: 'DUPLICATE_CHAR_MVU_NAME',
+          severity: 'error',
+          targetId: owners.map((o) => o.id).join(','),
+          targetLabel: name,
+          message: `场景「${scenario.title}」中存在 ${owners.length} 个角色实体声明了相同的状态树主键「${name}」：${owners.map((o) => o.id).join('、')}`,
+        });
+      }
     }
   }
 
@@ -936,69 +971,129 @@ export function lintWorldPack(input: {
     }
   }
 
-  // 6. DANGLING_RELATION_NAME (warn)
-  const knownRelNames = new Set<string>([
-    meta.protagonistName,
-    ...Object.keys(initialState.characters || {}),
-  ]);
-  for (const e of entities) {
-    for (const mn of e.mvuNames || []) if (mn.trim()) knownRelNames.add(mn.trim());
-    for (const al of e.aliases || []) if (al.trim()) knownRelNames.add(al.trim());
-  }
-  for (const r of relations) {
-    if (!isProtagonistPlaceholder(r.fromName) && !knownRelNames.has(r.fromName)) {
-      pushIssue({
-        code: 'DANGLING_RELATION_NAME',
-        severity: 'warn',
-        targetId: r.id,
-        targetLabel: `${r.fromName} ↔ ${r.toName}`,
-        message: `关系边起端「${r.fromName}」未出现在实体 mvuNames/aliases 或初始人物表中`,
-      });
+  // 6. DANGLING_RELATION_NAME (warn)：按场景逐场景校验，避免跨时期角色误报或漏检
+  const reportedDangling = new Set<string>();
+  for (const scenario of scenarios) {
+    const knownRelNames = new Set<string>([
+      meta.protagonistName,
+      ...Object.keys(scenario.initialState.characters || {}),
+    ]);
+    for (const e of entities) {
+      if (!isVisibleInScenario(e, scenario.id)) continue;
+      for (const mn of e.mvuNames || []) if (mn.trim()) knownRelNames.add(mn.trim());
+      for (const al of e.aliases || []) if (al.trim()) knownRelNames.add(al.trim());
     }
-    if (!isProtagonistPlaceholder(r.toName) && !knownRelNames.has(r.toName)) {
-      pushIssue({
-        code: 'DANGLING_RELATION_NAME',
-        severity: 'warn',
-        targetId: r.id,
-        targetLabel: `${r.fromName} ↔ ${r.toName}`,
-        message: `关系边终端「${r.toName}」未出现在实体 mvuNames/aliases 或初始人物表中`,
-      });
+    for (const r of relations) {
+      if (!isVisibleInScenario(r, scenario.id)) continue;
+      if (!isProtagonistPlaceholder(r.fromName) && !knownRelNames.has(r.fromName)) {
+        const key = `${scenario.id}:${r.id}:from`;
+        if (!reportedDangling.has(key)) {
+          reportedDangling.add(key);
+          pushIssue({
+            code: 'DANGLING_RELATION_NAME',
+            severity: 'warn',
+            targetId: r.id,
+            targetLabel: `${r.fromName} ↔ ${r.toName}`,
+            message: `场景「${scenario.title}」的关系边起端「${r.fromName}」未出现在实体 mvuNames/aliases 或初始人物表中`,
+          });
+        }
+      }
+      if (!isProtagonistPlaceholder(r.toName) && !knownRelNames.has(r.toName)) {
+        const key = `${scenario.id}:${r.id}:to`;
+        if (!reportedDangling.has(key)) {
+          reportedDangling.add(key);
+          pushIssue({
+            code: 'DANGLING_RELATION_NAME',
+            severity: 'warn',
+            targetId: r.id,
+            targetLabel: `${r.fromName} ↔ ${r.toName}`,
+            message: `场景「${scenario.title}」的关系边终端「${r.toName}」未出现在实体 mvuNames/aliases 或初始人物表中`,
+          });
+        }
+      }
     }
   }
 
-  // 7. OPENING_REGION_UNMATCHED (warn) + 开场白稀疏覆盖校验（phase 须已声明，多区地点匹配兼容）
-  const fallbackLoc = initialState.world.location || '';
-  const phaseKeys = Object.keys(meta.phaseNames || {});
-  for (const op of openings) {
-    const rawPhase = (op.initialStateOverrides as { phase?: unknown } | undefined)?.phase;
-    if (
-      rawPhase !== undefined &&
-      rawPhase !== null &&
-      (typeof rawPhase !== 'number' || !Number.isInteger(rawPhase) || rawPhase < 1 || rawPhase > 20)
-    ) {
+  // 24. UNKNOWN_SCENARIO_REF / 25. SCENARIO_WITHOUT_OPENING / 26. SCENARIO_STATE_INVALID
+  for (const scenario of scenarios) {
+    if (!openings.some((op) => op.scenarioId === scenario.id)) {
       pushIssue({
-        code: 'CAPABILITY_CONFIG_MISMATCH',
-        severity: 'warn',
-        targetId: op.id,
-        targetLabel: op.title,
-        message: `开场白「${op.title}」覆盖的开局阶段 phase=${String(rawPhase)} 超出 1..20 合法范围`,
+        code: 'SCENARIO_WITHOUT_OPENING',
+        severity: 'error',
+        targetId: scenario.id,
+        targetLabel: scenario.title,
+        message: `开局场景「${scenario.title}」名下没有任何开场白（每个场景至少需保留 1 条开场白）`,
       });
     }
-    const overrides = normalizeOpeningInitialStateOverrides(op.initialStateOverrides);
-    if (overrides?.phase !== undefined) {
-      if (phaseKeys.length > 0 && !(overrides.phase in meta.phaseNames)) {
+    const st = scenario.initialState;
+    const phase = st?.world?.phase;
+    const invalidPhaseRange = !Number.isInteger(phase) || phase < 1 || phase > 20;
+    const phaseKeys = Object.keys(meta.phaseNames || {});
+    const undeclaredPhase =
+      caps.storyPhases &&
+      phaseKeys.length > 0 &&
+      !Object.prototype.hasOwnProperty.call(meta.phaseNames || {}, String(phase));
+    if (invalidPhaseRange || undeclaredPhase) {
+      pushIssue({
+        code: 'SCENARIO_STATE_INVALID',
+        severity: 'error',
+        targetId: scenario.id,
+        targetLabel: scenario.title,
+        message: `开局场景「${scenario.title}」的初始阶段 phase=${String(phase)} 超出 1..20 或未在 meta.phaseNames 中声明`,
+      });
+    }
+    if (declaredRegions.size > 0) {
+      const badRegions: string[] = [];
+      const worldRegion = st?.world?.region?.trim();
+      if (worldRegion && worldRegion !== '通用' && !declaredRegions.has(worldRegion)) badRegions.push(worldRegion);
+      for (const ch of Object.values(st?.characters || {})) {
+        const r = ch.region?.trim();
+        if (r && r !== '通用' && !declaredRegions.has(r) && !badRegions.includes(r)) badRegions.push(r);
+      }
+      for (const we of Object.values(st?.worldEntities || {})) {
+        const r = we.region?.trim();
+        if (r && r !== '通用' && !declaredRegions.has(r) && !badRegions.includes(r)) badRegions.push(r);
+      }
+      if (badRegions.length > 0) {
         pushIssue({
-          code: 'CAPABILITY_CONFIG_MISMATCH',
-          severity: 'warn',
-          targetId: op.id,
-          targetLabel: op.title,
-          message: `开场白「${op.title}」覆盖的开局阶段 phase=${overrides.phase} 未在 meta.phaseNames 中声明`,
+          code: 'SCENARIO_STATE_INVALID',
+          severity: 'error',
+          targetId: scenario.id,
+          targetLabel: scenario.title,
+          message: `开局场景「${scenario.title}」引用了未在 meta.regions 注册的大区：${badRegions.join('、')}`,
         });
       }
     }
+  }
+
+  // 7. OPENING_REGION_UNMATCHED (warn)：基于所属场景的 initialState.world.location 与该场景可见实体做多区匹配
+  for (const op of openings) {
+    const ownerScenario = scenarioById.get(op.scenarioId);
+    if (!ownerScenario) {
+      pushIssue({
+        code: 'UNKNOWN_SCENARIO_REF',
+        severity: 'error',
+        targetId: op.id,
+        targetLabel: op.title,
+        message: `开场白「${op.title}」引用的所属场景 scenarioId「${op.scenarioId}」不存在`,
+      });
+      continue;
+    }
     if (isMultiRegion) {
-      const loc = (op.initialLocation || fallbackLoc).trim();
-      const matched = matchRegionByMetaAndEntities(loc, meta, entityRegions);
+      const scopedEntities = entities.filter((e) => isVisibleInScenario(e, ownerScenario.id));
+      const resolvedState = resolveScenarioOpeningState({
+        scenario: ownerScenario,
+        opening: op,
+        meta,
+        allEntities: scopedEntities,
+      });
+      const loc = resolvedState.world.location.trim();
+      const matched = resolveCurrentRegion(
+        loc,
+        { ...meta, capabilities: { ...meta.capabilities, regions: true } },
+        scopedEntities,
+        resolvedState.worldEntities,
+      );
       if (!matched) {
         pushIssue({
           code: 'OPENING_REGION_UNMATCHED',
@@ -1019,6 +1114,7 @@ export function lintWorldPack(input: {
     warnings,
     infos,
     stats: {
+      scenarios: scenarios.length,
       entities: entities.length,
       characters: entities.filter((e) => e.category === 'character').length,
       relations: relations.length,

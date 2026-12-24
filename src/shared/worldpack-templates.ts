@@ -5,6 +5,7 @@ import type {
   WorldPackMeta,
   WorldPackOpening,
   WorldPackRelation,
+  WorldPackScenario,
 } from './types.js';
 
 export type WorldPackTemplateId =
@@ -84,10 +85,23 @@ export function isWorldPackTemplateId(raw: unknown): raw is WorldPackTemplateId 
 
 export interface BuiltWorldPackTemplateBundle {
   meta: WorldPackMeta;
-  initialState: LiveWorldState;
+  scenarios: WorldPackScenario[];
   openings: WorldPackOpening[];
   entities: WorldPackEntity[];
   relations: WorldPackRelation[];
+}
+
+const DEFAULT_TEMPLATE_SCENARIO_ID = 'scenario_default';
+
+function defaultScenario(initialState: LiveWorldState): WorldPackScenario[] {
+  return [
+    {
+      id: DEFAULT_TEMPLATE_SCENARIO_ID,
+      title: '默认开局',
+      description: '标准开局场景',
+      initialState,
+    },
+  ];
 }
 
 function sanitizeTags(raw?: string[], fallback: string[] = []): string[] {
@@ -114,7 +128,7 @@ function baseMeta(params: {
   capabilities: WorldPackCapabilities;
 }): WorldPackMeta {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     id: params.id,
     title: params.title,
     description: params.description,
@@ -256,12 +270,13 @@ export function buildWorldPackBundleFromTemplate(params: {
     const openings: WorldPackOpening[] = [
       {
         id: 'opening_1',
+        scenarioId: DEFAULT_TEMPLATE_SCENARIO_ID,
         title: '序章',
         description: '从空白世界启幕，随后在游玩台落笔第一回合',
         content: '（从空白世界启幕，在此撰写开场白，或直接在游玩台落笔第一回合。）',
       },
     ];
-    return { meta, initialState, openings, entities: buildCoreEntities({}), relations: [] };
+    return { meta, scenarios: defaultScenario(initialState), openings, entities: buildCoreEntities({}), relations: [] };
   }
 
   if (templateId === 'romance_multi_ending') {
@@ -431,6 +446,7 @@ export function buildWorldPackBundleFromTemplate(params: {
     const openings: WorldPackOpening[] = [
       {
         id: 'opening_1',
+        scenarioId: DEFAULT_TEMPLATE_SCENARIO_ID,
         title: '微雨书咖',
         description: '雨幕微凉的周五傍晚，一段缓慢升温的邂逅',
         content: `〔初秋 · 周五傍晚 · 临街书咖靠窗位 · 微雨〕\n窗外雨丝斜斜划过玻璃，室内烘豆与旧纸的气息交织。邻桌的${partnerName}合上手中折了角的书页，望向屋檐下积起的水洼，指尖轻敲着温热的瓷杯边缘，似在等雨小些再走。`,
@@ -438,7 +454,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         initialWeather: '微雨',
       },
     ];
-    return { meta, initialState, openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
+    return { meta, scenarios: defaultScenario(initialState), openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
   }
 
   if (templateId === 'ensemble_intrigue') {
@@ -616,6 +632,7 @@ export function buildWorldPackBundleFromTemplate(params: {
     const openings: WorldPackOpening[] = [
       {
         id: 'opening_1',
+        scenarioId: DEFAULT_TEMPLATE_SCENARIO_ID,
         title: '朱雀风声',
         description: '春阴微寒，都城茶肆里流传着税契异动的低语',
         content: `〔新历元年 · 三月初六 · 都城·朱雀街茶肆 · 春阴〕\n楼下车马辘辘，二楼靠窗的茶雾氤氲未散。隔着一扇雕花木屏风，两名青袍书吏正压低声音议论近来都察司调阅粮道旧账的动静，语焉不详间透出山雨欲来的寒意。`,
@@ -623,7 +640,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         initialWeather: '春阴',
       },
     ];
-    return { meta, initialState, openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
+    return { meta, scenarios: defaultScenario(initialState), openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
   }
 
   if (templateId === 'rpg_tabletop') {
@@ -816,6 +833,7 @@ export function buildWorldPackBundleFromTemplate(params: {
     const openings: WorldPackOpening[] = [
       {
         id: 'opening_1',
+        scenarioId: DEFAULT_TEMPLATE_SCENARIO_ID,
         title: '橡木酒馆清晨',
         description: '壁炉余温未散，沉雾林地的悬赏令钉在木柱上',
         content: `〔霜降月 · 第1日晨 · 灰石镇·橡木酒馆 · 晨雾〕\n松木壁炉里炭火噼啪作响。${mateName}把一张卷边的羊皮悬赏令摊在橡木桌上，指尖点着「旧铜星灯」四个字：“商队前天夜里在沉雾林地外围失了货，赏金够我们撑过整个冬天。出发前，你是先去集市采买，还是直接找酒馆老板打听幸存伙计的下落？”`,
@@ -823,7 +841,7 @@ export function buildWorldPackBundleFromTemplate(params: {
         initialWeather: '晨雾',
       },
     ];
-    return { meta, initialState, openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
+    return { meta, scenarios: defaultScenario(initialState), openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
   }
 
   // anomaly_infinite: 规则怪谈与无限流副本
@@ -1023,6 +1041,7 @@ export function buildWorldPackBundleFromTemplate(params: {
   const openings: WorldPackOpening[] = [
     {
       id: 'opening_1',
+      scenarioId: DEFAULT_TEMPLATE_SCENARIO_ID,
       title: '23:00 · 值班护士台',
       description: '日光灯滋滋闪烁，玻璃板下压着泛黄的夜班守则',
       content: `〔副本倒计时 06:00:00 · 零号病房·值班护士台 · 停电阴冷〕\n头顶惨白的日光灯骤然闪了两下，消毒水混合着铁锈的气味扑面而来。护士台玻璃板下压着一张打印字迹略显晕染的《零号病房夜班守则》，墙上的石英钟指针正缓缓逼近十一点半，走廊深处传来极轻的拖鞋擦地声。`,
@@ -1030,5 +1049,5 @@ export function buildWorldPackBundleFromTemplate(params: {
       initialWeather: '停电阴冷',
     },
   ];
-  return { meta, initialState, openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
+  return { meta, scenarios: defaultScenario(initialState), openings, entities: [...buildCoreEntities({ storyFramework, sandboxRules }), ...entities], relations: [] };
 }

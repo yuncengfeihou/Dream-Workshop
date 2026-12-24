@@ -70,7 +70,7 @@ function createTempDir(): string {
 
 function makeTestMeta(): WorldPackMeta {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     protagonistMode: 'customizable',
     id: 'test_wp_v2',
     title: '苍穹测试世界包',
@@ -246,7 +246,7 @@ function makeTestEntities(): WorldPackEntity[] {
 
 async function main() {
   console.log('🧪 启动造梦工坊 v0.6.0 记忆架构与线性时间线回归套件...\n');
-  assert.equal(SAVE_SCHEMA_VERSION, 10, 'SAVE_SCHEMA_VERSION 必须已升至 10（v0.16 应用插件系统落盘）');
+  assert.equal(SAVE_SCHEMA_VERSION, 11, 'SAVE_SCHEMA_VERSION 必须已升至 11（v0.17 Scenario 架构落盘）');
   const tmpDir = createTempDir();
   let wp: WorldPackStore | undefined;
   let store: SaveStore | undefined;
@@ -278,8 +278,8 @@ async function main() {
     const entities = makeTestEntities();
     wp.writeBundle({
       meta,
-      initialState: initState,
-      openings: [{ id: 'op1', title: '开篇', description: 'desc', content: '序幕正文：王都雪落。' }],
+      scenarios: [{ id: 'scenario_default', title: '默认开局', initialState: initState }],
+      openings: [{ scenarioId: 'scenario_default', id: 'op1', title: '开篇', description: 'desc', content: '序幕正文：王都雪落。' }],
       entities,
       relations: [],
     });

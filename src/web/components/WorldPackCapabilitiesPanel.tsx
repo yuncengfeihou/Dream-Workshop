@@ -21,11 +21,13 @@ import type {
   WorldEntityKind,
   WorldPackCapabilities,
   WorldPackMeta,
+  WorldPackScenario,
   WorldRegionDef,
 } from '../../shared/types.js';
 
 interface Props {
   meta: WorldPackMeta;
+  scenarios?: WorldPackScenario[];
   savedRegionAssets?: Record<string, string>;
   savedRegionNames?: string[];
   regionAssetsDraft?: Record<string, string>;
@@ -317,6 +319,7 @@ function CapabilityCard(props: {
 
 export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
   meta,
+  scenarios = [],
   savedRegionAssets,
   savedRegionNames,
   regionAssetsDraft,
@@ -536,6 +539,20 @@ export const WorldPackCapabilitiesPanel: React.FC<Props> = ({
       const nextAssets = { ...assetsMap };
       delete nextAssets[cleanName];
       setAssetsDraft(nextAssets);
+    }
+    if (cleanName && scenarios.length > 0) {
+      const affected = scenarios
+        .filter((sc) => {
+          const st = sc.initialState;
+          if (st.world.region?.trim() === cleanName) return true;
+          if (Object.values(st.characters || {}).some((ch) => ch.region?.trim() === cleanName)) return true;
+          if (Object.values(st.worldEntities || {}).some((we) => we.region?.trim() === cleanName)) return true;
+          return false;
+        })
+        .map((sc) => sc.title);
+      if (affected.length > 0) {
+        onToast?.(`已删除大区「${cleanName}」（已清理背景图）；以下场景初始态仍引用该大区：${affected.join('、')}`);
+      }
     }
   };
 

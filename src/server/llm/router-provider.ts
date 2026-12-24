@@ -58,6 +58,7 @@ export interface RouterRequest {
   state: LiveWorldState;
   worldPack: WorldPackStore;
   currentRegion?: string;
+  scenarioId?: string;
   signal?: AbortSignal;
 }
 
@@ -88,7 +89,7 @@ export class LocalGraphFtsRouterProvider implements RouterProvider {
     const { querySurface, userInputText, sceneMap, entities, state, worldPack } = req;
     const entityScores: Record<string, number> = {};
 
-    const ftsIds = worldPack.searchEntitiesByText(`${userInputText}\n${querySurface}`, 24);
+    const ftsIds = worldPack.searchEntitiesByText(`${userInputText}\n${querySurface}`, 24, req.scenarioId);
     const ftsRankMap = new Map<string, number>();
     ftsIds.forEach((id, idx) => ftsRankMap.set(id, idx + 1));
 

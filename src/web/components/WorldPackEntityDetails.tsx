@@ -19,6 +19,7 @@ import type {
 } from '../../shared/types.js';
 import { estimateTokens, formatTokens } from '../../shared/tokens.js';
 import { DfSelect } from './DfSelect.js';
+import { ScenarioScopeField } from './ScenarioScopeField.js';
 import { WorldPackEntityConditions } from './WorldPackEntityConditions.js';
 import { CATEGORY_LABELS, POLICY_LABELS, TIER_LABELS } from './worldpack-studio-constants.js';
 import type { EntityFieldErrorKey, EntityFieldErrors } from './worldpack-studio-slices.js';
@@ -52,6 +53,7 @@ export interface WorldPackEntityDetailsProps {
   showStoryPhases: boolean;
   showReferenceTimeline: boolean;
   declaredRegions: string[];
+  scenarios: Array<{ id: string; title: string }>;
   onPatch: (patch: Partial<WorldPackEntity>) => void;
   onCommentChange: (comment: string) => void;
   onCategoryChange: (category: EntityCategory) => void;
@@ -90,6 +92,7 @@ export const WorldPackEntityDetails: FC<WorldPackEntityDetailsProps> = ({
   showStoryPhases,
   showReferenceTimeline,
   declaredRegions,
+  scenarios,
   onPatch,
   onCommentChange,
   onCategoryChange,
@@ -203,6 +206,12 @@ export const WorldPackEntityDetails: FC<WorldPackEntityDetailsProps> = ({
           )}
         </div>
       </div>
+
+      <ScenarioScopeField
+        scenarios={scenarios}
+        value={entityDraft.scenarioIds}
+        onChange={(next) => onPatch({ scenarioIds: next })}
+      />
 
       {/* 可折叠的当前存档实时状态对照卡 */}
       {matchedLiveChar && (

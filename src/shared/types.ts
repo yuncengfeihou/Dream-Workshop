@@ -158,6 +158,8 @@ export interface WorldPackEntity {
   id: string;
   comment: string;
   category: EntityCategory;
+  /** 为空/省略表示全场景永久共享；非空仅限指定场景可见（历史互斥前提） */
+  scenarioIds?: string[];
   entityScope: 'single' | 'group';
   minPhase: number;
   maxPhase: number | null;
@@ -185,6 +187,7 @@ export interface WorldPackRelation {
   description: string;
   minPhase: number;
   autoPull?: boolean; // v3：1-hop 强绑定，一端在场/高分激活时 0ms 自动拉起另一端
+  scenarioIds?: string[];
 }
 
 export interface WorldRegionDef {
@@ -194,40 +197,23 @@ export interface WorldRegionDef {
   description?: string;
 }
 
-export interface OpeningCharacterOverride {
-  status?: LifeStatus;
-  role?: string;
-  attitude?: string;
-  delta?: string;
-  location?: string;
-  region?: string;
-  metrics?: Record<string, number>;
-}
-
-export interface OpeningProtagonistOverride {
-  baseAge?: number;
-  age?: number;
-  rankTitle?: string;
-  health?: string;
-  currentFocus?: string;
-  meters?: Record<string, number>;
-}
-
-export interface OpeningInitialStateOverrides {
-  eraDate?: string;
-  phase?: number;
-  protagonist?: OpeningProtagonistOverride;
-  characters?: Record<string, OpeningCharacterOverride>;
+/** 开局场景：承载一种完整、独立的历史时期状态（与共享世界观正交） */
+export interface WorldPackScenario {
+  id: string;
+  title: string;
+  description?: string;
+  initialState: LiveWorldState;
 }
 
 export interface WorldPackOpening {
   id: string;
+  /** 所属开局场景 ID（必填） */
+  scenarioId: string;
   title: string;
   description: string;
   content: string;
   initialLocation?: string;
   initialWeather?: string;
-  initialStateOverrides?: OpeningInitialStateOverrides;
 }
 
 // ==================== Player Persona & Protagonist Mode ====================
@@ -415,6 +401,7 @@ export type StateEffect =
 export interface StoryDirective {
   id: string;
   title: string;
+  scenarioIds?: string[];
   kind: StoryDirectiveKind;
   lifecycle: StoryDirectiveLifecycle;
   priority?: number;
@@ -457,6 +444,8 @@ export interface WorldPackSimulateOverrides {
 
 export interface WorldPackSimulateRequest {
   baseSaveId?: string;
+  scenarioId?: string;
+  openingId?: string;
   draftMeta?: Partial<WorldPackMeta>;
   overrides?: WorldPackSimulateOverrides;
 }
@@ -474,6 +463,8 @@ export interface WorldPackSimulateEntityResult {
 export interface WorldPackSimulateResponse {
   source: 'save_live' | 'initial_state';
   baseSaveId: string | null;
+  scenarioId?: string;
+  openingId?: string;
   currentRegion: string;
   phase: number;
   phaseName: string;
@@ -1660,6 +1651,7 @@ export interface SaveMeta {
   /** 仅管理回合附件增删改（与 timeline/content 严格正交） */
   attachmentRevision: number;
   openingId: string;
+  scenarioId: string;
   persona: SavePersonaSnapshot;
   forkedFromSaveId?: string | null;
   forkedFromTitle?: string | null;

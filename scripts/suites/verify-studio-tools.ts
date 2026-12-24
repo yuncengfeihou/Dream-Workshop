@@ -1,9 +1,9 @@
 /**
  * DreamForge 创作工坊工具链隔离回归测试：pnpm run test:studio-tools
  * 覆盖：
- * - T-Bridge：离线 JSON v5 / Preset v5 校验、插件脚手架与静态检查、越界与重名拦截、鉴权失败 401
- * - T-CLI：真实子进程跑通 health / wp validate / import / list / show / upsert-entity / lint / simulate / preset / plugin
- * - T-MCP：真实 stdin/stdout NDJSON 子进程交互（initialize → ping → tools/list 16 工具 → tools/call → 错误分支）
+ * - T-Bridge：离线 JSON v6 / Preset v5 校验、插件脚手架与静态检查、越界与重名拦截、鉴权失败 401
+ * - T-CLI：真实子进程跑通 health / wp validate / import / list / show / scenarios / upsert-scenario / clone-scenario / delete-scenario / upsert-entity / lint / simulate(--scenario --opening) / preset / plugin
+ * - T-MCP：真实 stdin/stdout NDJSON 子进程交互（initialize → ping → tools/list 17 工具 → tools/call含 df_worldpack_scenarios / df_worldpack_patch / df_worldpack_simulate → 错误分支）
  * 全程使用 os.tmpdir() 隔离目录与临时端口，零真实 data/ 写入。
  */
 import assert from 'node:assert/strict';
@@ -224,7 +224,7 @@ async function main(): Promise<void> {
   // ==================== T-Bridge: 离线校验与插件脚手架 ====================
   console.log('▶ [T-Bridge] 离线校验与插件脚手架...');
   const wpValid = validateWorldPackJson(sampleWp);
-  assert.equal(wpValid.valid, true, '最小 WorldPack JSON v5 应通过离线校验');
+  assert.equal(wpValid.valid, true, '最小 WorldPack JSON v6 应通过离线校验');
   assert.equal(wpValid.lint?.errors.length, 0);
   assert.equal(wpValid.lint?.warnings.length, 0);
 
@@ -330,6 +330,65 @@ async function main(): Promise<void> {
     assert.equal(cliSim.phase, 2);
     assert.equal(cliSim.currentRegion, '上城区');
 
+    // v0.17 Scenario CLI 回归：scenarios / upsert-scenario / clone-scenario / simulate --scenario --opening (空格传参) / delete-scenario
+    const cliScList1 = await cliRun(['wp', 'scenarios', wpId]);
+    assert.equal((cliScList1.scenarios as Array<Record<string, unknown>>).length, 1);
+
+    const scCreateFile = path.join(tempRoot, 'sc-create.json');
+    const scUpdateFile = path.join(tempRoot, 'sc-update.json');
+    const scCloneFile = path.join(tempRoot, 'sc-clone.json');
+    const wpDetailForSc = await cliRun(['wp', 'show', wpId]);
+    const baseSc = (wpDetailForSc.scenarios as Array<Record<string, unknown>>)[0];
+    const baseScId = String(baseSc.id);
+    const fullWpJson = JSON.parse(fs.readFileSync(wpFile, 'utf8')) as {
+      scenarios: Array<{ initialState: Record<string, unknown> }>;
+    };
+    const lateState = structuredClone(fullWpJson.scenarios[0].initialState) as {
+      world: { phase: number; phaseName: string; location: string; region: string };
+    };
+    lateState.world.phase = 2;
+    lateState.world.phaseName = '二阶段';
+    lateState.world.location = '上城区议厅';
+    lateState.world.region = '上城区';
+    fs.writeFileSync(
+      scCreateFile,
+      JSON.stringify({
+        id: 'scenario_cli_late',
+        title: 'CLI 晚期场景',
+        initialState: lateState,
+        firstOpening: {
+          id: 'opening_cli_late',
+          title: 'CLI 晚期开场',
+          content: '上城区议厅夜雨。',
+          initialLocation: '上城区议厅',
+          initialWeather: '雨',
+        },
+      }),
+      'utf8',
+    );
+    const cliScCreated = await cliRun(['wp', 'upsert-scenario', wpId, scCreateFile]);
+    assert.equal((cliScCreated.scenario as Record<string, unknown>).id, 'scenario_cli_late');
+
+    fs.writeFileSync(scUpdateFile, JSON.stringify({ title: 'CLI 晚期场景（已改名）' }), 'utf8');
+    const cliScUpdated = await cliRun(['wp', 'upsert-scenario', wpId, 'scenario_cli_late', scUpdateFile]);
+    assert.equal((cliScUpdated.scenario as Record<string, unknown>).title, 'CLI 晚期场景（已改名）');
+
+    const cliSimScenario = await cliRun([
+      'wp', 'simulate', wpId, '--scenario', 'scenario_cli_late', '--opening', 'opening_cli_late',
+    ]);
+    assert.equal(cliSimScenario.scenarioId, 'scenario_cli_late', '空格传参 --scenario 不得被静默丢弃');
+    assert.equal(cliSimScenario.openingId, 'opening_cli_late', '空格传参 --opening 不得被静默丢弃');
+    assert.equal(cliSimScenario.phase, 2);
+
+    fs.writeFileSync(scCloneFile, JSON.stringify({ id: 'scenario_cli_clone', title: 'CLI 复制场景' }), 'utf8');
+    const cliScCloned = await cliRun(['wp', 'clone-scenario', wpId, baseScId, scCloneFile]);
+    assert.equal((cliScCloned.scenario as Record<string, unknown>).id, 'scenario_cli_clone');
+
+    const cliScDelClone = await cliRun(['wp', 'delete-scenario', wpId, 'scenario_cli_clone']);
+    assert.equal(cliScDelClone.ok, true);
+    const cliScDelLate = await cliRun(['wp', 'delete-scenario', wpId, 'scenario_cli_late']);
+    assert.equal(cliScDelLate.ok, true);
+
     const cliPresetVal = await cliRun(['preset', 'validate', presetFile]);
     assert.equal(cliPresetVal.valid, true);
 
@@ -348,7 +407,7 @@ async function main(): Promise<void> {
 
     // ==================== T-MCP ====================
     console.log('▶ [T-MCP] 真实 stdin/stdout NDJSON 协议交互...');
-    assert.equal(MCP_TOOLS.length, 16, 'MCP 工具总数必须精确为 16 个');
+    assert.equal(MCP_TOOLS.length, 17, 'MCP 工具总数必须精确为 17 个（v0.17 新增 df_worldpack_scenarios）');
 
     await runMcpSession(env, async (send) => {
       const init = await send({
@@ -363,6 +422,7 @@ async function main(): Promise<void> {
       });
       assert.ok(init && isPlainObject(init.result));
       assert.equal(init.result.protocolVersion, '2025-03-26');
+      assert.equal((init.result.serverInfo as Record<string, unknown>)?.version, '0.17.0');
 
       await send({ jsonrpc: '2.0', method: 'notifications/initialized' }, false);
 
@@ -372,7 +432,7 @@ async function main(): Promise<void> {
       const toolsList = await send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
       assert.ok(toolsList && isPlainObject(toolsList.result));
       const tools = toolsList.result.tools as Array<Record<string, unknown>>;
-      assert.equal(tools.length, 16);
+      assert.equal(tools.length, 17);
       for (const tool of tools) {
         assert.ok(typeof tool.name === 'string' && tool.name.length > 0);
         assert.ok(isPlainObject(tool.inputSchema), `工具 ${String(tool.name)} 缺少 inputSchema`);
@@ -458,6 +518,73 @@ async function main(): Promise<void> {
       });
       assert.equal(sim.isError, false);
       assert.equal(sim.data.currentRegion, '旧港区');
+
+      // v0.17 MCP Scenario 回归
+      const mcpScList = await callTool(30, 'df_worldpack_scenarios', { worldPackId: mcpWpId, action: 'list' });
+      assert.equal(mcpScList.isError, false);
+      assert.equal((mcpScList.data.scenarios as Array<unknown>).length, 1);
+
+      const mcpLateState = structuredClone(
+        (sampleWp as { scenarios: Array<{ initialState: Record<string, unknown> }> }).scenarios[0].initialState,
+      ) as { world: { phase: number; phaseName: string; location: string; region: string } };
+      mcpLateState.world.phase = 2;
+      mcpLateState.world.phaseName = '二阶段';
+      mcpLateState.world.location = '上城区钟楼';
+      mcpLateState.world.region = '上城区';
+      const mcpScCreate = await callTool(31, 'df_worldpack_scenarios', {
+        worldPackId: mcpWpId,
+        action: 'create',
+        scenario: {
+          id: 'scenario_mcp_late',
+          title: 'MCP 晚期场景',
+          initialState: mcpLateState,
+          firstOpening: { id: 'opening_mcp_late', title: 'MCP 晚期开场', content: '钟楼寒风。' },
+        },
+      });
+      assert.equal(mcpScCreate.isError, false);
+      assert.equal((mcpScCreate.data.scenario as Record<string, unknown>).id, 'scenario_mcp_late');
+
+      const mcpPatchSc = await callTool(32, 'df_worldpack_patch', {
+        worldPackId: mcpWpId,
+        scenarioId: 'scenario_mcp_late',
+        scenarioPatch: { title: 'MCP 晚期场景（已更新）' },
+      });
+      assert.equal(mcpPatchSc.isError, false);
+      assert.equal(
+        ((mcpPatchSc.data.scenario as Record<string, unknown>)?.scenario as Record<string, unknown>)?.title,
+        'MCP 晚期场景（已更新）',
+      );
+
+      const mcpSimSc = await callTool(33, 'df_worldpack_simulate', {
+        worldPackId: mcpWpId,
+        scenarioId: 'scenario_mcp_late',
+        openingId: 'opening_mcp_late',
+      });
+      assert.equal(mcpSimSc.isError, false);
+      assert.equal(mcpSimSc.data.scenarioId, 'scenario_mcp_late');
+      assert.equal(mcpSimSc.data.openingId, 'opening_mcp_late');
+      assert.equal(mcpSimSc.data.phase, 2);
+
+      const mcpScClone = await callTool(34, 'df_worldpack_scenarios', {
+        worldPackId: mcpWpId,
+        action: 'clone',
+        scenarioId: 'scenario_mcp_late',
+        cloneOptions: { id: 'scenario_mcp_clone', title: 'MCP 克隆场景' },
+      });
+      assert.equal(mcpScClone.isError, false);
+
+      const mcpScDel1 = await callTool(35, 'df_worldpack_scenarios', {
+        worldPackId: mcpWpId,
+        action: 'delete',
+        scenarioId: 'scenario_mcp_clone',
+      });
+      assert.equal(mcpScDel1.isError, false);
+      const mcpScDel2 = await callTool(36, 'df_worldpack_scenarios', {
+        worldPackId: mcpWpId,
+        action: 'delete',
+        scenarioId: 'scenario_mcp_late',
+      });
+      assert.equal(mcpScDel2.isError, false);
 
       const plist = await callTool(19, 'df_preset_list', {});
       assert.equal(plist.isError, false);

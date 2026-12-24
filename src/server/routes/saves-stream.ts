@@ -9,6 +9,7 @@ import {
   isEntityRegionCompatible,
   resolveStickyCurrentRegion,
 } from '../engine/context/entity-gate.js';
+import { filterWorldPackForScenario } from '../../shared/opening-state.js';
 import { getSaveRuntimeWorldPackMeta } from '../engine/opening-state.js';
 import { SaveBusyError, TurnAbortedError } from '../engine/orchestrator.js';
 import { repairProseWithCritic } from '../engine/pass3-aftermath.js';
@@ -214,8 +215,12 @@ export function registerSaveStreamRoutes(deps: SaveStreamRouteDeps): void {
           worldPackId: meta.worldPackId,
         })?.preset;
         if (!preset) throw new SaveLifecycleHttpError('Preset not found', 404);
-        const allEntities = wp.listEntities();
-        const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), allEntities, turn.id);
+        const scopedWp = filterWorldPackForScenario(
+          { meta: wp.getMeta(), entities: wp.listEntities() },
+          meta.scenarioId,
+        );
+        const allEntities = scopedWp.entities;
+        const wpMeta = getSaveRuntimeWorldPackMeta(store, scopedWp.meta, allEntities, turn.id);
         const stateAtTurn = store.projectStateAt(turn.id, {
           meta: wpMeta,
           allEntities,

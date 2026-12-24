@@ -1,15 +1,15 @@
 ---
 name: dreamforge-worldpack
 description: >-
-  Guides creation, refinement, and validation of DreamForge (造梦工坊) WorldPack JSON v5
+  Guides creation, refinement, and validation of DreamForge (造梦工坊) WorldPack JSON v6
   assets (original worlds or novel adaptations). Use when asked to design a WorldPack,
-  create entities/relations/openings/directives/custom modules, or run lint/simulate
+  create scenarios/entities/relations/openings/directives/custom modules, or run lint/simulate
   verification via df CLI or MCP.
 ---
 
 # DreamForge 世界包创作技能（dreamforge-worldpack）
 
-本技能负责把创意或小说设定转化为高质量、可直接导入运行的 **WorldPack JSON v5**（`format: "dreamforge-worldpack-json"`, `version: 5`）。
+本技能负责把创意或小说设定转化为高质量、可直接导入运行的 **WorldPack JSON v6**（`format: "dreamforge-worldpack-json"`, `version: 6`，含 `scenarios[]` 独立开局场景）。
 
 > **构思与设计方法真源**：[原创设定集创作方法论与范式指南.md](../../../docs/guides/原创设定集创作方法论与范式指南.md)（确定三类路线、五层构建、12 维底层完备性与留白边界）
 > **对照式实战教材**：[长篇自由推演设定集创作实战指南.md](../../../docs/guides/长篇自由推演设定集创作实战指南.md)（8 个脱敏反例拆解，避免偷薄设定、势力静态化、多开局串线与伪弧线）
@@ -34,7 +34,8 @@ description: >-
 3. **关系图谱、势力运转、弧线骨架与多开场白（按题材分级适用）**：
    - *【长篇/群像/经营题材适用，双人日常或密室短篇可标记不适用】*：势力一势力一词条并满足「主角闭关半年仍能推进」测试（核心诉求/正在行动/利益冲突）；`relations` 保留配角彼此独立关系与现实两难；具象往事/人情旧债优先落为 `openLoops`（`dormant` 静置）；中长期弧线须含多步可查入口、多方立场分化与冷处理/绕路分支，而非一条定时触发提示。**严禁为凑检查表对轻题材硬塞无关势力、配角或旧债。**
    - 强绑定组合在 `relations` 设 `autoPull: true`，主角端点直接写 `{{user}}`。
-   - `openings` 至少 1 条（第 1 条为默认开局），正文支持 `{{user}}`；现行 `v0.16.0` 的 `initialStateOverrides` **仅适合同一时间点换切入点**，跨时间段多起点须慎防 `cse.situational / openLoops / epistemicFacts` 串线污染（`v0.17.0` 独立 `Scenario` 机制上线前切勿强行用补丁硬拼）。
+   - **共享世界设定 + 独立开局场景（Scenario）**：`scenarios[]` 至少 1 个，每个场景持有完整独立的 `initialState`（`world / protagonist / characters[*].cse / worldEntities / modules / openLoops / epistemicFacts` 全部独立）；`openings[]` 必填 `scenarioId` 绑定所属场景，仅保留 `initialLocation` / `initialWeather` 局部落点，正文支持 `{{user}}`；每个场景至少保留 1 条开场白；旧 `initialStateOverrides` 已彻底移除，严禁再用局部补丁拼跨时期起点。
+   - **场景可见性 `scenarioIds`**：共享稳定基因（世界公理 / 地理 / 通用机构）保持 `scenarioIds` 省略或 `[]`（永久全场景共享，含未来新建场景）；仅属某一时期的历史前提词条 / 关系 / `storyDirectives` 写 `scenarioIds: ["<场景 ID>"]`；**严禁把用户手动全选当前已有场景自动压缩成 `[]`**。
 4. **轻量玩法机制**：
    - 自定义模块 `customModules` 仅选 3 种扁平容器：`kv_map` / `metric_map` / `item_list`；无 `activeWhen` 且 `showInPrompt !== false` 的常驻模块控制在 **≤ 4 个**。
    - `storyDirectives` 中 `exclusiveGroup` 仅用于 `once`；`onFireEffects` 仅用于 `once` / `until_resolved`（`persistent` 严禁挂载）。
@@ -48,22 +49,23 @@ description: >-
 优先使用仓库薄工具链完成闭环（绝不直连 SQLite）：
 
 ```bash
-# 1. 离线校验 Zod + 23 项 Linter（无需启动服务端）
+# 1. 离线校验 Zod + 26 项 Linter（无需启动服务端）
 pnpm run df -- wp validate ./worldpack.json
 
 # 2. 导入并查看体检结果（确认 error = 0，并逐项排查 warn）
 pnpm run df -- wp import ./worldpack.json --json
 pnpm run df -- wp lint <worldPackId>
 
-# 3. 0 模型费规则试演（至少覆盖开局、跨区与关键阈值态）
-pnpm run df -- wp simulate <worldPackId>
-pnpm run df -- wp simulate <worldPackId> --phase 2 --region <大区名>
+# 3. 场景管理与 0 模型费规则试演（至少覆盖每个场景/开场白、跨区与关键阈值态）
+pnpm run df -- wp scenarios <worldPackId>
+pnpm run df -- wp simulate <worldPackId> --scenario <场景ID> --opening <开场白ID>
+pnpm run df -- wp simulate <worldPackId> --scenario <场景ID> --phase 2 --region <大区名>
 
 # 4. 增量修改单条/批量词条（无需重传全量文件）
 pnpm run df -- wp upsert-entity <worldPackId> ./entities.json
 ```
 
-若通过 MCP 接入，依次调用：`df_worldpack_validate_json` → `df_worldpack_import_json` → `df_worldpack_lint` → `df_worldpack_simulate`（增量修改用 `df_worldpack_patch` / `df_worldpack_entities` / `df_worldpack_relations` / `df_worldpack_openings`）。
+若通过 MCP 接入，依次调用：`df_worldpack_validate_json` → `df_worldpack_import_json` → `df_worldpack_lint` → `df_worldpack_simulate`（场景管理用 `df_worldpack_scenarios`；增量修改用 `df_worldpack_patch` / `df_worldpack_entities` / `df_worldpack_relations` / `df_worldpack_openings`，支持 `scenarioId` / `openingId`）。
 
 ---
 
@@ -72,12 +74,12 @@ pnpm run df -- wp upsert-entity <worldPackId> ./entities.json
 **一级｜引擎契约与数据安全（所有作品强制）**
 - [ ] `df wp validate` 返回 `valid: true` 且 `errors = 0`；
 - [ ] `always` 词条全部无易变条件；`auto` 词条至少有 `attachedLocations` 或 `triggers`；
-- [ ] 共享静态词条不含跨时间点既成历史（严格区分共享基因 / 开局历史 / `canonArcHints` 参考 / 存档实际经历）；
+- [ ] 共享静态词条不含跨时间点既成历史（严格区分共享基因 / 场景 `initialState` 既成历史 / `canonArcHints` 参考 / 存档实际经历）；跨时期差异全部落为独立 `scenarios[]`，历史前提词条/关系/指令用 `scenarioIds` 精确隔离；
 - [ ] 所有主角自指文本已用 `{{user}}` / `{{protagonist}}`。
 
 **二级｜世界观一致性与开局隔离（所有相关作品强制）**
 - [ ] 已按题材完成基础设定底座核对（含力量上限、特殊机制高阶交互边界与「远处定框架，近处写细节」）；
-- [ ] `df wp simulate` 验证关键阶段/大区，且**对每个对外开场白单独核验真实建档状态防污染**（明确标注：0 费试演不等同于真模型多回合实玩验收）。
+- [ ] `df wp simulate --scenario <id> --opening <id>` 验证每个场景/开场白的关键阶段/大区，且**对每个对外场景单独核验真实建档状态（`characters[*].cse.situational` / `openLoops` / `epistemicFacts` / `worldEntities` / `modules`）防串线污染**（明确标注：0 费试演不等同于真模型多回合实玩验收）。
 
 **三级｜长篇 / 群像 / 势力经营创作经验（按题材适用，不适用项可显式标 `N/A`）**
 - [ ] 势力满足“闭关半年运转测试”，关系网含独立于主角的配角互连边，具体人情旧债已入 `openLoops`，中长期弧线具备多步骨架。

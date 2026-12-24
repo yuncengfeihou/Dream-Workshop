@@ -46,10 +46,9 @@ import {
   type WorldPackLintReport,
 } from '../../shared/worldpack-linter.js';
 import { buildWidgetSnapshot } from '../../shared/widget-sdk.js';
-import { normalizeOpeningInitialStateOverrides } from '../../shared/opening-state.js';
 import { scanProtagonistRenameReferences } from '../../shared/protagonist-rename.js';
 import { estimateTokens } from '../../shared/tokens.js';
-import { api, type SaveListItem, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
+import { api, ApiHttpError, type SaveListItem, type WorldPackDetailPayload, type WorldPackListItem } from '../api.js';
 import { DfSelect } from './DfSelect.js';
 import { DialogModal, useConfirmDialog, useEscapeKey } from './DialogModal.js';
 import {
@@ -63,7 +62,12 @@ import { SandboxWidgetFrame } from './SandboxWidgetFrame.js';
 import { WorldPackConfigPanel } from './WorldPackConfigPanel.js';
 import { WorldPackMechanicsPanel, type MechanicsPanelKey } from './WorldPackMechanicsPanel.js';
 import { WorldPackOpeningDrawer } from './WorldPackOpeningDrawer.js';
-import { WorldPackOpeningPanel } from './WorldPackOpeningPanel.js';
+import {
+  WorldPackOpeningPanel,
+  type CloneScenarioPayload,
+  type NewScenarioPayload,
+  type ScenarioDraft,
+} from './WorldPackOpeningPanel.js';
 import { WorldPackSimulatorPanel } from './WorldPackSimulatorPanel.js';
 import { WorldPackEntitiesTab } from './WorldPackEntitiesTab.js';
 import { WorldPackEntityDetails } from './WorldPackEntityDetails.js';
@@ -72,7 +76,6 @@ import { WorldPackRelationDrawer } from './WorldPackRelationDrawer.js';
 import { POLICY_LABELS, VISIBILITY_LABELS } from './worldpack-studio-constants.js';
 import type { StudioJumpRequest } from './StudioWorkspace.js';
 import {
-  buildInitialStatePatchPayload,
   extractConfigMetaSlice,
   extractMechanicsMetaSlice,
   extractMetaFormSlice,
@@ -308,6 +311,8 @@ export const WorldPackStudio: React.FC<Props> = ({
         setMetaDraft(null);
         setRegionAssetsDraft({});
         setInitialStateDraft(null);
+        setActiveScenarioId('');
+        setScenarioDraft(null);
         setEntityDraft(null);
         setOpeningDraft(null);
         setWidgetDraft(null);
@@ -361,6 +366,9 @@ export const WorldPackStudio: React.FC<Props> = ({
   const [savingMeta, setSavingMeta] = useState(false);
   const [initialStateDraft, setInitialStateDraft] = useState<LiveWorldState | null>(null);
   const [savingInitialState, setSavingInitialState] = useState(false);
+  const [activeScenarioId, setActiveScenarioId] = useState<string>('');
+  const [scenarioDraft, setScenarioDraft] = useState<ScenarioDraft | null>(null);
+  const [expandInitialStateNonce, setExpandInitialStateNonce] = useState(0);
   const [jevConfigured, setJevConfigured] = useState<boolean | null>(null);
 
   // Realtime Lint state
@@ -385,6 +393,8 @@ export const WorldPackStudio: React.FC<Props> = ({
   selectedEntityIdRef.current = selectedEntityId;
   const selectedOpeningIdRef = useRef<string | null>(selectedOpeningId);
   selectedOpeningIdRef.current = selectedOpeningId;
+  const activeScenarioIdRef = useRef<string>(activeScenarioId);
+  activeScenarioIdRef.current = activeScenarioId;
   const selectedWidgetIdRef = useRef<string | null>(selectedWidgetId);
   selectedWidgetIdRef.current = selectedWidgetId;
 
@@ -557,6 +567,17 @@ export const WorldPackStudio: React.FC<Props> = ({
     const target = detail.openings.find((o) => o.id === openingDrawerIntent.openingId);
     setOpeningDrawerIntent(null);
     if (!target) return;
+    if (target.scenarioId && target.scenarioId !== activeScenarioId) {
+      const targetScenario = detail.scenarios.find((sc) => sc.id === target.scenarioId);
+      if (targetScenario) {
+        setActiveScenarioId(targetScenario.id);
+        setScenarioDraft({
+          title: targetScenario.title,
+          description: targetScenario.description || '',
+        });
+        setInitialStateDraft(structuredClone(targetScenario.initialState));
+      }
+    }
     if (selectedOpeningId === target.id && !openingIsNew && openingDirtyRef.current) {
       setOpeningDrawerOpen(true);
       return;
@@ -565,7 +586,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     setSelectedOpeningId(target.id);
     setOpeningDraft(structuredClone(target));
     setOpeningDrawerOpen(true);
-  }, [openingDrawerIntent, detail, selectedWpId, selectedOpeningId, openingIsNew]);
+  }, [openingDrawerIntent, detail, selectedWpId, selectedOpeningId, openingIsNew, activeScenarioId]);
 
   const runLintCheck = useCallback(
     async (
@@ -606,6 +627,8 @@ export const WorldPackStudio: React.FC<Props> = ({
         setDetail(null);
         setMetaDraft(null);
         setInitialStateDraft(null);
+        setActiveScenarioId('');
+        setScenarioDraft(null);
         setSelectedEntityId(null);
         setEntityDraft(null);
         setIsNewEntity(false);
@@ -631,7 +654,16 @@ export const WorldPackStudio: React.FC<Props> = ({
         setOpeningOrderDraft(res.openings.map((opening) => opening.id));
         setMetaDraft(structuredClone(res.meta));
         setRegionAssetsDraft(res.meta.uiConfig?.regionAssets ? { ...res.meta.uiConfig.regionAssets } : {});
-        setInitialStateDraft(structuredClone(res.initialState));
+        const nextScenarioId =
+          preserveSelection &&
+          activeScenarioIdRef.current &&
+          res.scenarios.some((sc) => sc.id === activeScenarioIdRef.current)
+            ? activeScenarioIdRef.current
+            : res.scenarios[0]?.id || '';
+        const activeSc = res.scenarios.find((sc) => sc.id === nextScenarioId) || res.scenarios[0] || null;
+        setActiveScenarioId(activeSc?.id || '');
+        setScenarioDraft(activeSc ? { title: activeSc.title, description: activeSc.description || '' } : null);
+        setInitialStateDraft(activeSc ? structuredClone(activeSc.initialState) : null);
         setRelEditing(null);
         setRelIsNew(false);
         setRelFocusName(null);
@@ -684,6 +716,8 @@ export const WorldPackStudio: React.FC<Props> = ({
           setMetaDraft(null);
           setRegionAssetsDraft({});
           setInitialStateDraft(null);
+          setActiveScenarioId('');
+          setScenarioDraft(null);
           setSelectedEntityId(null);
           setEntityDraft(null);
           setIsNewEntity(false);
@@ -931,21 +965,47 @@ export const WorldPackStudio: React.FC<Props> = ({
   const mechanicsCombinedDirty = mechanicsMetaDirty || regionAssetsDirty;
   const metaDirty = configMetaDirty || openingMetaDirty || mechanicsCombinedDirty;
 
+  const activeScenario = useMemo(
+    () => detail?.scenarios.find((sc) => sc.id === activeScenarioId) || detail?.scenarios[0] || null,
+    [detail?.scenarios, activeScenarioId],
+  );
+  const previewScenarios = useMemo(() => {
+    if (!detail) return [];
+    return detail.scenarios.map((sc) =>
+      sc.id === activeScenario?.id
+        ? {
+            ...sc,
+            title: scenarioDraft?.title.trim() || sc.title,
+            description: scenarioDraft?.description.trim() || undefined,
+            initialState: initialStateDraft || sc.initialState,
+          }
+        : sc,
+    );
+  }, [detail, activeScenario?.id, scenarioDraft, initialStateDraft]);
+
+  const scenarioDirty = useMemo(() => {
+    if (!scenarioDraft || !activeScenario) return false;
+    return (
+      scenarioDraft.title.trim() !== activeScenario.title ||
+      (scenarioDraft.description || '').trim() !== (activeScenario.description || '')
+    );
+  }, [scenarioDraft, activeScenario]);
+
   const initialStateDirty = useMemo(() => {
-    if (!initialStateDraft || !detail) return false;
-    return JSON.stringify(initialStateDraft) !== JSON.stringify(detail.initialState);
-  }, [initialStateDraft, detail]);
+    if (!initialStateDraft || !activeScenario) return false;
+    return JSON.stringify(initialStateDraft) !== JSON.stringify(activeScenario.initialState);
+  }, [initialStateDraft, activeScenario]);
 
   const currentMetaTabDirty =
     tab === 'mechanics'
       ? mechanicsCombinedDirty
       : tab === 'opening'
-        ? openingMetaDirty || initialStateDirty || openingOrderDirty
+        ? openingMetaDirty || initialStateDirty || scenarioDirty || openingOrderDirty
         : tab === 'config'
           ? configMetaDirty
           : false;
 
-  const hasAnyDirtyDraft = entityDirty || openingDirty || openingOrderDirty || relDirty || widgetDirty || metaDirty || initialStateDirty;
+  const hasAnyDirtyDraft = entityDirty || openingDirty || openingOrderDirty || relDirty || widgetDirty || metaDirty || initialStateDirty || scenarioDirty;
   const dirtyLabel = entityDirty
     ? '设定词条'
     : openingDirty
@@ -964,7 +1024,9 @@ export const WorldPackStudio: React.FC<Props> = ({
                 ? '玩法与规则'
                 : initialStateDirty
                   ? '开局初始状态'
-                  : null;
+                  : scenarioDirty
+                    ? '开局场景'
+                    : null;
   const dirtyRef = useRef<string | null>(dirtyLabel);
   dirtyRef.current = dirtyLabel;
 
@@ -1022,6 +1084,22 @@ export const WorldPackStudio: React.FC<Props> = ({
       });
       if (!confirmed) return false;
       setOpeningOrderDraft((detail?.openings || []).map((opening) => opening.id));
+    }
+    if (
+      (initialStateDirty || scenarioDirty) &&
+      req.openingId &&
+      (!req.worldPackId || req.worldPackId === selectedWpId)
+    ) {
+      const jumpOpening = detail?.openings.find((o) => o.id === req.openingId);
+      if (jumpOpening && jumpOpening.scenarioId && jumpOpening.scenarioId !== activeScenarioId) {
+        const confirmed = await confirm({
+          title: '放弃当前场景修改？',
+          description: '目标开场白属于其他开局场景，当前场景有未保存修改，确认放弃并跳转？',
+          confirmText: '放弃并跳转',
+          tone: 'danger',
+        });
+        if (!confirmed) return false;
+      }
     }
     if (openingDirty) {
       const switchingOpening = Boolean(
@@ -1525,20 +1603,19 @@ export const WorldPackStudio: React.FC<Props> = ({
     const seq = wpLoadSeqRef.current;
     setSavingOpening(true);
     try {
-      const normalizedOverrides = normalizeOpeningInitialStateOverrides(openingDraft.initialStateOverrides);
       const openingPayload = {
         ...openingDraft,
+        scenarioId: openingDraft.scenarioId || activeScenario?.id || '',
         initialLocation: openingDraft.initialLocation?.trim() ? openingDraft.initialLocation.trim() : null,
         initialWeather: openingDraft.initialWeather?.trim() ? openingDraft.initialWeather.trim() : null,
-        initialStateOverrides: normalizedOverrides ?? null,
       };
       const preLint = await runLintCheck(targetWpId, {
         ...(metaDirty && metaDraft ? { meta: extractMetaFormSlice(metaDraft) } : {}),
         opening: {
           ...openingDraft,
+          scenarioId: openingPayload.scenarioId,
           initialLocation: openingPayload.initialLocation || undefined,
           initialWeather: openingPayload.initialWeather || undefined,
-          initialStateOverrides: normalizedOverrides,
         },
       });
       if (seq !== wpLoadSeqRef.current) return;
@@ -1596,6 +1673,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
     const fresh: WorldPackOpening = {
       id: `opening_${Date.now().toString(36)}`,
+      scenarioId: activeScenario?.id || detail?.scenarios[0]?.id || '',
       title: '新开场白',
       description: '开局简介',
       content: '〔时空 · 地点 · 天气〕\n在这里书写开篇序幕正文……',
@@ -1616,6 +1694,26 @@ export const WorldPackStudio: React.FC<Props> = ({
         tone: 'danger',
       });
       if (!confirmed) return;
+    }
+    if (opening.scenarioId && opening.scenarioId !== activeScenarioId) {
+      if (initialStateDirty || scenarioDirty) {
+        const confirmed = await confirm({
+          title: '放弃当前场景修改？',
+          description: '当前场景有未保存修改，确认放弃并切换到该开场白所属场景？',
+          confirmText: '放弃并切换',
+          tone: 'danger',
+        });
+        if (!confirmed) return;
+      }
+      const targetScenario = detail?.scenarios.find((sc) => sc.id === opening.scenarioId);
+      if (targetScenario) {
+        setActiveScenarioId(targetScenario.id);
+        setScenarioDraft({
+          title: targetScenario.title,
+          description: targetScenario.description || '',
+        });
+        setInitialStateDraft(structuredClone(targetScenario.initialState));
+      }
     }
     setOpeningIsNew(false);
     setSelectedOpeningId(opening.id);
@@ -1668,7 +1766,8 @@ export const WorldPackStudio: React.FC<Props> = ({
       setDetail((prev) => {
         if (!prev || prev.meta.id !== targetWpId) return prev;
         const remaining = prev.openings.filter((o) => o.id !== opId);
-        const nextFirst = remaining[0] || null;
+        const nextFirst =
+          remaining.find((o) => o.scenarioId === activeScenarioId) || remaining[0] || null;
         setSelectedOpeningId(nextFirst?.id || null);
         setOpeningDraft(nextFirst ? structuredClone(nextFirst) : null);
         setOpeningIsNew(false);
@@ -1713,6 +1812,252 @@ export const WorldPackStudio: React.FC<Props> = ({
     }
   };
 
+  const handleSelectScenario = async (scenarioId: string): Promise<boolean> => {
+    if (!detail) return false;
+    if (scenarioId === activeScenarioId) return true;
+    const target = detail.scenarios.find((sc) => sc.id === scenarioId);
+    if (!target) return false;
+    if (initialStateDirty || scenarioDirty || openingDirty) {
+      const confirmed = await confirm({
+        title: '切换开局场景？',
+        description: '当前场景或开场白有未保存修改，确认放弃并切换到目标场景？',
+        confirmText: '放弃并切换',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+    }
+    setActiveScenarioId(target.id);
+    setScenarioDraft({ title: target.title, description: target.description || '' });
+    setInitialStateDraft(structuredClone(target.initialState));
+    const firstOpening = detail.openings.find((o) => o.scenarioId === target.id) || null;
+    setSelectedOpeningId(firstOpening?.id || null);
+    setOpeningDraft(firstOpening ? structuredClone(firstOpening) : null);
+    setOpeningIsNew(false);
+    setOpeningDrawerOpen(false);
+    return true;
+  };
+
+  const handleCreateScenario = async (payload: NewScenarioPayload): Promise<boolean> => {
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return false;
+    }
+    if (initialStateDirty || scenarioDirty || openingDirty) {
+      const confirmed = await confirm({
+        title: '放弃未保存修改？',
+        description: '创建新场景后将自动切换至新场景，当前场景或开场白的未保存修改将丢失，是否继续？',
+        confirmText: '继续创建',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+    }
+    const seq = wpLoadSeqRef.current;
+    try {
+      const res = await api.createWorldPackScenario(targetWpId, payload);
+      if (seq !== wpLoadSeqRef.current) return false;
+      setDetail((prev) =>
+        prev && prev.meta.id === targetWpId
+          ? {
+              ...prev,
+              scenarios: [...prev.scenarios, res.scenario],
+              openings: [...prev.openings, res.opening],
+            }
+          : prev,
+      );
+      setOpeningOrderDraft((prev) => [...prev, res.opening.id]);
+      setActiveScenarioId(res.scenario.id);
+      setScenarioDraft({ title: res.scenario.title, description: res.scenario.description || '' });
+      setInitialStateDraft(structuredClone(res.scenario.initialState));
+      setSelectedOpeningId(res.opening.id);
+      setOpeningDraft(structuredClone(res.opening));
+      setOpeningIsNew(false);
+      await onWorldPackChanged();
+      showToast(`已创建开局场景「${res.scenario.title}」`);
+      return true;
+    } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return false;
+      pushError('创作工坊', '创建开局场景失败', err);
+      return false;
+    }
+  };
+
+  const handleCloneScenario = async (sourceScenarioId: string, payload: CloneScenarioPayload): Promise<boolean> => {
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return false;
+    }
+    if (initialStateDirty || scenarioDirty || openingDirty) {
+      const confirmed = await confirm({
+        title: '放弃未保存修改？',
+        description: '复制场景后将自动切换至新场景，当前场景或开场白的未保存修改将丢失，是否继续？',
+        confirmText: '继续复制',
+        tone: 'danger',
+      });
+      if (!confirmed) return false;
+    }
+    const seq = wpLoadSeqRef.current;
+    try {
+      const res = await api.cloneWorldPackScenario(targetWpId, sourceScenarioId, payload);
+      if (seq !== wpLoadSeqRef.current) return false;
+      setDetail((prev) =>
+        prev && prev.meta.id === targetWpId
+          ? {
+              ...prev,
+              scenarios: [...prev.scenarios, res.scenario],
+              openings: [...prev.openings, ...res.openings],
+            }
+          : prev,
+      );
+      setOpeningOrderDraft((prev) => [...prev, ...res.openings.map((o) => o.id)]);
+      setActiveScenarioId(res.scenario.id);
+      setScenarioDraft({ title: res.scenario.title, description: res.scenario.description || '' });
+      setInitialStateDraft(structuredClone(res.scenario.initialState));
+      const firstOpening = res.openings[0] || null;
+      setSelectedOpeningId(firstOpening?.id || null);
+      setOpeningDraft(firstOpening ? structuredClone(firstOpening) : null);
+      setOpeningIsNew(false);
+      await onWorldPackChanged();
+      showToast(`已复制开局场景「${res.scenario.title}」`);
+      return true;
+    } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return false;
+      pushError('创作工坊', '复制开局场景失败', err);
+      return false;
+    }
+  };
+
+  const handleDeleteScenario = async (scenarioId: string) => {
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId || !detail) {
+      rejectUnverifiedTarget();
+      return;
+    }
+    const confirmed = await confirm({
+      title: '删除开局场景？',
+      description: '将同时删除该场景下全部开场白；若仍被存档引用或存在独占资产将被服务端拦截。',
+      confirmText: '确认删除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    const seq = wpLoadSeqRef.current;
+    try {
+      await api.deleteWorldPackScenario(targetWpId, scenarioId);
+      if (seq !== wpLoadSeqRef.current) return;
+      const stripDeletedScenarioId = (ids?: string[]): string[] | undefined => {
+        if (!Array.isArray(ids) || ids.length === 0) return ids;
+        const next = ids.filter((id) => id !== scenarioId);
+        return next.length > 0 ? next : undefined;
+      };
+      const stripDirectives = (list?: WorldPackMeta['storyDirectives']) =>
+        list?.map((d) => {
+          const nextIds = stripDeletedScenarioId(d.scenarioIds);
+          if (nextIds === d.scenarioIds) return d;
+          const rest = { ...d };
+          if (nextIds) rest.scenarioIds = nextIds;
+          else delete rest.scenarioIds;
+          return rest;
+        });
+      const stripRecord = <T extends { scenarioIds?: string[] }>(item: T): T => {
+        const nextIds = stripDeletedScenarioId(item.scenarioIds);
+        if (nextIds === item.scenarioIds) return item;
+        const rest = { ...item };
+        if (nextIds) rest.scenarioIds = nextIds;
+        else delete rest.scenarioIds;
+        return rest;
+      };
+      const remainingScenarios = detail.scenarios.filter((sc) => sc.id !== scenarioId);
+      const remainingOpenings = detail.openings.filter((o) => o.scenarioId !== scenarioId);
+      setDetail((prev) =>
+        prev && prev.meta.id === targetWpId
+          ? {
+              ...prev,
+              scenarios: remainingScenarios,
+              openings: remainingOpenings,
+              entities: prev.entities.map(stripRecord),
+              relations: prev.relations.map(stripRecord),
+              meta: prev.meta.storyDirectives
+                ? { ...prev.meta, storyDirectives: stripDirectives(prev.meta.storyDirectives) }
+                : prev.meta,
+            }
+          : prev,
+      );
+      setMetaDraft((prev) =>
+        prev && prev.storyDirectives
+          ? { ...prev, storyDirectives: stripDirectives(prev.storyDirectives) }
+          : prev,
+      );
+      setEntityDraft((prev) => (prev ? stripRecord(prev) : prev));
+      setRelEditing((prev) => (prev ? stripRecord(prev) : prev));
+      setOpeningOrderDraft((prev) => prev.filter((id) => remainingOpenings.some((o) => o.id === id)));
+      if (scenarioId === activeScenarioId) {
+        const nextScenario = remainingScenarios[0] || null;
+        setActiveScenarioId(nextScenario?.id || '');
+        setScenarioDraft(
+          nextScenario ? { title: nextScenario.title, description: nextScenario.description || '' } : null,
+        );
+        setInitialStateDraft(nextScenario ? structuredClone(nextScenario.initialState) : null);
+        const nextOpening = remainingOpenings.find((o) => o.scenarioId === nextScenario?.id) || null;
+        setSelectedOpeningId(nextOpening?.id || null);
+        setOpeningDraft(nextOpening ? structuredClone(nextOpening) : null);
+        setOpeningIsNew(false);
+      }
+      void api
+        .lintWorldPack(targetWpId)
+        .then(({ report }) => {
+          if (seq === wpLoadSeqRef.current) setLintReport(report);
+        })
+        .catch(() => undefined);
+      await onWorldPackChanged();
+      showToast('已删除开局场景');
+    } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
+      if (err instanceof ApiHttpError && err.status === 409 && err.data && typeof err.data === 'object') {
+        const data = err.data as {
+          referencingSaves?: Array<{ saveId: string; title: string; forkedFromSaveId?: string | null }>;
+          blockingAssets?: Array<{ kind: 'entity' | 'relation' | 'directive'; id: string; label: string }>;
+        };
+        if (Array.isArray(data.referencingSaves) && data.referencingSaves.length > 0) {
+          const names = data.referencingSaves
+            .map((s) => `${s.title}${s.forkedFromSaveId ? '（分叉）' : ''}`)
+            .join('、');
+          pushError('创作工坊', '删除开局场景被拦截', `${err.message}：${names}`);
+          return;
+        }
+        if (Array.isArray(data.blockingAssets) && data.blockingAssets.length > 0) {
+          const kindMap = { entity: '词条', relation: '关系', directive: '指令' } as const;
+          const list = data.blockingAssets
+            .slice(0, 12)
+            .map((a) => `[${kindMap[a.kind]}] ${a.label}`)
+            .join('、');
+          const suffix = data.blockingAssets.length > 12 ? ` 等 ${data.blockingAssets.length} 项` : '';
+          pushError('创作工坊', '删除开局场景被拦截', `${err.message}：${list}${suffix}`);
+          return;
+        }
+      }
+      pushError('创作工坊', '删除开局场景失败', err);
+    }
+  };
+
+  const handleReorderScenarios = async (orderedIds: string[]) => {
+    const targetWpId = resolveActiveTargetWpId();
+    if (!targetWpId) {
+      rejectUnverifiedTarget();
+      return;
+    }
+    const seq = wpLoadSeqRef.current;
+    try {
+      const { scenarios } = await api.reorderWorldPackScenarios(targetWpId, orderedIds);
+      if (seq !== wpLoadSeqRef.current) return;
+      setDetail((prev) => (prev && prev.meta.id === targetWpId ? { ...prev, scenarios } : prev));
+      await onWorldPackChanged();
+    } catch (err) {
+      if (seq !== wpLoadSeqRef.current) return;
+      pushError('创作工坊', '调整场景顺序失败', err);
+    }
+  };
+
   const handleSaveMeta = async (options?: {
     saveInitialState?: boolean;
     silent?: boolean;
@@ -1730,7 +2075,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     } else if (scope === 'config') {
       if (!configMetaDirty) return false;
     } else if (scope === 'opening') {
-      if (!openingMetaDirty && !initialStateDirty && !openingOrderDirty && !options?.saveInitialState) return false;
+      if (!openingMetaDirty && !initialStateDirty && !scenarioDirty && !openingOrderDirty && !options?.saveInitialState) return false;
     }
     const prevTitle = detail.meta.title.trim();
     const seq = wpLoadSeqRef.current;
@@ -1740,6 +2085,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       let savedLabel = '作品档案';
       let metaSaved = false;
       let initialStateSaved = false;
+      let scenarioSaved = false;
       let orderSaved = false;
 
       if (scope === 'config') {
@@ -1780,12 +2126,20 @@ export const WorldPackStudio: React.FC<Props> = ({
             : null;
         const previewInitialState = initialStateDraft
           ? structuredClone(initialStateDraft)
-          : structuredClone(detail.initialState);
+          : activeScenario
+            ? structuredClone(activeScenario.initialState)
+            : null;
+        if (!previewInitialState || !activeScenario) {
+          pushError('主角与开局', '缺少开局场景', '请先创建或加载开局场景后再保存');
+          return false;
+        }
 
         if (protagonistRename) {
           const impact = scanProtagonistRenameReferences({
             meta: metaDraft,
-            initialState: previewInitialState,
+            scenarios: detail.scenarios.map((sc) =>
+              sc.id === activeScenario.id ? { ...sc, initialState: previewInitialState } : sc,
+            ),
             entities: detail.entities,
             relations: detail.relations,
             openings: detail.openings,
@@ -1811,7 +2165,7 @@ export const WorldPackStudio: React.FC<Props> = ({
 
         let nextInitialState = initialStateDraft
           ? structuredClone(initialStateDraft)
-          : structuredClone(detail.initialState);
+          : structuredClone(activeScenario.initialState);
         const shouldSaveMeta = openingMetaDirty || Boolean(protagonistRename);
         const shouldSaveInitialState = initialStateDirty || Boolean(options?.saveInitialState && initialStateDirty);
         if (protagonistRename && shouldSaveInitialState) {
@@ -1842,11 +2196,20 @@ export const WorldPackStudio: React.FC<Props> = ({
           metaSaved = true;
           setDetail((prev) => {
             if (!prev || prev.meta.id !== targetWpId) return prev;
-            const syncedInitial =
-              protagonistRename
-                ? syncInitialStateProtagonist(prev.initialState, protagonistRename.from, savedMeta.protagonistName)
-                : prev.initialState;
-            return { ...prev, meta: savedMeta, initialState: syncedInitial };
+            return {
+              ...prev,
+              meta: savedMeta,
+              scenarios: protagonistRename
+                ? prev.scenarios.map((sc) => ({
+                    ...sc,
+                    initialState: syncInitialStateProtagonist(
+                      sc.initialState,
+                      protagonistRename.from,
+                      savedMeta.protagonistName,
+                    ),
+                  }))
+                : prev.scenarios,
+            };
           });
           if (!shouldSaveInitialState && protagonistRename) {
             setInitialStateDraft((prev) =>
@@ -1856,18 +2219,45 @@ export const WorldPackStudio: React.FC<Props> = ({
           setMetaDraft((prev) => (prev ? replaceOpeningMetaSlice(prev, savedMeta) : structuredClone(savedMeta)));
         }
 
-        if (shouldSaveInitialState) {
+        if (shouldSaveInitialState || scenarioDirty) {
+          const scenarioPatch: {
+            title?: string;
+            description?: string | null;
+            initialState?: LiveWorldState;
+          } = {};
+          if (scenarioDirty && scenarioDraft) {
+            const nextTitle = scenarioDraft.title.trim();
+            if (!nextTitle) {
+              pushError('主角与开局', '场景标题不能为空', '请填写当前开局场景标题后再保存');
+              return false;
+            }
+            scenarioPatch.title = nextTitle;
+            scenarioPatch.description = scenarioDraft.description.trim() || null;
+          }
+          if (shouldSaveInitialState) {
+            scenarioPatch.initialState = nextInitialState;
+          }
           setSavingInitialState(true);
-          const { initialState: savedInitialState, meta: syncedMeta } = await api.updateWorldPackInitialState(
+          const { scenario: savedScenario, meta: syncedMeta } = await api.updateWorldPackScenario(
             targetWpId,
-            buildInitialStatePatchPayload(nextInitialState),
+            activeScenario.id,
+            scenarioPatch,
           );
           if (seq !== wpLoadSeqRef.current) return false;
-          initialStateSaved = true;
-          setInitialStateDraft(structuredClone(savedInitialState));
+          initialStateSaved = shouldSaveInitialState;
+          scenarioSaved = scenarioDirty;
+          setInitialStateDraft(structuredClone(savedScenario.initialState));
+          setScenarioDraft({
+            title: savedScenario.title,
+            description: savedScenario.description || '',
+          });
           setDetail((prev) =>
             prev && prev.meta.id === targetWpId
-              ? { ...prev, initialState: savedInitialState, meta: syncedMeta }
+              ? {
+                  ...prev,
+                  meta: syncedMeta,
+                  scenarios: prev.scenarios.map((sc) => (sc.id === savedScenario.id ? savedScenario : sc)),
+                }
               : prev,
           );
           setMetaDraft((prev) => (prev ? replaceOpeningMetaSlice(prev, syncedMeta) : structuredClone(syncedMeta)));
@@ -1883,6 +2273,7 @@ export const WorldPackStudio: React.FC<Props> = ({
 
         const parts: string[] = [];
         if (metaSaved) parts.push('主角与开局');
+        if (scenarioSaved) parts.push('开局场景');
         if (initialStateSaved) parts.push('开局初始状态');
         if (orderSaved) parts.push('开场白排序');
         savedLabel = parts.join('与') || '主角与开局';
@@ -1938,6 +2329,17 @@ export const WorldPackStudio: React.FC<Props> = ({
       return true;
     } catch (err) {
       if (seq !== wpLoadSeqRef.current) return false;
+      if (
+        err instanceof ApiHttpError &&
+        err.status === 400 &&
+        err.data &&
+        typeof err.data === 'object' &&
+        'report' in err.data &&
+        (err.data as { report?: unknown }).report
+      ) {
+        setLintReport((err.data as { report: WorldPackLintReport }).report);
+        setLintPanelOpen(true);
+      }
       pushError('创作工坊', '保存工坊配置失败', err);
       return false;
     } finally {
@@ -1957,7 +2359,15 @@ export const WorldPackStudio: React.FC<Props> = ({
   const handleDiscardOpeningPanel = () => {
     if (!detail) return;
     setMetaDraft((prev) => (prev ? replaceOpeningMetaSlice(prev, detail.meta) : prev));
-    if (initialStateDirty) setInitialStateDraft(structuredClone(detail.initialState));
+    if (activeScenario) {
+      if (initialStateDirty) setInitialStateDraft(structuredClone(activeScenario.initialState));
+      if (scenarioDirty) {
+        setScenarioDraft({
+          title: activeScenario.title,
+          description: activeScenario.description || '',
+        });
+      }
+    }
     if (openingOrderDirty) discardOpeningOrderDraft();
     showToast('已放弃未保存的主角与开局改动');
   };
@@ -2110,7 +2520,11 @@ export const WorldPackStudio: React.FC<Props> = ({
 
   const previewWidgetSnapshot = useMemo(() => {
     if (!detail) return null;
-    const st = selectedWpId === activeWorldPackId && liveState ? liveState : detail.initialState;
+    const st =
+      selectedWpId === activeWorldPackId && liveState
+        ? liveState
+        : activeScenario?.initialState || initialStateDraft || detail.scenarios[0]?.initialState;
+    if (!st) return null;
     return buildWidgetSnapshot({
       saveId: activeSaveId || 'studio_preview',
       saveTitle: '工坊实时预览',
@@ -2141,6 +2555,8 @@ export const WorldPackStudio: React.FC<Props> = ({
     activeWorldPackId,
     activeSaveId,
     liveState,
+    activeScenario,
+    initialStateDraft,
     resolvedTheme,
     widgetDraft?.slot,
     widgetDraft?.matchTag,
@@ -2184,7 +2600,7 @@ export const WorldPackStudio: React.FC<Props> = ({
     dirty?: boolean;
   }> = [
     { id: 'config', label: UI_DOMAIN_TERMS.work + '档案', shortLabel: '档案', icon: BookOpen, dirty: configMetaDirty },
-    { id: 'opening', label: '主角与开局', shortLabel: '开局', icon: User, count: detail?.openings.length, dirty: openingMetaDirty || initialStateDirty || openingOrderDirty },
+    { id: 'opening', label: '主角与开局', shortLabel: '开局', icon: User, count: detail?.openings.length, dirty: openingMetaDirty || initialStateDirty || scenarioDirty || openingOrderDirty },
     { id: 'entities', label: UI_DOMAIN_TERMS.entity, shortLabel: '词条', icon: Layers, count: detail?.entities.length, dirty: entityDirty },
     { id: 'relations', label: '人物关系', shortLabel: '关系', icon: GitFork, count: detail?.relations.length, dirty: relDirty },
     { id: 'mechanics', label: '玩法与规则', shortLabel: '玩法', icon: Sliders, dirty: mechanicsCombinedDirty || widgetDirty },
@@ -2201,6 +2617,8 @@ export const WorldPackStudio: React.FC<Props> = ({
             ? '主角设定'
             : tab === 'opening' && initialStateDirty
               ? '开局初始状态'
+              : tab === 'opening' && scenarioDirty
+                ? '开局场景'
               : tab === 'opening' && openingOrderDirty
                 ? '开场白排序'
                 : tab === 'mechanics' && mechanicsCombinedDirty
@@ -2253,6 +2671,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       'UNREACHABLE_AUTO_ENTITY',
       'HIDDEN_SHORT_NAME_RISK',
       'NON_CHAR_MVU_NAMES',
+      'UNKNOWN_SCENARIO_REF',
     ]);
     const entityId = issue.targetId.split(',')[0];
     const isDraftEntity = entityDraft?.id === entityId;
@@ -2286,7 +2705,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       return;
     }
 
-    if (issue.code === 'DANGLING_RELATION_NAME') {
+    if (issue.code === 'DANGLING_RELATION_NAME' || issue.code === 'UNKNOWN_SCENARIO_REF') {
       const relation =
         relEditing?.id === issue.targetId
           ? relEditing
@@ -2300,12 +2719,43 @@ export const WorldPackStudio: React.FC<Props> = ({
           setMobileRelationView('detail');
         }
         setTab('relations');
+        if (issue.code === 'UNKNOWN_SCENARIO_REF') {
+          setRelIsNew(false);
+          setRelEditing(structuredClone(relation));
+        }
+        return;
+      }
+    }
+
+    if (
+      issue.code === 'UNKNOWN_SCENARIO_REF' ||
+      issue.code === 'SCENARIO_WITHOUT_OPENING' ||
+      issue.code === 'SCENARIO_STATE_INVALID'
+    ) {
+      const scenario = detail.scenarios.find((item) => item.id === issue.targetId);
+      if (scenario) {
+        const switched = await handleSelectScenario(scenario.id);
+        if (!switched) return;
+        setTab('opening');
+        if (issue.code === 'SCENARIO_STATE_INVALID') {
+          setExpandInitialStateNonce((n) => n + 1);
+        } else {
+          const firstOpening = detail.openings.find((item) => item.scenarioId === scenario.id);
+          if (firstOpening) {
+            setOpeningDrawerIntent({
+              worldPackId: detail.meta.id,
+              openingId: firstOpening.id,
+              nonce: Date.now(),
+            });
+          }
+        }
         return;
       }
     }
 
     if (
       issue.code === 'OPENING_REGION_UNMATCHED' ||
+      (issue.code === 'UNKNOWN_SCENARIO_REF' && detail.openings.some((item) => item.id === issue.targetId)) ||
       (issue.code === 'CAPABILITY_CONFIG_MISMATCH' && detail.openings.some((item) => item.id === issue.targetId))
     ) {
       const opening = detail.openings.find((item) => item.id === issue.targetId);
@@ -2319,6 +2769,23 @@ export const WorldPackStudio: React.FC<Props> = ({
           });
           if (!confirmed) return;
           handleDiscardOpening();
+        }
+        if (opening.scenarioId && opening.scenarioId !== activeScenarioId) {
+          if (initialStateDirty || scenarioDirty) {
+            const confirmed = await confirm({
+              title: '放弃当前场景修改？',
+              description: '目标开场白属于其他场景，当前场景有未保存修改，确认放弃并切换？',
+              confirmText: '放弃并切换',
+              tone: 'danger',
+            });
+            if (!confirmed) return;
+          }
+          const scenario = detail.scenarios.find((item) => item.id === opening.scenarioId);
+          if (scenario) {
+            setActiveScenarioId(scenario.id);
+            setScenarioDraft({ title: scenario.title, description: scenario.description || '' });
+            setInitialStateDraft(structuredClone(scenario.initialState));
+          }
         }
         setTab('opening');
         setOpeningDrawerIntent({ worldPackId: detail.meta.id, openingId: opening.id, nonce: Date.now() });
@@ -2335,6 +2802,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       'EFFECT_FORBIDDEN_ON_PERSISTENT',
       'EFFECT_DANGLING_REF',
       'EFFECT_CAPABILITY_DISABLED',
+      'UNKNOWN_SCENARIO_REF',
     ]);
     const matchModule = effectiveMeta.customModules?.some(
       (module) => module.id === issue.targetId || module.label === issue.targetId,
@@ -2802,6 +3270,7 @@ export const WorldPackStudio: React.FC<Props> = ({
               showStoryPhases={Boolean(resolvedCaps?.storyPhases)}
               showReferenceTimeline={Boolean(resolvedCaps?.referenceTimeline)}
               declaredRegions={declaredRegions}
+              scenarios={detail.scenarios.map((sc) => ({ id: sc.id, title: sc.title }))}
               onPatch={(patch) => setEntityDraft((prev) => prev ? { ...prev, ...patch } : prev)}
               onCommentChange={(comment) => setEntityDraft((prev) => prev ? {
                 ...prev,
@@ -2961,6 +3430,16 @@ export const WorldPackStudio: React.FC<Props> = ({
           detail={detail}
           metaDraft={metaDraft}
           onMetaChange={setMetaDraft}
+          activeScenarioId={activeScenario?.id || ''}
+          scenarioDraft={scenarioDraft || { title: '', description: '' }}
+          onScenarioDraftChange={setScenarioDraft}
+          scenarioDirty={scenarioDirty}
+          onSelectScenario={(scenarioId) => void handleSelectScenario(scenarioId)}
+          onCreateScenario={(payload) => handleCreateScenario(payload)}
+          onCloneScenario={(scenarioId, payload) => handleCloneScenario(scenarioId, payload)}
+          onDeleteScenario={(scenarioId) => void handleDeleteScenario(scenarioId)}
+          onReorderScenarios={(orderedIds) => void handleReorderScenarios(orderedIds)}
+          expandInitialStateNonce={expandInitialStateNonce}
           initialStateDraft={initialStateDraft}
           onInitialStateChange={setInitialStateDraft}
           initialStateDirty={initialStateDirty}
@@ -3053,7 +3532,7 @@ export const WorldPackStudio: React.FC<Props> = ({
       {/* 统一 metaDraft 吸底保存条（三切片严格隔离：单页签只提交对应切片） */}
       {!mobileSubViewActive && metaDraft && detail && (
         (tab === 'config' && configMetaDirty) ||
-        (tab === 'opening' && (openingMetaDirty || initialStateDirty || openingOrderDirty)) ||
+        (tab === 'opening' && (openingMetaDirty || initialStateDirty || scenarioDirty || openingOrderDirty)) ||
         (tab === 'mechanics' && mechanicsCombinedDirty)
       ) && (
         <div
@@ -3069,6 +3548,7 @@ export const WorldPackStudio: React.FC<Props> = ({
                 tab === 'config' && configMetaDirty ? '作品档案' : '',
                 tab === 'opening' && openingMetaDirty ? '主角设定' : '',
                 tab === 'opening' && initialStateDirty ? '开局初始状态' : '',
+                tab === 'opening' && scenarioDirty ? '开局场景' : '',
                 tab === 'opening' && openingOrderDirty ? '开场白排序' : '',
                 tab === 'mechanics' && mechanicsCombinedDirty ? '玩法与规则' : '',
               ]
@@ -3120,8 +3600,13 @@ export const WorldPackStudio: React.FC<Props> = ({
           saveNonce={openingDrawerSaveNonce}
           dirty={openingDirty}
           saving={savingOpening}
-          canDelete={detail.openings.length > 1}
+          canDelete={(() => {
+            const persistedScenarioId =
+              detail.openings.find((o) => o.id === openingDraft?.id)?.scenarioId ?? openingDraft?.scenarioId;
+            return detail.openings.filter((o) => o.scenarioId === persistedScenarioId).length > 1;
+          })()}
           meta={metaDraft}
+          scenarios={previewScenarios}
           initialState={initialStateDraft}
           entities={detail.entities}
           globalTextRules={globalTextRules}
@@ -3145,6 +3630,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           dirty={relDirty}
           saving={savingRelation}
           showStoryPhases={Boolean(resolvedCaps?.storyPhases)}
+          scenarios={detail.scenarios.map((sc) => ({ id: sc.id, title: sc.title }))}
           suggestions={relationEntitySuggestions}
           onClose={() => void closeRelationEditor()}
           onSave={() => void handleSaveRelation()}
@@ -3570,7 +4056,7 @@ export const WorldPackStudio: React.FC<Props> = ({
           document.body,
         )}
 
-      {/* 实时 Lint 体检报告弹窗（23 项契约检查） */}
+      {/* 实时 Lint 体检报告弹窗（26 项契约检查） */}
       {lintPanelOpen &&
         lintReport &&
         createPortal(

@@ -44,6 +44,7 @@ import { SchemaVersionError } from './db/schema-version.js';
 import { mergeWorldPackMetaPatch, WorldPackStore } from './db/worldpack.js';
 import { aftermathQueue, type AftermathQueueManager } from './engine/aftermath-queue.js';
 import { projectSaveStateWithIdentity } from './engine/opening-state.js';
+import { filterWorldPackForScenario } from '../shared/opening-state.js';
 import { evaluateConditionSpec } from './engine/context/condition-evaluator.js';
 import { computeSaveLiveDiagnostics } from './engine/context/live-diagnostics.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './engine/entity-canonicalizer.js';
@@ -89,7 +90,7 @@ import { PluginRegistry } from './plugins/plugin-registry.js';
 import { PluginManager, PluginManagerError } from './plugins/plugin-manager.js';
 import type { PluginHostMode } from '../shared/plugin-types.js';
 
-export const ENGINE_VERSION = 'v0.16.0';
+export const ENGINE_VERSION = 'v0.17.0';
 
 export interface CreateAppOptions {
   savesDir?: string;
@@ -517,10 +518,15 @@ const pluginManager = new PluginManager({
 });
 
 function projectCanonicalState(store: SaveStore, wp: WorldPackStore, targetTurnId?: string) {
+  const scenarioId = store.getMeta().scenarioId;
+  const scoped = filterWorldPackForScenario(
+    { meta: wp.getMeta(), entities: wp.listEntities() },
+    scenarioId,
+  );
   return projectSaveStateWithIdentity({
     saveStore: store,
-    meta: wp.getMeta(),
-    allEntities: wp.listEntities(),
+    meta: scoped.meta,
+    allEntities: scoped.entities,
     targetTurnId,
   }).state;
 }
@@ -615,10 +621,14 @@ function buildSaveDetailResponse(
 ) {
   const meta = store.getMeta();
   const wp = openWorldPack(meta.worldPackId);
-  const allEntities = wp.listEntities();
+  const scopedPack = filterWorldPackForScenario(
+    { meta: wp.getMeta(), entities: wp.listEntities() },
+    meta.scenarioId,
+  );
+  const allEntities = scopedPack.entities;
   const projected = projectSaveStateWithIdentity({
     saveStore: store,
-    meta: wp.getMeta(),
+    meta: scopedPack.meta,
     allEntities,
     targetTurnId: meta.headTurnId,
   });
@@ -672,6 +682,7 @@ function buildSaveDetailResponse(
     ...(presetFallback ? { presetFallback } : {}),
     worldPackMeta: wpMeta,
     worldPackOpenings: wp.listOpenings(),
+    worldPackScenarios: wp.listScenarios(),
     hasReferenceCanon: openOptionalReferenceCanon(meta.worldPackId) !== null,
     turns,
     eventsByTurn,
@@ -765,7 +776,15 @@ registerWorldPackLintRoutes({
   isPlainObject,
 });
 
-registerWorldPackEditorRoutes({ app, openWorldPack, presetEngine, normalizeWorldPackEntityInput, formatZodIssues });
+registerWorldPackEditorRoutes({
+  app,
+  openWorldPack,
+  savesDir,
+  openSave,
+  presetEngine,
+  normalizeWorldPackEntityInput,
+  formatZodIssues,
+});
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);

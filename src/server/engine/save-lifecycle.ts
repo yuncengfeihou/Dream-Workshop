@@ -292,11 +292,13 @@ export class SaveLifecycleService {
       meta: SaveMeta,
     ) => Promise<{
       openingId: string;
+      scenarioId?: string;
       openingProse: string;
       initialState: LiveWorldState;
       title?: string;
     }> | {
       openingId: string;
+      scenarioId?: string;
       openingProse: string;
       initialState: LiveWorldState;
       title?: string;

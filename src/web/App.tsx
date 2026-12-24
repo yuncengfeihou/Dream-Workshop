@@ -202,6 +202,7 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
   const [newSavePersonas, setNewSavePersonas] = useState<PlayerPersona[]>([]);
   const [newSavePersonaManagerOpen, setNewSavePersonaManagerOpen] = useState(false);
   const [customOpeningWpId, setCustomOpeningWpId] = useState<string | null>(null);
+  const [customOpeningScenarioId, setCustomOpeningScenarioId] = useState('');
   const [customOpeningTitle, setCustomOpeningTitle] = useState('');
   const [customOpeningLocation, setCustomOpeningLocation] = useState('');
   const [customOpeningWeather, setCustomOpeningWeather] = useState('');
@@ -1981,6 +1982,16 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
         const res = await api.promoteEntity(saveId, payload);
         if (payload.mode === 'worldpack') {
           await refreshWorldPacksAndActive();
+          if (res.scopeWarning) {
+            pushNotice({
+              id: `ntc_promote_scope_${Date.now().toString(36)}`,
+              level: 'warn',
+              stage: '保存设定 · 场景范围提示',
+              title: '合并词条可能影响其他开局场景',
+              detail: res.scopeWarning,
+              createdAt: Date.now(),
+            });
+          }
           if (res.lintReport && (!res.lintReport.ok || res.lintReport.warnings.length > 0)) {
             pushNotice({
               id: `ntc_promote_lint_${Date.now().toString(36)}`,
@@ -2107,6 +2118,7 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
       setNewSavePersonaManagerOpen(false);
       void refreshNewSavePersonas();
       setCustomOpeningWpId(null);
+      setCustomOpeningScenarioId('');
       setCustomOpeningTitle('');
       setCustomOpeningLocation('');
       setCustomOpeningWeather('');
@@ -2123,6 +2135,7 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
       options?: {
         title?: string;
         presetId?: string;
+        scenarioId?: string;
         persona?: CreateSavePersonaInput;
         initialBaseAge?: number | null;
         customOpening?: {
@@ -2141,6 +2154,7 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
         const created = await api.createSave({
           worldPackId,
           openingId,
+          ...(options?.scenarioId ? { scenarioId: options.scenarioId } : {}),
           presetId:
             options?.presetId ||
             resolveDefaultPresetForWorldPack(worldPackId, activeSave?.meta.presetId),
@@ -4040,6 +4054,7 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
                     setNewSavePreviewKey(null);
                     setNewSavePersonaDraft(EMPTY_NEW_SAVE_PERSONA_DRAFT);
                     setCustomOpeningWpId(null);
+                    setCustomOpeningScenarioId('');
                     setNewSavePresetId(resolveDefaultPresetForWorldPack(val));
                   }}
                   options={newSaveWorldPackOptions}
@@ -4176,6 +4191,13 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
                       return { ...EMPTY_NEW_SAVE_PERSONA_DRAFT };
                     });
                   };
+                  const openingGroups =
+                    wp.scenarioCount > 1 && Array.isArray(wp.scenarios) && wp.scenarios.length > 0
+                      ? wp.scenarios.map((sc) => ({
+                          scenario: sc,
+                          openings: wp.openings.filter((op) => op.scenarioId === sc.id),
+                        }))
+                      : [{ scenario: null as null | (typeof wp.scenarios)[number], openings: wp.openings }];
                   return (
                     <div className="space-y-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4449,7 +4471,22 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
                       </div>
 
                       <div className="grid grid-cols-1 gap-2.5 pt-0.5">
-                        {wp.openings.map((op) => {
+                        {openingGroups.map((group) => (
+                          <React.Fragment key={group.scenario?.id || 'flat'}>
+                            {group.scenario && (
+                              <div
+                                className="flex items-center gap-2 pt-1 text-[11px] font-semibold"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                <span>{group.scenario.title}</span>
+                                {group.scenario.description && (
+                                  <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
+                                    · {group.scenario.description}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {group.openings.map((op) => {
                           const previewKey = `${wp.id}:${op.id}`;
                           const previewExpanded = newSavePreviewKey === previewKey;
                           return (
@@ -4524,13 +4561,20 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
                               )}
                             </div>
                           );
-                        })}
+                            })}
+                          </React.Fragment>
+                        ))}
                       </div>
 
                       <div>
                         <button
                           type="button"
-                          onClick={() => setCustomOpeningWpId(isCustomOpen ? null : wp.id)}
+                          onClick={() => {
+                            setCustomOpeningWpId(isCustomOpen ? null : wp.id);
+                            if (!isCustomOpen) {
+                              setCustomOpeningScenarioId(wp.scenarios?.[0]?.id || '');
+                            }
+                          }}
                           className="df-btn-ghost h-7 gap-1 px-2 text-[11px]"
                           style={{ color: 'var(--accent-primary)' }}
                         >
@@ -4540,6 +4584,17 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
 
                         {isCustomOpen && (
                           <div className="df-surface df-fade-in mt-2 space-y-2 p-3 text-xs">
+                            {wp.scenarioCount > 1 && Array.isArray(wp.scenarios) && wp.scenarios.length > 0 && (
+                              <label className="flex flex-col gap-1">
+                                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>所属开局场景</span>
+                                <DfSelect
+                                  value={customOpeningScenarioId || wp.scenarios[0].id}
+                                  onChange={setCustomOpeningScenarioId}
+                                  size="sm"
+                                  options={wp.scenarios.map((sc) => ({ value: sc.id, label: sc.title }))}
+                                />
+                              </label>
+                            )}
                             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                               <input
                                 value={customOpeningTitle}
@@ -4575,6 +4630,9 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
                                   void handleCreateNewSave(wp.id, 'custom', {
                                     title: newSaveTitle,
                                     presetId: newSavePresetId,
+                                    ...(wp.scenarioCount > 1 && (customOpeningScenarioId || wp.scenarios?.[0]?.id)
+                                      ? { scenarioId: customOpeningScenarioId || wp.scenarios?.[0]?.id }
+                                      : {}),
                                     ...identityPayload(),
                                     customOpening: {
                                       title: customOpeningTitle.trim() || '自定义开局',

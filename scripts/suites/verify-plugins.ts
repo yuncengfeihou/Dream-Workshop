@@ -115,7 +115,7 @@ function isPidAlive(pid: number): boolean {
 
 function makeMeta(id = 'wp_plugin_suite'): WorldPackMeta {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     protagonistMode: 'customizable',
     id,
     title: '插件回归通用世界',
@@ -189,7 +189,7 @@ function makeInitialState(): LiveWorldState {
   };
 }
 
-const OPENING: WorldPackOpening = {
+const OPENING: WorldPackOpening = { scenarioId: 'scenario_default',
   id: 'op_plugin_1',
   title: '雪夜抵达',
   description: '序幕描述',
@@ -261,7 +261,7 @@ async function createEnv(options: TestEnvOptions = {}): Promise<TestEnv> {
     const wp = new WorldPackStore(path.join(worldPacksDir, `${meta.id}.worldpack.sqlite`));
     wp.writeBundle({
       meta,
-      initialState: initState,
+      scenarios: [{ id: 'scenario_default', title: '默认开局', initialState: initState }],
       entities: [],
       relations: [],
       openings: [OPENING],
@@ -3933,7 +3933,7 @@ async function main(): Promise<void> {
 
       // 3) reduceActiveSave APPLY_PROSE_DONE 写入权威 pluginStates（新增与重续）
       const baseDetail: SaveDetailPayload = {
-        meta: {
+        meta: { scenarioId: 'scenario_default',
           id: 'sv_red',
           title: 'R',
           worldPackId: 'wp_r',

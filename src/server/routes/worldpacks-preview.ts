@@ -7,6 +7,7 @@ import type {
   DirectiveStateEntry,
   LifeStatus,
   LiveWorldState,
+  SaveMeta,
   WorldEntityKind,
   WorldEntityLiveState,
   WorldEntityStatus,
@@ -23,7 +24,11 @@ import { lintWorldPack } from '../../shared/worldpack-linter.js';
 import { evaluateActiveCustomModules, evaluateStoryDirectives } from '../engine/context/condition-evaluator.js';
 import { evaluateAutoEntityActivation, evaluateEntityAccess } from '../engine/context/entity-gate.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from '../engine/entity-canonicalizer.js';
-import { alignInitialStateRename, alignInitialStateWithMeta, projectSaveStateWithIdentity } from '../engine/opening-state.js';
+import { alignInitialStateRename, projectSaveStateWithIdentity } from '../engine/opening-state.js';
+import {
+  filterWorldPackForScenario,
+  resolveScenarioOpeningState,
+} from '../../shared/opening-state.js';
 import { buildLiveScopedDirectory, resolveStickyCurrentRegion } from '../engine/pass0-compiler.js';
 import { estimateTokens } from '../llm/retrieval.js';
 import type { WorldPackLintRouteDeps, WorldPackSimulateRouteDeps } from './route-deps.js';
@@ -35,7 +40,7 @@ export function registerWorldPackLintRoutes(deps: WorldPackLintRouteDeps): void 
     const wp = openWorldPack(c.req.param('id'));
     const report = lintWorldPack({
       meta: wp.getMeta(),
-      initialState: wp.getInitialState(),
+      scenarios: wp.listScenarios(),
       entities: wp.listEntities(),
       relations: wp.listRelations(),
       openings: wp.listOpenings(),
@@ -56,24 +61,27 @@ export function registerWorldPackLintRoutes(deps: WorldPackLintRouteDeps): void 
       relation?: WorldPackRelation;
     };
     const curMeta = wp.getMeta();
-    const curInitialState = wp.getInitialState();
+    const curScenarios = wp.listScenarios();
     const persistedEntities = wp.listEntities();
     const persistedOpenings = wp.listOpenings();
     const persistedRelations = wp.listRelations();
     const baselineReport = lintWorldPack({
       meta: curMeta,
-      initialState: curInitialState,
+      scenarios: curScenarios,
       entities: persistedEntities,
       relations: persistedRelations,
       openings: persistedOpenings,
     });
     const draftMeta = mergeDraftWorldPackMeta(curMeta, body.meta);
-    const draftInitialState = alignInitialStateRename({
-      previousInitialState: curInitialState,
-      previousMeta: curMeta,
-      initialState: curInitialState,
-      meta: draftMeta,
-    });
+    const draftScenarios = curScenarios.map((scenario) => ({
+      ...scenario,
+      initialState: alignInitialStateRename({
+        previousInitialState: scenario.initialState,
+        previousMeta: curMeta,
+        initialState: scenario.initialState,
+        meta: draftMeta,
+      }),
+    }));
 
     let draftEntities = persistedEntities;
     if (body.entity && typeof body.entity === 'object' && body.entity.id) {
@@ -106,7 +114,7 @@ export function registerWorldPackLintRoutes(deps: WorldPackLintRouteDeps): void 
 
     const report = lintWorldPack({
       meta: draftMeta,
-      initialState: draftInitialState,
+      scenarios: draftScenarios,
       entities: draftEntities,
       relations: draftRelations,
       openings: draftOpenings,
@@ -126,6 +134,7 @@ export function registerWorldPackLintRoutes(deps: WorldPackLintRouteDeps): void 
     }
     const submittedMeta = body.meta !== undefined;
     const resourceTargetIds = new Set<string>([
+      ...draftScenarios.map((s) => s.id),
       ...draftEntities.map((e) => e.id),
       ...draftOpenings.map((o) => o.id),
       ...draftRelations.map((r) => r.id),
@@ -151,7 +160,9 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
   app.post('/api/worldpacks/:id/simulate', async (c) => {
     const wp = openWorldPack(c.req.param('id'));
     const curMeta = wp.getMeta();
-    const allEntities = wp.listEntities();
+    const rawEntities = wp.listEntities();
+    const scenarios = wp.listScenarios();
+    const openings = wp.listOpenings();
 
     const rawBody = await c.req.json().catch(() => null);
     if (rawBody !== null && !isPlainObject(rawBody)) {
@@ -165,6 +176,12 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
     if (body.overrides !== undefined && !isPlainObject(body.overrides)) {
       return c.json({ error: 'overrides 必须为合法对象' }, 400);
     }
+    if (body.scenarioId !== undefined && typeof body.scenarioId !== 'string') {
+      return c.json({ error: 'scenarioId 必须为字符串' }, 400);
+    }
+    if (body.openingId !== undefined && typeof body.openingId !== 'string') {
+      return c.json({ error: 'openingId 必须为字符串' }, 400);
+    }
 
     let effectiveMeta: WorldPackMeta;
     try {
@@ -176,20 +193,103 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
       );
     }
 
-    let state: LiveWorldState = alignInitialStateWithMeta(wp.getInitialState(), effectiveMeta);
-    let source: 'save_live' | 'initial_state' = 'initial_state';
-    let resolvedBaseSaveId: string | null = null;
-    let locationHistory: Array<{ location?: string; region?: string }> = [];
-    let initialLocation = state.world.location;
-    let initialRegion = state.world.region || '';
+    const requestedScenarioId = body.scenarioId?.trim() || '';
+    const requestedOpeningId = body.openingId?.trim() || '';
+    const hasBaseSave = typeof body.baseSaveId === 'string' && body.baseSaveId.trim().length > 0;
+    let baseSaveStore: ReturnType<WorldPackSimulateRouteDeps['openSave']> | null = null;
+    let baseSaveMeta: SaveMeta | null = null;
+    let scenarioId = requestedScenarioId;
 
-    if (typeof body.baseSaveId === 'string' && body.baseSaveId.trim()) {
-      const baseSaveId = body.baseSaveId.trim();
+    if (hasBaseSave) {
+      const baseSaveId = body.baseSaveId!.trim();
       const store = openSave(baseSaveId);
       const saveMeta = store.getMeta();
       if (saveMeta.worldPackId !== curMeta.id) {
         return c.json({ error: '所选存档不属于当前世界包，拒绝跨作品试演' }, 400);
       }
+      if (requestedScenarioId && requestedScenarioId !== saveMeta.scenarioId) {
+        return c.json(
+          {
+            error: '传入 baseSaveId 时试演强制继承原存档场景，不可传入冲突的 scenarioId',
+            code: 'SIMULATE_BASE_SAVE_SCENARIO_MISMATCH',
+          },
+          400,
+        );
+      }
+      if (requestedOpeningId) {
+        const op = openings.find((o) => o.id === requestedOpeningId);
+        if (!op || op.scenarioId !== saveMeta.scenarioId) {
+          return c.json(
+            {
+              error: '传入 baseSaveId 时试演强制继承原存档场景，不可传入跨场景 openingId',
+              code: 'SIMULATE_BASE_SAVE_SCENARIO_MISMATCH',
+            },
+            400,
+          );
+        }
+      }
+      baseSaveStore = store;
+      baseSaveMeta = saveMeta;
+      scenarioId = saveMeta.scenarioId;
+    }
+
+    if (!scenarioId && requestedOpeningId && !hasBaseSave) {
+      const targetOp = openings.find((o) => o.id === requestedOpeningId);
+      if (targetOp) scenarioId = targetOp.scenarioId;
+    }
+    if (!scenarioId) {
+      scenarioId = scenarios[0]?.id || '';
+    }
+    const chosenScenario = scenarios.find((sc) => sc.id === scenarioId);
+    if (!chosenScenario) {
+      return c.json({ error: `开局场景不存在：${scenarioId}` }, 400);
+    }
+    let chosenOpening: WorldPackOpening | undefined;
+    let resolvedOpeningId = '';
+    if (requestedOpeningId) {
+      chosenOpening = openings.find((o) => o.id === requestedOpeningId);
+      if (!chosenOpening) {
+        return c.json({ error: `开场白不存在：${requestedOpeningId}` }, 400);
+      }
+      if (chosenOpening.scenarioId !== chosenScenario.id) {
+        return c.json({ error: 'openingId 不属于所选 scenarioId' }, 400);
+      }
+      resolvedOpeningId = chosenOpening.id;
+    } else if (baseSaveMeta) {
+      chosenOpening =
+        openings.find((o) => o.id === baseSaveMeta.openingId && o.scenarioId === chosenScenario.id) ||
+        openings.find((o) => o.scenarioId === chosenScenario.id);
+      if (!chosenOpening) {
+        return c.json({ error: `所选场景「${chosenScenario.title}」没有任何开场白` }, 400);
+      }
+      resolvedOpeningId = baseSaveMeta.openingId;
+    } else {
+      chosenOpening = openings.find((o) => o.scenarioId === chosenScenario.id);
+      if (!chosenOpening) {
+        return c.json({ error: `所选场景「${chosenScenario.title}」没有任何开场白` }, 400);
+      }
+      resolvedOpeningId = chosenOpening.id;
+    }
+
+    const allEntities = rawEntities.filter((e) => {
+      const ids = e.scenarioIds;
+      return !ids || ids.length === 0 || ids.includes(chosenScenario.id);
+    });
+    effectiveMeta = filterWorldPackForScenario(
+      { meta: effectiveMeta, entities: allEntities },
+      chosenScenario.id,
+    ).meta;
+
+    let state: LiveWorldState;
+    let source: 'save_live' | 'initial_state' = 'initial_state';
+    let resolvedBaseSaveId: string | null = null;
+    let locationHistory: Array<{ location?: string; region?: string }> = [];
+    let initialLocation: string;
+    let initialRegion: string;
+
+    if (baseSaveStore && baseSaveMeta) {
+      const store = baseSaveStore;
+      const saveMeta = baseSaveMeta;
       const projected = projectSaveStateWithIdentity({
         saveStore: store,
         meta: effectiveMeta,
@@ -204,6 +304,15 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
       initialRegion = initSt.world.region || '';
       source = 'save_live';
       resolvedBaseSaveId = saveMeta.id;
+    } else {
+      state = resolveScenarioOpeningState({
+        scenario: chosenScenario,
+        opening: chosenOpening,
+        meta: effectiveMeta,
+        allEntities,
+      });
+      initialLocation = state.world.location;
+      initialRegion = state.world.region || '';
     }
 
     const overrides = body.overrides || {};
@@ -592,6 +701,8 @@ export function registerWorldPackSimulateRoutes(deps: WorldPackSimulateRouteDeps
     const response: WorldPackSimulateResponse = {
       source,
       baseSaveId: resolvedBaseSaveId,
+      scenarioId: chosenScenario.id,
+      openingId: resolvedOpeningId,
       currentRegion,
       phase: state.world.phase,
       phaseName: effectiveMeta.phaseNames?.[state.world.phase] || state.world.phaseName,

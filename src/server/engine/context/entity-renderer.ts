@@ -500,9 +500,10 @@ export function reconcileDeepDirectorCast(params: {
   allEntities: WorldPackEntity[];
   state: LiveWorldState;
   meta: WorldPackMeta;
+  scenarioId?: string;
   unlockHiddenLore?: boolean;
 }): CompiledTurnContext {
-  const { compiled, directorSheet, worldPack, allEntities, state, meta, unlockHiddenLore = false } = params;
+  const { compiled, directorSheet, worldPack, allEntities, state, meta, scenarioId, unlockHiddenLore = false } = params;
   if (directorSheet.generatedBy !== 'deep_director') {
     return compiled;
   }
@@ -718,7 +719,7 @@ export function reconcileDeepDirectorCast(params: {
 
   // 4. 同步重算关系网、信息差矩阵与全量档案块（确保 directedStances 对新入场角色同步生效）
   const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
-  const syncedRelations = worldPack.getRelationsForNames(p1List, state.world.phase, 24, protagonistName);
+  const syncedRelations = worldPack.getRelationsForNames(p1List, state.world.phase, 24, protagonistName, scenarioId);
   const syncedRelationsText =
     syncedRelations.length > 0
       ? `【本场在场人物结构化关系网（1-hop 联查）】\n${syncedRelations

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { WorldPackEntity, WorldPackMeta, WorldPackOpening } from '../../shared/types.js';
+import type { WorldPackEntity, WorldPackMeta, WorldPackOpening, WorldPackScenario } from '../../shared/types.js';
 import { ASSET_EXT_MIME, ASSET_FILE_RE } from '../../shared/ui-state.js';
 import { lintWorldPack } from '../../shared/worldpack-linter.js';
 import { WorldPackJsonImportSchema } from '../../shared/worldpack-schemas.js';
@@ -14,7 +14,6 @@ import {
 import { SchemaVersionError, WORLDPACK_SCHEMA_VERSION } from '../db/schema-version.js';
 import { WorldPackStore } from '../db/worldpack.js';
 import { alignInitialStateWithMeta } from '../engine/opening-state.js';
-import { normalizeOpeningInitialStateOverrides } from '../../shared/opening-state.js';
 import { dropUiStateForWorldPack } from '../ui-state.js';
 import type { WorldPackCrudRouteDeps } from './route-deps.js';
 
@@ -125,7 +124,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     try {
       store.writeBundle({
         meta: bundle.meta,
-        initialState: bundle.initialState,
+        scenarios: bundle.scenarios,
         openings: bundle.openings,
         entities: bundle.entities,
         relations: bundle.relations,
@@ -210,10 +209,10 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     const bundledPreset = presetEngine.findExclusiveForWorldPack(id) || undefined;
     const payload = {
       format: 'dreamforge-worldpack-json',
-      version: 5,
+      version: 6,
       exportedAt: Date.now(),
       meta,
-      initialState: wp.getInitialState(),
+      scenarios: wp.listScenarios(),
       openings: wp.listOpenings(),
       entities: wp.listEntities(),
       relations: wp.listRelations(),
@@ -230,6 +229,14 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
 
   app.post('/api/worldpacks/import-json', async (c) => {
     const rawBody = await c.req.json().catch(() => null);
+    if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && (rawBody as { version?: unknown }).version === 5) {
+      return c.json(
+        {
+          error: '仅支持 WorldPack JSON v6；检测到旧版 v5 格式，请先升级为 scenarios[] 多场景结构后再导入',
+        },
+        400,
+      );
+    }
     const parsed = WorldPackJsonImportSchema.safeParse(rawBody);
     if (!parsed.success) {
       return c.json(
@@ -276,7 +283,11 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
       createdAt: Date.now(),
       ...(uiConfig ? { uiConfig } : {}),
     };
-    const initialState = alignInitialStateWithMeta(data.initialState, meta);
+    const scenarios: WorldPackScenario[] = data.scenarios.map((scenario) => ({
+      ...scenario,
+      description: scenario.description?.trim() || undefined,
+      initialState: alignInitialStateWithMeta(scenario.initialState, meta),
+    }));
     const entities: WorldPackEntity[] = data.entities.map((entity) => ({
       ...entity,
       activationPolicy: entity.activationPolicy ?? 'semantic',
@@ -284,19 +295,14 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
       triggers: entity.triggers ?? undefined,
       physiologyAnchor: entity.physiologyAnchor?.trim() || undefined,
     }));
-    const openings: WorldPackOpening[] = data.openings.map((opening) => {
-      const { initialStateOverrides: rawOverrides, ...restOpening } = opening;
-      const initialStateOverrides = normalizeOpeningInitialStateOverrides(rawOverrides);
-      return {
-        ...restOpening,
-        initialLocation: opening.initialLocation?.trim() || undefined,
-        initialWeather: opening.initialWeather?.trim() || undefined,
-        ...(initialStateOverrides ? { initialStateOverrides } : {}),
-      };
-    });
+    const openings: WorldPackOpening[] = data.openings.map((opening) => ({
+      ...opening,
+      initialLocation: opening.initialLocation?.trim() || undefined,
+      initialWeather: opening.initialWeather?.trim() || undefined,
+    }));
     const report = lintWorldPack({
       meta,
-      initialState,
+      scenarios,
       entities,
       relations: data.relations,
       openings,
@@ -350,7 +356,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
       try {
         store.writeBundle({
           meta,
-          initialState,
+          scenarios,
           openings,
           entities,
           relations: data.relations,
@@ -438,7 +444,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     try {
       probe = new WorldPackStore(tmp);
       const meta = probe.getMeta();
-      probe.getInitialState();
+      if (probe.listScenarios().length === 0) throw new Error('WorldPack 缺少开局场景');
       probe.close();
       probe = null;
       const base = safeWorldPackKey(meta.id) || makeLocalId('wp');
@@ -539,6 +545,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
       try {
         const wp = openWorldPack(id);
         const meta = wp.getMeta();
+        const scenarios = wp.listScenarios();
         const openings = wp.listOpenings();
         const entities = wp.listEntities();
         const relations = wp.listRelations();
@@ -571,6 +578,15 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
             exclusivePresetId: presetEngine.findExclusiveForWorldPack(meta.id)?.id,
             entityCount: entities.length,
             relationCount: relations.length,
+            scenarioCount: scenarios.length,
+            scenarios: scenarios.map((sc) => ({
+              id: sc.id,
+              title: sc.title,
+              ...(sc.description ? { description: sc.description } : {}),
+              openings: openings
+                .filter((o) => o.scenarioId === sc.id)
+                .map((o) => ({ id: o.id, title: o.title, description: o.description })),
+            })),
             hasReferenceCanon: openOptionalReferenceCanon(id) !== null,
             uiConfig: meta.uiConfig,
             openings: openings.map((o) => ({
@@ -580,7 +596,7 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
               content: o.content,
               initialLocation: o.initialLocation,
               initialWeather: o.initialWeather,
-              ...(o.initialStateOverrides ? { initialStateOverrides: o.initialStateOverrides } : {}),
+              scenarioId: o.scenarioId,
             })),
           },
         ];
@@ -598,10 +614,10 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     const wp = openWorldPack(c.req.param('id'));
     return c.json({
       meta: wp.getMeta(),
+      scenarios: wp.listScenarios(),
       openings: wp.listOpenings(),
       entities: wp.listEntities(),
       relations: wp.listRelations(),
-      initialState: wp.getInitialState(),
     });
   });
 }

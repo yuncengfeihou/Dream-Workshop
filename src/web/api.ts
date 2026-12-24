@@ -17,7 +17,6 @@ import type {
   LifeStatus,
   LiveWorldState,
   MemoryRerankMode,
-  OpeningInitialStateOverrides,
   OpenLoopItem,
   PipelineNotice,
   PlayerPersona,
@@ -47,6 +46,7 @@ import type {
   WorldPackOpening,
   WorldPackProtagonistMode,
   WorldPackRelation,
+  WorldPackScenario,
   WorldPackSimulateRequest,
   WorldPackSimulateResponse,
   WorldPackUiConfig,
@@ -80,25 +80,32 @@ export interface WorldPackListItem {
   exclusivePresetId?: string;
   entityCount: number;
   relationCount: number;
+  scenarioCount: number;
+  scenarios: Array<{
+    id: string;
+    title: string;
+    description?: string;
+    openings: Array<{ id: string; title: string; description: string }>;
+  }>;
   hasReferenceCanon: boolean;
   uiConfig?: WorldPackUiConfig;
   openings: Array<{
     id: string;
+    scenarioId: string;
     title: string;
     description: string;
     content: string;
     initialLocation?: string;
     initialWeather?: string;
-    initialStateOverrides?: OpeningInitialStateOverrides;
   }>;
 }
 
 export interface WorldPackDetailPayload {
   meta: WorldPackMeta;
+  scenarios: WorldPackScenario[];
   openings: WorldPackOpening[];
   entities: WorldPackEntity[];
   relations: WorldPackRelation[];
-  initialState: LiveWorldState;
 }
 
 export interface SaveListItem extends SaveMeta {
@@ -146,6 +153,7 @@ export interface SaveDetailPayload {
   };
   worldPackMeta: WorldPackMeta;
   worldPackOpenings?: WorldPackOpening[];
+  worldPackScenarios?: WorldPackScenario[];
   hasReferenceCanon: boolean;
   turns: TurnRecord[];
   eventsByTurn: Record<string, StoredDomainEvent[]>;
@@ -365,6 +373,7 @@ export interface PromoteEntityPayload {
   targetType: 'world_entity' | 'character';
   mode: 'save_only' | 'worldpack';
   onConflict?: 'reject' | 'merge';
+  scenarioScope?: 'current_scenario' | 'all_scenarios';
   name: string;
   comment?: string;
   aliases?: string[];
@@ -575,13 +584,78 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  updateWorldPackInitialState: (id: string, patch: InitialStatePatch) =>
-    req<{ initialState: LiveWorldState; meta: WorldPackMeta }>(
-      `/api/worldpacks/${encodeURIComponent(id)}/initial-state`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      },
+  listWorldPackScenarios: (id: string) =>
+    req<{ scenarios: WorldPackScenario[] }>(`/api/worldpacks/${encodeURIComponent(id)}/scenarios`),
+  createWorldPackScenario: (
+    id: string,
+    body: {
+      id?: string;
+      title: string;
+      description?: string | null;
+      initialState: LiveWorldState;
+      firstOpening: {
+        id?: string;
+        title: string;
+        description?: string;
+        content: string;
+        initialLocation?: string | null;
+        initialWeather?: string | null;
+      };
+    },
+  ) =>
+    req<{ scenario: WorldPackScenario; opening: WorldPackOpening; report: WorldPackLintReport }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  updateWorldPackScenario: (
+    id: string,
+    scenarioId: string,
+    patch: {
+      title?: string;
+      description?: string | null;
+      initialStatePatch?: InitialStatePatch;
+      initialState?: LiveWorldState;
+    },
+  ) =>
+    req<{ scenario: WorldPackScenario; meta: WorldPackMeta; report: WorldPackLintReport }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios/${encodeURIComponent(scenarioId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    ),
+  cloneWorldPackScenario: (
+    id: string,
+    scenarioId: string,
+    body: {
+      id?: string;
+      title: string;
+      description?: string | null;
+      copyOpenings?: boolean;
+      firstOpening?: {
+        id?: string;
+        title: string;
+        description?: string;
+        content: string;
+        initialLocation?: string | null;
+        initialWeather?: string | null;
+      };
+    },
+  ) =>
+    req<{ scenario: WorldPackScenario; openings: WorldPackOpening[] }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios/${encodeURIComponent(scenarioId)}/clone`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  deleteWorldPackScenario: (id: string, scenarioId: string) =>
+    req<{ ok: boolean; deletedScenarioId: string; removedOpenings: number; updatedSharedRefs: number }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios/${encodeURIComponent(scenarioId)}`,
+      { method: 'DELETE' },
+    ),
+  reorderWorldPackScenarios: (id: string, orderedIds: string[]) =>
+    req<{ scenarios: WorldPackScenario[] }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios/reorder`,
+      { method: 'PUT', body: JSON.stringify({ orderedIds }) },
+    ),
+  getWorldPackScenarioInitialState: (id: string, scenarioId: string) =>
+    req<{ scenarioId: string; initialState: LiveWorldState }>(
+      `/api/worldpacks/${encodeURIComponent(id)}/scenarios/${encodeURIComponent(scenarioId)}/initial-state`,
     ),
   createWorldPackEntity: (
     id: string,
@@ -636,10 +710,10 @@ export const api = {
     ),
   createWorldPackOpening: (
     id: string,
-    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather' | 'initialStateOverrides'>> & {
+    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather'>> & {
+      scenarioId: string;
       initialLocation?: string | null;
       initialWeather?: string | null;
-      initialStateOverrides?: OpeningInitialStateOverrides | null;
     },
   ) =>
     req<{ opening: WorldPackOpening }>(`/api/worldpacks/${encodeURIComponent(id)}/openings`, {
@@ -649,10 +723,10 @@ export const api = {
   updateWorldPackOpening: (
     id: string,
     openingId: string,
-    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather' | 'initialStateOverrides'>> & {
+    opening: Partial<Omit<WorldPackOpening, 'initialLocation' | 'initialWeather'>> & {
+      scenarioId: string;
       initialLocation?: string | null;
       initialWeather?: string | null;
-      initialStateOverrides?: OpeningInitialStateOverrides | null;
     },
   ) =>
     req<{ opening: WorldPackOpening }>(
@@ -925,6 +999,7 @@ export const api = {
   createSave: (body: {
     worldPackId?: string;
     openingId?: string;
+    scenarioId?: string;
     presetId?: string;
     title?: string;
     persona?: CreateSavePersonaInput;
@@ -1217,6 +1292,7 @@ export const api = {
       targetType: 'world_entity' | 'character';
       persistedEntity: WorldPackEntity | null;
       lintReport: WorldPackLintReport | null;
+      scopeWarning?: string;
       events: StoredDomainEvent[];
       state: LiveWorldState;
     }>(`/api/saves/${encodeURIComponent(saveId)}/promote-entity`, {

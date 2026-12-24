@@ -32,6 +32,7 @@ import {
   STATIC_TO_WORLD_ENTITY_KIND,
 } from '../../shared/world-capabilities.js';
 import { mergeTextRules, sanitizeProseForPrompt } from '../../shared/text-rules.js';
+import { filterWorldPackForScenario } from '../../shared/opening-state.js';
 import { getEngineConfig, getGlobalTextRules } from '../config.js';
 import type { SaveStore } from '../db/save-store.js';
 import type { WorldPackStore } from '../db/worldpack.js';
@@ -788,12 +789,17 @@ export async function runPass0Compiler(params: {
   actionRepeatBlacklist?: string[];
   /** 可选外部中止信号 */
   signal?: AbortSignal;
+  /** 当前存档所属开局场景 ID（省略时读取 save_meta.scenario_id） */
+  scenarioId?: string;
   /** 步骤追踪器（实时进度 / 日志 / 透视镜流程页）；脚本调用可省略 */
   trace?: TurnTrace;
 }): Promise<CompiledTurnContext> {
   const startedAt = Date.now();
   const trace = params.trace ?? TurnTrace.silent();
-  const { worldPack, meta, saveStore, state, lineageTurns, actionIntent, l1WindowTurnIds } = params;
+  const { worldPack, saveStore, state, lineageTurns, actionIntent, l1WindowTurnIds } = params;
+  const scenarioId = params.scenarioId ?? saveStore.getMeta().scenarioId;
+  const allEntities = worldPack.listEntitiesForScenario(scenarioId);
+  const meta = filterWorldPackForScenario({ meta: params.meta, entities: allEntities }, scenarioId).meta;
   const copilotMode = params.mode === 'copilot';
   const unlockHiddenLore = copilotMode && Boolean(params.unlockHiddenLore);
   const copilotForceFullRecall = copilotMode && params.deepPass0 !== false;
@@ -818,7 +824,6 @@ export async function runPass0Compiler(params: {
   const caps = resolveWorldCapabilities(meta);
   const protagonistName = state.protagonist.name.trim() || meta.protagonistName;
   const phase = state.world.phase;
-  const allEntities = worldPack.listEntities();
   const prevTurnRecord = lineageTurns[lineageTurns.length - 1];
   const headTurnId = prevTurnRecord?.id || '';
   const locationHistory = headTurnId ? saveStore.getLineageLocationHistory(headTurnId) : [];
@@ -1726,6 +1731,7 @@ export async function runPass0Compiler(params: {
       state,
       worldPack,
       currentRegion: caps.regions ? currentRegion : undefined,
+      scenarioId,
       signal: params.signal,
     })
     .then(
@@ -2129,7 +2135,7 @@ export async function runPass0Compiler(params: {
       for (const mn of ent.mvuNames) fullSeedNames.add(mn);
     }
   }
-  const autoPulls = worldPack.getAutoPullNeighbors([...fullSeedNames], phase, protagonistName);
+  const autoPulls = worldPack.getAutoPullNeighbors([...fullSeedNames], phase, protagonistName, scenarioId);
   for (const pull of autoPulls) {
     if (pull.targetName === protagonistName) continue;
     const isTargetMatch = (e: WorldPackEntity) =>
@@ -2236,7 +2242,7 @@ export async function runPass0Compiler(params: {
 
   const mentionedContextNames = Array.from(new Set([...quickFocusEntities, ...memoryMentionedNames]));
   const presentList = [...presentHints];
-  const activeRelations = worldPack.getRelationsForNames(presentList, phase, 24, protagonistName);
+  const activeRelations = worldPack.getRelationsForNames(presentList, phase, 24, protagonistName, scenarioId);
   const relationsText =
     activeRelations.length > 0
       ? `【本场在场人物结构化关系网（1-hop 联查）】\n${activeRelations

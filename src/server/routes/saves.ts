@@ -15,6 +15,7 @@ import {
   interpolateProtagonistWithAliases,
 } from '../../shared/protagonist-placeholders.js';
 import { resolveWorldCapabilities } from '../../shared/world-capabilities.js';
+import { filterWorldPackForScenario } from '../../shared/opening-state.js';
 import { CreateSavePersonaSchema } from '../../shared/worldpack-schemas.js';
 import { getGlobalTextRules } from '../config.js';
 import { SaveStore } from '../db/save-store.js';
@@ -22,7 +23,7 @@ import { SchemaVersionError } from '../db/schema-version.js';
 import {
   alignInitialStateProtagonist,
   getSaveRuntimeWorldPackMeta,
-  resolveOpeningState,
+  resolveScenarioOpeningState,
   withProtagonistName,
 } from '../engine/opening-state.js';
 import { SaveLifecycleHttpError } from '../engine/save-lifecycle.js';
@@ -106,6 +107,7 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     if (
       !isOptString(rawBody.worldPackId) ||
       !isOptString(rawBody.openingId) ||
+      !isOptString(rawBody.scenarioId) ||
       !isOptString(rawBody.presetId) ||
       !isOptString(rawBody.title) ||
       (rawCustomOpening !== undefined &&
@@ -128,6 +130,7 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const body = rawBody as {
       worldPackId?: string;
       openingId?: string;
+      scenarioId?: string;
       presetId?: string;
       title?: string;
       persona?: unknown;
@@ -145,19 +148,32 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
 
     const wp = openWorldPack(wpId);
     const wpMeta = wp.getMeta();
+    const scenarios = wp.listScenarios();
     const openings = wp.listOpenings();
     const customContent = body.customOpening?.content?.trim();
+    if (scenarios.length === 0) return c.json({ error: 'WorldPack has no scenarios' }, 400);
+    const requestedScenarioId = body.scenarioId?.trim() || '';
     const chosenOpening: WorldPackOpening = customContent
       ? {
           id: 'custom',
+          scenarioId: requestedScenarioId || scenarios[0].id,
           title: body.customOpening?.title?.trim() || '自定义开局',
           description: '玩家自定义开场白',
           content: customContent,
           initialLocation: body.customOpening?.initialLocation?.trim() || undefined,
           initialWeather: body.customOpening?.initialWeather?.trim() || undefined,
         }
-      : openings.find((o) => o.id === body.openingId) || openings[0];
+      : body.openingId
+        ? openings.find((o) => o.id === body.openingId) || openings[0]
+        : requestedScenarioId
+          ? openings.find((o) => o.scenarioId === requestedScenarioId) || openings[0]
+          : openings.find((o) => o.scenarioId === scenarios[0].id) || openings[0];
     if (!chosenOpening) return c.json({ error: 'WorldPack has no openings' }, 400);
+    if (body.scenarioId?.trim() && chosenOpening.scenarioId !== body.scenarioId.trim()) {
+      return c.json({ error: 'scenarioId 与开场白所属场景不一致' }, 400);
+    }
+    const chosenScenario = scenarios.find((sc) => sc.id === chosenOpening.scenarioId);
+    if (!chosenScenario) return c.json({ error: '开场白所属开局场景不存在' }, 400);
 
     let personaInput: CreateSavePersonaInput | null = null;
     if (body.persona !== undefined && body.persona !== null) {
@@ -258,10 +274,10 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
       snapshot.initialBaseAge = requestedBaseAge;
     }
 
-    const wpEntities = wp.listEntities();
-    const workInitialState = wp.getInitialState();
-    const resolvedState = resolveOpeningState({
-      initialState: workInitialState,
+    const wpEntities = wp.listEntitiesForScenario(chosenScenario.id);
+    const workInitialState = chosenScenario.initialState;
+    const resolvedState = resolveScenarioOpeningState({
+      scenario: chosenScenario,
       meta: wpMeta,
       opening: chosenOpening,
       allEntities: wpEntities,
@@ -305,16 +321,21 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
       worldPackId: wpId,
       presetId,
       openingId: chosenOpening.id,
+      scenarioId: chosenScenario.id,
       openingProse: interpolateProtagonistPlaceholders(chosenOpening.content, snapshot.name),
       initialState,
       persona: snapshot,
     });
 
+    const scopedWpMeta = filterWorldPackForScenario(
+      { meta: wpMeta, entities: wpEntities },
+      chosenScenario.id,
+    ).meta;
     return c.json({
       meta,
-      worldPackMeta: withProtagonistName(wpMeta, snapshot.name),
+      worldPackMeta: withProtagonistName(scopedWpMeta, snapshot.name),
       turns: [rootTurn],
-      state: store.projectStateAt(rootTurn.id, { meta: withProtagonistName(wpMeta, snapshot.name), allEntities: wpEntities }),
+      state: store.projectStateAt(rootTurn.id, { meta: withProtagonistName(scopedWpMeta, snapshot.name), allEntities: wpEntities }),
       uiState: store.getSaveUiState(),
     });
   });
@@ -444,7 +465,11 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const store = openSave(c.req.param('id'));
     const meta = store.getMeta();
     const wp = openWorldPack(meta.worldPackId);
-    const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
+    const scopedWp = filterWorldPackForScenario(
+      { meta: wp.getMeta(), entities: wp.listEntities() },
+      meta.scenarioId,
+    );
+    const wpMeta = getSaveRuntimeWorldPackMeta(store, scopedWp.meta, scopedWp.entities, meta.headTurnId);
     const preset = presetEngine.resolveForSave(meta.presetId, {
       worldPackId: meta.worldPackId,
     })?.preset;
@@ -603,21 +628,25 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
         if (!chosenOpening) {
           throw new SaveLifecycleHttpError('未找到指定开场白', 404);
         }
+        const chosenScenario = wp.getScenario(chosenOpening.scenarioId);
+        if (!chosenScenario) {
+          throw new SaveLifecycleHttpError('开场白所属开局场景不存在', 404);
+        }
 
         // 第 0 回原地切换开场白严格保留已冻结身份快照（姓名 / 人设 / 头像 / 开局年龄）
         const persona = store.getPersonaSnapshot();
         const identityMeta = withProtagonistName(wpMeta, persona.name);
-        const workInitialState = wp.getInitialState();
+        const workInitialState = chosenScenario.initialState;
         const alignedInitialState = alignInitialStateProtagonist(
           workInitialState,
           persona.name,
           [wpMeta.protagonistName, workInitialState.protagonist.name],
         );
-        const initialState = resolveOpeningState({
-          initialState: alignedInitialState,
+        const initialState = resolveScenarioOpeningState({
+          scenario: { ...chosenScenario, initialState: alignedInitialState },
           meta: identityMeta,
           opening: chosenOpening,
-          allEntities: wp.listEntities(),
+          allEntities: wp.listEntitiesForScenario(chosenScenario.id),
         });
         if (persona.initialBaseAge !== undefined) {
           initialState.protagonist.baseAge = persona.initialBaseAge;
@@ -632,6 +661,7 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
 
         return {
           openingId: chosenOpening.id,
+          scenarioId: chosenScenario.id,
           openingProse: interpolateProtagonistPlaceholders(chosenOpening.content, persona.name),
           initialState,
           ...(shouldUpdateTitle ? { title: `${cleanTitlePrefix} · ${cleanOpeningPrefix}` } : {}),
@@ -704,7 +734,11 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const store = openSave(c.req.param('id'));
     const meta = store.getMeta();
     const wp = openWorldPack(meta.worldPackId);
-    const wpMeta = getSaveRuntimeWorldPackMeta(store, wp.getMeta(), wp.listEntities(), meta.headTurnId);
+    const scopedWp = filterWorldPackForScenario(
+      { meta: wp.getMeta(), entities: wp.listEntities() },
+      meta.scenarioId,
+    );
+    const wpMeta = getSaveRuntimeWorldPackMeta(store, scopedWp.meta, scopedWp.entities, meta.headTurnId);
     const preset = presetEngine.resolveForSave(meta.presetId, {
       worldPackId: meta.worldPackId,
     })?.preset;
@@ -712,7 +746,7 @@ export function registerSaveRoutes(deps: SaveCoreRouteDeps): void {
     const md = store.exportLineageMarkdown(
       wpMeta.title,
       meta.headTurnId,
-      { meta: wpMeta, allEntities: wp.listEntities() },
+      { meta: wpMeta, allEntities: scopedWp.entities },
       mergedRules,
     );
     return c.text(md, 200, {

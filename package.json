@@ -1,6 +1,6 @@
 {
   "name": "dreamforge-engine",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "private": true,
   "type": "module",
   "description": "造梦工坊 — 面向长篇小说改编与纯原创设定集的 AI 交互文游独立引擎（Pass 0–3 Multi-Pass + Event Sourcing SQLite + 七槽预设 + 全栈插件宿主）",
@@ -26,6 +26,7 @@
     "test:batch-d": "tsx scripts/suites/verify-batch-d.ts",
     "lint:worldpack": "tsx scripts/suites/lint-worldpacks.ts",
     "upgrade:assets": "tsx scripts/suites/upgrade-local-assets-v4.ts",
+    "upgrade:assets-v7": "tsx scripts/suites/upgrade-local-assets-v7.ts",
     "test:text-llm": "tsx scripts/suites/verify-text-llm.ts",
     "test:phase1": "tsx scripts/suites/verify-phase1.ts",
     "test:phase2": "tsx scripts/suites/verify-phase2.ts",

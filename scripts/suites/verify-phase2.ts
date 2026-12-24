@@ -404,7 +404,7 @@ async function main() {
   const origSavePath = path.join(liveTempDir, `${origSaveId}.sqlite`);
 
   const origMeta: WorldPackMeta = {
-    schemaVersion: 6,
+    schemaVersion: 7,
     protagonistMode: 'customizable',
     id: origWpId,
     title: '霓虹雨夜·义体侦探社（纯原创零分卷测试卡）',
@@ -542,7 +542,7 @@ async function main() {
       };
 
   const origOpenings: WorldPackOpening[] = [
-    {
+    { scenarioId: 'scenario_default',
       id: 'cyber_open_1',
       title: '霓虹酸雨夜',
       description: '抵达九号地下诊所',
@@ -564,7 +564,7 @@ async function main() {
   const origWp = new WorldPackStore(origWpPath);
   origWp.writeBundle({
     meta: origMeta,
-    initialState: origInitialState,
+    scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: origInitialState }],
     openings: origOpenings,
     entities: origEntities,
     relations: [],

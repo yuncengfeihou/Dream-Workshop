@@ -3,8 +3,10 @@ import {
   alignInitialStateProtagonist,
   alignInitialStateRename,
   alignInitialStateWithMeta,
+  filterWorldPackForScenario,
+  isVisibleInScenario,
   resolveEffectiveOpeningPreview,
-  resolveOpeningState,
+  resolveScenarioOpeningState,
   type EffectiveOpeningPreview,
 } from '../../shared/opening-state.js';
 import type { SaveStore } from '../db/save-store.js';
@@ -13,8 +15,10 @@ export {
   alignInitialStateProtagonist,
   alignInitialStateRename,
   alignInitialStateWithMeta,
+  filterWorldPackForScenario,
+  isVisibleInScenario,
   resolveEffectiveOpeningPreview,
-  resolveOpeningState,
+  resolveScenarioOpeningState,
   type EffectiveOpeningPreview,
 };
 

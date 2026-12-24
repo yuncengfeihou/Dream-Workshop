@@ -107,7 +107,7 @@ function makeTempDirs() {
 
 function makeMeta(): WorldPackMeta {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     protagonistMode: 'customizable',
     id: 'wp_harden_test',
     title: '生命周期加固通用世界',
@@ -380,14 +380,14 @@ function makeEntities(): WorldPackEntity[] {
 
 function makeOpenings(): WorldPackOpening[] {
   return [
-    {
+    { scenarioId: 'scenario_default',
       id: 'op_1',
       title: '东街初晤',
       description: '开篇一',
       content: '〔新历元年一月初一 · 王都·东街 · 晴〕晨钟初响，沈砚推开卷房木门。',
       initialLocation: '王都·东街',
     },
-    {
+    { scenarioId: 'scenario_default',
       id: 'op_2',
       title: '西市夜雨',
       description: '开篇二',
@@ -815,7 +815,7 @@ async function main() {
   const wp = new WorldPackStore(wpPath);
   wp.writeBundle({
     meta: wpMeta,
-    initialState: initState,
+    scenarios: [{ id: 'scenario_default', title: '默认场景', description: '', initialState: initState }],
     entities,
     relations: [
       {
@@ -2007,7 +2007,7 @@ async function main() {
         payload: { type: 'CLOCK_ADVANCED', daysDelta: 2, newYearCrossed: false },
       };
       const historyDetail: SaveDetailPayload = {
-        meta: {
+        meta: { scenarioId: 'scenario_default',
           id: 'save_r1b_a2', title: 'R1b A2', worldPackId: wpMeta.id, presetId: preset.id,
           headTurnId: 'turn_100', timelineRevision: 1, contentRevision: 100, attachmentRevision: 0, openingId: openings[0].id,
           persona: { source: 'worldpack_default', name: '主角', profile: '' },

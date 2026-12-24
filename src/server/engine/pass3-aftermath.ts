@@ -48,6 +48,7 @@ import {
 import { normalizeRegionName, resolveCurrentRegion, resolveStickyCurrentRegion } from './context/entity-gate.js';
 import { formatLayer0SettledReceipt } from './context/user-state-validation.js';
 import { getSaveRuntimeWorldPackMeta } from './opening-state.js';
+import { filterWorldPackForScenario } from '../../shared/opening-state.js';
 import { EntityCanonicalizer, WorldEntityCanonicalizer } from './entity-canonicalizer.js';
 import {
   matchesStrongRelevance,
@@ -1565,8 +1566,6 @@ export async function runPass3Aftermath(params: {
   notices?: PipelineNotice[];
 }> {
   const {
-    meta,
-    worldPackEntities = [],
     preset,
     presetEngine,
     saveStore,
@@ -1581,6 +1580,14 @@ export async function runPass3Aftermath(params: {
     onStage,
     onNotice,
   } = params;
+
+  const scenarioId = saveStore.getMeta().scenarioId;
+  const scopedPack = filterWorldPackForScenario(
+    { meta: params.meta, entities: params.worldPackEntities ?? [] },
+    scenarioId,
+  );
+  const meta = scopedPack.meta;
+  const worldPackEntities = scopedPack.entities;
 
   const pass3StartedAt = Date.now();
   const expectedVersion = params.expectedProseVersion ?? turn.proseVersion ?? 1;
@@ -2168,11 +2175,13 @@ export async function resyncTurnAftermath(params: {
   if (!turn || !turn.parentId) {
     throw new Error('无法对序幕或不存在的回合重同步场记');
   }
-  const runtimeMeta = getSaveRuntimeWorldPackMeta(saveStore, meta, worldPackEntities, turn.parentId);
+  const scenarioId = saveStore.getMeta().scenarioId;
+  const scoped = filterWorldPackForScenario({ meta, entities: worldPackEntities }, scenarioId);
+  const runtimeMeta = getSaveRuntimeWorldPackMeta(saveStore, scoped.meta, scoped.entities, turn.parentId);
 
   const stateBeforeTurn = saveStore.projectStateAt(turn.parentId, {
     meta: runtimeMeta,
-    allEntities: worldPackEntities,
+    allEntities: scoped.entities,
   });
   const fallbackSheet: DirectorBeatSheet = turn.directorSheet || {
     generatedBy: 'turbo_deterministic',
