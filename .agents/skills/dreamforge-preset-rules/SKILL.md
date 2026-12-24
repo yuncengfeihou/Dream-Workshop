@@ -11,7 +11,8 @@ description: >-
 
 本技能负责创作与调优跨作品复用的 **七槽写作预设（`PresetDocument v5`）** 与 **三作用域正则美化规则（`TextTransformRule`）**。
 
-> **唯一字段真源**：以 [创作工坊资产Schema与开发规范.md](../../../docs/guides/创作工坊资产Schema与开发规范.md) 第五节为准。
+> **唯一字段真源**：以 [创作工坊资产Schema与开发规范.md](../../../docs/guides/创作工坊资产Schema与开发规范.md) 第五节为准。\
+> **文风蒸馏反例参考**：[长篇自由推演设定集创作实战指南.md](../../../docs/guides/长篇自由推演设定集创作实战指南.md)（实战七）。
 
 ---
 
@@ -32,7 +33,10 @@ description: >-
      - `post_action`（临笔去 AI 味校准、篇幅锚定、写前自查清单）
    - **独立后台流水线槽（禁止设 `syncToDirector: true`）**：
      - `director`（Pass 1 深谋导演）、`options`（Pass 3 行动建议，上限 3000 字）、`critic`（成文质检）。
-4. **宏白名单**：仅使用 `{{user}}`、`{{protagonist}}`、`{{target_min_chars}}`、`{{target_max_chars}}`、`{{length_range_text}}`、`{{action_repeat_blacklist}}`（热区另允许 `{{roll:1dN}}` 与 `{{random::A::B}}`）。
+4. **文风蒸馏、视角优先级与动态行动选项（防“合规但没内味”）**：
+   - **视角优先级规则**：若预设明确启用**严格单人限知视角**，旁观者反应须严格通过可观察的神态、语言、停顿与行动表现，绝不直写他人内心；**仅当作品明确允许短暂叙事切镜时**，才可在错位喜剧/群像节拍穿插极短旁观者反应特写（同时仍严守主角认知防火墙），避免写入互相冲突的视角指令。
+   - `options` 槽位须要求模型**按当前场景氛围动态生成 5 个行动方向**（日常/经营、生死危机、离别情感各有侧重），**严禁把固定业务项（如每轮必出经营/切视角）写死进每回合**。
+5. **宏白名单**：仅使用 `{{user}}`、`{{protagonist}}`、`{{target_min_chars}}`、`{{target_max_chars}}`、`{{length_range_text}}`、`{{action_repeat_blacklist}}`（热区另允许 `{{roll:1dN}}` 与 `{{random::A::B}}`）。
 
 ---
 
