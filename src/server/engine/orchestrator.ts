@@ -61,7 +61,7 @@ export class TurnAbortedError extends Error {
 }
 
 /**
- * 造梦工坊 v0.4.2+ 全自动流式编排总线：
+ * 浮生绘 v0.4.2+ 全自动流式编排总线：
  * - 单一真源 computeMemoryPartition 对齐 6→12 黄金滑窗与 L2 卷宗（含开场白）
  * - Pass 0：输入改写 + 4 路召回（向量/摘要FTS/正文FTS/实体）+ Rerank/Jev 终审 + 档案路由与目录编译
  * - Pass 1：默认 turbo 0ms 直通；可选 deep 三幕分镜

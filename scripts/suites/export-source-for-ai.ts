@@ -116,7 +116,7 @@ const options = [
 ].filter(Boolean).join('；');
 
 const header = [
-  '# DreamForge 造梦工坊 — AI 源码上下文',
+  '# DreamForge 浮生绘 — AI 源码上下文',
   '',
   `导出时间：${new Date().toISOString()}`,
   `文件数量：${entries.length}`,

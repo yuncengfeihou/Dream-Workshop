@@ -32,7 +32,7 @@ export const WORLDPACK_TEMPLATES: WorldPackTemplateDescriptor[] = [
     name: '极简空白自由',
     tagline: '从空白开始，自由搭建故事',
     description: '保留基础叙事、记忆与人物关系，不预置数值、大区或复杂规则，适合纯文学与自由创作。',
-    defaultDescription: '造梦工坊原生原创世界包',
+    defaultDescription: '浮生绘原生原创世界包',
     defaultTags: ['原创', '自由'],
     capabilityBadges: ['基础叙事'],
   },

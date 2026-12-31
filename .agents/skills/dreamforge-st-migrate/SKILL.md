@@ -2,18 +2,18 @@
 name: dreamforge-st-migrate
 description: >-
   Guides clean migration of SillyTavern character cards, worldbooks, MVU variables,
-  presets, regex scripts, and inline UI into native DreamForge (造梦工坊) WorldPack JSON v1
+  presets, regex scripts, and inline UI into native DreamForge (浮生绘 / Fusheng) WorldPack JSON v1
   and PresetDocument v1 assets. Use when asked to convert or import SillyTavern assets
   into DreamForge.
 ---
 
 # SillyTavern 资产提纯迁移技能（dreamforge-st-migrate）
 
-核心原则：**取其创作资产，舍其单 Pass 胶水**。切勿把 SillyTavern 中为绕过单 Pass 缺陷写的宏脚本与更新标签原样搬运到造梦工坊。
+核心原则：**取其创作资产，舍其单 Pass 胶水**。切勿把 SillyTavern 中为绕过单 Pass 缺陷写的宏脚本与更新标签原样搬运到浮生绘。
 
 > **必读参考**：
-> - 总体流程与旧资产重制定位：[造梦工坊设定集创作总纲与标准流程.md](../../../docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md) ｜ [已有角色卡与世界书重制方法论.md](../../../docs/guides/creation/已有角色卡与世界书重制方法论.md)（先按 B03 做六维审计与保留/提纯/补全/舍弃取舍，再按本技能执行 ST 格式转换）
-> - 映射规则与实操细节：[ST资产迁移与造梦工坊格式转换指南.md](../../../docs/guides/product/ST资产迁移与造梦工坊格式转换指南.md)
+> - 总体流程与旧资产重制定位：[浮生绘设定集创作总纲与标准流程](../../../docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md) ｜ [已有角色卡与世界书重制方法论.md](../../../docs/guides/creation/已有角色卡与世界书重制方法论.md)（先按 B03 做六维审计与保留/提纯/补全/舍弃取舍，再按本技能执行 ST 格式转换）
+> - 映射规则与实操细节：[ST 资产迁移与浮生绘格式转换指南](../../../docs/guides/product/ST资产迁移与造梦工坊格式转换指南.md)
 > - 目标格式唯一真源：[创作工坊资产Schema与开发规范.md](../../../docs/guides/creation/创作工坊资产Schema与开发规范.md)
 
 ---

@@ -329,7 +329,7 @@ export async function runPass1Director(params: {
   const staticSections: string[] = [
     wrapXmlSection(
       'director_rules',
-      `你是「造梦工坊」长篇交互小说引擎的【首席总导演 & 规则裁判（Pass 1 Director · 深谋模式）】。
+      `你是「浮生绘」长篇交互小说引擎的【首席总导演 & 规则裁判（Pass 1 Director · 深谋模式）】。
 你的唯一任务是：**只做深度戏剧策划、因果推演、防 OOC 校验与规则裁决，输出严格 JSON 格式的《本场分镜脚本》**，交给下一棒的主笔小说家去流式写作。
 
 【核心铁律】

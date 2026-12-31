@@ -1179,7 +1179,7 @@ export const InspectorSettingsWorkspace: React.FC<Props> = ({
             className="flex shrink-0 items-center justify-between gap-2 border-t px-4 py-1.5 text-[11px] sm:px-6"
             style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
           >
-            <span>造梦工坊本地引擎诊断台</span>
+            <span>浮生绘本地引擎诊断台</span>
             <span className="df-tabular font-mono">{settings?.engine || 'DreamForge'}</span>
           </div>
         </div>

@@ -61,7 +61,7 @@ export async function buildJiangdarenCanonRag(): Promise<{
   );
   if (!fs.existsSync(novelDir)) {
     throw new Error(
-      `未找到原著目录: ${novelDir}（请在 造梦工坊/.env 中设置 DF_NOVEL_DIR 或 DF_NOVEL_SOURCES_DIR）`,
+      `未找到原著目录: ${novelDir}（请在 项目根目录的 .env 中设置 DF_NOVEL_DIR 或 DF_NOVEL_SOURCES_DIR）`,
     );
   }
   const wikiDir = path.join(novelDir, 'wiki');

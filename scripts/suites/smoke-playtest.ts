@@ -100,7 +100,7 @@ async function main() {
   let saveStore: SaveStore | null = null;
   let worldPack: WorldPackStore | null = null;
 
-  console.log('🚀 开始造梦工坊 v0.10.0 隔离实机冒烟（真实存档只读 VACUUM INTO + 临时 data/）...\n');
+  console.log('🚀 开始浮生绘 v0.10.0 隔离实机冒烟（真实存档只读 VACUUM INTO + 临时 data/）...\n');
   try {
     vacuumIntoReadOnly(source.dbPath, tempSavePath);
     vacuumIntoReadOnly(sourceWorldPackPath, tempWorldPackPath);

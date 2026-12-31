@@ -425,7 +425,7 @@ export function registerSaveTurnRoutes(deps: SaveTurnRouteDeps): void {
       try {
         const res = await callTextLlmJson<{ sparks?: unknown[] }>({
           endpoint: cfg.logic,
-          system: [{ text: `你是造梦工坊的即时局势策划师。只输出严格 JSON：{"sparks":[{"id":"spark_1","title":"4-12字标题","triggerSource":"open_loop|epistemic|npc_agenda|world","setup":"30-100字纯局势起因骨架（只写客观变故/异常，禁止代写后续对话或结局）","occupyTurns":1,"severity":"ordinary|major","reincorporates":["关联伏笔或线索"]}]}。生成 3 条差异化 StorySpark：一条牵动旧伏笔或认知误解，一条来自在场角色私心，一条来自当地合理变故。不得复述 recentHistory，不得代写正文。` }],
+          system: [{ text: `你是浮生绘的即时局势策划师。只输出严格 JSON：{"sparks":[{"id":"spark_1","title":"4-12字标题","triggerSource":"open_loop|epistemic|npc_agenda|world","setup":"30-100字纯局势起因骨架（只写客观变故/异常，禁止代写后续对话或结局）","occupyTurns":1,"severity":"ordinary|major","reincorporates":["关联伏笔或线索"]}]}。生成 3 条差异化 StorySpark：一条牵动旧伏笔或认知误解，一条来自在场角色私心，一条来自当地合理变故。不得复述 recentHistory，不得代写正文。` }],
           messages: [{ role: 'user', content: `${cadence === 'dialogue' ? '短句对话态：只给短小锐利的轻量钩子，occupyTurns 必须为 1。' : '长篇小说态：可给多段因果延展，occupyTurns 为 1 或 2。'}\n${JSON.stringify(context)}` }],
           effort: cfg.logic.fastEffort || 'low',
           timeoutMs: Math.min(60_000, cfg.logic.timeoutMs || 60_000),

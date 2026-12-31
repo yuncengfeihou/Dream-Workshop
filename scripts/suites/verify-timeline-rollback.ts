@@ -1391,7 +1391,7 @@ async function runRT9() {
 }
 
 async function main() {
-  console.log('🧪 启动造梦工坊 v0.6.0 线性时间线 / 物理回滚 / 覆盖重续 / 独立分叉 验收套件...\n');
+  console.log('🧪 启动浮生绘 v0.6.0 线性时间线 / 物理回滚 / 覆盖重续 / 独立分叉 验收套件...\n');
   assert.equal(SAVE_SCHEMA_VERSION, 1);
   const tmpDir = createTempDir();
   const wpPath = path.join(tmpDir, 'wp.sqlite');

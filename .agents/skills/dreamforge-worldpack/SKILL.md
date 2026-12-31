@@ -1,7 +1,7 @@
 ---
 name: dreamforge-worldpack
 description: >-
-  Guides creation, refinement, and validation of DreamForge (造梦工坊) WorldPack JSON v1
+  Guides creation, refinement, and validation of DreamForge (浮生绘 / Fusheng) WorldPack JSON v1
   assets (original worlds or novel adaptations). Use when asked to design a WorldPack,
   create scenarios/entities/relations/openings/directives/custom modules, or run lint/simulate
   verification via df CLI or MCP.
@@ -12,7 +12,7 @@ description: >-
 本技能负责把创意或小说设定转化为高质量、可直接导入运行的 **WorldPack JSON v1**（`format: "dreamforge.worldpack"`, `version: 1`，含 `scenarios[]` 独立开局场景）。
 
 > **构思与设计方法真源**：[原创设定集创作方法论与范式指南.md](../../../docs/guides/creation/原创设定集创作方法论与范式指南.md)（确定三类路线、五层构建、12 维底层完备性与留白边界）
-> **总体流程与来源路径**：[造梦工坊设定集创作总纲与标准流程.md](../../../docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md) ｜ **原著改编**：[原著改编类设定集创作方法论与范式指南.md](../../../docs/guides/creation/原著改编类设定集创作方法论与范式指南.md) ｜ **旧卡重制**：[已有角色卡与世界书重制方法论.md](../../../docs/guides/creation/已有角色卡与世界书重制方法论.md)
+> **总体流程与来源路径**：[浮生绘设定集创作总纲与标准流程](../../../docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md) ｜ **原著改编**：[原著改编类设定集创作方法论与范式指南.md](../../../docs/guides/creation/原著改编类设定集创作方法论与范式指南.md) ｜ **旧卡重制**：[已有角色卡与世界书重制方法论.md](../../../docs/guides/creation/已有角色卡与世界书重制方法论.md)
 > **阶段 3 白皮书交接输入**：[世界观白皮书编写与审阅规范.md](../../../docs/guides/creation/世界观白皮书编写与审阅规范.md) ｜ **阶段 5 质量验收**：[设定集质量验证与实测规范.md](../../../docs/guides/creation/设定集质量验证与实测规范.md)
 > **对照式实战教材**：[长篇自由推演设定集创作实战指南.md](../../../docs/guides/creation/长篇自由推演设定集创作实战指南.md)（8 个脱敏反例拆解，避免偷薄设定、势力静态化、多开局串线与伪弧线）
 > **唯一字段真源**：[创作工坊资产Schema与开发规范.md](../../../docs/guides/creation/创作工坊资产Schema与开发规范.md)（编写任何 JSON 字段前以此为准，切勿凭记忆猜字段名）

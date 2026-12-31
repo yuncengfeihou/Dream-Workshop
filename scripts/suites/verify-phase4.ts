@@ -963,7 +963,7 @@ async function verifyM20ApiBaseline(
 }
 
 async function main() {
-  console.log('🧪 启动造梦工坊 v0.4 Phase 4 全栈自动化验收套件（P4.1 沙盒微件 SDK + P4.2 双标杆微件）...\n');
+  console.log('🧪 启动浮生绘 v0.4 Phase 4 全栈自动化验收套件（P4.1 沙盒微件 SDK + P4.2 双标杆微件）...\n');
 
   const cleanedOwner61 = cleanConditionSpec({
     worldEntityChecks: [{ name: '灯', kind: 'item', owner: '旧名', ownerRole: 'protagonist' }],

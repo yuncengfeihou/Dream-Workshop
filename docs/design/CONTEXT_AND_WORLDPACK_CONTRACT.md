@@ -1,6 +1,7 @@
-# 造梦工坊（DreamForge）上下文生命周期与世界包核心契约
+# 浮生绘（Fusheng）上下文生命周期与世界包核心契约
 
-> **文档性质**：造梦工坊核心工程契约与产品边界最高真源（SSOT）。  
+> **文档性质**：浮生绘核心工程契约与产品边界最高真源（SSOT）。
+>
 > **当前生效基线**：`DreamForge v1.0.0`（`SAVE_SCHEMA_VERSION = 1` / `WORLDPACK_SCHEMA_VERSION = 1` / `CANON_SCHEMA_VERSION = 1`；写作预设 `PRESET_SCHEMA_VERSION = 1`；WorldPack JSON `version: 1`；静态业务路由 `150` 条；数据库版本常量见 [`schema-version.ts`](../../src/server/db/schema-version.ts)）。
 > **适用范围**：所有涉及上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2 / FTS / 向量）、状态投影、导演调度、写作预设与 WorldPack 设计/修改的开发、审查与跨会话交接。  
 > **契约维护纪律**：本文件仅承载当前已验收生效的运行契约（SSOT）；每次发生架构升级、状态/记忆/世界包数据结构演进或跨会话交接（更新 `HANDOFF.md`）时，均须核查本文件与现行源码 100% 对齐；未实施的演进规划统一保留在 `docs/design/` 各自方案文档中，待对应批次验收通过后再正式合入正文。

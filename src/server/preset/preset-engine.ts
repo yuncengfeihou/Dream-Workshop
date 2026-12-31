@@ -1088,7 +1088,7 @@ export function buildDefaultNativePreset(): PresetDocument {
     format: PRESET_FORMAT,
     schemaVersion: PRESET_SCHEMA_VERSION,
     id: DEFAULT_NATIVE_PRESET_ID,
-    name: '造梦工坊 · 旗舰通用写作预设',
+    name: '浮生绘 · 旗舰通用写作预设',
     description:
       '以经典完整骨架融合高密度实战写作工艺：支持 7 槽位上下文流编排、主角/对手戏/抢话操控杆、蓝图化去照搬、去 AI 味具体纠偏与双模式自查。',
     sourceFormat: 'dreamforge',
@@ -1253,7 +1253,7 @@ export function parseImportedNativePreset(
   }
   const probe = rawJson as Record<string, unknown>;
   if (Array.isArray(probe.prompts) && !Array.isArray(probe.modules)) {
-    throw new PresetImportValidationError('检测到 SillyTavern 原生预设结构：主程序仅支持造梦工坊原生 PresetDocument v1 JSON 导入');
+    throw new PresetImportValidationError('检测到 SillyTavern 原生预设结构：主程序仅支持浮生绘原生 PresetDocument v1 JSON 导入');
   }
   if (probe.schemaVersion !== PRESET_SCHEMA_VERSION) {
     throw new PresetImportValidationError(

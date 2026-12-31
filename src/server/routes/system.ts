@@ -83,6 +83,8 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
     formatZodIssues,
   } = deps;
 
+  const engine = `浮生绘 · DreamForge ${engineVersion}`;
+
   app.get('/api/health', (c) => {
     const cfg = getEngineConfig();
     return c.json({
@@ -95,7 +97,7 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
         preset: PRESET_SCHEMA_VERSION,
         worldPackJson: WORLDPACK_JSON_VERSION,
       },
-      engine: `造梦工坊 DreamForge ${engineVersion}`,
+      engine,
       defaultPipeline: 'turbo_two_pass',
       runtimeCanonRag: false,
       retrieval: cfg.retrieval,
@@ -131,7 +133,7 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
   app.get('/api/settings', (c) => {
     const cfg = getEngineConfig();
     return c.json({
-      engine: `造梦工坊 DreamForge ${engineVersion}`,
+      engine,
       retrieval: cfg.retrieval,
       models: getMaskedModelsSummary(),
       globalTextRules: getGlobalTextRules(),
@@ -167,7 +169,7 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
         true,
       );
       return c.json({
-        engine: `造梦工坊 DreamForge ${engineVersion}`,
+        engine,
         retrieval: updated.retrieval,
         models: getMaskedModelsSummary(),
         globalTextRules: updated.globalTextRules,

@@ -11513,7 +11513,7 @@ async function runTests() {
           engine: string;
           models: { writer: { contextWindowTokens?: number } };
         };
-        assert.equal(health68.engine, `造梦工坊 DreamForge v${RELEASE_VERSION}`);
+        assert.equal(health68.engine, `浮生绘 · DreamForge v${RELEASE_VERSION}`);
         assert.equal(health68.releaseVersion, RELEASE_VERSION);
         assert.equal(DREAMFORGE_WIDGET_SDK_VERSION, RELEASE_VERSION);
         assert.deepEqual(health68.formats, { save: 1, worldPack: 1, canon: 1, preset: 1, worldPackJson: 1 });

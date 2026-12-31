@@ -13,7 +13,6 @@ import {
   PanelRight,
   Pencil,
   Plus,
-  Sparkles,
   Trash2,
   Upload,
   Users,
@@ -514,9 +513,9 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
 
   useLayoutEffect(() => {
     applyUiThemeToDocument(resolvedTheme);
-    document.title = `造梦工坊${
-      activeSave ? ` · ${activeSave.worldPackMeta.title}` : ''
-    }`;
+    document.title = activeSave
+      ? `浮生绘 · ${activeSave.worldPackMeta.title}`
+      : '浮生绘 · Fusheng AI 交互叙事引擎';
   }, [resolvedTheme, activeSave?.worldPackMeta.title]);
 
   const persistPref = (patch: Partial<{
@@ -2922,13 +2921,13 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
                   <div className="absolute inset-0 overflow-hidden rounded-[inherit]">
                     <img
                       src={activeCoverUrl}
-                      alt={activeSave?.worldPackMeta.title || '造梦工坊'}
+                      alt={activeSave?.worldPackMeta.title || '浮生绘'}
                       className="h-full w-full object-cover"
                       onError={() => setCoverImgError(true)}
                     />
                   </div>
                 ) : (
-                  <Sparkles className="h-4 w-4" />
+                  <img src="/fusheng-64.png" alt="" className="h-full w-full rounded-[inherit]" />
                 )}
                 <span
                   className="absolute -bottom-0.5 -right-0.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border"
@@ -3725,19 +3724,11 @@ export const App: React.FC<AppProps> = ({ authRequired = false, onLogout }) => {
 
         {workspace === 'play' && !activeSave && (
           <div className="df-canvas flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
-            <div
-              className="flex h-12 w-12 items-center justify-center rounded-2xl"
-              style={{
-                background: 'var(--accent-primary-soft)',
-                color: 'var(--accent-primary)',
-              }}
-            >
-              <Sparkles className="h-6 w-6" />
-            </div>
+            <img src="/fusheng.png" width="84" height="84" className="rounded-[22px]" alt="" />
             <div>
-              <h2 className="text-base font-semibold">欢迎来到造梦工坊</h2>
-              <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                选择一个原生作品与开场白，开启你的交互式长篇叙事旅程
+              <h2 className="text-2xl font-semibold tracking-[0.12em]">浮生绘</h2>
+              <p className="mt-2 text-base" style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-serif)' }}>
+                入一卷书，赴一场人生。
               </p>
             </div>
             <button

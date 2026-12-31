@@ -1,5 +1,5 @@
 /**
- * 造梦工坊（DreamForge）原著 Wiki 通用离线 CLI
+ * 浮生绘（Fusheng）原著 Wiki 通用离线 CLI
  *
  * 用法：
  *   pnpm run canon:wiki -- validate --dir <wikiDir> [--stage1 <chId>] [--json]

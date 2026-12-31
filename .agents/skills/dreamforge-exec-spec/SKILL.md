@@ -2,7 +2,7 @@
 name: dreamforge-exec-spec
 description: >-
   Drafts or hardens execution-ready technical specifications in docs/design/ for
-  DreamForge (造梦工坊) so a third-party coding agent can implement CRUD, UI, and
+  DreamForge (浮生绘 / Fusheng) so a third-party coding agent can implement CRUD, UI, and
   backend features with minimal rework before Antigravity audits the result. Use
   when the user asks to write a design doc or implementation spec for a
   third-party agent, outsource coding to another agent, or tighten an existing
@@ -75,7 +75,7 @@ description: >-
 按需增删章节，保持紧凑、无废话，**所有待办/批次/验收条目一律前置 `[ ]`**（PowerShell 操作含 `[...]` 路径时须使用 `-LiteralPath`）：
 
 ```markdown
-# 造梦工坊（DreamForge）<主题>精确施工方案
+# 浮生绘（Fusheng）<主题>精确施工方案
 
 > **文档状态**：`[ ]` 设计定稿待第三方施工（v1.0）  
 > **适用基线**：`DreamForge vX.Y.Z`（`SAVE=N / WP=N / CANON=N / PRESET=N`；**零/有 SQLite Schema 变更**）  

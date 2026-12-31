@@ -2,7 +2,7 @@
 name: dreamforge-whitepaper
 description: >-
   Guides authoring, conflict adjudication, source/scope tagging, opening-slice freezing,
-  Stage 3-to-4 handoff packaging, and 20-item independent review of a DreamForge (造梦工坊)
+  Stage 3-to-4 handoff packaging, and 20-item independent review of a DreamForge (浮生绘 / Fusheng)
   Worldview Whitepaper. Use when designing a worldpack's world design, adjudicating canon
   conflicts, or preparing whitepapers before Stage 4 asset production.
 ---

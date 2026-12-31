@@ -1,4 +1,4 @@
-# 造梦工坊（DreamForge）创作体系与原著 Wiki 规范建设方案
+# 浮生绘（Fusheng）创作体系与原著 Wiki 规范建设方案
 
 > **文档状态**：`[正在进行]`（阶段一「DreamForge 创作体系 v1.0 文档与 Skills」已通过 GPT 交叉审阅并完成最终集中修订定稿；阶段二、三延后待用户拍板启动）
 > **适用基线**：`DreamForge v1.0.0`（`SAVE=1 / WP=1 / CANON=1 / PRESET=1`，WorldPack JSON `version = 1`；**零引擎源码与 SQLite Schema 变更**）
@@ -31,7 +31,7 @@
 
 | 编号 | 文档 / 技能 | 路径 | 类别 | 当前状态 | 唯一权威管辖范围（SSOT） |
 | :---: | :--- | :--- | :---: | :---: | :--- |
-| A01 | 造梦工坊设定集创作总纲与标准流程 | [docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md](../guides/creation/造梦工坊设定集创作总纲与标准流程.md) | 创作总纲 | ✅ v1.0 定稿 | 双支柱定位、五类文档职责、三档规则分级、三来源组合架构、阶段 0–5 交付契约、白皮书 0–9 模块定义、离线溯源总原则、按任务导航 |
+| A01 | 浮生绘设定集创作总纲与标准流程 | [docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md](../guides/creation/造梦工坊设定集创作总纲与标准流程.md) | 创作总纲 | ✅ v1.0 定稿 | 双支柱定位、五类文档职责、三档规则分级、三来源组合架构、阶段 0–5 交付契约、白皮书 0–9 模块定义、离线溯源总原则、按任务导航 |
 | B01 | 原创设定集创作方法论与范式指南 | [docs/guides/creation/原创设定集创作方法论与范式指南.md](../guides/creation/原创设定集创作方法论与范式指南.md) | 专项方法论 | ✅ v1.0 定稿 | 纯原创 6 问、三路线、九步流、五层构建、12 维底座、四类确定性、未知三分法、六类信息归位、人物/势力/节点/开局设计、四层归因 |
 | B02 | 原著改编类设定集创作方法论与范式指南 | [docs/guides/creation/原著改编类设定集创作方法论与范式指南.md](../guides/creation/原著改编类设定集创作方法论与范式指南.md) | 专项方法论 | ✅ v1.0 定稿 | 原著改编三层知识分离、六阶段流程、改编立项五维、三正交证据裁决心智、三条历史线与后期披露 4 情形、三视角切片用法、同历史多视角离线派生模式、追更增量流 |
 | B03 | 已有角色卡与世界书重制方法论 | [docs/guides/creation/已有角色卡与世界书重制方法论.md](../guides/creation/已有角色卡与世界书重制方法论.md) | 专项方法论 | ✅ v1.0 定稿 | 旧资产六维审计、保留/提纯/补全/舍弃四分法、混合重制三方对账、独立新 ID 隔离重制与新旧对照五维验收 |
@@ -41,8 +41,8 @@
 | C04 | 设定集质量验证与实测规范 | [docs/guides/creation/设定集质量验证与实测规范.md](../guides/creation/设定集质量验证与实测规范.md) | 操作规范 | ✅ v1.0 定稿 | 五维验收标准、三层递进验证（含 `simulate` 与预览/建档边界）、`VACUUM INTO` 隔离实测、S1–S7 跨题材压测情景库（支持 `N/A`）、四层归因与五类阶段回退路由对照及透明验收报告模板 |
 | D01 | 长篇自由推演设定集创作实战指南 | [docs/guides/creation/长篇自由推演设定集创作实战指南.md](../guides/creation/长篇自由推演设定集创作实战指南.md) | 实战教材 | ✅ v1.0 定稿 | 100% 原创脱敏《太虚双影录》8 大反例与改写对照教材（原创/自由推演线） |
 | D02 | 长篇原著改编设定集创作实战指南 | [docs/guides/creation/长篇原著改编设定集创作实战指南.md](../guides/creation/长篇原著改编设定集创作实战指南.md) | 实战教材 | ✅ v1.0 定稿（教学版） | 100% 虚构脱敏《风帆港纪事》7 大原著改编全链反例与改写对照教材（后续补充真实实践复盘） |
-| 配套 | 造梦工坊产品与创作手册 | [docs/guides/product/造梦工坊产品与创作手册.md](../guides/product/造梦工坊产品与创作手册.md) | 产品手册 | ✅ 已对齐 | 产品全景、引擎机制科普、五工作区操作与《霜港雾灯》上手指南 |
-| 配套 | ST资产迁移与造梦工坊格式转换指南 | [docs/guides/product/ST资产迁移与造梦工坊格式转换指南.md](../guides/product/ST资产迁移与造梦工坊格式转换指南.md) | 迁移指南 | ✅ 已对齐 | SillyTavern 字段级提纯迁移细则（与 B03 审计方法论衔接） |
+| 配套 | 浮生绘产品与创作手册 | [docs/guides/product/造梦工坊产品与创作手册.md](../guides/product/造梦工坊产品与创作手册.md) | 产品手册 | ✅ 已对齐 | 产品全景、引擎机制科普、五工作区操作与《霜港雾灯》上手指南 |
+| 配套 | ST资产迁移与浮生绘格式转换指南 | [docs/guides/product/ST资产迁移与造梦工坊格式转换指南.md](../guides/product/ST资产迁移与造梦工坊格式转换指南.md) | 迁移指南 | ✅ 已对齐 | SillyTavern 字段级提纯迁移细则（与 B03 审计方法论衔接） |
 | 配套 | 自定义UI面板SDK开发指南 | [docs/guides/extensions/自定义UI面板SDK开发指南.md](../guides/extensions/自定义UI面板SDK开发指南.md) | 技术指南 | ✅ 已对齐 | `DreamForgeUI` 沙盒微件 SDK 与事件协议 |
 | 配套 | 应用插件开发指南 | [docs/guides/extensions/应用插件开发指南.md](../guides/extensions/应用插件开发指南.md) | 技术指南 | ✅ 已对齐 | 全栈插件 `plugins/<id>/` 目录、Manifest、宿主与安全规范 |
 | F00 | CONTEXT_AND_WORLDPACK_CONTRACT.md | [docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./CONTEXT_AND_WORLDPACK_CONTRACT.md) | 引擎硬契约 | ✅ 现行真源 | 6 条数学不变量、状态转换矩阵、并发写策略与 WorldPack 正交契约 |

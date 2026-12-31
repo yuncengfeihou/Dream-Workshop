@@ -1,4 +1,4 @@
-# 造梦工坊（DreamForge）工程总纲与 Agent 协作规范（AGENTS.md）
+# 浮生绘（Fusheng）工程总纲与 Agent 协作规范（AGENTS.md）
 
 > **项目定位**：面向**长篇小说改编**与**纯原创设定集**的本地自研 AI 交互文游独立引擎（GitHub 仓库：`Dream-Workshop`）。本项目已完全独立于 SillyTavern，以当前 `造梦工坊/` 目录为唯一工程根目录运行与演进。
 

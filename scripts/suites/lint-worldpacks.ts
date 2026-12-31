@@ -5,7 +5,7 @@ import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { lintWorldPack } from '../../src/shared/worldpack-linter.js';
 
 async function main() {
-  console.log('🔍 启动造梦工坊 WorldPack 静态契约体检...\n');
+  console.log('🔍 启动浮生绘 WorldPack 静态契约体检...\n');
   if (!fs.existsSync(WORLDPACKS_DIR)) {
     console.log('⚠️ data/worldpacks 目录不存在，跳过检查。');
     return;

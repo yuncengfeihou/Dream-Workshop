@@ -1,15 +1,15 @@
-# 造梦工坊（DreamForge）创作工坊资产 Schema 与开发规范
+# 浮生绘（Fusheng）创作工坊资产 Schema 与开发规范
 
 > **适用版本**：`DreamForge v1.0.0`\
 > **版本常量真源**：`SAVE_SCHEMA_VERSION = 1` / `WORLDPACK_SCHEMA_VERSION = 1` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 1` / WorldPack 导入导出 JSON `version = 1` / 静态业务路由 `150` 条\
 > **源码真源**：[`worldpack-schemas.ts`](../../../src/shared/worldpack-schemas.ts)、[`worldpack-initial-state.ts`](../../../src/shared/worldpack-initial-state.ts)、[`worldpack-linter.ts`](../../../src/shared/worldpack-linter.ts)、[`types.ts`](../../../src/shared/types.ts)、[`text-rules.ts`](../../../src/shared/text-rules.ts)、[`preset-engine.ts`](../../../src/server/preset/preset-engine.ts)\
-> **文档定位**：面向**高级创作者与 AI Agent** 的精确字段契约、校验规则与 REST API 速查表（阶段 4 资产制作与转译唯一字段真源）。若需了解产品心智模型与交互流程，请先阅读 [造梦工坊产品与创作手册.md](../product/造梦工坊产品与创作手册.md)；总体创作架构与阶段契约见 [造梦工坊设定集创作总纲与标准流程.md](./造梦工坊设定集创作总纲与标准流程.md)；阶段 3 白皮书交接输入见 [世界观白皮书编写与审阅规范.md](./世界观白皮书编写与审阅规范.md)；阶段 5 验收规程见 [设定集质量验证与实测规范.md](./设定集质量验证与实测规范.md)。
+> **文档定位**：面向**高级创作者与 AI Agent** 的精确字段契约、校验规则与 REST API 速查表（阶段 4 资产制作与转译唯一字段真源）。若需了解产品心智模型与交互流程，请先阅读 [浮生绘产品与创作手册](../product/造梦工坊产品与创作手册.md)；总体创作架构与阶段契约见 [浮生绘设定集创作总纲与标准流程](./造梦工坊设定集创作总纲与标准流程.md)；阶段 3 白皮书交接输入见 [世界观白皮书编写与审阅规范.md](./世界观白皮书编写与审阅规范.md)；阶段 5 验收规程见 [设定集质量验证与实测规范.md](./设定集质量验证与实测规范.md)。
 
 ---
 
 ## 零、核心设计铁律
 
-编写或生成造梦工坊资产时，统一遵守以下 6 条现行原则：
+编写或生成浮生绘资产时，统一遵守以下 6 条现行原则：
 
 1. **纯声明式资产与主笔纯净**：世界包与预设不承载运行时自由脚本；状态变更唯一归口 Pass 3 场记、确定性系统规则与受校验 `user_edit` 事件，正文主笔只输出纯净文学正文。
 2. **七项能力正交裁剪**：`WorldPackMeta.capabilities` 缺省全关，未启用能力在主笔与场记上下文中占 0 字。
@@ -722,7 +722,7 @@ pnpm run df -- plugin check plugins/my-plugin
   "mcpServers": {
     "dreamforge-studio": {
       "command": "pnpm",
-      "args": ["--dir", "<造梦工坊仓库绝对路径>", "run", "--silent", "mcp"],
+      "args": ["--dir", "<浮生绘仓库绝对路径>", "run", "--silent", "mcp"],
       "env": {
         "DF_API_URL": "http://127.0.0.1:3789",
         "DF_ACCESS_TOKEN": ""
@@ -736,12 +736,12 @@ pnpm run df -- plugin check plugins/my-plugin
 
 ## 关联指南
 
-- [造梦工坊设定集创作总纲与标准流程.md](./造梦工坊设定集创作总纲与标准流程.md) — 总体创作架构、阶段 0–5 交付契约与来源路径
+- [浮生绘设定集创作总纲与标准流程](./造梦工坊设定集创作总纲与标准流程.md) — 总体创作架构、阶段 0–5 交付契约与来源路径
 - [世界观白皮书编写与审阅规范.md](./世界观白皮书编写与审阅规范.md) — 阶段 3→4 标准交接包与 0–9 检查维度
 - [设定集质量验证与实测规范.md](./设定集质量验证与实测规范.md) — 阶段 4→5 三层验收与隔离真模型实测规范
 - [原创设定集创作方法论与范式指南.md](./原创设定集创作方法论与范式指南.md) — 面向创作者与 Agent 的三类创作路线、五层构建法、正反例与问题归因
-- [造梦工坊产品与创作手册.md](../product/造梦工坊产品与创作手册.md) — 面向人类创作者与玩家的产品全景与控场说明
+- [浮生绘产品与创作手册](../product/造梦工坊产品与创作手册.md) — 面向人类创作者与玩家的产品全景与控场说明
 - [自定义UI面板SDK开发指南.md](../extensions/自定义UI面板SDK开发指南.md) — `uiExtensions` 沙盒微件与 `DreamForgeUI` SDK
 - [应用插件开发指南.md](../extensions/应用插件开发指南.md) — `plugins/<id>/` 全栈应用插件与 `dreamforge-plugin.d.ts`
-- [ST资产迁移与造梦工坊格式转换指南.md](../product/ST资产迁移与造梦工坊格式转换指南.md) — 外部资产提纯与格式转换
+- [ST 资产迁移与浮生绘格式转换指南](../product/ST资产迁移与造梦工坊格式转换指南.md) — 外部资产提纯与格式转换
 - [CONTEXT_AND_WORLDPACK_CONTRACT.md](../../design/CONTEXT_AND_WORLDPACK_CONTRACT.md) — 6 条上下文数学不变量与工程最高契约（SSOT）

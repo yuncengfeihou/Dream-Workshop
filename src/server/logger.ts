@@ -3,9 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * 造梦工坊统一日志系统 v2（服务端 + 前端上报共用同一份 JSONL）
+ * 浮生绘统一日志系统 v2（服务端 + 前端上报共用同一份 JSONL）
  *
- * 目录：`造梦工坊/logs/dreamforge-YYYY-MM-DD.jsonl`（当天最新）与 `...YYYY-MM-DD.N.jsonl`（超过单文件上限后滚动出的旧段）
+ * 目录：`logs/dreamforge-YYYY-MM-DD.jsonl`（当天最新）与 `...YYYY-MM-DD.N.jsonl`（超过单文件上限后滚动出的旧段）
  * 行格式：{ ts, level, src: 'server'|'client', event, msg, data? }
  * 事件命名：`类别.动作`，类别（category）如 http / turn / aftermath / llm / server / process / nav / alert …
  *
@@ -615,7 +615,7 @@ export function formatEntryText(e: LogEntry, detail: TextDetail = 'brief'): stri
 export function exportLogsText(o: QueryOptions, detail: TextDetail, header?: string): string {
   const { entries, truncated } = queryLogs({ ...o, lines: o.lines ?? 20000 });
   const lines: string[] = [];
-  lines.push('==================== 造梦工坊 DreamForge 运行日志导出 ====================');
+  lines.push('==================== 浮生绘 · DreamForge 运行日志导出 ====================');
   lines.push(`导出时间：${localStamp(new Date().toISOString())}`);
   lines.push(`条目数：${entries.length}${truncated ? '（已达上限，仅含最近部分）' : ''}`);
   const f: string[] = [];

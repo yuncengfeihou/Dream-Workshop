@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Lock } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { api, ApiHttpError } from '../api.js';
 
 export interface AuthGateRenderProps {
@@ -53,7 +53,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
       }
     } catch {
       setPhase('error');
-      setError('无法连接服务端，请确认造梦工坊引擎已启动。');
+      setError('无法连接服务端，请确认浮生绘引擎已启动。');
     }
   }, []);
 
@@ -138,7 +138,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
           setError(err.message || '解锁失败，请稍后重试');
         }
       } else {
-        setError('无法连接服务端，请确认造梦工坊引擎已启动。');
+        setError('无法连接服务端，请确认浮生绘引擎已启动。');
       }
       window.setTimeout(() => inputRef.current?.focus(), 0);
     } finally {
@@ -250,21 +250,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, marginBottom: 20 }}>
-          <div
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 12,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              background: 'var(--accent-primary-soft, rgba(124, 150, 245, 0.13))',
-              color: 'var(--accent-primary, #7c96f5)',
-            }}
-          >
-            <Lock size={20} />
-          </div>
-          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>造梦工坊 · 访问验证</h1>
+          <img src="/fusheng.png" width="56" height="56" className="rounded-2xl" alt="" />
+          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>浮生绘 · 访问验证</h1>
           <p
             style={{
               margin: 0,
@@ -274,7 +261,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
               color: 'var(--text-secondary, #b6bfd0)',
             }}
           >
-            此设备访问局域网内的造梦工坊需要输入访问口令。
+            此设备访问局域网内的浮生绘需要输入访问口令。
           </p>
         </div>
 

@@ -681,7 +681,7 @@ async function main() {
   const withHttp = process.argv.includes('--with-http');
   const port = Number(process.env.DF_TEST_PORT || 3789);
   const baseUrl = `http://127.0.0.1:${port}`;
-  console.log(`🧪 启动造梦工坊 ${ENGINE_VERSION} 真模型上下文生命周期全链路验收套件...\n`);
+  console.log(`🧪 启动浮生绘 ${ENGINE_VERSION} 真模型上下文生命周期全链路验收套件...\n`);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-live-lifecycle-'));
   try {
@@ -691,7 +691,7 @@ async function main() {
     } else {
       console.log('ℹ️ 未传 --with-http，已跳过实机 HTTP 路由压测（将在重启新版服务端后执行）。');
     }
-    console.log(`\n🎉 造梦工坊 ${ENGINE_VERSION} 真模型上下文生命周期全链路验收全部通过！`);
+    console.log(`\n🎉 浮生绘 ${ENGINE_VERSION} 真模型上下文生命周期全链路验收全部通过！`);
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });

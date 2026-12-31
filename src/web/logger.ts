@@ -1,5 +1,5 @@
 /**
- * 前端日志采集器（上报到服务端 POST /api/logs/client，落盘到 造梦工坊/logs/*.jsonl）
+ * 前端日志采集器（上报到服务端 POST /api/logs/client，落盘到 logs/*.jsonl）
  *
  * 采集内容：
  *  - window.onerror / unhandledrejection / 资源加载失败 / React 渲染崩溃

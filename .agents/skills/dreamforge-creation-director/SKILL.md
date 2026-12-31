@@ -1,7 +1,7 @@
 ---
 name: dreamforge-creation-director
 description: >-
-  Guides creators and orchestrating agents through the full DreamForge (造梦工坊)
+  Guides creators and orchestrating agents through the full DreamForge (浮生绘 / Fusheng)
   creation pipeline from Stage 0 to Stage 5, routing between original creation,
   novel adaptation, legacy remastering, and their combinations. Use when starting,
   planning, or coordinating any worldpack creation project.
@@ -11,7 +11,7 @@ description: >-
 
 本技能负责统筹整部设定集从立项到验收的全生命周期（阶段 0–5），根据作品来源组合把任务准确路由至对应的 SSOT 指南与专项 Skill，不代替各环节规范。
 
-> **唯一权威真源**：[造梦工坊设定集创作总纲与标准流程.md](../../../docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md)
+> **唯一权威真源**：[浮生绘设定集创作总纲与标准流程](../../../docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md)
 
 ---
 
@@ -24,7 +24,7 @@ description: >-
 1. **来源路径组合识别**（允许同时勾选多项）：
    - **完全原创**：是否有可复用的原创设定底稿？→ 路由 [原创指南（B01）](../../../docs/guides/creation/原创设定集创作方法论与范式指南.md)。
    - **原著改编**：原著版本与章节范围是什么？→ 拆出客观素材范围（交阶段 1–2）与改编目标（交阶段 3）。
-   - **旧资产重制**：是 ST 旧卡迁入还是造梦工坊早期原型重构？→ 路由旧资产重制方法论（B03）。
+   - **旧资产重制**：是 ST 旧卡迁入还是浮生绘早期原型重构？→ 路由旧资产重制方法论（B03）。
 2. **双轨输入分离**：
    - **素材范围确定**：只写原著版本、章节边界与番外纳入规则，**严禁混入视角/玩法偏好**；
    - **作品创作立项**：明确玩家身份与 `protagonistMode` 正交关系、改编尺度（原著剧情线 / 借用设定自由推演 / AU）、游玩跨度、多开局与多视角需求。

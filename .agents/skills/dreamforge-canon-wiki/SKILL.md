@@ -3,7 +3,7 @@ name: dreamforge-canon-wiki
 description: >-
   Guides extraction, multi-perspective auditing, evidence grading, historical slicing,
   blind-test isolation, and incremental maintenance of a traceable original-novel Fact Wiki
-  (Stage 1–2) for DreamForge (造梦工坊). Use when extracting canon facts from novels,
+  (Stage 1–2) for DreamForge (浮生绘 / Fusheng). Use when extracting canon facts from novels,
   auditing source reliability, or building historical slices before whitepaper design.
 ---
 

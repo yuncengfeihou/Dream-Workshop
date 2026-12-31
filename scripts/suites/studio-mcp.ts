@@ -50,12 +50,12 @@ const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
   {
     name: 'df_health',
-    description: '检查本地造梦工坊（DreamForge）服务端健康状态与版本信息。',
+    description: '检查本地浮生绘（Fusheng）服务端健康状态与版本信息。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'df_worldpack_list',
-    description: '列出造梦工坊中的全部作品世界包，可选附带 5 套开局模板列表。',
+    description: '列出浮生绘中的全部作品世界包，可选附带 5 套开局模板列表。',
     inputSchema: {
       type: 'object',
       properties: {

@@ -1,8 +1,10 @@
-# 造梦工坊 · 文档与测试入口
+# 浮生绘 · 文档与测试入口
 
 [使用手册](./guides/product/造梦工坊产品与创作手册.md) · [设定集创作总纲](./guides/creation/造梦工坊设定集创作总纲与标准流程.md) · [开发架构](../ARCHITECTURE.md) · [运行契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) · [当前交接](../HANDOFF.md)
 
 **DreamForge v1.0.0** · [发布号与文件格式对照](../README.md#版本与文件格式) · [健康检查](http://127.0.0.1:3789/api/health)
+
+应用图标　[浮生绘人物头像](../src/web/public/fusheng.png) · [侧栏与浏览器标签页小图标](../src/web/public/fusheng-64.png)
 
 ## 按任务选择资料
 

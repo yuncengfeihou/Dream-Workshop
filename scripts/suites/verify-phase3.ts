@@ -1300,7 +1300,7 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 async function main() {
-  console.log('🧪 启动造梦工坊 v0.4 Phase 3 全栈验收套件（P3.1 CRUD + P3.2/P3.3 主题与通用性）...\n');
+  console.log('🧪 启动浮生绘 v0.4 Phase 3 全栈验收套件（P3.1 CRUD + P3.2/P3.3 主题与通用性）...\n');
 
   await verifyM1RouteBaseline();
   await verifyR1Hardening();

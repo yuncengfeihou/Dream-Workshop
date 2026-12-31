@@ -1,7 +1,7 @@
 ---
 name: dreamforge-preset-rules
 description: >-
-  Guides creation and tuning of DreamForge (造梦工坊) PresetDocument v1 seven-slot writing
+  Guides creation and tuning of DreamForge (浮生绘 / Fusheng) PresetDocument v1 seven-slot writing
   presets and three-scope TextTransformRule regex/display rules. Use when asked to author
   a writing preset, adjust NarrativeSpec/options style/anti-repeat blacklist, or build
   on_store/for_prompt/for_display rules via df CLI or MCP.
@@ -12,7 +12,7 @@ description: >-
 本技能负责创作与调优跨作品复用的 **七槽写作预设（`PresetDocument v1`）** 与 **三作用域正则美化规则（`TextTransformRule`）**。
 
 > **唯一字段真源**：以 [创作工坊资产Schema与开发规范.md](../../../docs/guides/creation/创作工坊资产Schema与开发规范.md) 第五节为准。\
-> **流程与白皮书衔接**：整体创作阶段见 [造梦工坊设定集创作总纲与标准流程.md](../../../docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md)；模块 8 叙事与交互设计交接见 [世界观白皮书编写与审阅规范.md](../../../docs/guides/creation/世界观白皮书编写与审阅规范.md)。\
+> **流程与白皮书衔接**：整体创作阶段见 [浮生绘设定集创作总纲与标准流程](../../../docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md)；模块 8 叙事与交互设计交接见 [世界观白皮书编写与审阅规范.md](../../../docs/guides/creation/世界观白皮书编写与审阅规范.md)。\
 > **文风蒸馏反例参考**：[长篇自由推演设定集创作实战指南.md](../../../docs/guides/creation/长篇自由推演设定集创作实战指南.md)（实战七）。
 
 ---

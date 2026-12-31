@@ -1,12 +1,14 @@
-# 造梦工坊 · DreamForge
+# <img src="./src/web/public/fusheng.png" width="52" height="52" alt="" align="center"> 浮生绘 · Fusheng
 
-造梦工坊是一款在本机运行的 AI 互动文游引擎。你可以从零设计一个世界，把长篇小说改编成可供玩家探索的作品，也可以从旧角色卡和世界书中提取值得保留的设定。
+> 入一卷书，赴一场人生。
+
+浮生绘是一款在本机运行的 AI 交互叙事应用，由 DreamForge 引擎驱动。你可以从零设计一个世界，把长篇小说改编成可供玩家探索的作品，也可以从旧角色卡和世界书中提取值得保留的设定。
 
 **创作者决定世界如何运转，也决定预先写定多少未来。** 可以写一场一定会发生的风暴，让玩家决定怎样应对。也可以只设定资源和利益冲突，开档后和玩家一起发现故事的走向。
 
 [第一次使用](#快速开始) · [产品手册](./docs/guides/product/造梦工坊产品与创作手册.md) · [创作总纲](./docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md) · [文档与测试](./docs/README.md) · [开发协作](./AGENTS.md)
 
-**当前发布版为 DreamForge v1.0.0**。引擎、世界包、存档、考据库、预设、创作工具与微件 SDK 对应同一发布基线。查看 [版本与文件格式](#版本与文件格式) 了解文件能否直接使用。
+**当前引擎版本为 DreamForge v1.0.0**。引擎、世界包、存档、考据库、预设、创作工具与微件 SDK 对应同一发布基线。查看 [版本与文件格式](#版本与文件格式) 了解文件能否直接使用。
 
 ## 快速开始
 
@@ -102,7 +104,7 @@ pnpm run start
 ## 目录结构
 
 ```text
-造梦工坊/
+./
 ├── AGENTS.md                         # 工程规范与契约守卫红线
 ├── HANDOFF.md                        # 当前版本状态与交接面板
 ├── ARCHITECTURE.md                   # 6 层上下文与五层解耦架构蓝图
@@ -154,7 +156,7 @@ pnpm run server:restart                           # 停止旧进程、后台拉�
 
 ## 核心文档导航
 
-- [造梦工坊产品与创作手册（产品书）](./docs/guides/product/造梦工坊产品与创作手册.md)
+- [浮生绘产品与创作手册（产品书）](./docs/guides/product/造梦工坊产品与创作手册.md)
 - [创作工坊资产 Schema 与开发规范（面向创作者 / Agent）](./docs/guides/creation/创作工坊资产Schema与开发规范.md)
 - [设定集创作总纲](./docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md) · [按任务选技能与测试](./docs/README.md) · [创作共识](./.agents/skills/dreamforge-creation-principles/SKILL.md)
 - [架构设计蓝图](./ARCHITECTURE.md)

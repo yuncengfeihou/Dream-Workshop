@@ -108,7 +108,7 @@ async function main(): Promise<void> {
       if (res.ok) {
         const json = (await res.json()) as { ok?: boolean; engine?: string };
         if (json?.ok) {
-          console.log(`✅ 造梦工坊已重启并健康就绪: ${json.engine ?? 'DreamForge'} | ${healthUrl} | PID=${child.pid}`);
+          console.log(`✅ 浮生绘已重启并健康就绪: ${json.engine ?? 'DreamForge'} | ${healthUrl} | PID=${child.pid}`);
           console.log(`   控制台日志: ${path.relative(PROJECT_ROOT, outLogPath)}`);
           return;
         }
@@ -121,7 +121,7 @@ async function main(): Promise<void> {
     }
   }
 
-  console.error(`❌ 造梦工坊重启后健康检查超时 (${healthUrl}): ${lastError}`);
+  console.error(`❌ 浮生绘重启后健康检查超时 (${healthUrl}): ${lastError}`);
   const errTail = readTail(errLogPath);
   const outTail = readTail(outLogPath);
   if (errTail) console.error(`--- stderr ---\n${errTail}`);

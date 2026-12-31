@@ -1,7 +1,7 @@
 ---
 name: dreamforge-extensions
 description: >-
-  Guides extension architecture selection and implementation for DreamForge (造梦工坊):
+  Guides extension architecture selection and implementation for DreamForge (浮生绘 / Fusheng):
   native declarative mechanics vs sandboxed uiExtensions widgets (DreamForgeUI SDK)
   vs full-stack application plugins. Use when asked to build custom UI panels, widgets,
   or plugins, or to scaffold, check, and reload plugins via df CLI or MCP.
@@ -9,7 +9,7 @@ description: >-
 
 # DreamForge 扩展与插件开发技能（dreamforge-extensions）
 
-本技能帮助你为造梦工坊选择最轻的扩展路径并安全落地实现。
+本技能帮助你为浮生绘选择最轻的扩展路径并安全落地实现。
 
 > **权威参考文档**：
 > - 沙盒微件：[自定义UI面板SDK开发指南.md](../../../docs/guides/extensions/自定义UI面板SDK开发指南.md)

@@ -391,7 +391,7 @@ export class DreamForgeStudioClient {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new StudioApiError(`无法连接造梦工坊服务（${this.baseUrl}）：${msg}`, 0);
+      throw new StudioApiError(`无法连接浮生绘服务（${this.baseUrl}）：${msg}`, 0);
     } finally {
       clearTimeout(timer);
     }

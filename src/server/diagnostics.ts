@@ -41,7 +41,7 @@ export function buildDiagnosticReport(extra?: { clientEnv?: Record<string, unkno
   const lines: string[] = [];
   const push = (s = '') => lines.push(s);
 
-  push('==================== 造梦工坊 诊断包 ====================');
+  push('==================== 浮生绘 诊断包 ====================');
   push(`生成时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`);
   push();
   push('## 运行环境');

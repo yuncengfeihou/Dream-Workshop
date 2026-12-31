@@ -941,7 +941,7 @@ export function startServer(options: CreateAppOptions = {}) {
   // 自用引擎：仅监听本机回环，避免局域网内任何人无鉴权访问 /api/settings 与消耗模型额度。
   // 如需局域网访问请显式设置环境变量 DF_HOST。
   const bindHost = process.env.DF_HOST || '127.0.0.1';
-  console.log(`🏮 造梦工坊 DreamForge ${ENGINE_VERSION} 引擎启动于 http://${bindHost}:${port}`);
+  console.log(`🏮 浮生绘 · DreamForge ${ENGINE_VERSION} 引擎启动于 http://${bindHost}:${port}`);
   console.log(`   - 默认管线: 极速两段式 (Pass 0 ${cfg.retrieval.routerProvider} → Pass 2 ${cfg.writer.model} → 串行队列 Pass 3 ${cfg.logic.model})`);
   console.log(`   - 记忆精排: ${cfg.retrieval.memoryRerankMode} | Query改写: ${cfg.retrieval.queryRewriteMode}`);
   const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost });
@@ -950,7 +950,7 @@ export function startServer(options: CreateAppOptions = {}) {
     console.error(`监听端口 ${port} 失败：${err.message}（端口可能已被旧进程占用）`);
     process.exit(1);
   });
-  log.info('server.start', `造梦工坊引擎启动 port=${port}`, {
+  log.info('server.start', `浮生绘引擎启动 port=${port}`, {
     pid: process.pid,
     node: process.version,
     cwd: process.cwd(),

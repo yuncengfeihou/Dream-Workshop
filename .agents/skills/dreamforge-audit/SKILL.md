@@ -1,7 +1,7 @@
 ---
 name: dreamforge-audit
 description: >-
-  Audits DreamForge (造梦工坊) design proposals, code changes, or the full application against
+  Audits DreamForge (浮生绘 / Fusheng) design proposals, code changes, or the full application against
   real source code and CONTEXT_AND_WORLDPACK_CONTRACT.md. Use when the user asks to review,
   audit, or evaluate a DreamForge design doc, PR/diff, subsystem, or the whole app for bugs,
   contract violations, concurrency/lifecycle gaps, or over-engineering without falling into
@@ -10,7 +10,7 @@ description: >-
 
 # DreamForge 专项工程审查规程（dreamforge-audit）
 
-本技能面向 **造梦工坊（DreamForge）** 的两类审查：**模式 A（设计方案审查）**与**模式 B（源码/应用全面审查）**。核心目标：**源码实证抓真 Bug、狠砍过度设计、杜绝鸡蛋里挑骨头与脱离实操的纸面审查死循环**。
+本技能面向 **浮生绘（Fusheng）** 的两类审查：**模式 A（设计方案审查）**与**模式 B（源码/应用全面审查）**。核心目标：**源码实证抓真 Bug、狠砍过度设计、杜绝鸡蛋里挑骨头与脱离实操的纸面审查死循环**。
 
 ---
 

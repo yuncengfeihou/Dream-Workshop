@@ -132,7 +132,7 @@ function saveOptionalOut(data: unknown, outPath?: string): void {
 function printHelp(): void {
   process.stdout.write(
     [
-      'DreamForge 创作工坊 CLI（pnpm run df -- <命令>）',
+      '浮生绘 · DreamForge 创作工坊 CLI（pnpm run df -- <命令>）',
       '',
       '全局选项：',
       '  --url <url>        指定服务地址（默认 DF_API_URL 或 http://127.0.0.1:3789）',

@@ -1,14 +1,14 @@
-# SillyTavern 资产迁移与造梦工坊格式转换指南
+# SillyTavern 资产迁移与浮生绘格式转换指南
 
-> **文档定位**：面向人类创作者及配备 `st-workshop` / `dreamforge-st-migrate` 技能的 AI Agent，速查如何将 SillyTavern 的**角色卡、世界书、MVU 变量、对话预设、正则脚本与内嵌前端 UI**，干净重构为造梦工坊（DreamForge）原生格式。本指南对应 [造梦工坊设定集创作总纲与标准流程.md](../creation/造梦工坊设定集创作总纲与标准流程.md) 三来源路径中的**旧资产重制/迁移分支**；若需先做旧卡六维审计与保留/提纯/补全/舍弃取舍决策，请先阅读 [已有角色卡与世界书重制方法论.md](../creation/已有角色卡与世界书重制方法论.md)（本文负责 ST 字段级格式转换细则）。
-> **核心原则**：**“取其创作资产，舍其单 Pass 胶水”**——造梦工坊由 Pass 0–3 多段管线 + SQLite Event Sourcing 接管状态、记忆与流式正文，迁移时切忌把 ST 里为了绕过单 Pass 缺陷写的补丁原样搬运。
+> **文档定位**：面向人类创作者及配备 `st-workshop` / `dreamforge-st-migrate` 技能的 AI Agent，速查如何将 SillyTavern 的**角色卡、世界书、MVU 变量、对话预设、正则脚本与内嵌前端 UI**，干净重构为浮生绘（Fusheng）原生格式。本指南对应 [浮生绘设定集创作总纲与标准流程](../creation/造梦工坊设定集创作总纲与标准流程.md) 三来源路径中的**旧资产重制/迁移分支**；若需先做旧卡六维审计与保留/提纯/补全/舍弃取舍决策，请先阅读 [已有角色卡与世界书重制方法论.md](../creation/已有角色卡与世界书重制方法论.md)（本文负责 ST 字段级格式转换细则）。
+> **核心原则**：**“取其创作资产，舍其单 Pass 胶水”**——浮生绘由 Pass 0–3 多段管线 + SQLite Event Sourcing 接管状态、记忆与流式正文，迁移时切忌把 ST 里为了绕过单 Pass 缺陷写的补丁原样搬运。
 > **适用基线**：`DreamForge v1.0.0`（`WorldPack v1` / `PresetDocument v1` / `Save v1`，支持 JSON 导入导出格式 `version: 1`）。
 
 ---
 
-## 一、全局概念对应总表（ST → 造梦工坊）
+## 一、全局概念对应总表（ST → 浮生绘）
 
-| SillyTavern 资产 | 造梦工坊对应模块 | 转换核心动作 |
+| SillyTavern 资产 | 浮生绘对应模块 | 转换核心动作 |
 | :--- | :--- | :--- |
 | **角色卡主体**（`description` / `first_mes` / `alternate_greetings`） | `WorldPackMeta`（`protagonistMode` + `defaultProtagonistProfile` + `description`）+ `openings` 表 + 核心常驻词条 | 拆离故事总纲与人物静态基因；清空 `mes_example`；保留或转为一等动态占位符 `{{user}}` / `{{protagonist}}`（v0.15 全链路 7 入口贯通，严禁硬编码主角名或引入 `{{companion}}`）。 |
 | **世界书蓝灯**（`constant: true`） | `activationPolicy: 'always'` 词条（`WorldPackEntity`） | **仅保留**世界公理/红线、核心规则、非主角核心底卡、核心大本营/舞台总览；删除一切 `[mvu_update]`/`[initvar]`/`@@preprocessing` 蓝灯！`always` 词条严禁挂载易变条件。 |
@@ -65,7 +65,7 @@
   * **原著对照 / 宏观账本** → 仅在需要时配置 `buckets[]`（如原著分水岭或轻量附注）；
   * **世界观硬红线** → 拆分为 `activationPolicy: 'always'` 且 `category: 'rule'` 的实体词条（护栏精修会同源提取当回准入的 `always + rule` 词条作为红线参考）。
 * **建议断舍离的常见旧变量**：
-  * 冷冰冰的单一“好感度数值”（造梦工坊已有原生 **CSE 三层 + 单向态度演变史 `directedStances`**，活人感强得多；确实需要数值才用 `characterMetrics`）；
+  * 冷冰冰的单一“好感度数值”（浮生绘已有原生 **CSE 三层 + 单向态度演变史 `directedStances`**，活人感强得多；确实需要数值才用 `characterMetrics`）；
   * 琐碎的碎银零钱或纯展示用的衍生拼接字符串字段；
   * 废弃的 `lists[]` / `scheduledEvents[]`（已统一收编至 `customModules` / `worldEntities` / `storyDirectives` + `openLoops.triggerAfterDay`）。
 
@@ -121,4 +121,4 @@ ST 预设中真正值钱的是**文风滤镜、去油腻校准卡、人物本心
 1. **读包拆解**：提供 ST 角色卡 PNG/JSON、绑定世界书 JSON 与（可选）ST 预设 JSON，让 Agent 按本文第一、二节自动分类清单（保留 / 拆分 / 剥离 / 丢弃）；
 2. **静态提纯**：重点核对四项——① 多人群像是否全部拆成 `single` 单人实体；② `content` 是否已剥离后期剧透进 `canonArcHints`；③ 是否未滥用 `always` 挂载易变条件；④ 预设中是否残留具体作品人名或脏宏；
 3. **生成原生产物**：输出标准化 JSON 并经 `POST /api/worldpacks/import-json`（`version: 1`）与 `POST /api/presets/import`（`schemaVersion: 1`）导入，零侵入原 ST 资产；
-4. **验收自检**：运行 `pnpm run lint:worldpack` 确认 26 项体检 **0 error**，并在造梦工坊开新存档跑 **5 轮标准检验**（开场白呈现与占位符替换、常驻核心锚点不掉线、图谱/语义激活精准、护栏 0 误报、物理回滚状态原子归零）。
+4. **验收自检**：运行 `pnpm run lint:worldpack` 确认 26 项体检 **0 error**，并在浮生绘开新存档跑 **5 轮标准检验**（开场白呈现与占位符替换、常驻核心锚点不掉线、图谱/语义激活精准、护栏 0 误报、物理回滚状态原子归零）。

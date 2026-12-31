@@ -58,7 +58,7 @@ const SIZE_CLASSES: Record<NonNullable<DfSelectProps['size']>, string> = {
 };
 
 /**
- * 造梦工坊自定义极简下拉选择器（Portal 定位 + 键盘导航 + 垂直居中 + 零浏览器原生样式与倒三角图标）
+ * 浮生绘自定义极简下拉选择器（Portal 定位 + 键盘导航 + 垂直居中 + 零浏览器原生样式与倒三角图标）
  */
 export const DfSelect: React.FC<DfSelectProps> = ({
   value,

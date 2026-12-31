@@ -3,7 +3,7 @@ name: dreamforge-quality-verify
 description: >-
   Guides five-dimension quality verification, three-tier validation (static lint,
   zero-cost simulate, isolated real-LLM playtest), defect root-cause routing, and
-  transparent reporting for DreamForge (造梦工坊) worldpacks and presets. Use when
+  transparent reporting for DreamForge (浮生绘 / Fusheng) worldpacks and presets. Use when
   validating, testing, or auditing a completed worldpack before delivery.
 ---
 

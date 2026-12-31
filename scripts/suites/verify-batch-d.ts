@@ -60,7 +60,7 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 async function main() {
-  console.log('🧪 启动造梦工坊 v0.7 Batch D 全栈验收套件（D-1 模板 / D-2 状态微调与核销 / D-3 实体升格防重 / D-4 实时预检 Lint）...\n');
+  console.log('🧪 启动浮生绘 v0.7 Batch D 全栈验收套件（D-1 模板 / D-2 状态微调与核销 / D-3 实体升格防重 / D-4 实时预检 Lint）...\n');
 
   const testPort = 3796;
   const baseUrl = `http://127.0.0.1:${testPort}`;
@@ -499,7 +499,7 @@ async function main() {
     assert.equal(cleanAfterDraft.report.ok, true, '草稿预检不得对持久化数据库产生副作用');
     console.log('✅ [4/4] D-4 实时草稿 Lint 防错预检（零副作用）全部通过！\n');
 
-    console.log('🎉 造梦工坊 v0.7 Batch D 全部 4 大模块自动化验收 100% 通过！');
+    console.log('🎉 浮生绘 v0.7 Batch D 全部 4 大模块自动化验收 100% 通过！');
   } finally {
     serverProc.kill();
     await new Promise((r) => setTimeout(r, 400));

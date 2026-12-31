@@ -10,7 +10,6 @@ import {
   Moon,
   Palette,
   Settings,
-  Sparkles,
   Sun,
 } from 'lucide-react';
 import type { ProseScalePreset, ReadingFontOverride, ResolvedUiTheme } from '../../shared/themes.js';
@@ -232,23 +231,16 @@ export const NavRail: React.FC<Props> = ({
           type="button"
           onClick={() => onSelectWorkspace('play')}
           className="flex min-w-0 items-center gap-2.5 text-left transition-opacity hover:opacity-90"
-          title="造梦工坊"
+          title="浮生绘 · Fusheng"
+          aria-label="浮生绘 · 返回聊天会话"
         >
-          <span
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-            style={{
-              background: 'var(--accent-primary-soft)',
-              color: 'var(--accent-primary)',
-            }}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-          </span>
+          <img src="/fusheng-64.png" width="32" height="32" className="shrink-0 rounded-lg" alt="" />
           {!collapsed && (
             <span
-              className="truncate text-[14px] font-semibold tracking-wide"
+              className="truncate text-base font-semibold tracking-[0.12em]"
               style={{ color: 'var(--text-main)' }}
             >
-              造梦工坊
+              浮生绘
             </span>
           )}
         </button>

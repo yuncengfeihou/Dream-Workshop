@@ -1,4 +1,4 @@
-# 造梦工坊（DreamForge）核心架构设计书与演进蓝图
+# 浮生绘（Fusheng）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
 > **架构状态**：当前已实现 **`DreamForge v1.0.0`**（`SAVE_SCHEMA_VERSION = 1` / `WORLDPACK_SCHEMA_VERSION = 1` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 1`；WorldPack JSON `version: 1`；静态业务路由 `150` 条；沿用 v0.17.0 引入的**共享世界设定与独立开局场景 Scenario 架构**：`WorldPackScenario` 完整独立初始态、`scenarioIds` 显式场景可见性、`save_meta.scenario_id`、`resolveScenarioOpeningState` 唯一开局解析入口与 26 项 Linter；历史里程碑包括 v0.16 应用插件系统：`plugins/<pluginId>/` 全栈插件目录、共享 Plugin Host 子进程（心跳超时重启 / 归因熔断 / 安全停机 / `DF_PLUGIN_RUNTIME_MODE=in_process`）、确定性重放 `plugin_turn_states` 仅入 L2 热区、`turn_attachments` 异步附件与写后不可变媒体库（硬链接优先跨盘自动复制）、`attachment_revision` 与正文/时间线版本三版本正交、安全模式 `?safeMode=1` 与 Shadow DOM / 只读沙盒前端运行时）。
@@ -10,7 +10,7 @@
 
 ## 一、总体架构哲学与五层解耦
 
-造梦工坊彻底告别 SillyTavern「单 Pass 混合生成 + 扁平关键词世界书 + 脆弱宏预设 + 裸 DOM 正则脚本」的底层束缚，确立五个正交解耦的子系统：
+浮生绘彻底告别 SillyTavern「单 Pass 混合生成 + 扁平关键词世界书 + 脆弱宏预设 + 裸 DOM 正则脚本」的底层束缚，确立五个正交解耦的子系统：
 
 ```mermaid
 flowchart TB
@@ -139,7 +139,7 @@ flowchart TB
 * **v0.9 上下文协议净化、场记流控与三段式写作预设优化方案（Batch 9A–9D / 9V 已验收）**：[./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)；主报告：[./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md](./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)
 * **v0.8 创作扩展接口与确定性结算演进方案（`v0.8-lite`，Batch 8A / 8C / 8B-lite 已落地验收）**：[./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)；SDK 速查：[./docs/guides/extensions/自定义UI面板SDK开发指南.md](./docs/guides/extensions/自定义UI面板SDK开发指南.md)
 * **v0.7 统一世界引擎与状态记忆演进方案（`v0.7-rev4`，Batch A–D 已验收）**：[./docs/design/archive/[已完成]造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./docs/design/archive/[已完成]造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)
-* **造梦工坊文档与测试命令总索引**：[./docs/README.md](./docs/README.md)
+* **浮生绘文档与测试命令总索引**：[./docs/README.md](./docs/README.md)
 * **v0.6.0 上下文生命周期原子化验收报告**：[./docs/reports/archive/v0.6.0上下文生命周期原子化工程加固验收报告.md](./docs/reports/archive/v0.6.0上下文生命周期原子化工程加固验收报告.md)
 * **ST 资产迁移与格式转换速查**：[./docs/guides/product/ST资产迁移与造梦工坊格式转换指南.md](./docs/guides/product/ST资产迁移与造梦工坊格式转换指南.md)
-* **造梦工坊工程实证与踩坑主库**：[./造梦工坊及小说改编角色卡开发经验文档.md](./造梦工坊及小说改编角色卡开发经验文档.md)
+* **浮生绘工程实证与踩坑主库**：[./造梦工坊及小说改编角色卡开发经验文档.md](./造梦工坊及小说改编角色卡开发经验文档.md)

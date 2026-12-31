@@ -245,7 +245,7 @@ function makeTestEntities(): WorldPackEntity[] {
 }
 
 async function main() {
-  console.log('🧪 启动造梦工坊 v0.6.0 记忆架构与线性时间线回归套件...\n');
+  console.log('🧪 启动浮生绘 v0.6.0 记忆架构与线性时间线回归套件...\n');
   assert.equal(SAVE_SCHEMA_VERSION, 1, '正式存档起始版本必须为 1');
   const tmpDir = createTempDir();
   let wp: WorldPackStore | undefined;
@@ -3035,7 +3035,7 @@ document.getElementById('root').textContent = s.saveTitle;
     store = undefined;
     wp?.close();
     wp = undefined;
-    console.log('🎉 造梦工坊 v0.4.7 记忆与全栈架构回归套件 19/19 全部通过！');
+    console.log('🎉 浮生绘 v0.4.7 记忆与全栈架构回归套件 19/19 全部通过！');
   } finally {
     try {
       store?.close();

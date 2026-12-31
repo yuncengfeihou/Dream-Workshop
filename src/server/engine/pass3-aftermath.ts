@@ -766,7 +766,7 @@ export async function runChroniclerAndOptions(params: {
         .join('\n\n')
     : '';
 
-  const system = `你是「造梦工坊」的【精密场记、证据化记忆编修官与下一步选项策划师（Pass 3 Chronicler）】。
+  const system = `你是「浮生绘」的【精密场记、证据化记忆编修官与下一步选项策划师（Pass 3 Chronicler）】。
 请从刚刚生成的本轮小说正文中，一次输出合法严格的纯 JSON，包含以下部分：
 一、**完整证据化 FloorMemory 档案卡**（含可选 \`arcTag\` 跨轮事件弧短标签，供千轮后精准回溯原话、行动、承诺与事件因果链）；
 二、**严格符合 Schema 的 DomainEvent 数组**（供状态树、CSE 三层人物状态与未决事项表确定性重放）；${optionsIntro}
@@ -2289,7 +2289,7 @@ export async function repairProseWithCritic(params: {
     endpoint: cfg.logic,
     system: [
       {
-        text: `你是「造梦工坊」的【外科手术级终审精修编辑（Critic）】。
+        text: `你是「浮生绘」的【外科手术级终审精修编辑（Critic）】。
 你的任务是针对质检护栏抓出的极少数红线瑕疵，对原文做**最小侵入式精准修改**：
 1. 完整保留原剧情走向、段落结构、文风与字数；
 2. 彻底清除被标记的违规瑕疵（本世界观红线参考：${nails}）；
@@ -2394,7 +2394,7 @@ export async function parseManualStateInstruction(params: {
     endpoint: cfg.logic,
     system: [
       {
-        text: `你是「造梦工坊」的【上帝指令状态编译器】。将玩家的一句自然语言状态修改指令，准确转换为标准 DomainEvent JSON 数组。
+        text: `你是「浮生绘」的【上帝指令状态编译器】。将玩家的一句自然语言状态修改指令，准确转换为标准 DomainEvent JSON 数组。
 可用数值槽 meterKey：${meterKeys || '无'}
 可用账本桶 bucketKey：${bucketKeys || '无'}${moduleKeys ? `\n可用自定义模块 moduleId：${moduleKeys}` : ''}${
           directiveKeys ? `\n可用剧情指令 directiveId：${directiveKeys}` : ''

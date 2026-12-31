@@ -54,7 +54,7 @@ function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
 }
 
 async function main() {
-  console.log('🧪 启动造梦工坊 Phase 2 全栈自动化验收套件（P2.1–P2.6）...\n');
+  console.log('🧪 启动浮生绘 Phase 2 全栈自动化验收套件（P2.1–P2.6）...\n');
 
   // ==================== 1. P2.1 WorldPack 结构、分域过滤、活体同步、3通道与2级展开 ====================
   console.log('--- [1/6] 验证 P2.1 WorldPack 与 L2 单一真源分域活体目录 ---');
@@ -415,7 +415,7 @@ async function main() {
     id: origWpId,
     title: '霓虹雨夜·义体侦探社（纯原创零分卷测试卡）',
     description: '纯原创单区赛博侦探设定集 · 验证引擎零改码通用性',
-    author: '造梦工坊 Phase 2 自动化验证',
+    author: '浮生绘 Phase 2 自动化验证',
     workKind: 'original',
     protagonistName: '陈默',
     calendarConfig: {

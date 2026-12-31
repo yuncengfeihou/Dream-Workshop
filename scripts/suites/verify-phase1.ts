@@ -1,5 +1,5 @@
 /**
- * 造梦工坊 v0.4 · Phase 1 全量关口验收套件（P1.0 – P1.5）
+ * 浮生绘 v0.4 · Phase 1 全量关口验收套件（P1.0 – P1.5）
  *
  * 覆盖 实施路线图.md Phase 1 全部验收关口：
  * 1. P1.2 单一真源分区 computeMemoryPartition（4→8 与 6→12 滑窗、零 1 回错位、含 turnIndex=0 开场白、缺口自动补档）；
@@ -554,7 +554,7 @@ async function main() {
   testMemoryPartitionSSOT();
   await testCanonicalizerAndOptimisticLock();
   await testFull21TurnPhase1Acceptance();
-  console.log('\n🎉 造梦工坊 v0.4 Phase 1（P1.0 – P1.5）全量关口验收 100% 通过！');
+  console.log('\n🎉 浮生绘 v0.4 Phase 1（P1.0 – P1.5）全量关口验收 100% 通过！');
 }
 
 main().catch((err) => {

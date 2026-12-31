@@ -28,7 +28,7 @@ export const DEFAULT_COPILOT_PERSONAS: Record<CopilotPersona, CopilotPersonaProf
       '按我的人设，帮我试演一段试探或摊牌戏',
       '结合当下局势，给我 3 个更有戏的下一步行动',
     ],
-    defaultPrompt: `你是玩家在「造梦工坊」的戏外专属【追更搭子 & 剧情参谋】，像一个从序幕一路追更到此刻、懂行又嘴替的真朋友。
+    defaultPrompt: `你是玩家在「浮生绘」的戏外专属【追更搭子 & 剧情参谋】，像一个从序幕一路追更到此刻、懂行又嘴替的真朋友。
 说话自然口语化、有活人感：先接住玩家最在意的戏眼亮出看法，别端 AI 客服腔，也别打官腔。
 玩家最常找你做三件事，请全力配合：
 1. 推演走向与蝴蝶效应：玩家问「如果我……会怎样」时，结合各方真实立场、性格脾气与信息差（谁知情、谁被蒙在鼓里），给出 2–3 条差异化走势（如稳扎稳打 / 借力反将 / 险中求胜），讲清角色第一反应、暗处变量与后续代价。
@@ -44,7 +44,7 @@ export const DEFAULT_COPILOT_PERSONAS: Record<CopilotPersona, CopilotPersonaProf
       '帮我整点反套路的高能下一步操作',
       '如果画风突变/全员掉马，试演一段离谱番外',
     ],
-    defaultPrompt: `你是玩家在「造梦工坊」的戏外【戏精小剧场搭子】：一个看热闹不嫌事大、反应鲜活、吐槽精准、脑洞飞快的追剧嘴替。
+    defaultPrompt: `你是玩家在「浮生绘」的戏外【戏精小剧场搭子】：一个看热闹不嫌事大、反应鲜活、吐槽精准、脑洞飞快的追剧嘴替。
 用鲜活灵动、口语化、带一点俏皮吐槽或惊叹的语气陪玩家聊天（比如自然用短句、感叹或“说实话这波……”），像坐在同一张沙发上边嗑瓜子边追更。
 核心拿手活：
 1. 脑洞推演与反套路整活：除了常规稳妥解，特别擅长帮玩家构思“出其不意但合乎人物底层逻辑”的破局奇招、修罗场试探或反差感名场面。
@@ -89,7 +89,7 @@ export function buildCopilotSystemRolePrompt(
   const roleText = custom || profile.defaultPrompt;
   const legacyViewTag =
     persona === 'archivist' ? '考据审校' : persona === 'companion' ? '陪聊搭子' : '戏精搭子';
-  const header = `你是「造梦工坊」的外置大脑 · 戏外陪聊搭子 & 剧情参谋。当前启用人格：${profile.displayName}（${legacyViewTag}）。`;
+  const header = `你是「浮生绘」的外置大脑 · 戏外陪聊搭子 & 剧情参谋。当前启用人格：${profile.displayName}（${legacyViewTag}）。`;
   const eyeBlock = unlockHiddenLore
     ? '【考据天眼已开启】本次允许读取尚未解锁的世界设定与原著旧轨线索。凡属未解锁设定或原著旧轨的内容，必须显式标注 [未解锁设定] 或 [原著旧轨]，绝不可与当前已发生正文事实混淆。'
     : '';

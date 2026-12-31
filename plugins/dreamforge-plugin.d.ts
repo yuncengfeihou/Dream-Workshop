@@ -1,5 +1,5 @@
 /**
- * DreamForge（造梦工坊）v0.16 应用插件开发者类型声明 —— 唯一真源（Single Source of Truth）。
+ * 浮生绘（DreamForge 引擎）v0.16 应用插件开发者类型声明 —— 唯一真源（Single Source of Truth）。
  *
  * 本文件仅包含类型声明，不含任何运行时代码；插件 `server.mjs` / `client.mjs` 可直接通过 JSDoc
  * `@typedef {import('../dreamforge-plugin.js').DreamForgeServerSdk} ServerSdk` 引用。
