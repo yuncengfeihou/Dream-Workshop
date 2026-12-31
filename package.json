@@ -18,6 +18,8 @@
     "test:hypno-link": "tsx scripts/suites/verify-hypno-link.ts",
     "plugin:check": "tsx scripts/suites/check-plugin.ts",
     "df": "tsx scripts/suites/studio-cli.ts",
+    "canon:wiki": "tsx scripts/suites/canon-wiki-cli.ts",
+    "test:canon-wiki": "tsx scripts/suites/verify-canon-wiki.ts",
     "mcp": "tsx scripts/suites/studio-mcp.ts",
     "test:studio-tools": "tsx scripts/suites/verify-studio-tools.ts",
     "test:rollback": "tsx scripts/suites/verify-timeline-rollback.ts",
