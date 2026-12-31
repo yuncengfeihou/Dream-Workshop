@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { WorldPackEntity, WorldPackMeta, WorldPackOpening, WorldPackScenario } from '../../shared/types.js';
 import { ASSET_EXT_MIME, ASSET_FILE_RE } from '../../shared/ui-state.js';
 import { lintWorldPack } from '../../shared/worldpack-linter.js';
+import { WORLDPACK_JSON_FORMAT, WORLDPACK_JSON_VERSION } from '../../shared/asset-formats.js';
 import { WorldPackJsonImportSchema } from '../../shared/worldpack-schemas.js';
 import {
   buildWorldPackBundleFromTemplate,
@@ -208,8 +209,8 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
     const meta = wp.getMeta();
     const bundledPreset = presetEngine.findExclusiveForWorldPack(id) || undefined;
     const payload = {
-      format: 'dreamforge-worldpack-json',
-      version: 6,
+      format: WORLDPACK_JSON_FORMAT,
+      version: WORLDPACK_JSON_VERSION,
       exportedAt: Date.now(),
       meta,
       scenarios: wp.listScenarios(),
@@ -229,14 +230,6 @@ export function registerWorldPackRoutes(deps: WorldPackCrudRouteDeps): void {
 
   app.post('/api/worldpacks/import-json', async (c) => {
     const rawBody = await c.req.json().catch(() => null);
-    if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && (rawBody as { version?: unknown }).version === 5) {
-      return c.json(
-        {
-          error: '仅支持 WorldPack JSON v6；检测到旧版 v5 格式，请先升级为 scenarios[] 多场景结构后再导入',
-        },
-        400,
-      );
-    }
     const parsed = WorldPackJsonImportSchema.safeParse(rawBody);
     if (!parsed.success) {
       return c.json(

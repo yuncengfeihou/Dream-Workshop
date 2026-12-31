@@ -19,6 +19,7 @@ import type {
   WorldPackOpening,
 } from '../../src/shared/types.js';
 import { PROJECT_ROOT, SAVES_DIR, WORLDPACKS_DIR } from '../../src/server/config.js';
+import { WORLDPACK_SCHEMA_VERSION } from '../../src/server/db/schema-version.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { executeTurnPipeline } from '../../src/server/engine/orchestrator.js';
@@ -53,17 +54,17 @@ function walkTsFiles(dir: string, ignoreSubdirs: string[] = []): string[] {
 }
 
 async function main() {
-  console.log('🧪 启动造梦工坊 v0.4 Phase 2 全栈自动化验收套件（P2.1–P2.6）...\n');
+  console.log('🧪 启动造梦工坊 Phase 2 全栈自动化验收套件（P2.1–P2.6）...\n');
 
-  // ==================== 1. P2.1 WorldPack v3 结构、分域过滤、活体同步、3通道与2级展开 ====================
-  console.log('--- [1/6] 验证 P2.1 WorldPack v3 与 L2 单一真源分域活体目录 ---');
+  // ==================== 1. P2.1 WorldPack 结构、分域过滤、活体同步、3通道与2级展开 ====================
+  console.log('--- [1/6] 验证 P2.1 WorldPack 与 L2 单一真源分域活体目录 ---');
   const wpPath = path.join(WORLDPACKS_DIR, 'jiang_daren.worldpack.sqlite');
   const wp = new WorldPackStore(wpPath);
   const meta = wp.getMeta();
   const allEntities = wp.listEntities();
   const allRelations = wp.listRelations();
 
-  assert.equal(meta.schemaVersion, 6, 'WorldPack schemaVersion 应为 6');
+  assert.equal(meta.schemaVersion, WORLDPACK_SCHEMA_VERSION, '世界包元数据与当前存储版本不一致');
   assert.ok((meta.regions?.length || 0) >= 5, '应声明完整大区清单');
   assert.ok((meta.storyDirectives?.length || 0) >= 4, '应包含既定日程 storyDirectives');
   assert.ok(meta.capabilities?.regions === true && meta.capabilities?.worldEntities?.enabled === true, '应开启对应 WorldPack 能力开关');
@@ -190,7 +191,7 @@ async function main() {
   day200State.world.elapsedDays = 200;
   assert.equal(evaluateEntityTriggers(tunnelEnt.triggers, day200State, '文州').matched, true, '第200天文州应解锁林府地道');
   assert.equal(evaluateEntityTriggers(tunnelEnt.triggers, day200State, '京城').matched, false, '第200天京城不应解锁文州限定事件');
-  console.log('✅ [1/6] WorldPack v3 + L2 分域活体目录 + 4项触发器 + 第三原子 lists 全部通过！\n');
+  console.log('✅ [1/6] WorldPack + L2 分域活体目录 + 4项触发器 + 第三原子 lists 全部通过！\n');
 
   // ==================== 2. P2.2 引擎去硬编码静态审计 ====================
   console.log('--- [2/6] 验证 P2.2 引擎 100% 通用化（去作品专名与网文硬编码审计） ---');
@@ -208,20 +209,20 @@ async function main() {
   assert.equal(violations.length, 0, `引擎核心源码不得出现具体作品或网文硬编码：\n${violations.join('\n')}`);
   console.log(`✅ [2/6] 扫描 ${serverAndSharedFiles.length} 个引擎核心源码文件：0 处作品专名/网文硬编码！\n`);
 
-  // ==================== 3. PresetDocument v4 五槽预设与原生 JSON 校验 ====================
-  console.log('--- [3/6] 验证 PresetDocument v4 五槽编译、动态插值与原生 JSON 严格导入 ---');
+  // ==================== 3. PresetDocument v1 七槽预设与原生 JSON 校验 ====================
+  console.log('--- [3/6] 验证 PresetDocument v1 七槽编译、动态插值与原生 JSON 严格导入 ---');
   const presetEngine = new PresetEngine();
   const nativePreset = presetEngine.get(DEFAULT_NATIVE_PRESET_ID) || buildDefaultNativePreset();
   const mirrorPreset = presetEngine.get('mirror-daan');
-  assert.equal(nativePreset.schemaVersion, 5);
-  assert.ok(nativePreset.spec && nativePreset.spec.targetMinChars >= 50, '原生预设 v4 必须包含合法篇幅 spec');
+  assert.equal(nativePreset.schemaVersion, 1);
+  assert.ok(nativePreset.spec && nativePreset.spec.targetMinChars >= 50, '原生预设 v1 必须包含合法篇幅 spec');
 
   for (const pDoc of [nativePreset, ...(mirrorPreset ? [mirrorPreset] : [])]) {
     const dirtyMods = pDoc.modules.filter((m) => /\{\{(?:user|char)(?!\}\})/.test(m.content) || m.content.includes('{{setvar'));
     assert.equal(dirtyMods.length, 0, `${pDoc.id} 存在截断脏宏: ${dirtyMods.map((m) => m.name).join(', ')}`);
     const validSlots = new Set(['system_top', 'before_history', 'after_history', 'post_action', 'director', 'options', 'critic']);
     const invalidSlotMods = pDoc.modules.filter((m) => !validSlots.has(m.slot));
-    assert.equal(invalidSlotMods.length, 0, `${pDoc.id} 存在非法 v4 slot`);
+    assert.equal(invalidSlotMods.length, 0, `${pDoc.id} 存在非法 v1 slot`);
     const wronglyHotStaticDir = pDoc.modules.filter(
       (m) =>
         m.syncToDirector === true &&
@@ -243,9 +244,9 @@ async function main() {
   });
   assert.ok(compiledCustom.beforeHistoryText.includes('林栖'), '运行时插值应替换为当前世界包主角名');
   assert.ok(!compiledCustom.beforeHistoryText.includes('{{protagonist}}'), '主角宏不得残留');
-  assert.ok(!JSON.stringify(nativePreset).includes('{{companion}}'), 'v4 默认预设不得依赖 companion 宏');
+  assert.ok(!JSON.stringify(nativePreset).includes('{{companion}}'), 'v1 默认预设不得依赖 companion 宏');
   assert.ok(compiledCustom.afterHistoryText.length > 0 && !compiledCustom.afterHistoryText.includes('{{random::'), '热区随机宏应正确展开');
-  assert.ok(compiledCustom.postActionText.includes('不少于 2200 汉字'), 'v4 篇幅条目应动态展开');
+  assert.ok(compiledCustom.postActionText.includes('不少于 2200 汉字'), 'v1 篇幅条目应动态展开');
   const compiledDirector = presetEngine.compileForAgent(nativePreset, 'director', { protagonist: '林栖' });
   assert.ok(compiledDirector.systemTopText.includes('创作定位与本心洞察') || compiledDirector.beforeHistoryText.includes('先定位关系'), 'syncToDirector 模块应进入导演上下文');
 
@@ -259,10 +260,10 @@ async function main() {
     PresetImportValidationError,
     '必须拒绝直接导入 SillyTavern 原生预设格式',
   );
-  const reimported = parseImportedNativePreset(nativePreset, { id: '_test_native_v4', name: 'Test Native v4' });
-  assert.equal(reimported.schemaVersion, 5);
+  const reimported = parseImportedNativePreset(nativePreset, { id: '_test_native_v1', name: 'Test Native v1' });
+  assert.equal(reimported.schemaVersion, 1);
   assert.equal(reimported.modules.length, nativePreset.modules.length);
-  console.log('✅ [3/6] PresetDocument v4 + 五槽归位 + 动态插值 + 原生 JSON 严格校验全部通过！\n');
+  console.log('✅ [3/6] PresetDocument v1 + 七槽归位 + 动态插值 + 原生 JSON 严格校验全部通过！\n');
 
   // ==================== 4. P2.4 三作用域文本规则与美化管线 ====================
   console.log('--- [4/6] 验证 P2.4 三作用域文本转换与美化管线 ---');
@@ -395,6 +396,11 @@ async function main() {
     wp.close();
   }
 
+  if (process.argv.includes('--skip-live-writer')) {
+    console.log('已完成 Phase 2 前五项，未运行第 6 项真实主笔与场记。');
+    return;
+  }
+
   // ==================== 6. P2.6 无分卷纯原创赛博/现代测试 WorldPack 零改码端到端实跑 ====================
   console.log('--- [6/6] 验证无分卷纯原创科幻测试 WorldPack 零引擎改码直跑（含真实主笔与场记） ---');
   const liveTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-phase2-live-'));
@@ -404,7 +410,7 @@ async function main() {
   const origSavePath = path.join(liveTempDir, `${origSaveId}.sqlite`);
 
   const origMeta: WorldPackMeta = {
-    schemaVersion: 7,
+    schemaVersion: 1,
     protagonistMode: 'customizable',
     id: origWpId,
     title: '霓虹雨夜·义体侦探社（纯原创零分卷测试卡）',

@@ -1,3 +1,4 @@
+import { WORLDPACK_SCHEMA_VERSION } from './asset-formats.js';
 import type {
   LiveWorldState,
   WorldPackCapabilities,
@@ -128,7 +129,7 @@ function baseMeta(params: {
   capabilities: WorldPackCapabilities;
 }): WorldPackMeta {
   return {
-    schemaVersion: 7,
+    schemaVersion: WORLDPACK_SCHEMA_VERSION,
     id: params.id,
     title: params.title,
     description: params.description,

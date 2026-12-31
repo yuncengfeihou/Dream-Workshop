@@ -1,3 +1,4 @@
+import { RELEASE_VERSION } from './version.js';
 import { computeAgeReport } from './calendar.js';
 import { buildThemeCssVars, type ResolvedUiTheme } from './themes.js';
 import type {
@@ -16,7 +17,7 @@ import type {
   WorldPackMeta,
 } from './types.js';
 
-export const DREAMFORGE_WIDGET_SDK_VERSION = '0.8.0';
+export const DREAMFORGE_WIDGET_SDK_VERSION = RELEASE_VERSION;
 export const DREAMFORGE_WIDGET_PROTOCOL = 'dreamforge-widget-v1';
 
 // ==================== Host <-> Widget postMessage Protocol ====================

@@ -61,7 +61,7 @@ import {
   runTwoStepHeteroPpr,
   type MemoryGraphRow,
 } from '../engine/recall-graph.js';
-import { runSchemaInitWithVersionGuard, SAVE_SCHEMA_VERSION } from './schema-version.js';
+import { runSchemaInitWithVersionGuard, SAVE_APPLICATION_ID, SAVE_SCHEMA_VERSION } from './schema-version.js';
 import { bufferToFloat32, cosineSimilarity, float32ToBuffer } from '../llm/embedding.js';
 
 export type MemoryL1Record = FloorMemoryRecord;
@@ -206,16 +206,17 @@ export class SaveStore {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     this.db = new DatabaseSync(filePath);
     try {
-      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
       runSchemaInitWithVersionGuard(
         this.db,
         {
           label: '存档',
           filePath,
+          applicationId: SAVE_APPLICATION_ID,
           expected: SAVE_SCHEMA_VERSION,
         },
         () => this.initSchema(),
       );
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
     } catch (err) {
       try {
         this.db.close();
@@ -2306,7 +2307,7 @@ export class SaveStore {
     return lines.join('\n');
   }
 
-  // ==================== Batch 6C：外置大脑（Schema v6 聚合外键约束） ====================
+  // ==================== Batch 6C：外置大脑（聚合外键约束） ====================
 
   private mapCopilotTopicRow(r: Record<string, unknown>): CopilotTopicRecord {
     return {

@@ -1,6 +1,6 @@
 /**
  * 构建并缓存 Phase 5 Round 2 高逼真千轮基准 SQLite 数据集（含 4096 维真实向量 + turns_prose_fts 原文索引 + 165 卷 6→12 L2）
- * 用法：pnpm exec tsx scripts/build-p5-r2-benchmark.ts [--force]
+ * 用法：pnpm exec tsx scripts/benchmarks/build-p5-r2-dataset.ts [--force]
  */
 
 import path from 'node:path';

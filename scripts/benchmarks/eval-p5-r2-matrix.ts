@@ -8,7 +8,7 @@
  * - Exp 4: Query Rewrite 4 档单并发对比（rule_0ms / Qwen3-30B-A3B-Inst / Qwen3-14B no-think / step-5 low）
  * - Exp 5: 载荷送达核验（旧 320 字断句 vs 新核心无损整文 + 900 字上下文钻取 + 时间升序）
  *
- * 用法：pnpm exec tsx scripts/benchmark-p5-r2-eval.ts [--skip-step5]
+ * 用法：pnpm exec tsx scripts/benchmarks/eval-p5-r2-matrix.ts [--skip-step5]
  */
 
 import fs from 'node:fs';

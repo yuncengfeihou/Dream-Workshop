@@ -1,0 +1,4 @@
+interface:
+  display_name: "造梦工坊 · 创作共识"
+  short_description: "回查创作原则背后的取舍，按已确认的讨论结论更新指南与经验"
+  default_prompt: "用 $dreamforge-creation-principles 对照这次讨论与现行指南，整理确认过的共识，保留适用边界。"

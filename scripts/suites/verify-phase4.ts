@@ -689,7 +689,7 @@ async function verifyM20ApiBaseline(
     return { meta: detail.meta, scenarios: detail.scenarios, initialState: detail.scenarios[0].initialState };
   };
   let persisted = (await readDetail()).meta;
-  assert.equal(persisted.schemaVersion, 7, 'M2-0: 落盘 WorldPack 必须为 schemaVersion 7');
+  assert.equal(persisted.schemaVersion, 1, 'M2-0: 落盘 WorldPack 必须为 schemaVersion 1');
 
   // (1) 档案切片：正文写作约定 / 简介 / 标签 / 外观基础字段，不污染机制与隐藏页签
   const configDraft = structuredClone(persisted);
@@ -1235,7 +1235,7 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     epistemicFacts: [],
       };
   const dummyMeta: WorldPackMeta = {
-    schemaVersion: 7,
+    schemaVersion: 1,
     protagonistMode: 'customizable',
     id: 'test_pack',
     title: '测试世界包',
@@ -2106,7 +2106,7 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
   assert.ok(ruleInspection.effectiveRules.some((r) => r.id === 'r_wp_only' && r.enabled));
   assert.equal(ruleInspection.effectiveRules.some((r) => r.id === 'r_dup' && r.enabled), false);
 
-  const sdkGuide = fs.readFileSync(path.join(PROJECT_ROOT, 'docs/guides/自定义UI面板SDK开发指南.md'), 'utf8');
+  const sdkGuide = fs.readFileSync(path.join(PROJECT_ROOT, 'docs/guides/extensions/自定义UI面板SDK开发指南.md'), 'utf8');
   for (const container of ['主角指标', '人物指标', '势力指标', 'kv_map', 'metric_map', 'item_list', 'worldEntities']) {
     assert.ok(sdkGuide.includes(container), `R4: SDK 指南缺少容器 ${container}`);
   }
@@ -2284,8 +2284,8 @@ document.getElementById('go').onclick = () => window.DreamForgeUI.stageTurnPaylo
     fs.rmSync(m20Root, { recursive: true, force: true });
   }
 
-  // ==================== 3. 验证《姜大人》WorldPack v3 已默认挂载古风黑金卷轴微件 ====================
-  console.log('--- [3/5] 验证《姜大人》WorldPack v3 已持久化挂载古风黑金卷轴微件 ---');
+  // ==================== 3. 验证《姜大人》WorldPack 已默认挂载古风黑金卷轴微件 ====================
+  console.log('--- [3/5] 验证《姜大人》WorldPack 已持久化挂载古风黑金卷轴微件 ---');
   const jdStore = new WorldPackStore(path.join(WORLDPACKS_DIR, 'jiang_daren.worldpack.sqlite'));
   const jdMeta = jdStore.getMeta();
   jdStore.close();

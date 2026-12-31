@@ -1,9 +1,9 @@
 # 造梦工坊（DreamForge）创作工坊资产 Schema 与开发规范
 
-> **适用版本**：`DreamForge v0.17.0`\
-> **版本常量真源**：`SAVE_SCHEMA_VERSION = 11` / `WORLDPACK_SCHEMA_VERSION = 7` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5` / WorldPack 导入导出 JSON `version = 6` / 静态业务路由 `150` 条\
-> **源码真源**：[`worldpack-schemas.ts`](../../src/shared/worldpack-schemas.ts)、[`worldpack-initial-state.ts`](../../src/shared/worldpack-initial-state.ts)、[`worldpack-linter.ts`](../../src/shared/worldpack-linter.ts)、[`types.ts`](../../src/shared/types.ts)、[`text-rules.ts`](../../src/shared/text-rules.ts)、[`preset-engine.ts`](../../src/server/preset/preset-engine.ts)\
-> **文档定位**：面向**高级创作者与 AI Agent** 的精确字段契约、校验规则与 REST API 速查表（阶段 4 资产制作与转译唯一字段真源）。若需了解产品心智模型与交互流程，请先阅读 [造梦工坊产品与创作手册.md](./造梦工坊产品与创作手册.md)；总体创作架构与阶段契约见 [造梦工坊设定集创作总纲与标准流程.md](./造梦工坊设定集创作总纲与标准流程.md)；阶段 3 白皮书交接输入见 [世界观白皮书编写与审阅规范.md](./世界观白皮书编写与审阅规范.md)；阶段 5 验收规程见 [设定集质量验证与实测规范.md](./设定集质量验证与实测规范.md)。
+> **适用版本**：`DreamForge v1.0.0`\
+> **版本常量真源**：`SAVE_SCHEMA_VERSION = 1` / `WORLDPACK_SCHEMA_VERSION = 1` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 1` / WorldPack 导入导出 JSON `version = 1` / 静态业务路由 `150` 条\
+> **源码真源**：[`worldpack-schemas.ts`](../../../src/shared/worldpack-schemas.ts)、[`worldpack-initial-state.ts`](../../../src/shared/worldpack-initial-state.ts)、[`worldpack-linter.ts`](../../../src/shared/worldpack-linter.ts)、[`types.ts`](../../../src/shared/types.ts)、[`text-rules.ts`](../../../src/shared/text-rules.ts)、[`preset-engine.ts`](../../../src/server/preset/preset-engine.ts)\
+> **文档定位**：面向**高级创作者与 AI Agent** 的精确字段契约、校验规则与 REST API 速查表（阶段 4 资产制作与转译唯一字段真源）。若需了解产品心智模型与交互流程，请先阅读 [造梦工坊产品与创作手册.md](../product/造梦工坊产品与创作手册.md)；总体创作架构与阶段契约见 [造梦工坊设定集创作总纲与标准流程.md](./造梦工坊设定集创作总纲与标准流程.md)；阶段 3 白皮书交接输入见 [世界观白皮书编写与审阅规范.md](./世界观白皮书编写与审阅规范.md)；阶段 5 验收规程见 [设定集质量验证与实测规范.md](./设定集质量验证与实测规范.md)。
 
 ---
 
@@ -18,37 +18,39 @@
 5. **占位符与身份解耦**：作品默认主角放 `protagonistMode` + `defaultProtagonistProfile`，文本与关系端点统一使用 `{{user}}` / `{{protagonist}}`。
 6. **写前契约守卫**：所有 WorldPack 资产须通过 Zod 校验与 26 项 `WorldPackLinter`（`error = 0`）方可导入运行。
 
+**正式文件身份**　交换文件使用 `format: "dreamforge.worldpack"` 和整数 `version: 1`，`meta.schemaVersion` 必须为 1。预设使用 `format: "dreamforge.preset"` 和整数 `schemaVersion: 1`，独立文件与随包 `bundledPreset` 要求一致。仅有 `sourceFormat` 或只有版本号都不合格。执行结构校验并拒绝未声明的根字段。开发期同号文件一律拒收，不得通过改号跳过转换。详见[版本表](../../../README.md#版本与文件格式)。
+
 ---
 
-## 一、WorldPack JSON v6 整体结构树与最小合法模板
+## 一、WorldPack JSON v1 整体结构树与最小合法模板
 
 ### 1.1 层级结构树
 
 ```text
 worldpack.json (WorldPackJsonImportSchema)
-├── format: "dreamforge-worldpack-json"         # 必填字面量
-├── version: 6                                  # 必填字面量（对应内部 WORLDPACK_SCHEMA_VERSION = 7）
+├── format: "dreamforge.worldpack"         # 必填字面量
+├── version: 1                                  # 必填字面量（对应内部 WORLDPACK_SCHEMA_VERSION = 1）
 ├── exportedAt?: number                         # 可选时间戳（毫秒）
 ├── meta (WorldPackMetaSchema, id 可选)          # 作品档案、7项能力开关、指标、模块、指令、技能、UI与质检
 ├── scenarios[] (≥1 条, WorldPackScenarioSchema)# 独立开局场景：id / title / description? / initialState 完整世界态
 ├── openings[] (≥1 条, WorldPackOpeningSchema)  # 必填 scenarioId 绑定所属场景；initialLocation / initialWeather 局部指定
 ├── entities[] (WorldPackEntitySchema)          # 设定词条；可选 scenarioIds 限定适用场景（省略或 [] = 全场景共享）
 ├── relations[] (WorldPackRelationSchema)       # 实体关系边（支持 autoPull、{{user}} 与 scenarioIds）
-└── bundledPreset? (BundledPresetDocumentSchema)# 可选，随包绑定并导入为该作品专属 PresetDocument v5
+└── bundledPreset? (BundledPresetDocumentSchema)# 可选，随包绑定并导入为该作品专属 PresetDocument v1
 ```
 
 > **导入行为**：`POST /api/worldpacks/import-json` 会执行严格 Zod 校验 + `lintWorldPack`（存在任何 `error` 返回 HTTP 400），并始终分配新作品 ID（绝不覆盖源作品）。若含 `bundledPreset`，自动创建专属预设且强制将其名称对齐 `meta.title`。
 
-### 1.2 最小合法可导入 JSON v6 模板（0 error / 0 warn）
+### 1.2 最小合法可导入 JSON v1 模板（0 error / 0 warn）
 
 以下示例以原创虚构故事《霜港雾灯》构建，**可直接通过 `WorldPackJsonImportSchema.safeParse` 与 `lintWorldPack`（0 error / 0 warn）**：
 
 ```json
 {
-  "format": "dreamforge-worldpack-json",
-  "version": 6,
+  "format": "dreamforge.worldpack",
+  "version": 1,
   "meta": {
-    "schemaVersion": 7,
+    "schemaVersion": 1,
     "id": "wp_frostharbor_demo",
     "title": "霜港雾灯",
     "description": "原创悬疑调查示例作品：围绕旧港区雾灯与失踪船日志展开。",
@@ -365,13 +367,13 @@ worldpack.json (WorldPackJsonImportSchema)
 
 ---
 
-## 二、`WorldPackMeta`（v7）全字段规格
+## 二、`WorldPackMeta`（v1）全字段规格
 
 ### 2.1 基础信息与主角解耦
 
 | 字段 | 类型 / 约束 | 必填 | 说明 |
 | :--- | :--- | :---: | :--- |
-| `schemaVersion` | 字面量 `7` | 是 | 当前内部表结构版本 |
+| `schemaVersion` | 字面量 `1` | 是 | 当前内部表结构版本 |
 | `id` | `string` (min 1) | 是（导入 JSON 可选） | 世界包唯一标识 |
 | `title` | `string` (min 1) | 是 | 作品名；专属预设名称强制同步等于此值 |
 | `description` | `string` (max 2000)，PATCH 支持 `null` | 否 | 仅书架与工坊展示，**不注入 AI 上下文** |
@@ -408,7 +410,7 @@ worldpack.json (WorldPackJsonImportSchema)
 | `dramaticEntropyPool` | `string[]` | 可选戏剧熵池 |
 | `textRules` | `TextTransformRule[]` | 作品级正则规则（见第五节） |
 | `uiConfig` | `{ themePreset?: "modern_neutral"\|"classic_ink"\|"cyber_terminal", defaultColorMode?: "dark"\|"light", fontPreset?: "editorial_sans"\|"classic_serif"\|"mono_terminal", paletteOverrides?, sidebarLayout?: { hiddenSections?: ("overview"\|"characters"\|"memory"\|"canon")[] }, coverAsset?, ambientAsset?, regionAssets? }` | `sidebarLayout` 为 `.strict()`；资产仅存相对 `data/assets/` 的 ID |
-| `uiExtensions` | `Array<{ id, slot: "sidebar_tab"\|"inline_widget"\|"action_popover", title, matchTag?, enabled?, description?, minHeight?, htmlBundle }>` | 作品内沙盒微件，SDK 见 [自定义UI面板SDK开发指南.md](./自定义UI面板SDK开发指南.md) |
+| `uiExtensions` | `Array<{ id, slot: "sidebar_tab"\|"inline_widget"\|"action_popover", title, matchTag?, enabled?, description?, minHeight?, htmlBundle }>` | 作品内沙盒微件，SDK 见 [自定义UI面板SDK开发指南.md](../extensions/自定义UI面板SDK开发指南.md) |
 | `narrativeGuidance` | `{ chroniclerExtraRules?, oocPlaceholder?, actionPlaceholder?, manualInstructionPlaceholder?, systemNoteLabel? }` | 必填对象（可空 `{}`） |
 | `phaseNames` | `Record<string, string>` | 阶段编号 → 名称（如 `{ "1": "起雾初查" }`） |
 | `sceneChoicesByPhase` | `Record<string, Record<string, { desc: string, entries: string[] }>>` | `entries` 须匹配真实 `entity.comment`（否则 `DANGLING_SCENE_ENTRY`） |
@@ -558,13 +560,14 @@ v0.17.0 起每个开局场景（`WorldPackScenario`）持有完整独立的 `ini
 
 ---
 
-## 五、`PresetDocument v5` 与 `TextTransformRule` 规范
+## 五、`PresetDocument v1` 与 `TextTransformRule` 规范
 
 ### 5.1 预设结构与通用/专属分离约束
 
 ```json
 {
-  "schemaVersion": 5,
+  "format": "dreamforge.preset",
+  "schemaVersion": 1,
   "name": "冷硬调查示例预设",
   "description": "通用悬疑叙事示例",
   "sourceFormat": "dreamforge",
@@ -624,7 +627,7 @@ v0.17.0 起每个开局场景（`WorldPackScenario`）持有完整独立的 `ini
 
 ## 六、`{{user}}` / `{{protagonist}}` 占位符生效矩阵
 
-单一真源：[`protagonist-placeholders.ts`](../../src/shared/protagonist-placeholders.ts)（大小写不敏感、花括号内允许空白）。
+单一真源：[`protagonist-placeholders.ts`](../../../src/shared/protagonist-placeholders.ts)（大小写不敏感、花括号内允许空白）。
 
 - **自动展开处**：`defaultProtagonistProfile`（建档冻结进 `<protagonist_persona>`）、预设模块文本（`interpolatePresetText`）、第 0 回开场白与切开场白正文、常驻词条与详/摘要卡、活体目录（含 `/simulate`）、`relations` 端点与 `auto_pull`（仅读取展开，不改数据库原行）、`ConditionSpec` 与 `StateEffect` 摘要/求值、`StoryDirective` / `CustomModuleDef` 运行时渲染、Pass 3 场记提示词、前端预览。
 - **特别注意**：在 `ConditionSpec.worldEntityChecks` 里匹配主角名时，**应使用 `ownerRole: "protagonist"`**，不要写死默认名，且不要与字面 `owner` 同时出现。
@@ -633,7 +636,7 @@ v0.17.0 起每个开局场景（`WorldPackScenario`）持有完整独立的 `ini
 
 ## 七、26 项 `WorldPackLinter` 体检规则完整速查表
 
-规则总数与 [`worldpack-linter.ts`](../../src/shared/worldpack-linter.ts) 的 `WORLDPACK_LINT_RULE_CODES` 严格一致：
+规则总数与 [`worldpack-linter.ts`](../../../src/shared/worldpack-linter.ts) 的 `WORLDPACK_LINT_RULE_CODES` 严格一致：
 
 | # | 规则码（`code`） | 级别 | 触发条件 | 修复方式 |
 | :-: | :--- | :---: | :--- | :--- |
@@ -677,7 +680,7 @@ v0.17.0 起每个开局场景（`WorldPackScenario`）持有完整独立的 `ini
 | 领域 | 方法与路径 | 用途 / 关键契约 |
 | :--- | :--- | :--- |
 | **世界包读写** | `GET /api/worldpacks`、`GET /api/worldpacks/templates`、`POST /api/worldpacks`、`GET /api/worldpacks/:id`、`DELETE /api/worldpacks/:id` | 列表（含 `tagsExplicit`）、5 套模板、创建、详情、删除（返回 `deleted: boolean`） |
-| **JSON v6 导入导出** | `GET /api/worldpacks/:id/export-json`、`POST /api/worldpacks/import-json` | 无损导出/导入 `version: 6` + `scenarios[]` + `scenarioIds`（含可选 `bundledPreset`；严格拒收旧 `version: 5` 返回 400；导入做 Zod + 26 项 lint） |
+| **JSON v1 导入导出** | `GET /api/worldpacks/:id/export-json`、`POST /api/worldpacks/import-json` | 无损导出/导入 `version: 1` + `scenarios[]` + `scenarioIds`（含可选 `bundledPreset`；严格拒收开发期格式，返回 400；导入做 Zod + 26 项 lint） |
 | **元信息与开局场景** | `PATCH /api/worldpacks/:id/meta`、`GET/POST /api/worldpacks/:id/scenarios`、`PUT .../scenarios/reorder`、`PATCH/DELETE /api/worldpacks/:id/scenarios/:scenarioId`、`POST .../scenarios/:scenarioId/clone`、`GET .../scenarios/:scenarioId/initial-state` | 场景 CRUD / 排序 / 复制（原子绑定 `firstOpening`）；`PATCH` 用 `initialStatePatch`（与 `initialState` 互斥）并支持 `null`/`""` 删键；旧 `PATCH /initial-state` 已移除 |
 | **词条/关系/开场白** | `/api/worldpacks/:id/{entities,relations,openings}`（`GET`/`POST`/`PUT /:itemId`/`DELETE /:itemId`）＋ `PUT .../entities/reorder`、`PUT .../openings/reorder` | 完整 CRUD 与保序事务重排；开场白必填 `scenarioId`；每场景最后 1 条开场白受 `400 LAST_OPENING_IN_SCENARIO_PROTECTED` 保护；词条/关系/剧情指令支持可选 `scenarioIds` |
 | **体检与 0 费试演** | `GET /api/worldpacks/:id/lint`、`POST /api/worldpacks/:id/lint`、`POST /api/worldpacks/:id/simulate` | `POST /lint` 传 `{ meta?, entity?, opening?, relation? }` 做无副作用预检并返回 **`report` 与 `blockingErrors`**（仅含相对基线新增 `error` 或命中当前修改对象的 `error`）；`POST /simulate` 传 `{ draftMeta?, baseSaveId?, scenarioId?, openingId?, overrides? }`（`baseSaveId` 必须同作品且强制继承原存档场景，冲突返回 `400 SIMULATE_BASE_SAVE_SCENARIO_MISMATCH`；省略场景取首场景）零模型调用实时模拟激活结果 |
@@ -688,7 +691,7 @@ v0.17.0 起每个开局场景（`WorldPackScenario`）持有完整独立的 `ini
 ### 8.2 Agent 生成资产的推荐 4 步闭环
 
 1. **规划与拆解**：依据题材选定 1 套模板与最小必要的 `capabilities`（能不开就不开）；人物严格一实体一行、静动剥离、`always` 禁易变条件。
-2. **产出合规产物**：按本规范生成 `worldpack.json`（`format: "dreamforge-worldpack-json"`, `version: 6`, `scenarios[]`）及可选 `PresetDocument v5` JSON。
+2. **产出合规产物**：按本规范生成 `worldpack.json`（`format: "dreamforge.worldpack"`, `version: 1`, `scenarios[]`）及可选 `PresetDocument v1` JSON。
 3. **体检与导入**：调用 `POST /api/worldpacks/import-json`（或先 `POST /api/worldpacks/:id/lint`）；确认 **`report.ok === true` 且 `error = 0`**，并逐项核验 `warn`。若改动的是磁盘世界包，可额外跑 `pnpm run lint:worldpack`。
 4. **0 费试演验收**：调用 `POST /api/worldpacks/:id/simulate` 分别覆盖初始态、跨区切换、高阶段/指标阈值等关键场景，核对活体目录、`entities` 激活列表、`customModules` 与 `storyDirectives` 状态符合预期。
 
@@ -737,8 +740,8 @@ pnpm run df -- plugin check plugins/my-plugin
 - [世界观白皮书编写与审阅规范.md](./世界观白皮书编写与审阅规范.md) — 阶段 3→4 标准交接包与 0–9 检查维度
 - [设定集质量验证与实测规范.md](./设定集质量验证与实测规范.md) — 阶段 4→5 三层验收与隔离真模型实测规范
 - [原创设定集创作方法论与范式指南.md](./原创设定集创作方法论与范式指南.md) — 面向创作者与 Agent 的三类创作路线、五层构建法、正反例与问题归因
-- [造梦工坊产品与创作手册.md](./造梦工坊产品与创作手册.md) — 面向人类创作者与玩家的产品全景与控场说明
-- [自定义UI面板SDK开发指南.md](./自定义UI面板SDK开发指南.md) — `uiExtensions` 沙盒微件与 `DreamForgeUI` SDK
-- [应用插件开发指南.md](./应用插件开发指南.md) — `plugins/<id>/` 全栈应用插件与 `dreamforge-plugin.d.ts`
-- [ST资产迁移与造梦工坊格式转换指南.md](./ST资产迁移与造梦工坊格式转换指南.md) — 外部资产提纯与格式转换
-- [CONTEXT_AND_WORLDPACK_CONTRACT.md](../design/CONTEXT_AND_WORLDPACK_CONTRACT.md) — 6 条上下文数学不变量与工程最高契约（SSOT）
+- [造梦工坊产品与创作手册.md](../product/造梦工坊产品与创作手册.md) — 面向人类创作者与玩家的产品全景与控场说明
+- [自定义UI面板SDK开发指南.md](../extensions/自定义UI面板SDK开发指南.md) — `uiExtensions` 沙盒微件与 `DreamForgeUI` SDK
+- [应用插件开发指南.md](../extensions/应用插件开发指南.md) — `plugins/<id>/` 全栈应用插件与 `dreamforge-plugin.d.ts`
+- [ST资产迁移与造梦工坊格式转换指南.md](../product/ST资产迁移与造梦工坊格式转换指南.md) — 外部资产提纯与格式转换
+- [CONTEXT_AND_WORLDPACK_CONTRACT.md](../../design/CONTEXT_AND_WORLDPACK_CONTRACT.md) — 6 条上下文数学不变量与工程最高契约（SSOT）

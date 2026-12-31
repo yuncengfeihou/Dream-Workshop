@@ -1,10 +1,12 @@
 # 造梦工坊（DreamForge）核心架构设计书与演进蓝图
 
 > **定位**：面向**长篇小说改编**与**纯原创设定集**的本地自用 AI 交互文游独立引擎（默认仅监听 `127.0.0.1` 回环，如需局域网移动端直连可显式设置 `DF_HOST=0.0.0.0`）。  
-> **架构状态**：当前已实现 **`DreamForge v0.17.0`**（`SAVE_SCHEMA_VERSION = 11` / `WORLDPACK_SCHEMA_VERSION = 7` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5`；WorldPack JSON `version: 6`；静态业务路由 `150` 条；在 v0.16.0 应用插件底座之上新增**共享世界设定与独立开局场景 Scenario 架构**：`WorldPackScenario` 完整独立初始态、`scenarioIds` 显式场景可见性、`save_meta.scenario_id`、`resolveScenarioOpeningState` 唯一开局解析入口与 26 项 Linter；历史里程碑包括 v0.16 应用插件系统：`plugins/<pluginId>/` 全栈插件目录、共享 Plugin Host 子进程（心跳超时重启 / 归因熔断 / 安全停机 / `DF_PLUGIN_RUNTIME_MODE=in_process`）、确定性重放 `plugin_turn_states` 仅入 L2 热区、`turn_attachments` 异步附件与写后不可变媒体库（硬链接优先跨盘自动复制）、`attachment_revision` 与正文/时间线版本三版本正交、安全模式 `?safeMode=1` 与 Shadow DOM / 只读沙盒前端运行时）。
+> **架构状态**：当前已实现 **`DreamForge v1.0.0`**（`SAVE_SCHEMA_VERSION = 1` / `WORLDPACK_SCHEMA_VERSION = 1` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 1`；WorldPack JSON `version: 1`；静态业务路由 `150` 条；沿用 v0.17.0 引入的**共享世界设定与独立开局场景 Scenario 架构**：`WorldPackScenario` 完整独立初始态、`scenarioIds` 显式场景可见性、`save_meta.scenario_id`、`resolveScenarioOpeningState` 唯一开局解析入口与 26 项 Linter；历史里程碑包括 v0.16 应用插件系统：`plugins/<pluginId>/` 全栈插件目录、共享 Plugin Host 子进程（心跳超时重启 / 归因熔断 / 安全停机 / `DF_PLUGIN_RUNTIME_MODE=in_process`）、确定性重放 `plugin_turn_states` 仅入 L2 热区、`turn_attachments` 异步附件与写后不可变媒体库（硬链接优先跨盘自动复制）、`attachment_revision` 与正文/时间线版本三版本正交、安全模式 `?safeMode=1` 与 Shadow DOM / 只读沙盒前端运行时）。
 > **体验第一性原理**：**`记忆力 > 生成速度（请求到正文落完，后台不算） >> 缓存率`**；千轮长会话总上下文控制在 **`≤ 300K tokens`** 均可接受（宁给高信号证据留足空间，绝不为省几千 Token 饿死记忆力）。
 
 ---
+
+**发布版本**　应用、工坊 MCP 和微件 SDK 通过 [共享入口](./src/shared/version.ts) 读取包版本。五类正式数据格式从 1 独立递增，SQLite 核对 application_id 和 user_version，JSON 核对 format、版本和字段结构。实际读写仍以[运行契约](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)中的格式号为准。
 
 ## 一、总体架构哲学与五层解耦
 
@@ -13,8 +15,8 @@
 ```mermaid
 flowchart TB
     subgraph Assets["1. 资产层（创作者声明 · 0硬编码通用）"]
-        WP["WorldPack v7 (.worldpack.sqlite / JSON v6)\n世界公理 + 默认主角模式/档案 + Scenarios 独立初始态 + 实体关系图谱(scenarioIds)\n7项 capabilities + ConditionSpec + StoryDirective + 自定义模块 + 技能/护栏 + 3套主题/微件"]
-        PR["PresetDocument v5 (.preset.json)\n七槽写作预设 + NarrativeSpec 单一真源（字数/叙事形态与 cadencePrompts/动作防复读词表）+ 行动选项5风格单选组 + 可选 ownerWorldPackId"]
+        WP["WorldPack v1 (.worldpack.sqlite / JSON v1)\n世界公理 + 默认主角模式/档案 + Scenarios 独立初始态 + 实体关系图谱(scenarioIds)\n7项 capabilities + ConditionSpec + StoryDirective + 自定义模块 + 技能/护栏 + 3套主题/微件"]
+        PR["PresetDocument v1 (.preset.json)\n七槽写作预设 + NarrativeSpec 单一真源（字数/叙事形态与 cadencePrompts/动作防复读词表）+ 行动选项5风格单选组 + 可选 ownerWorldPackId"]
         PS["全局面具库 (data/personas.json + /api/personas)\nPlayerPersona（姓名/人设/personas 头像）· 建档冻结快照"]
         TR["TextTransformRules\n三作用域清洗与美化管线（落盘/回灌/展示 + 去重合并溯源 + 串联三段沙盒）"]
     end
@@ -27,7 +29,7 @@ flowchart TB
     end
 
     subgraph Storage["3. 事件溯源与线性时间线存储层（SaveLifecycleService · 零向后兼容）"]
-        DB["Save v11 (save_meta.scenario_id / persona_json / attachment_revision / plugin_turn_states / turn_attachments / plugin_save_kv) / WorldPack v7 / Canon v1 (.sqlite)\nPRAGMA user_version 版本守卫（改表必升版本，旧档直接报错重建）\n单根单链 turns + VACUUM INTO 物理分叉 + domain_events.layer(0/1/2) + memory_l1(region)/l2"]
+        DB["Save v1 (save_meta.scenario_id / persona_json / attachment_revision / plugin_turn_states / turn_attachments / plugin_save_kv) / WorldPack v1 / Canon v1 (.sqlite)\napplication_id + user_version 双重守卫（改表必升版本，旧档直接报错重建）\n单根单链 turns + VACUUM INTO 物理分叉 + domain_events.layer(0/1/2) + memory_l1(region)/l2"]
     end
 
     subgraph Studio["4. 全透视工作台前端（工坊4分区/作品5页签 + 单调状态机 + 3套主题）"]
@@ -75,18 +77,18 @@ flowchart TB
 
 ---
 
-## 三、其余五大子系统目标设计（v0.4–v0.16 演进定案）
+## 三、其余五大子系统目标设计（v0.4–v0.17 演进定案）
 
-### 1. 七槽去固化写作预设（`PresetDocument v5` · v0.11 单一真源生效）
+### 1. 七槽去固化写作预设（`PresetDocument v1` · v0.11 单一真源生效）
 彻底放弃以 ST 85–156 条扁平开关为主模型与硬编码不可编辑死文案，专注「怎么写」（100% 跨卡复用，运行时动态插值 `{{user}}` / `{{protagonist}}`，历史 `{{companion}}` / `{{char}}` 中性化，编译采用统一 `<module name="...">` XML 边界）：
-1. **单一真源篇幅与叙事规格（`spec`）**：统一由 `NarrativeSpec` 唯一承载 `targetMinChars`、可选 `targetMaxChars`、`narrativeCadence`（`novel | dialogue`）与高频动作防复读词表 `actionRepeatBlacklist`（彻底消除与 `WorldPackMeta` 的双轨优先级分叉）；人称视角、镜头重心、主角行动边界、玩家输入承接全部升格为可编辑 `radioGroup` 一等模块，且**所有单选组支持全关（交由世界包决定）**；可选 `ownerWorldPackId` 支持作品专属预设与 v5 JSON 随包导入导出。
+1. **单一真源篇幅与叙事规格（`spec`）**：统一由 `NarrativeSpec` 唯一承载 `targetMinChars`、可选 `targetMaxChars`、`narrativeCadence`（`novel | dialogue`）与高频动作防复读词表 `actionRepeatBlacklist`（彻底消除与 `WorldPackMeta` 的双轨优先级分叉）；人称视角、镜头重心、主角行动边界、玩家输入承接全部升格为可编辑 `radioGroup` 一等模块，且**所有单选组支持全关（交由世界包决定）**；可选 `ownerWorldPackId` 支持作品专属预设与 v1 JSON 随包导入导出。
 2. **七维槽位（`slot`）**：
    - **`system_top`（L0 极冷系统最顶，`<system_top_preset>`）**：置于 `<writer_rules>` 之后、`<constant_lore>` 之前，适合核心创作定位、角色塑造总纲等最高基调设定，吃 L0 前缀缓存且绝不展开随机宏；
    - **`before_history`（L0 极冷规则，`<narrative_spec_and_style>`）**：置于 `<constant_lore>` 之后、`<story_volumes>` 之前，承载基础叙事协议、主文风与体裁、叙事节奏与氛围、人物准则，吃 L0 前缀缓存且绝不展开随机宏；
    - **`after_history`（L2 输入前背景热区，`<hot_perturbations>`）**：置于态势目录/档案/回忆之后、`<director_beats>` 之前，承载动态戏剧熵源等随机扰动（展开 `{{random::...}}` / `{{roll:1dN}}`）；
    - **`post_action`（L2 输入后临笔锚定区，`<pre_write_checklist>`）**：紧贴 `<player_action>` 之后，承载高权重去 AI 味校准卡、可编辑 `{{length_range_text}}` 单回篇幅模块、结尾交互落点与含 `{{thinking_checklist}}` 插槽的落笔自检模块；
    - **`director` / `options` / `critic`（独立流水线槽）**：分别发给 Pass 1 深谋导演、Pass 3 行动建议与成文终审模型，不污染主笔上下文；主笔四槽模块皆可显式 `syncToDirector` 同步给 Pass 1 深谋导演；
-3. **统一三协议文本引擎与纯净生态**：`src/server/llm/text-llm.ts` 为 `writer / logic / fastRewrite` 统一提供 `anthropic_messages` / `openai_chat` / `openai_responses` 三协议调用与无副作用草稿分级探测；`createStreamingControlTagFilter({ onThinkingDelta })` 跨 chunk 实时将 `<think>/<Thoughtchain>` 等思考标签与原生推理分流至 `ThinkingBlock` 并洗净闭合后前导空行、校准 `firstTextMs`，思考内容物理永不回灌下轮上下文；彻底移除历史 `st-importer.ts` 及 `/api/presets/import-st`，全面转向**原生 v5 JSON 严格 Zod 导入导出 + 跨预设单/多模块缝合**。
+3. **统一三协议文本引擎与纯净生态**：`src/server/llm/text-llm.ts` 为 `writer / logic / fastRewrite` 统一提供 `anthropic_messages` / `openai_chat` / `openai_responses` 三协议调用与无副作用草稿分级探测；`createStreamingControlTagFilter({ onThinkingDelta })` 跨 chunk 实时将 `<think>/<Thoughtchain>` 等思考标签与原生推理分流至 `ThinkingBlock` 并洗净闭合后前导空行、校准 `firstTextMs`，思考内容物理永不回灌下轮上下文；彻底移除历史 `st-importer.ts` 及 `/api/presets/import-st`，全面转向**原生 v1 JSON 严格 Zod 导入导出 + 跨预设单/多模块缝合**。
 
 ### 2. 取消随机 `World Tick`，收编为「条件指令 ＋ 带倒计时 Open Loops」
 * 删除每 4 轮独立调用 `step-5` 凭空生造远方危机的 `maybeRunWorldTick` 及独立暗线 Tab；
@@ -99,7 +101,7 @@ flowchart TB
 * **克制的通用状态与条件模型**：`ConditionSpec` 统一承载时间、阶段、大区、账本、四作用域指标、模块键值/列表、角色状态、动态实体与前置指令条件，`anyOf` 深度仅 1；题材扩展状态收敛为 `worldEntities`（具名持久实体）、`customModules`（`kv_map / metric_map / item_list` 三种扁平原子容器）与宏观 `buckets`，全部经 Pass 3 后台场记或确定性系统规则写入，兼顾通用性与场记 99%+ 合法 JSON 落库率。
 
 * **唯一生命周期写内核与线性时间线（v0.5/v0.6/v0.7）**：单个 `.sqlite` 仅维护一条单根单链线性时间线（`turns.parent_id UNIQUE` + `uq_turns_single_root`），全部派生表通过外键 `ON DELETE CASCADE` 与删除触发器级联清理；`SaveLifecycleService` 统一收口 4 类封闭写策略（`appendOrReplaceTimeline` / `truncateTimeline` / `snapshotClone` / `mutateContentInPlace` + `deleteSaveCompletely`），支撑物理回滚、原子覆盖重续、`VACUUM INTO` 物理分叉与第 0 回原地切换开场白；`domain_events.layer (0/1/2)` 中，回合诞生确定性事件原子落 `layer = 0`，正常后场只写 `layer = 1`，重同步仅替换 `layer = 1` 并保留 `layer = 0` 与用户禁用开关，`layer = 2` 的 `user_edit` 永不覆盖；`context-frame.ts` + `entity-gate.ts` + `entity-renderer.ts` 统一 Pass 0/1/2 与 Copilot 准入及渲染。
-* **零向后兼容与 `PRAGMA user_version` 版本守卫**：自用迭代引擎不在代码内堆叠旧档/旧字段兼容分支（已清理 `branches` 多分支切换、`WORLD_TICK` 旧事件、无快照降级视图、`ALTER TABLE` 渐进补列、`styleFingerprint` 与旧目录 A/B 分支）；所有 `.sqlite` 由 [schema-version.ts](./src/server/db/schema-version.ts) 强校验 `user_version`（当前 `SAVE=11, WORLDPACK=7, CANON=1`，预设文档 `PRESET=5`），改表即递增版本常量并重建文件；本地旧资产仅由 `upgrade:assets` / `upgrade:assets-v7` 离线备份升级。
+* **零向后兼容与 SQLite 双标识版本守卫**：自用迭代引擎不在代码内堆叠旧档/旧字段兼容分支（已清理 `branches` 多分支切换、`WORLD_TICK` 旧事件、无快照降级视图、`ALTER TABLE` 渐进补列、`styleFingerprint` 与旧目录 A/B 分支）；所有 `.sqlite` 由 [schema-version.ts](./src/server/db/schema-version.ts) 强校验 `application_id` 与 `user_version`（当前 `SAVE=1, WORLDPACK=1, CANON=1`，预设文档 `PRESET=1`），改表即递增版本常量并重建文件；正式资产还须匹配固定库类型标识或 JSON 格式标识，开发期迁移工具已退役。
 * **v0.7 微内核与统一世界状态**：`WorldPackCapabilities` 提供 `referenceTimeline / storyPhases / calendarAging / regions / worldEntities / entityMetrics / directives` 七项正交开关，缺省全关；`resolveWorldCapabilities` 统一解析，`resolveTargetCharBounds` 保证短句优先与 Pass 1 最低 50 字，无伴侣名使用中性插值。
 * **v0.7 动态实体、模块与指令**：`WorldEntityLiveState` 以 `${kind}:${canonicalName}` 为主键，由按 `kind` 分域的 `WorldEntityCanonicalizer` 归一化并在重放中注册；`CustomModuleDef` 仅承载 `kv_map / metric_map / item_list`，活跃模块只入 Pass 2 `L2_hot` 与 Pass 3 `user`；`ConditionSpec + StoryDirective` 以纯声明式条件驱动阶段、规则与结局，Copilot 未开天眼仅透出 `condition_rule`。
 * **v0.7 持久化与区域闭环**：`appendTurn` / `replaceTurnSuffixAtomic` 原子写 `layer = 0` 的指令消费与技能扣费，正常后场写 `layer = 1`（未落盘正则技能仅作 `layer = 0` 幂等补录），`resyncTurnAftermath` 仅替换 `layer = 1`；`state.world.region`、`CharacterLiveState.region`、动态 `place.region` 与 `memory_l1.region` 闭环支持多区/无限流，同区记忆温和加权但不硬屏蔽跨区回忆。
@@ -122,8 +124,8 @@ flowchart TB
 ## 四、延伸文档索引
 
 * **上下文生命周期与世界包核心契约（SSOT）**：[./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)
-* **v0.17 共享世界设定与独立开局场景 Scenario 架构**：WorldPack 由单初始态拆分为 `WorldPack → WorldPackScenario（完整独立 initialState）→ WorldPackOpening（必填 scenarioId，仅保留 initialLocation / initialWeather 局部落点）`，彻底移除 `initialStateOverrides` 与顶层 `kv_store.initial_state`；`WorldPackEntity` / `WorldPackRelation` / `StoryDirective` 支持可选 `scenarioIds`（省略或 `[]` = 永久全场景共享，非空仅限列出场景，严禁把用户手动全选压缩为 `[]`）；`SaveMeta.scenarioId` 落盘，第 0 回支持跨场景切开场白并同步更新 `scenario_id`（保留冻结 `persona` / `initialBaseAge`），`forkSave` 继承 `scenario_id`；`resolveScenarioOpeningState` 为建档 / `switchOpening` / `/simulate` / 前端预览唯一同源入口，Pass 0–3 与 Copilot 全链路按场景过滤；新增 7 条 Scenario REST 路由（总计 150 条）、删除场景 5 层保守守卫（`LAST_SCENARIO_PROTECTED` / `SCENARIO_IN_USE` / `SCENARIO_EXCLUSIVE_ASSETS_EXIST`）、每场景最后 1 条开场白保护；WorldPack JSON 升至 `version: 6`（`scenarios[]`），`upgrade:assets-v7` 离线升级；Linter 扩至 26 项（`UNKNOWN_SCENARIO_REF` / `SCENARIO_WITHOUT_OPENING` / `SCENARIO_STATE_INVALID`）；施工方案（已验收归档）：[./docs/design/archive/[已完成]v0.17.0共享世界设定与独立开局场景Scenario架构设计方案.md](./docs/design/archive/[已完成]v0.17.0共享世界设定与独立开局场景Scenario架构设计方案.md)
-* **v0.16 应用插件系统、回合附件与安全模式**：`plugins/<pluginId>/` 全栈插件、Plugin Host 子进程隔离与心跳熔断、确定性重放 `plugin_turn_states`（仅 L2 热区）、`turn_attachments` + `.media/` 硬链接媒体库、三版本正交与 `?safeMode=1`；开发指南：[./docs/guides/应用插件开发指南.md](./docs/guides/应用插件开发指南.md)；施工方案（已验收归档）：[./docs/design/archive/[已完成]造梦工坊v0.16应用插件系统架构与施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.16应用插件系统架构与施工方案.md)；主审核复核与验收报告：[./docs/reports/造梦工坊v0.16.0独立复核与验收报告.md](./docs/reports/造梦工坊v0.16.0独立复核与验收报告.md)
+* **v0.17 共享世界设定与独立开局场景 Scenario 架构**：WorldPack 由单初始态拆分为 `WorldPack → WorldPackScenario（完整独立 initialState）→ WorldPackOpening（必填 scenarioId，仅保留 initialLocation / initialWeather 局部落点）`，彻底移除 `initialStateOverrides` 与顶层 `kv_store.initial_state`；`WorldPackEntity` / `WorldPackRelation` / `StoryDirective` 支持可选 `scenarioIds`（省略或 `[]` = 永久全场景共享，非空仅限列出场景，严禁把用户手动全选压缩为 `[]`）；`SaveMeta.scenarioId` 落盘，第 0 回支持跨场景切开场白并同步更新 `scenario_id`（保留冻结 `persona` / `initialBaseAge`），`forkSave` 继承 `scenario_id`；`resolveScenarioOpeningState` 为建档 / `switchOpening` / `/simulate` / 前端预览唯一同源入口，Pass 0–3 与 Copilot 全链路按场景过滤；新增 7 条 Scenario REST 路由（总计 150 条）、删除场景 5 层保守守卫（`LAST_SCENARIO_PROTECTED` / `SCENARIO_IN_USE` / `SCENARIO_EXCLUSIVE_ASSETS_EXIST`）、每场景最后 1 条开场白保护；WorldPack JSON 保留 `scenarios[]`，正式格式见[版本表](./README.md#版本与文件格式)；Linter 扩至 26 项（`UNKNOWN_SCENARIO_REF` / `SCENARIO_WITHOUT_OPENING` / `SCENARIO_STATE_INVALID`）；施工方案（已验收归档）：[./docs/design/archive/[已完成]v0.17.0共享世界设定与独立开局场景Scenario架构设计方案.md](./docs/design/archive/[已完成]v0.17.0共享世界设定与独立开局场景Scenario架构设计方案.md)
+* **v0.16 应用插件系统、回合附件与安全模式**：`plugins/<pluginId>/` 全栈插件、Plugin Host 子进程隔离与心跳熔断、确定性重放 `plugin_turn_states`（仅 L2 热区）、`turn_attachments` + `.media/` 硬链接媒体库、三版本正交与 `?safeMode=1`；开发指南：[./docs/guides/extensions/应用插件开发指南.md](./docs/guides/extensions/应用插件开发指南.md)；施工方案（已验收归档）：[./docs/design/archive/[已完成]造梦工坊v0.16应用插件系统架构与施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.16应用插件系统架构与施工方案.md)；主审核复核与验收报告：[./docs/reports/archive/造梦工坊v0.16.0独立复核与验收报告.md](./docs/reports/archive/造梦工坊v0.16.0独立复核与验收报告.md)
 * **v0.15 全局面具库、主角档案解耦与 `{{user}}` 全链路贯通**：[`protagonistMode` + `defaultProtagonistProfile`] 与 `ent_core_protagonist` 剥离，服务端全局面具库（`data/personas.json` + `/api/personas` 四路由 + `personas` 头像作用域）、建档四模式冻结快照（`save_meta.persona_json` + 可选 `initialBaseAge` 跨切开场白保留）、L0 `<protagonist_persona>` 三入口逐字节同源注入，以及 `{{user}}` / `{{protagonist}}` 7 链路全贯通；施工方案（Batch 1–6 & T78–T83 / V1–V3 已验收归档）：[./docs/design/archive/[已完成]造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)
 * **v0.14 创作工坊减负重组与叙事模式透明化**：作品五页签固定为「作品档案 → 主角与开局 → 设定词条 → 人物关系 → 玩法与规则」，拆除独立「外观与界面」页签并由 `config/opening/mechanics` 三切片精确隔离；玩法与规则采用「常用 4 卡 + 默认折叠进阶区」并支持停用保留草稿；开场白实时同源预览（v0.17 起改为 Scenario 独立初始态 + 开场白局部落点）；桌面侧栏默认展开偏好 `sidebarDefaultOpen` 迁入 `/api/ui-state`，作品 `sidebarLayout` 仅留 `hiddenSections` 四白名单；预设工坊「叙事模式」直显判定依据、导演节奏摘要与 `injectCadencePrompt` 显式开关。
 * **v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案（Batch 1–6 & T74–T77 / V1–V3 已验收归档）**：[./docs/design/archive/[已完成]造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md](./docs/design/archive/[已完成]造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)
@@ -135,9 +137,9 @@ flowchart TB
 * **剧情推进与演绎演进方案（Batch P-1–P-5 & T50–T55 已验收）**：[./docs/design/archive/[已完成]造梦工坊剧情推进与演绎演进方案.md](./docs/design/archive/[已完成]造梦工坊剧情推进与演绎演进方案.md)
 * **v0.10 创作工坊极简重构与上下文统一词条化方案（Batch 1–6 及独立主审已验收）**：[./docs/design/archive/[已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md](./docs/design/archive/[已完成]造梦工坊创作工坊极简重构与上下文统一词条化方案.md)
 * **v0.9 上下文协议净化、场记流控与三段式写作预设优化方案（Batch 9A–9D / 9V 已验收）**：[./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md](./docs/design/archive/[已完成]造梦工坊v0.9上下文协议净化、场记流控与三段式写作预设优化方案.md)；主报告：[./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md](./docs/reports/archive/v0.9.0上下文协议净化、场记流控与三段式写作预设验收报告.md)
-* **v0.8 创作扩展接口与确定性结算演进方案（`v0.8-lite`，Batch 8A / 8C / 8B-lite 已落地验收）**：[./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)；SDK 速查：[./docs/guides/自定义UI面板SDK开发指南.md](./docs/guides/自定义UI面板SDK开发指南.md)
+* **v0.8 创作扩展接口与确定性结算演进方案（`v0.8-lite`，Batch 8A / 8C / 8B-lite 已落地验收）**：[./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md](./docs/design/archive/[已完成]造梦工坊v0.8创作扩展接口与确定性结算演进方案.md)；SDK 速查：[./docs/guides/extensions/自定义UI面板SDK开发指南.md](./docs/guides/extensions/自定义UI面板SDK开发指南.md)
 * **v0.7 统一世界引擎与状态记忆演进方案（`v0.7-rev4`，Batch A–D 已验收）**：[./docs/design/archive/[已完成]造梦工坊v0.7统一世界引擎与状态记忆演进方案.md](./docs/design/archive/[已完成]造梦工坊v0.7统一世界引擎与状态记忆演进方案.md)
 * **造梦工坊文档与测试命令总索引**：[./docs/README.md](./docs/README.md)
 * **v0.6.0 上下文生命周期原子化验收报告**：[./docs/reports/archive/v0.6.0上下文生命周期原子化工程加固验收报告.md](./docs/reports/archive/v0.6.0上下文生命周期原子化工程加固验收报告.md)
-* **ST 资产迁移与格式转换速查**：[./docs/guides/ST资产迁移与造梦工坊格式转换指南.md](./docs/guides/ST资产迁移与造梦工坊格式转换指南.md)
+* **ST 资产迁移与格式转换速查**：[./docs/guides/product/ST资产迁移与造梦工坊格式转换指南.md](./docs/guides/product/ST资产迁移与造梦工坊格式转换指南.md)
 * **造梦工坊工程实证与踩坑主库**：[./造梦工坊及小说改编角色卡开发经验文档.md](./造梦工坊及小说改编角色卡开发经验文档.md)

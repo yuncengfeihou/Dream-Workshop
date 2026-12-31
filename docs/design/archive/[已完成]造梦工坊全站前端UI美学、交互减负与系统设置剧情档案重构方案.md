@@ -118,14 +118,14 @@
 
 ### 4.2 作用域白名单与前端防呆红线
 
-1. **防吞逗号铁律**：`MemoryDagWorkspace` 中编辑剧情记忆的 `presentEntities` / `mentionedEntities` / `commitments` 以及编辑秘密的 `knownBy` 名单，**必须**复用 [CsvTextInput.tsx](file:///c:/Users/lenovo/Desktop/DSH工作目录/sillytarven/角色卡/工作空间/造梦工坊/src/web/components/CsvTextInput.tsx)，严禁在 `onChange` 中实时 `splitTags().join(', ')` 回写受控输入框。
+1. **防吞逗号铁律**：`MemoryDagWorkspace` 中编辑剧情记忆的 `presentEntities` / `mentionedEntities` / `commitments` 以及编辑秘密的 `knownBy` 名单，**必须**复用 [CsvTextInput.tsx](../../../src/web/components/CsvTextInput.tsx)，严禁在 `onChange` 中实时 `splitTags().join(', ')` 回写受控输入框。
 2. **数字输入防回弹铁律**：设置页模型 `timeout`（单位改**秒**）与高级检索数字框必须允许用户临时清空或键入半截数字（字符串草稿或允许临时空串，在 `onBlur` 与保存前做范围钳制 `clamp`），严禁 `Number(e.target.value) || fallback` 在每次输入空串时强行弹回默认值。
 3. **React `key` 与折叠态隔离**：`WorldPackInitialStateEditor` 人物表及 `CapabilitiesPanel` / `BucketsEditor` / `ExplicitSkillsEditor` / `CalendarConfigEditor` / `StoryDirectivesEditor` / `CustomModulesEditor` / `StateEffectEditor` 的列表渲染**严禁**以正在编辑的 `name`/`key`/`id` 作 React `key` 或折叠面板展开状态键（使用稳定下标或不可变内部 key）。
 4. **跨页跳转定位防重置**：
    - 从「剧情档案」任何回号点击「查看正文」跳回「聊天会话」时，先执行 `setWorkspace('play')`，再在同回调或微任务中执行 `handleJumpToTurn(turnIndex)`，确保 `scrollTarget` 生效且不被切页重置。
    - 从「创作工坊」体检报告点击「去修改 →」跳转至具体 `StoryDirective` 或 `CustomModule` 时，除展开外层手风琴外，**必须**自动将该条目的内部折叠开关设为展开态，并在下一帧通过 `[data-directive-editor-id="..."]` / `[data-module-editor-id="..."]` 执行 `scrollIntoView({ block: 'center', behavior: 'smooth' })`。
 5. **零作品专名硬编码红线（`test:phase3` / `test:phase4` 门禁）**：设置页「外观实时预览卡片」的示范文本必须使用 100% 通用中性中文文学示例（如写雨夜巷口灯火与对话双引号/「」词句对比），**绝对不得**出现任何具体小说专名或固定字数区间字符。
-6. **响应式与触屏修复红线**：桌面 `1440×900` 与移动端 `390×844` 必须零横向滚动条；所有弹窗统一用 `DialogModal` / `createPortal` 挂载并响应 `Escape`；修复 [styles.css](file:///c:/Users/lenovo/Desktop/DSH工作目录/sillytarven/角色卡/工作空间/造梦工坊/src/web/styles.css#L835-L896) 中粗指针设备小图标畸变与 16px 撑破矮输入框问题。
+6. **响应式与触屏修复红线**：桌面 `1440×900` 与移动端 `390×844` 必须零横向滚动条；所有弹窗统一用 `DialogModal` / `createPortal` 挂载并响应 `Escape`；修复 [styles.css](../../../src/web/styles.css#L835-L896) 中粗指针设备小图标畸变与 16px 撑破矮输入框问题。
 
 ---
 
@@ -137,10 +137,10 @@
   - 将 `@media (hover: none) and (pointer: coarse)` 中的 `.df-btn-ghost` 细小图标按钮同步补充 `min-width: 36px`（同时提供 `.df-btn-compact` 给明确仅需紧凑微调的加减钮并保证足够间距与 `rounded-md` 不变形）；修复 `<768px` 输入框 `font-size: 16px` 与 `h-6`/`h-7` 冲突（提升高频编辑框移动高度至 `min-height: 36px` 或 `py-1.5`）。
   - 统一建立辅助文字底线：全站正文/表单说明/标签原则上 `≥11px`（仅角落窄计数角标极限 `10.5px`），消除全站 `9px`/`9.5px` 微小文字。
 - [√] **1.2｜新建 `DfSwitch.tsx` 与 `DialogModal.tsx`**：
-  - 创建 [src/web/components/DfSwitch.tsx](file:///c:/Users/lenovo/Desktop/DSH工作目录/sillytarven/角色卡/工作空间/造梦工坊/src/web/components/DfSwitch.tsx) 封装 `.df-switch`。
-  - 创建 [src/web/components/DialogModal.tsx](file:///c:/Users/lenovo/Desktop/DSH工作目录/sillytarven/角色卡/工作空间/造梦工坊/src/web/components/DialogModal.tsx)，提供 `useEscapeKey`、`DialogModal`、`PromptDialog`、`ConfirmDialog`，支持 `role="dialog" aria-modal="true"` 与 IME 防误触。
+  - 创建 [src/web/components/DfSwitch.tsx](../../../src/web/components/DfSwitch.tsx) 封装 `.df-switch`。
+  - 创建 [src/web/components/DialogModal.tsx](../../../src/web/components/DialogModal.tsx)，提供 `useEscapeKey`、`DialogModal`、`PromptDialog`、`ConfirmDialog`，支持 `role="dialog" aria-modal="true"` 与 IME 防误触。
 - [√] **1.3｜新建 `domainLabels.ts` 消灭全站英文状态枚举直出**：
-  - 创建 [src/web/domainLabels.ts](file:///c:/Users/lenovo/Desktop/DSH工作目录/sillytarven/角色卡/工作空间/造梦工坊/src/web/domainLabels.ts)，导出完整的中文映射表及统一的 `formatEventBadge` / `formatEventLedgerItem`，彻底替换 `resolved` / `archived` / `private` / `local` / `public` / `upsert` / `set` / `remove` / `core` / `adaptive` / `situational` 等裸英文枚举；移除 `SandboxDrawer.tsx` 重复格式函数。
+  - 创建 [src/web/domainLabels.ts](../../../src/web/domainLabels.ts)，导出完整的中文映射表及统一的 `formatEventBadge` / `formatEventLedgerItem`，彻底替换 `resolved` / `archived` / `private` / `local` / `public` / `upsert` / `set` / `remove` / `core` / `adaptive` / `situational` 等裸英文枚举；移除 `SandboxDrawer.tsx` 重复格式函数。
 - [√] **1.4｜升级 `DfSelect.tsx` 识别度与键盘交互 Bug**：
   - 将触发器右侧 `6px` 空心圆点替换为精致 `ChevronDown`（展开时旋转 180°）；
   - 修复 `handleKey`（`L161-199`）：当 `document.activeElement` 在 `BUTTON`/`A` 上时**绝不**拦截 `Enter`/`Space`；增加 `Tab` 关闭、`Home`/`End`、`scrollIntoView({ block: 'nearest' })`、切换 `options` 时重算浮层位置与 `highlightIdx`、改用 `pointerdown` 外部关闭、为截断选项补 `title`，并将 `header`/`footer` 移出 `role="listbox"`。
@@ -287,14 +287,14 @@
 ## 七、必补回归用例与验收门禁
 
 - [√] **R1｜补充后端与状态回归断言**：
-  - 在 [scripts/suites/verify-phase3.ts](file:///c:/Users/lenovo/Desktop/DSH工作目录/sillytarven/角色卡/工作空间/造梦工坊/scripts/suites/verify-phase3.ts) 增补以下正/负例断言（均在临时隔离目录运行，不污染真实数据）：
+  - 在 [scripts/suites/verify-phase3.ts](../../../scripts/suites/verify-phase3.ts) 增补以下正/负例断言（均在临时隔离目录运行，不污染真实数据）：
     1. `PATCH /api/saves/:id/volumes/:volumeId`：正常修改标题与 `>=20` 字摘要返回 200 并持久化；空标题或 `<20` 字摘要返回 400；不存在 `volumeId` 返回 404。
     2. `PATCH /api/saves/:id/open-loops/:loopId`：传入 `{ counterparty: null, dueHint: '', triggerAfterDay: null }` 后重新读取存档，`openLoops` 对应字段确认清空。
     3. `POST /api/saves/:id/state-events`：发送 `FACT_LEARNED` 携带 `replaceKnowers: true` 成功删减 `local` 知情人；再传 `visibility: 'private'` 强制重置为仅主角。
     4. `GET /api/worldpacks`：对已清空 `tags: []` 的作品，返回 `tags: []` 且 `tagsExplicit: true`。
     5. `PUT /api/ui-state`：`shelf.desktopViewMode` / `shelf.sortBy` / `shelf.pinnedWorldPackIds` 正常持久化，非法枚举值与超限长度被正确归一化。
     6. `PATCH /api/settings`：同批次提交 `writer.apiKey = 'sk-test-new'` 与 `logic.copyKeyFrom = 'writer'` 后，验证逻辑槽位成功继承新密钥而非旧密钥。
-  - 在 [scripts/suites/verify-invariants.ts](file:///c:/Users/lenovo/Desktop/DSH工作目录/sillytarven/角色卡/工作空间/造梦工坊/scripts/suites/verify-invariants.ts) 增补 1 条断言：非 `user_edit` 来源的 `FACT_LEARNED` 即使带 `replaceKnowers: true` 仍保持原有只增不减并集语义。
+  - 在 [scripts/suites/verify-invariants.ts](../../../scripts/suites/verify-invariants.ts) 增补 1 条断言：非 `user_edit` 来源的 `FACT_LEARNED` 即使带 `replaceKnowers: true` 仍保持原有只增不减并集语义。
 - [√] **V1｜一键全量离线门禁**：
   - 最终运行 **`pnpm run verify:all`** 退出码 0，包含 `typecheck`、`lint:worldpack`、`test:invariants` T1–T44、`test:batch-d` 4/4、`test:lifecycle` H-1–H-12、`test:rollback` R-T1–R-T9、`test:v2` 19/19、`test:phase3` 4/4、`test:phase4` 5/5 与 `vite build`（8.71s，书架点击补修后复跑）。
   - 全仓红线递归扫描通过：原生 `<select>`、`window.confirm` / `window.prompt`、业务浏览器存储、`as any`、TypeScript 抑制注释与单行空 `catch` 均为 0；`src/server/db` 零 Schema 改动；`git diff --check` 退出码 0。

@@ -10,13 +10,14 @@ import type {
   TextTransformRule,
 } from '../../shared/types.js';
 import { getPersistedDefaultGeneralPresetId } from '../config.js';
+import { PRESET_FORMAT, PRESET_SCHEMA_VERSION } from '../../shared/asset-formats.js';
 import { BundledPresetDocumentSchema } from '../../shared/worldpack-schemas.js';
 import { normalizeCadencePrompts, type CadencePrompts } from '../../shared/cadence-prompts.js';
 import { PRESETS_DIR } from '../config.js';
 import { escapeXmlAttr } from '../llm/retrieval.js';
 
 export const DEFAULT_NATIVE_PRESET_ID = 'dreamforge-native';
-export const PRESET_SCHEMA_VERSION = 5;
+export { PRESET_SCHEMA_VERSION } from '../../shared/asset-formats.js';
 export { normalizeCadencePrompts };
 
 export type PresetCompileAgent = 'writer' | 'director' | 'options' | 'critic';
@@ -1084,9 +1085,10 @@ export function buildDefaultNativePreset(): PresetDocument {
   ];
 
   return {
+    format: PRESET_FORMAT,
     schemaVersion: PRESET_SCHEMA_VERSION,
     id: DEFAULT_NATIVE_PRESET_ID,
-    name: '造梦工坊 · 旗舰通用写作预设 v5',
+    name: '造梦工坊 · 旗舰通用写作预设',
     description:
       '以经典完整骨架融合高密度实战写作工艺：支持 7 槽位上下文流编排、主角/对手戏/抢话操控杆、蓝图化去照搬、去 AI 味具体纠偏与双模式自查。',
     sourceFormat: 'dreamforge',
@@ -1221,6 +1223,7 @@ export function normalizePresetDocument(raw: unknown): PresetDocument | null {
     };
   }
   return {
+    format: PRESET_FORMAT,
     schemaVersion: PRESET_SCHEMA_VERSION,
     id: data.id,
     name: data.name,
@@ -1250,11 +1253,11 @@ export function parseImportedNativePreset(
   }
   const probe = rawJson as Record<string, unknown>;
   if (Array.isArray(probe.prompts) && !Array.isArray(probe.modules)) {
-    throw new PresetImportValidationError('检测到 SillyTavern 原生预设结构：主程序仅支持造梦工坊原生 PresetDocument v5 JSON 导入');
+    throw new PresetImportValidationError('检测到 SillyTavern 原生预设结构：主程序仅支持造梦工坊原生 PresetDocument v1 JSON 导入');
   }
   if (probe.schemaVersion !== PRESET_SCHEMA_VERSION) {
     throw new PresetImportValidationError(
-      `不支持直接导入 schemaVersion=${String(probe.schemaVersion)} 预设，请先离线升级为 schemaVersion=${PRESET_SCHEMA_VERSION} 原生格式`,
+      `不支持直接导入 schemaVersion=${String(probe.schemaVersion)} 预设，需要 ${PRESET_FORMAT} 格式，schemaVersion=${PRESET_SCHEMA_VERSION}`,
     );
   }
   const candidate = { ...probe, ...(options?.name?.trim() ? { name: options.name.trim() } : {}) };
@@ -1431,7 +1434,12 @@ export class PresetEngine {
   }
 
   public ensureDefaultPreset(): PresetDocument {
-    return this.get(DEFAULT_NATIVE_PRESET_ID) || this.save(buildDefaultNativePreset());
+    const preset = this.get(DEFAULT_NATIVE_PRESET_ID);
+    if (preset) return preset;
+    if (fs.existsSync(this.filePath(DEFAULT_NATIVE_PRESET_ID))) {
+      throw new Error('默认预设格式不符，已保留原文件。请先备份并移出该文件，再创建正式预设。');
+    }
+    return this.save(buildDefaultNativePreset());
   }
 
   public syncBuiltinModules(presetId: string): { preset: PresetDocument; addedModuleIds: string[] } {

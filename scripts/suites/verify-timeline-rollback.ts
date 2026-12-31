@@ -39,7 +39,7 @@ function createTempDir(): string {
 
 function makeMeta(): WorldPackMeta {
   return {
-    schemaVersion: 7,
+    schemaVersion: 1,
     protagonistMode: 'customizable',
     id: 'wp_rollback_test',
     title: '时间线回滚测试世界',
@@ -532,7 +532,7 @@ async function runRT2(meta: WorldPackMeta, tmpDir: string) {
     initialState: makeInitialState(),
   });
 
-  // 借助 SaveStore 内部插入速度较慢时直接批量写入或循环 1200 次（1200 次事务在 SSD 上约 1s，或用 raw SQL 填满合法 Schema v6 深链后用 SaveStore 删除）
+  // 借助 SaveStore 内部插入速度较慢时直接批量写入或循环 1200 次（1200 次事务在 SSD 上约 1s，或用 raw SQL 填满合法 Schema v1 深链后用 SaveStore 删除）
   store.close();
   const raw = new DatabaseSync(dbPath);
   raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;');
@@ -1392,7 +1392,7 @@ async function runRT9() {
 
 async function main() {
   console.log('🧪 启动造梦工坊 v0.6.0 线性时间线 / 物理回滚 / 覆盖重续 / 独立分叉 验收套件...\n');
-  assert.equal(SAVE_SCHEMA_VERSION, 11);
+  assert.equal(SAVE_SCHEMA_VERSION, 1);
   const tmpDir = createTempDir();
   const wpPath = path.join(tmpDir, 'wp.sqlite');
   const wp = new WorldPackStore(wpPath);

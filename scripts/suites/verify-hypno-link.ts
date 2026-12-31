@@ -293,7 +293,7 @@ function staticContractTests(): void {
 
 function makeMeta(): WorldPackMeta {
   return {
-    schemaVersion: 7, protagonistMode: 'customizable', id: 'wp_hypno_suite', title: 'HYPNO 回归通用世界', description: '通用现代题材',
+    schemaVersion: 1, protagonistMode: 'customizable', id: 'wp_hypno_suite', title: 'HYPNO 回归通用世界', description: '通用现代题材',
     author: 'HypnoTester', workKind: 'original', protagonistName: '沈砚',
     calendarConfig: { daysPerYear: 365, benchmarks: [{ name: '陆青', baseAge: 24 }], generationMilestones: [] },
     meters: [{ key: 'points', label: '积分', min: 0, max: 100, allowChroniclerDecrease: false }],

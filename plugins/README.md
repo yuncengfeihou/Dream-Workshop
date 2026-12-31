@@ -75,4 +75,4 @@ plugins/
 - **运行模式**：环境变量 `DF_PLUGIN_RUNTIME_MODE=host_process | in_process`（默认 `host_process`；0 个启用服务端插件时不启动子进程；Android/Termux 低内存环境可切 `in_process`）。
 - **禁止事项**：不得直接访问 SQLite、浏览器业务存储、宿主 `child_process`/`eval`；不得在事件回调里回滚或伪造历史；不得硬编码密钥。
 
-完整开发与生命周期说明见 `docs/guides/应用插件开发指南.md`。
+完整开发与生命周期说明见 `docs/guides/extensions/应用插件开发指南.md`。

@@ -7,6 +7,7 @@
  * - stdout 仅输出合法 JSON-RPC 消息，一切错误/诊断日志只写 stderr。
  */
 import path from 'node:path';
+import { RELEASE_VERSION } from '../../src/shared/version.js';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import {
@@ -78,11 +79,11 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
   },
   {
     name: 'df_worldpack_validate_json',
-    description: '离线校验 WorldPack JSON v6（严格 Zod + 26 项 WorldPackLinter），无需启动服务端。',
+    description: '离线校验 WorldPack JSON v1（严格 Zod + 26 项 WorldPackLinter），无需启动服务端。',
     inputSchema: {
       type: 'object',
       properties: {
-        payload: { type: 'object', description: 'WorldPack JSON v6 对象（与 filePath 二选一）' },
+        payload: { type: 'object', description: 'WorldPack JSON v1 对象（与 filePath 二选一）' },
         filePath: { type: 'string', description: '本地 JSON 文件路径（与 payload 二选一）' },
       },
       additionalProperties: false,
@@ -90,11 +91,11 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDef> = [
   },
   {
     name: 'df_worldpack_import_json',
-    description: '先离线校验再导入 WorldPack JSON v6（始终分配新作品 ID，不覆盖源作品）。',
+    description: '先离线校验再导入 WorldPack JSON v1（始终分配新作品 ID，不覆盖源作品）。',
     inputSchema: {
       type: 'object',
       properties: {
-        payload: { type: 'object', description: 'WorldPack JSON v6 对象（与 filePath 二选一）' },
+        payload: { type: 'object', description: 'WorldPack JSON v1 对象（与 filePath 二选一）' },
         filePath: { type: 'string', description: '本地 JSON 文件路径（与 payload 二选一）' },
       },
       additionalProperties: false,
@@ -616,7 +617,7 @@ export async function handleJsonRpcMessage(
         capabilities: { tools: {} },
         serverInfo: {
           name: 'dreamforge-studio-mcp',
-          version: '0.17.0',
+          version: RELEASE_VERSION,
         },
       },
     };

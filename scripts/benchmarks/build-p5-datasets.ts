@@ -1,6 +1,6 @@
 /**
  * 构建并缓存 Phase 5.1 双套千轮基准 SQLite 数据集（含真实 4096 维 Embedding）
- * 用法：pnpm exec tsx scripts/build-p5-benchmarks.ts [--force]
+ * 用法：pnpm exec tsx scripts/benchmarks/build-p5-datasets.ts [--force]
  */
 
 import path from 'node:path';

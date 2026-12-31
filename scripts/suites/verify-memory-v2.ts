@@ -1,6 +1,6 @@
 /**
  * DreamForge v0.4.4 上下文与记忆架构＋Batch 6A/6B/6C 拓展 · 零外网确定性回归测试套件
- * 覆盖：Schema v4 守卫、#1–#9、源码深挖 A–E、降级/报错弹窗数据通道、聊天检索、档内收藏、外置大脑
+ * 覆盖：Schema v1 守卫、#1–#9、源码深挖 A–E、降级/报错弹窗数据通道、聊天检索、档内收藏、外置大脑
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -35,7 +35,7 @@ import type {
   WorldPackEntity,
   WorldPackMeta,
 } from '../../src/shared/types.js';
-import { runSchemaInitWithVersionGuard, SAVE_SCHEMA_VERSION, SchemaVersionError } from '../../src/server/db/schema-version.js';
+import { runSchemaInitWithVersionGuard, SAVE_APPLICATION_ID, SAVE_SCHEMA_VERSION, SchemaVersionError } from '../../src/server/db/schema-version.js';
 import { SaveStore } from '../../src/server/db/save-store.js';
 import { WorldPackStore } from '../../src/server/db/worldpack.js';
 import { R2_REALISTIC_DB_PATH } from '../benchmarks/lib/p5-r2-dataset-lib.js';
@@ -70,7 +70,7 @@ function createTempDir(): string {
 
 function makeTestMeta(): WorldPackMeta {
   return {
-    schemaVersion: 7,
+    schemaVersion: 1,
     protagonistMode: 'customizable',
     id: 'test_wp_v2',
     title: '苍穹测试世界包',
@@ -246,14 +246,14 @@ function makeTestEntities(): WorldPackEntity[] {
 
 async function main() {
   console.log('🧪 启动造梦工坊 v0.6.0 记忆架构与线性时间线回归套件...\n');
-  assert.equal(SAVE_SCHEMA_VERSION, 11, 'SAVE_SCHEMA_VERSION 必须已升至 11（v0.17 Scenario 架构落盘）');
+  assert.equal(SAVE_SCHEMA_VERSION, 1, '正式存档起始版本必须为 1');
   const tmpDir = createTempDir();
   let wp: WorldPackStore | undefined;
   let store: SaveStore | undefined;
 
   try {
     // ==================== 1. Schema 版本守卫测试 ====================
-    console.log('--- [1/14] Schema v8 守卫（拒绝旧版本存档，放行 v8） ---');
+    console.log('--- [1/14] Schema v1 守卫（拒绝旧版本存档，仅放行正式 v1） ---');
     const v1Path = path.join(tmpDir, 'legacy_v1.sqlite');
     const rawDb = new DatabaseSync(v1Path);
     rawDb.exec('CREATE TABLE save_meta (id TEXT PRIMARY KEY); PRAGMA user_version = 1;');
@@ -294,7 +294,7 @@ async function main() {
       openingProse: '序幕正文：王都雪落。',
       initialState: initState,
     });
-    console.log('✅ [1/13] Schema v4 守卫测试通过');
+    console.log('✅ [1/13] Schema v1 守卫测试通过');
 
     // ==================== 2. #1 + 新漏洞 D：视野对齐、秘密分层保活、防死人复活 ====================
     console.log('--- [2/13] #1 与投影器硬不变量（秘密保活 / 防复活 / 视野对齐） ---');
@@ -1210,7 +1210,7 @@ async function main() {
 
     const txTestDb = new DatabaseSync(':memory:');
     assert.throws(() => {
-      runSchemaInitWithVersionGuard(txTestDb, { expected: 2, filePath: ':memory:', label: 'TestDB' }, () => {
+      runSchemaInitWithVersionGuard(txTestDb, { applicationId: SAVE_APPLICATION_ID, expected: 2, filePath: ':memory:', label: 'TestDB' }, () => {
         txTestDb.exec('CREATE TABLE should_rollback (id TEXT PRIMARY KEY)');
         throw new Error('simulated init crash');
       });
@@ -1219,13 +1219,23 @@ async function main() {
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='should_rollback'")
       .get();
     assert.equal(leftover, undefined, 'B1-7: 建表失败必须整体回滚，不得留下残表');
+    assert.equal(txTestDb.prepare('PRAGMA user_version').get()?.user_version, 0);
+    assert.equal(txTestDb.prepare('PRAGMA application_id').get()?.application_id, 0);
+
     txTestDb.close();
 
     // B1-9 & B1-10: PresetEngine 容错/安全插值 + ST 校验 + detectOverusedMotifs
     const corruptPresetDir = path.join(tmpDir, 'presets');
     fs.mkdirSync(corruptPresetDir, { recursive: true });
     const presetEng = new PresetEngine(corruptPresetDir);
-    presetEng.save(buildDefaultNativePreset());
+    const defaultDoc = buildDefaultNativePreset();
+    const stalePreset = path.join(corruptPresetDir, `${defaultDoc.id}.preset.json`);
+    const legacyJson = JSON.stringify({ ...defaultDoc, format: undefined, schemaVersion: 5 });
+    fs.writeFileSync(stalePreset, legacyJson);
+    assert.throws(() => presetEng.ensureDefaultPreset(), /格式不符/);
+    assert.equal(fs.readFileSync(stalePreset, 'utf8'), legacyJson);
+    fs.unlinkSync(stalePreset);
+    presetEng.ensureDefaultPreset();
     fs.writeFileSync(path.join(corruptPresetDir, 'broken.json'), '{not-valid-json', 'utf8');
     const loadedPresets = presetEng.list();
     assert.ok(loadedPresets.length >= 1, 'B1-9: 单份损坏预设 JSON 不得拖垮全部预设列表');
@@ -1413,8 +1423,9 @@ document.getElementById('root').textContent = s.saveTitle;
       try {
         const probeDb = new DatabaseSync(R2_REALISTIC_DB_PATH, { readOnly: true });
         const probeRow = probeDb.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+        const appId = probeDb.prepare('PRAGMA application_id').get()?.application_id;
         probeDb.close();
-        if (Number(probeRow?.user_version ?? 0) !== SAVE_SCHEMA_VERSION) {
+        if (appId !== SAVE_APPLICATION_ID || Number(probeRow?.user_version ?? 0) !== SAVE_SCHEMA_VERSION) {
           r2BenchmarkUsable = false;
           console.log(`   ⚠️ 千轮基准库 schema v${Number(probeRow?.user_version ?? 0)} 与当前 v${SAVE_SCHEMA_VERSION} 不一致，已跳过实测（零向后兼容；可用 pnpm run bench:build 重建）`);
         }
@@ -1476,7 +1487,7 @@ document.getElementById('root').textContent = s.saveTitle;
     console.log('✅ [10/13] B3-1/B3-2 分页去 N+1 与 B4-1/B4-2 XML 结构断言通过');
 
     // ==================== 11. Batch 6A 全文检索 & Batch 6B 档内收藏 ====================
-    console.log('--- [11/13] B6A 全文检索与 B6B 收藏（Schema v4） ---');
+    console.log('--- [11/13] B6A 全文检索与 B6B 收藏（Schema v1） ---');
     if (!store) throw new Error('SaveStore 未初始化');
     const b6Store = store;
     const multiSearch = b6Store.searchProse({ q: '寒铁军营', limit: 30 });
@@ -1500,7 +1511,7 @@ document.getElementById('root').textContent = s.saveTitle;
       'B6A: 片段高亮不得凭空拼出未命中的词',
     );
 
-    // 6B/6C/7: v2、v3、v4 存档必须被 v5 守卫拒绝
+    // 6B/6C/7: v2、v3、v4 存档必须被正式双标识守卫拒绝
     const legacyV2Path = path.join(tmpDir, 'legacy_v2.sqlite');
     const rawV2 = new DatabaseSync(legacyV2Path);
     rawV2.exec('CREATE TABLE save_meta (id TEXT PRIMARY KEY); PRAGMA user_version = 2;');
@@ -1508,7 +1519,7 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.throws(
       () => new SaveStore(legacyV2Path),
       SchemaVersionError,
-      'B7: SAVE_SCHEMA_VERSION=8 后旧 v2 存档必须被强守卫拒绝',
+      'B7: 正式格式拒收旧 v2 存档必须被强守卫拒绝',
     );
     const legacyV3Path = path.join(tmpDir, 'legacy_v3.sqlite');
     const rawV3 = new DatabaseSync(legacyV3Path);
@@ -1517,7 +1528,7 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.throws(
       () => new SaveStore(legacyV3Path),
       SchemaVersionError,
-      'B7: SAVE_SCHEMA_VERSION=8 后旧 v3 存档必须被强守卫拒绝',
+      'B7: 正式格式拒收旧 v3 存档必须被强守卫拒绝',
     );
     const legacyV4Path = path.join(tmpDir, 'legacy_v4.sqlite');
     const rawV4 = new DatabaseSync(legacyV4Path);
@@ -1526,7 +1537,7 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.throws(
       () => new SaveStore(legacyV4Path),
       SchemaVersionError,
-      'B7: SAVE_SCHEMA_VERSION=8 后旧 v4 存档必须被强守卫拒绝',
+      'B7: 正式格式拒收旧 v4 存档必须被强守卫拒绝',
     );
 
     const metaDb = new DatabaseSync(savePath, { readOnly: true });
@@ -1576,10 +1587,10 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.ok(bmMarkdown.includes('寒铁军营'), 'B6B: Markdown 导出必须包含整回正文摘录');
     assert.ok(b6Store.deleteBookmarkByTurnId(bmTurn.id), 'B6B: 按 turnId 删除收藏必须成功');
     assert.equal(b6Store.listBookmarksWithTurn(headTurn.id).length, 0, 'B6B: 删除后收藏列表必须清空');
-    console.log('✅ [11/13] B6A 全文检索与 B6B 收藏（Schema v4）通过');
+    console.log('✅ [11/13] B6A 全文检索与 B6B 收藏（Schema v1）通过');
 
     // ==================== 12. Batch 6C 外置大脑 ====================
-    console.log('--- [12/13] B6C 外置大脑（Schema v4 / CRUD / 同源异壳装配） ---');
+    console.log('--- [12/13] B6C 外置大脑（Schema v1 / CRUD / 同源异壳装配） ---');
     const b6cStore = store;
     const lineageBefore = b6cStore.getLineageTurnIds(headTurn.id).length;
     const eventsBefore = b6cStore.listLineageEvents(headTurn.id, { limit: 1 }).total;
@@ -1889,7 +1900,7 @@ document.getElementById('root').textContent = s.saveTitle;
     assert.equal(b6cStore.getCopilotTopic(secondTopic.id), null, 'B6C: 话题必须按存档隔离');
     secondStore.close();
 
-    console.log('✅ [12/14] B6C 外置大脑（Schema v5 / CRUD / 同源异壳装配）通过');
+    console.log('✅ [12/14] B6C 外置大脑（Schema v1 / CRUD / 同源异壳装配）通过');
 
     // ==================== 13. Batch 7 思维链物理隔离 / 第0回切开场白 / scrollMode ====================
     console.log('--- [13/14] B7 思维链隔离 / 第 0 回切换开场白 / UiState scrollMode ---');

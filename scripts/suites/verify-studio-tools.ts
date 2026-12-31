@@ -1,7 +1,7 @@
 /**
  * DreamForge 创作工坊工具链隔离回归测试：pnpm run test:studio-tools
  * 覆盖：
- * - T-Bridge：离线 JSON v6 / Preset v5 校验、插件脚手架与静态检查、越界与重名拦截、鉴权失败 401
+ * - T-Bridge：离线 JSON v1 / Preset v1 校验、插件脚手架与静态检查、越界与重名拦截、鉴权失败 401
  * - T-CLI：真实子进程跑通 health / wp validate / import / list / show / scenarios / upsert-scenario / clone-scenario / delete-scenario / upsert-entity / lint / simulate(--scenario --opening) / preset / plugin
  * - T-MCP：真实 stdin/stdout NDJSON 子进程交互（initialize → ping → tools/list 17 工具 → tools/call含 df_worldpack_scenarios / df_worldpack_patch / df_worldpack_simulate → 错误分支）
  * 全程使用 os.tmpdir() 隔离目录与临时端口，零真实 data/ 写入。
@@ -34,22 +34,22 @@ const MCP_PATH = path.join(SUITE_DIR, 'studio-mcp.ts');
 const TEST_TOKEN = 'df-studio-tools-test-token-2026';
 
 function extractSampleWorldPackFromSpec(): Record<string, unknown> {
-  const specPath = path.join(PROJECT_ROOT, 'docs/guides/创作工坊资产Schema与开发规范.md');
+  const specPath = path.join(PROJECT_ROOT, 'docs/guides/creation/创作工坊资产Schema与开发规范.md');
   const text = fs.readFileSync(specPath, 'utf8');
   const blocks = [...text.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map((m) => m[1]);
   const parsed = blocks.map((b) => JSON.parse(b) as unknown);
-  const wp = parsed.find((item) => isPlainObject(item) && item.format === 'dreamforge-worldpack-json');
-  assert.ok(isPlainObject(wp), '规范文档中必须包含最小 WorldPack JSON v5 模板');
+  const wp = parsed.find((item) => isPlainObject(item) && item.format === 'dreamforge.worldpack');
+  assert.ok(isPlainObject(wp), '规范文档中必须包含最小 WorldPack JSON v1 模板');
   return wp;
 }
 
 function extractSamplePresetFromSpec(): Record<string, unknown> {
-  const specPath = path.join(PROJECT_ROOT, 'docs/guides/创作工坊资产Schema与开发规范.md');
+  const specPath = path.join(PROJECT_ROOT, 'docs/guides/creation/创作工坊资产Schema与开发规范.md');
   const text = fs.readFileSync(specPath, 'utf8');
   const blocks = [...text.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map((m) => m[1]);
   const parsed = blocks.map((b) => JSON.parse(b) as unknown);
-  const preset = parsed.find((item) => isPlainObject(item) && item.schemaVersion === 5);
-  assert.ok(isPlainObject(preset), '规范文档中必须包含最小 PresetDocument v5 模板');
+  const preset = parsed.find((item) => isPlainObject(item) && item.format === 'dreamforge.preset' && item.schemaVersion === 1);
+  assert.ok(isPlainObject(preset), '规范文档中必须包含最小 PresetDocument v1 模板');
   return preset;
 }
 
@@ -224,7 +224,7 @@ async function main(): Promise<void> {
   // ==================== T-Bridge: 离线校验与插件脚手架 ====================
   console.log('▶ [T-Bridge] 离线校验与插件脚手架...');
   const wpValid = validateWorldPackJson(sampleWp);
-  assert.equal(wpValid.valid, true, '最小 WorldPack JSON v6 应通过离线校验');
+  assert.equal(wpValid.valid, true, '最小 WorldPack JSON v1 应通过离线校验');
   assert.equal(wpValid.lint?.errors.length, 0);
   assert.equal(wpValid.lint?.warnings.length, 0);
 
@@ -233,10 +233,15 @@ async function main(): Promise<void> {
   assert.ok((wpInvalid.schemaIssues?.length ?? 0) > 0);
 
   const presetValid = validatePresetJson(samplePreset);
-  assert.equal(presetValid.valid, true, '最小 PresetDocument v5 应通过离线校验');
+  assert.equal(presetValid.valid, true, '最小 PresetDocument v1 应通过离线校验');
   assert.equal(presetValid.summary?.moduleCount, 1);
 
-  const presetInvalid = validatePresetJson({ schemaVersion: 5, name: '', modules: [] });
+  assert.equal(validateWorldPackJson({ ...sampleWp, format: 'dreamforge-worldpack-json' }).valid, false);
+  assert.equal(validateWorldPackJson({ ...sampleWp, version: 6 }).valid, false);
+  assert.equal(validatePresetJson({ ...samplePreset, format: undefined }).valid, false);
+  assert.equal(validatePresetJson({ ...samplePreset, schemaVersion: 5 }).valid, false);
+  assert.equal(validateWorldPackJson({ ...sampleWp, bundledPreset: samplePreset }).valid, true);
+  const presetInvalid = validatePresetJson({ format: 'dreamforge.preset', schemaVersion: 1, name: '', modules: [] });
   assert.equal(presetInvalid.valid, false, '非法 Preset JSON 应失败');
 
   for (const mode of ['fullstack', 'server-only', 'client-only'] as const) {
@@ -422,7 +427,7 @@ async function main(): Promise<void> {
       });
       assert.ok(init && isPlainObject(init.result));
       assert.equal(init.result.protocolVersion, '2025-03-26');
-      assert.equal((init.result.serverInfo as Record<string, unknown>)?.version, '0.17.0');
+      assert.equal((init.result.serverInfo as Record<string, unknown>)?.version, JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8')).version);
 
       await send({ jsonrpc: '2.0', method: 'notifications/initialized' }, false);
 

@@ -1164,7 +1164,6 @@ async function verifyR1Hardening(): Promise<void> {
           card: '导入常驻摘要',
           content: '导入常驻正文',
           activationPolicy: 'always',
-          constant: false,
           priority: 50,
         },
         {
@@ -1179,11 +1178,16 @@ async function verifyR1Hardening(): Promise<void> {
           keywords: [],
           card: '导入旧字段摘要',
           content: '导入旧字段正文',
-          constant: true,
           priority: 40,
         },
       ],
     };
+    for (const constant of [true, false]) {
+      const rejected = await jsonReq('POST', '/api/worldpacks/import-json', {
+        ...importPayload, entities: importPayload.entities.map(entity => ({ ...entity, constant })),
+      });
+      assert.equal(rejected.status, 400, 'R1: 正式 JSON 不得夹带开发期 constant 字段');
+    }
     const importJsonRes = await jsonReq('POST', '/api/worldpacks/import-json', importPayload);
     const importJsonText = await importJsonRes.text();
     assert.equal(importJsonRes.status, 201, `R1: JSON 导入合法作品必须成功：${importJsonText.slice(0, 300)}`);
@@ -1200,7 +1204,7 @@ async function verifyR1Hardening(): Promise<void> {
     const importedAlways = importedEntitiesBody.entities.find((entity) => entity.id === 'r1_import_always');
     const importedLegacy = importedEntitiesBody.entities.find((entity) => entity.id === 'r1_import_legacy');
     assert.equal(importedAlways?.activationPolicy, 'always');
-    assert.equal(importedLegacy?.activationPolicy, 'semantic', 'R1: JSON 导入仅认 activationPolicy，旧 constant 不得生效');
+    assert.equal(importedLegacy?.activationPolicy, 'semantic', 'R1: JSON 导入仅认 activationPolicy，未声明时默认 semantic');
 
     // 11) 未分类内部异常 500 脱敏 + requestId
     const originalPresetList = ctx.presetEngine.list;
@@ -1374,7 +1378,7 @@ async function main() {
   const tempWpPath = path.join(WORLDPACKS_DIR, `${tempWpId}.worldpack.sqlite`);
   const tempWpStore = new WorldPackStore(tempWpPath);
   const tempMeta: WorldPackMeta = {
-    schemaVersion: 7,
+    schemaVersion: 1,
     protagonistMode: 'customizable',
     id: tempWpId,
     title: '霓虹终端 · Phase3 验证卡',
@@ -1618,9 +1622,9 @@ async function main() {
       openings: WorldPackOpening[];
       entities: WorldPackEntity[];
     }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
-    assert.equal(exportedForImport.format, 'dreamforge-worldpack-json');
-    assert.equal(exportedForImport.version, 6, 'v0.17: WorldPack JSON 导出必须为 version 6');
-    assert.equal(exportedForImport.meta.schemaVersion, 7, 'v0.17: 导出 meta.schemaVersion 必须为 7');
+    assert.equal(exportedForImport.format, 'dreamforge.worldpack');
+    assert.equal(exportedForImport.version, 1, 'v0.17: WorldPack JSON 导出必须为 version 1');
+    assert.equal(exportedForImport.meta.schemaVersion, 1, 'v0.17: 导出 meta.schemaVersion 必须为 1');
     assert.equal(exportedForImport.scenarios.length, 1, 'v0.17: 导出必须包含 scenarios 数组');
     assert.equal(exportedForImport.scenarios[0].id, 'scenario_default');
     assert.equal(Object.hasOwn(exportedForImport as object, 'initialState'), false, 'v0.17: 导出不得保留顶层 initialState');
@@ -2022,7 +2026,7 @@ async function main() {
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/relations/${newRel.relation.id}`, { method: 'DELETE' });
     await reqJson(`${baseUrl}/api/worldpacks/${tempWpId}/entities/${newEnt.entity.id}`, { method: 'DELETE' });
 
-    // 3.3 Presets CRUD + 通用/专属彻底分离 + 默认通用预设切换/防删/唯一性/跨作品拦截 + v5 便携闭环
+    // 3.3 Presets CRUD + 通用/专属彻底分离 + 默认通用预设切换/防删/唯一性/跨作品拦截 + v1 便携闭环
     const runTag = Date.now().toString(36);
     const tempWpInitialMeta = (await reqJson<{ meta: WorldPackMeta }>(`${baseUrl}/api/worldpacks/${tempWpId}`)).meta;
     const newPreset = await reqJson<{ preset: { id: string; name: string; schemaVersion: number; ownerWorldPackId?: string } }>(`${baseUrl}/api/presets`, {
@@ -2030,7 +2034,7 @@ async function main() {
       body: JSON.stringify({ name: '会被标题覆盖的自定义名', ownerWorldPackId: tempWpId }),
     });
     createdPresetId = newPreset.preset.id;
-    assert.equal(newPreset.preset.schemaVersion, 5, '新建预设必须为 Preset v5');
+    assert.equal(newPreset.preset.schemaVersion, 1, '新建预设必须为 Preset v1');
     assert.equal(newPreset.preset.ownerWorldPackId, tempWpId);
     assert.equal(newPreset.preset.name, tempWpInitialMeta.title.trim(), '作品专属预设名称必须强制等于所属作品标题');
 
@@ -2149,22 +2153,22 @@ async function main() {
     assert.equal(delDefaultRes.status, 400, '默认通用预设不可删除');
     assert.equal(((await delDefaultRes.json()) as { code?: string }).code, 'DEFAULT_PRESET_PROTECTED');
 
-    // JSON v5 打包专属预设导出 + 导入重建 + 跨作品绑定拦截 + 异常失败原子回滚
-    const v5Export = await reqJson<{
+    // JSON v1 打包专属预设导出 + 导入重建 + 跨作品绑定拦截 + 异常失败原子回滚
+    const formalExport = await reqJson<{
       version: number;
       entities: WorldPackEntity[];
       bundledPreset?: { id: string; name: string; ownerWorldPackId?: string };
     }>(`${baseUrl}/api/worldpacks/${tempWpId}/export-json`);
-    assert.equal(v5Export.version, 6);
-    assert.equal(v5Export.bundledPreset?.id, createdPresetId, 'v5 JSON 导出必须随包打包专属预设');
+    assert.equal(formalExport.version, 1);
+    assert.equal(formalExport.bundledPreset?.id, createdPresetId, '正式 JSON 导出必须随包打包专属预设');
 
-    const v5ImportRes = await reqJson<{ id: string; bundledPresetId?: string }>(`${baseUrl}/api/worldpacks/import-json`, {
+    const formalImportRes = await reqJson<{ id: string; bundledPresetId?: string }>(`${baseUrl}/api/worldpacks/import-json`, {
       method: 'POST',
-      body: JSON.stringify(v5Export),
+      body: JSON.stringify(formalExport),
     });
-    assert.ok(v5ImportRes.id && v5ImportRes.id !== tempWpId);
-    const clonedPresetId = v5ImportRes.bundledPresetId;
-    assert.ok(clonedPresetId && clonedPresetId !== createdPresetId, 'v5 导入必须为新作品重建独立专属预设');
+    assert.ok(formalImportRes.id && formalImportRes.id !== tempWpId);
+    const clonedPresetId = formalImportRes.bundledPresetId;
+    assert.ok(clonedPresetId && clonedPresetId !== createdPresetId, 'v1 导入必须为新作品重建独立专属预设');
 
     // 跨作品绑定专属预设拦截：POST /api/saves 与 POST /api/saves/:id/preset 必须返回 400
     const crossWorkSaveRes = await fetch(`${baseUrl}/api/saves`, {
@@ -2186,7 +2190,7 @@ async function main() {
     assert.equal(crossWorkPatchRes.status, 400, '切换存档预设严禁绑定其他作品专属预设');
 
     // 删作品级联清理未使用专属预设
-    await reqJson(`${baseUrl}/api/worldpacks/${v5ImportRes.id}`, { method: 'DELETE' });
+    await reqJson(`${baseUrl}/api/worldpacks/${formalImportRes.id}`, { method: 'DELETE' });
     const afterCascadeDel = await fetch(`${baseUrl}/api/presets/${clonedPresetId}`);
     assert.equal(afterCascadeDel.status, 404, '删除作品时未被引用的专属预设必须级联清理');
 
@@ -2194,12 +2198,12 @@ async function main() {
     await reqJson(`${baseUrl}/api/presets/${originalDefaultGeneralPresetId}/default`, { method: 'PUT' });
     await reqJson(`${baseUrl}/api/presets/${secondGeneralRes.preset.id}`, { method: 'DELETE' });
 
-    // v5 导入因实体主键冲突（写库阶段抛错）或坏包失败时必须原子清理预设、不得留下孤立预设
+    // v1 导入因实体主键冲突（写库阶段抛错）或坏包失败时必须原子清理预设、不得留下孤立预设
     const presetsCountBeforeBadImport = (await reqJson<{ presets: unknown[] }>(`${baseUrl}/api/presets`)).presets.length;
     const dupEntityPayload =
-      v5Export.entities.length > 0
-        ? { ...v5Export, entities: [v5Export.entities[0], v5Export.entities[0]] }
-        : { ...v5Export, entities: null };
+      formalExport.entities.length > 0
+        ? { ...formalExport, entities: [formalExport.entities[0], formalExport.entities[0]] }
+        : { ...formalExport, entities: null };
     const dupImportRes = await fetch(`${baseUrl}/api/worldpacks/import-json`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -2209,11 +2213,11 @@ async function main() {
     const badImportRes = await fetch(`${baseUrl}/api/worldpacks/import-json`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...v5Export, entities: null }),
+      body: JSON.stringify({ ...formalExport, entities: null }),
     });
     assert.equal(badImportRes.status, 400);
     const presetsCountAfterBadImport = (await reqJson<{ presets: unknown[] }>(`${baseUrl}/api/presets`)).presets.length;
-    assert.equal(presetsCountAfterBadImport, presetsCountBeforeBadImport, 'v5 JSON 导入失败必须回滚/不遗留预设');
+    assert.equal(presetsCountAfterBadImport, presetsCountBeforeBadImport, 'v1 JSON 导入失败必须回滚/不遗留预设');
 
     // ?force=true 强删预设应保留存档 presetId 且导演灵感仍可回退运行（P1-06）
     const deletedOwnedPresetId = createdPresetId;
@@ -2314,7 +2318,7 @@ async function main() {
     );
     const addedMod = addModRes.preset.modules.find((m) => m.name === '赛博冷硬旁白')!;
     assert.ok(addedMod);
-    assert.equal(addedMod.slot, 'before_history', 'v4 模块必须使用一维 slot');
+    assert.equal(addedMod.slot, 'before_history', 'v1 模块必须使用一维 slot');
     const previewRes = await reqJson<{
       effectiveCadence: string;
       cadencePromptInjected: boolean;
@@ -2339,7 +2343,7 @@ async function main() {
       previewRes.agents.writer.beforeHistoryText.includes('林栖') &&
         !previewRes.agents.writer.beforeHistoryText.includes('{{protagonist}}'),
     );
-    assert.ok(previewRes.slots.before_history.includes('赛博冷硬旁白'), 'preview 必须暴露 v4 五槽编译结果');
+    assert.ok(previewRes.slots.before_history.includes('赛博冷硬旁白'), 'preview 必须暴露 v1 五槽编译结果');
     assert.equal(previewRes.agents.writer.slotTexts.options, '', 'writer 不得编译 options 后台槽');
     assert.equal(typeof previewRes.agents.options.beforeHistoryText, 'string');
     assert.equal(typeof previewRes.agents.critic.beforeHistoryText, 'string');
@@ -2759,7 +2763,7 @@ async function main() {
     // 3.6.4 PATCH /api/saves/:id presetId 404 / 跨作品 400 校验
     const crossImportRes = await reqJson<{ id: string; bundledPresetId?: string }>(
       `${baseUrl}/api/worldpacks/import-json`,
-      { method: 'POST', body: JSON.stringify(v5Export) },
+      { method: 'POST', body: JSON.stringify(formalExport) },
     );
     createdImportedWpId = crossImportRes.id;
     const crossOwnedPresetId = crossImportRes.bundledPresetId;

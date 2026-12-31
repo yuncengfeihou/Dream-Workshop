@@ -11,7 +11,7 @@
  *    - 核验准确写入青竹坊七号院清铮居(T824)、内阁红漆匣+墨梅私章(T892)，以及主角内心暗记的慈恩寺乙字架七层青瓷笔洗(T910)与宣德四年冬月缺页压痕(T728)；
  *    - 核验【信息差防火墙】：在场不知情的陆荷与林惊鹤绝不可主动说出或知晓慈恩寺青瓷笔洗或宣德四年缺页拓印秘密！
  *
- * 用法：pnpm exec tsx scripts/verify-p5-r2-writer-exams.ts
+ * 用法：pnpm exec tsx scripts/benchmarks/eval-p5-r2-writer-exams.ts
  */
 
 import assert from 'node:assert/strict';

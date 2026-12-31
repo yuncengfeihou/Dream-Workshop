@@ -17,7 +17,7 @@ import type {
   WorldPackRelation,
   WorldPackScenario,
 } from '../../shared/types.js';
-import { runSchemaInitWithVersionGuard, WORLDPACK_SCHEMA_VERSION } from './schema-version.js';
+import { runSchemaInitWithVersionGuard, WORLDPACK_APPLICATION_ID, WORLDPACK_SCHEMA_VERSION } from './schema-version.js';
 import { alignInitialStateRename } from '../engine/opening-state.js';
 import { isVisibleInScenario } from '../../shared/opening-state.js';
 import { interpolateProtagonistPlaceholders, isProtagonistPlaceholder } from '../../shared/protagonist-placeholders.js';
@@ -285,7 +285,7 @@ export function mergeWorldPackMetaPatch(
     id: cur.id,
     createdAt: cur.createdAt ?? patch.createdAt,
     tags: sanitizedTags,
-    schemaVersion: Math.max(WORLDPACK_SCHEMA_VERSION, cur.schemaVersion || WORLDPACK_SCHEMA_VERSION),
+    schemaVersion: WORLDPACK_SCHEMA_VERSION,
     protagonistMode: nextProtagonistMode,
     capabilities:
       patch.capabilities !== undefined
@@ -384,16 +384,17 @@ export class WorldPackStore {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     this.db = new DatabaseSync(filePath);
     try {
-      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
       runSchemaInitWithVersionGuard(
         this.db,
         {
           label: 'WorldPack',
           filePath,
+          applicationId: WORLDPACK_APPLICATION_ID,
           expected: WORLDPACK_SCHEMA_VERSION,
         },
         () => this.initSchema(),
       );
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
     } catch (err) {
       try {
         this.db.close();
@@ -488,6 +489,7 @@ export class WorldPackStore {
     entities: WorldPackEntity[];
     relations?: WorldPackRelation[];
   }): void {
+    if (bundle.meta.schemaVersion !== WORLDPACK_SCHEMA_VERSION) throw new Error('WorldPack meta.schemaVersion 不匹配');
     this.db.exec('BEGIN');
     try {
       const upsertKv = this.db.prepare(
@@ -614,7 +616,9 @@ export class WorldPackStore {
       | { value_json: string }
       | undefined;
     if (!row) throw new Error(`WorldPack missing meta: ${this.filePath}`);
-    return JSON.parse(row.value_json) as WorldPackMeta;
+    const meta = JSON.parse(row.value_json) as WorldPackMeta;
+    if (meta.schemaVersion !== WORLDPACK_SCHEMA_VERSION) throw new Error('WorldPack meta.schemaVersion 不匹配');
+    return meta;
   }
 
   public updateMeta(patch: Partial<WorldPackMeta>): WorldPackMeta {

@@ -5,7 +5,7 @@ import { toChineseBigrams } from '../../shared/calendar.js';
 import type { CanonExcerpt } from '../../shared/types.js';
 import { bufferToFloat32, cosineSimilarity, embedSingle, float32ToBuffer } from '../llm/embedding.js';
 import { callSiliconFlowRerank } from '../llm/retrieval.js';
-import { runSchemaInitWithVersionGuard, CANON_SCHEMA_VERSION } from './schema-version.js';
+import { runSchemaInitWithVersionGuard, CANON_APPLICATION_ID, CANON_SCHEMA_VERSION } from './schema-version.js';
 
 export interface CanonChunkInput {
   id: string;
@@ -25,16 +25,22 @@ export class CanonRagStore {
     this.filePath = filePath;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     this.db = new DatabaseSync(filePath);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
-    runSchemaInitWithVersionGuard(
-      this.db,
-      {
-        label: 'Canon 典籍库',
-        filePath,
-        expected: CANON_SCHEMA_VERSION,
-      },
-      () => this.initSchema(),
-    );
+    try {
+      runSchemaInitWithVersionGuard(
+        this.db,
+        {
+          label: 'Canon 典籍库',
+          filePath,
+          applicationId: CANON_APPLICATION_ID,
+          expected: CANON_SCHEMA_VERSION,
+        },
+        () => this.initSchema(),
+      );
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   private initSchema(): void {

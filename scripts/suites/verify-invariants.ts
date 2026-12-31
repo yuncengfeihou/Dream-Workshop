@@ -3,7 +3,6 @@
  * 覆盖 T1–T105：上下文生命周期、WorldPack 契约、状态记忆、召回升维、缓存诊断、Copilot 三人格与 v0.13–v0.16 交互/缺陷修复契约回归。
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -66,7 +65,8 @@ import { mergeInitialStatePatch } from '../../src/shared/worldpack-initial-state
 import { scanProtagonistRenameReferences } from '../../src/shared/protagonist-rename.js';
 import { resolveTargetCharBounds, resolveWorldCapabilities } from '../../src/shared/world-capabilities.js';
 import { buildWorldPackBundleFromTemplate } from '../../src/shared/worldpack-templates.js';
-import { upgradeWorldPackV6ToV7 } from './upgrade-local-assets-v7.js';
+import { CanonRagStore } from '../../src/server/db/canon-rag.js';
+import { SchemaVersionError } from '../../src/server/db/schema-version.js';
 import { buildWidgetSnapshot } from '../../src/shared/widget-sdk.js';
 import { DomainEventSchema, type StateEffect } from '../../src/shared/types.js';
 import {
@@ -81,6 +81,8 @@ import {
   WORLDPACKS_DIR,
 } from '../../src/server/config.js';
 import { createAppContext } from '../../src/server/index.js';
+import { RELEASE_VERSION } from '../../src/shared/version.js';
+import { DREAMFORGE_WIDGET_SDK_VERSION } from '../../src/shared/widget-sdk.js';
 import { runPluginInvariantTests } from './plugin-invariants-helper.js';
 import { runBaselineT1 } from './invariants-baseline-t1.js';
 import { RevisionConflictError, SaveStore, type MemoryL2Volume } from '../../src/server/db/save-store.js';
@@ -244,7 +246,7 @@ function createTempDir(): string {
 
 function makeGenericMeta(withRegions = true): WorldPackMeta {
   return {
-    schemaVersion: 7,
+    schemaVersion: 1,
     protagonistMode: 'customizable',
     id: 'test_inv_wp',
     title: '星环测试世界',
@@ -471,7 +473,7 @@ function seedWorldPack(fp: string, meta: WorldPackMeta, initState: LiveWorldStat
 /** v0.7 最小通用微内核原创卡：7 项能力全关、无伴侣、无显式技能、短句篇幅 120–300 */
 function makeMinimalKernelMeta(): WorldPackMeta {
   return {
-    schemaVersion: 7,
+    schemaVersion: 1,
     protagonistMode: 'customizable',
     id: 'test_inv_minimal',
     title: '极简内核测试世界',
@@ -944,7 +946,7 @@ async function runV016RegressionTests(
 async function runTests() {
   const tmpDir = createTempDir();
   try {
-    console.log('🛡️ 启动 DreamForge v0.17.0 不变量与资产契约对抗测试（T1–T105）...\n');
+    console.log('🛡️ 启动 DreamForge 不变量与资产契约对抗测试（T1–T105）...\n');
 
     const baseEntities: WorldPackEntity[] = [
       {
@@ -5413,7 +5415,7 @@ async function runTests() {
       const pe36 = new PresetEngine(path.join(tmpDir, 'presets_t36'));
       const base36 = pe36.ensureDefaultPreset();
       assert.equal(base36.id, DEFAULT_NATIVE_PRESET_ID);
-      assert.equal(base36.schemaVersion, 5);
+      assert.equal(base36.schemaVersion, 1);
       assert.equal(SYSTEM_BUILTIN_CLEANUP_RULES.length, 12);
       assert.equal(DEFAULT_GLOBAL_TEXT_RULES.length, 0);
       assert.equal(TEXT_RULE_COMPONENT_TEMPLATES.length, 6);
@@ -5626,7 +5628,7 @@ async function runTests() {
       // 1. 原生 JSON 严格 Zod 校验
       const imported = pe38.importNativePreset(nativeDoc, { id: 'imported_v4', name: '导入测试预设' });
       assert.equal(imported.id, 'imported_v4');
-      assert.equal(imported.schemaVersion, 5);
+      assert.equal(imported.schemaVersion, 1);
       assert.equal(imported.modules.length, nativeDoc.modules.length);
 
       assert.throws(
@@ -5637,7 +5639,7 @@ async function runTests() {
       assert.throws(
         () => parseImportedNativePreset({ ...nativeDoc, schemaVersion: 3 }),
         PresetImportValidationError,
-        'T38: 必须拒绝导入 schemaVersion < 4 的旧格式',
+        'T38: 必须拒绝导入 非正式版本 的旧格式',
       );
       assert.throws(
         () =>
@@ -6806,8 +6808,16 @@ async function runTests() {
     {
       const pe43 = new PresetEngine(path.join(tmpDir, 't43_presets'));
       const base43 = pe43.ensureDefaultPreset();
+      for (const invalid of [
+        { ...base43, format: undefined }, { ...base43, format: 'dreamforge.worldpack' },
+        { ...base43, schemaVersion: 5 }, { ...base43, legacy: true },
+        { ...base43, modules: [{ ...base43.modules[0], legacy: true }] },
+      ]) {
+        assert.equal(normalizePresetDocument(invalid), null);
+        assert.throws(() => parseImportedNativePreset(invalid), PresetImportValidationError);
+      }
       const imported43 = parseImportedNativePreset({
-        schemaVersion: 5,
+        format: 'dreamforge.preset', schemaVersion: 1,
         name: 'T43 导入测试',
         modules: base43.modules,
         textRules: [
@@ -7030,8 +7040,8 @@ async function runTests() {
         entities: WorldPackEntity[];
         relations: WorldPackRelation[];
       };
-      assert.equal(export44.format, 'dreamforge-worldpack-json');
-      assert.equal(export44.version, 6);
+      assert.equal(export44.format, 'dreamforge.worldpack');
+      assert.equal(export44.version, 1);
       const jsonImportRes = await t44Ctx.app.request('/api/worldpacks/import-json', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -7424,7 +7434,7 @@ async function runTests() {
     // ==================== T45: 7 槽位原生预设、L0 缓存红线、回归字段恢复与内置规则模板 ====================
     {
       const nativeDoc = buildDefaultNativePreset();
-      assert.equal(nativeDoc.schemaVersion, 5, 'T45: 默认原生预设 schemaVersion 必须为 5');
+      assert.equal(nativeDoc.schemaVersion, 1, 'T45: 默认原生预设 schemaVersion 必须为 1');
       assert.ok(nativeDoc.modules.some((m) => m.slot === 'system_top' && m.enabled), 'T45: 默认预设必须包含启用的 system_top 模块');
       assert.ok(nativeDoc.modules.some((m) => m.slot === 'director' && m.enabled), 'T45: 默认预设必须包含启用的 director 专属模块');
       const craftIds = ['native_craft_scene_framing', 'native_craft_committed_action', 'native_craft_improv_gm'];
@@ -11498,10 +11508,15 @@ async function runTests() {
         };
         assert.equal(settings68.models.writer.contextWindowTokens, 200000, 'T68: GET /api/settings 必须读回窗口上限');
         const health68 = await (await request68('/api/health')).json() as {
+          releaseVersion: string;
+          formats: Record<string, number>;
           engine: string;
           models: { writer: { contextWindowTokens?: number } };
         };
-        assert.ok(health68.engine.includes('v0.17.0'), 'T68: 引擎版本必须收口到 v0.17.0');
+        assert.equal(health68.engine, `造梦工坊 DreamForge v${RELEASE_VERSION}`);
+        assert.equal(health68.releaseVersion, RELEASE_VERSION);
+        assert.equal(DREAMFORGE_WIDGET_SDK_VERSION, RELEASE_VERSION);
+        assert.deepEqual(health68.formats, { save: 1, worldPack: 1, canon: 1, preset: 1, worldPackJson: 1 });
         assert.equal(health68.models.writer.contextWindowTokens, 200000, 'T68: /api/health 必须暴露当前窗口上限');
 
         const inspect68 = await request68(`/api/saves/${created68.meta.id}/turns/${t2.id}/inspect`);
@@ -13795,7 +13810,7 @@ async function runTests() {
     await runV016RegressionTests(meta, initState, baseEntities);
 
     await runV017ScenarioTests({ tmpDir, openStores, preset, presetEngine, makeScenarioSheet });
-    console.log('\n🎉 DreamForge v0.17.0 Scenario 架构与全站契约对抗套件（T1–T105）全部通过！');
+    console.log('\n🎉 DreamForge Scenario 架构与全站契约对抗套件（T1–T105）全部通过！');
     } finally {
       for (const st of openStores) {
         try { st.close(); } catch { /* already closed */ }
@@ -14991,7 +15006,7 @@ async function runV017ScenarioTests(params: {
       );
       console.log('✅ T95 删除场景基础保护（最后 1 个场景 400 / 级联删开场白 / 多共享资产 ["A","B"]→["A"]）PASSED');
 
-      // ---------- T96 JSON v6 导出导入闭环与 v5 拒收 ----------
+      // ---------- T96 JSON v1 导出导入闭环与 v5 拒收 ----------
       const export91Res = await scReq(`/api/worldpacks/${meta91.id}/export-json`, 'GET');
       assert.equal(export91Res.status, 200);
       const export91 = (await export91Res.json()) as {
@@ -15003,8 +15018,8 @@ async function runV017ScenarioTests(params: {
         relations: WorldPackRelation[];
         openings: WorldPackOpening[];
       };
-      assert.equal(export91.version, 6, 'T96: JSON 导出必须为 version 6');
-      assert.equal(export91.meta.schemaVersion, 7, 'T96: JSON 导出 meta.schemaVersion 必须为 7');
+      assert.equal(export91.version, 1, 'T96: JSON 导出必须为 version 1');
+      assert.equal(export91.meta.schemaVersion, 1, 'T96: JSON 导出 meta.schemaVersion 必须为 1');
       assert.equal(export91.scenarios.length, 3, 'T96: 导出必须包含全部 3 个场景');
       assert.equal(Object.hasOwn(export91 as object, 'initialState'), false, 'T96: 导出不得保留顶层 initialState');
       assert.equal(
@@ -15019,7 +15034,7 @@ async function runV017ScenarioTests(params: {
       );
 
       const import96Res = await scReq('/api/worldpacks/import-json', 'POST', export91);
-      assert.equal(import96Res.status, 201, 'T96: JSON v6 导入必须返回 201');
+      assert.equal(import96Res.status, 201, 'T96: JSON v1 导入必须返回 201');
       const imported96 = (await import96Res.json()) as { id: string };
       const imported96Detail = (await (await scReq(`/api/worldpacks/${imported96.id}`, 'GET')).json()) as {
         scenarios: WorldPackScenario[];
@@ -15050,10 +15065,22 @@ async function runV017ScenarioTests(params: {
       );
       assert.equal(imported96Detail.openings.find((o) => o.id === 'op_b91')?.scenarioId, 'scenario_b');
 
+      for (const invalid of [
+        { ...export91, format: 'dreamforge-worldpack-json', version: 6 },
+        { ...export91, format: 'dreamforge-worldpack-json' },
+        { ...export91, version: 6 },
+        { ...export91, initialState: {} },
+        { ...export91, meta: { ...export91.meta, schemaVersion: 7 } },
+        { ...export91, openings: export91.openings.map(o => ({ ...o, initialStateOverrides: {} })) },
+        { ...export91, bundledPreset: { ...buildDefaultNativePreset(), format: undefined } },
+      ]) {
+        const rejection = await scReq('/api/worldpacks/import-json', 'POST', invalid);
+        assert.equal(rejection.status, 400, 'T96: 开发期、旧字段及嵌套非法预设必须拒收');
+      }
       const import96V5Res = await scReq('/api/worldpacks/import-json', 'POST', { ...export91, version: 5 });
       assert.equal(import96V5Res.status, 400, 'T96: 旧 version=5 JSON 必须返回 HTTP 400');
       await scReq(`/api/worldpacks/${imported96.id}`, 'DELETE');
-      console.log('✅ T96 JSON v6 导出导入闭环（多场景 + scenarioIds 无损）与 v5 拒收 PASSED');
+      console.log('✅ T96 JSON v1 导出导入闭环（多场景 + scenarioIds 无损）与 v5 拒收 PASSED');
 
       // ---------- T97 物理分叉继承 scenario_id ----------
       const forkB91Res = await scReq(`/api/saves/${saveB91.meta.id}/fork`, 'POST', {
@@ -15770,138 +15797,35 @@ async function runV017ScenarioTests(params: {
       assert.equal(save105.meta.scenarioId, 'scenario_default', 'T105: 未传 scenarioId 时必须默认首个场景');
       console.log('✅ T105 极简最小能力世界包 26 项体检 0 error / 0 warn 且可建档 PASSED');
 
-      // ---------- T102 旧版多开局覆盖离线升级不丢差异 ----------
-      const legacyRoot102 = path.join(scRoot, 'legacy102');
-      fs.mkdirSync(legacyRoot102, { recursive: true });
-      const buildLegacyV6 = (filePath: string, openings: Array<{ id: string; title: string; content: string; overrides?: unknown }>) => {
-        fs.rmSync(filePath, { force: true });
-        const db = new DatabaseSync(filePath);
-        db.exec(`
-          CREATE TABLE kv_store (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
-          CREATE TABLE entities (
-            id TEXT PRIMARY KEY, comment TEXT, category TEXT, entity_scope TEXT,
-            min_phase INTEGER, max_phase INTEGER, mvu_names_json TEXT, aliases_json TEXT,
-            keywords_json TEXT, card TEXT, content TEXT, canon_arc_hints_json TEXT,
-            activation_policy TEXT, directory_visibility TEXT, short_hook TEXT, region TEXT,
-            attached_locations_json TEXT, triggers_json TEXT, priority INTEGER,
-            physiology_anchor TEXT, constant INTEGER DEFAULT 0
-          );
-          CREATE TABLE entity_relations (
-            id TEXT PRIMARY KEY, from_name TEXT, to_name TEXT, relation_type TEXT,
-            description TEXT, min_phase INTEGER, auto_pull INTEGER
-          );
-          CREATE TABLE openings (
-            id TEXT PRIMARY KEY, seq INTEGER, title TEXT, description TEXT, content TEXT,
-            initial_location TEXT, initial_weather TEXT, initial_state_overrides_json TEXT
-          );
-          PRAGMA user_version = 6;
-        `);
-        const legacyMeta = { ...makeGenericMeta(true), id: 'wp_legacy102', schemaVersion: 6 };
-        const legacyState = makeGenericState('北境·雪原驿');
-        legacyState.world.phase = 1;
-        legacyState.world.phaseName = '早期';
-        legacyState.protagonist.meters = { focus: 80 };
-        legacyState.characters['陆青'].metrics = { trust: 40 };
-        db.prepare('INSERT INTO kv_store (key, value_json) VALUES (?, ?)').run('meta', JSON.stringify(legacyMeta));
-        db.prepare('INSERT INTO kv_store (key, value_json) VALUES (?, ?)').run('initial_state', JSON.stringify(legacyState));
-        const insOpening = db.prepare(
-          'INSERT INTO openings (id, seq, title, description, content, initial_location, initial_weather, initial_state_overrides_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        );
-        openings.forEach((op, idx) => {
-          insOpening.run(
-            op.id, idx, op.title, '', op.content, '北境·雪原驿', null,
-            op.overrides ? JSON.stringify(op.overrides) : null,
-          );
-        });
-        db.close();
-      };
-
-      const legacyPlain102 = path.join(legacyRoot102, 'legacy_plain.worldpack.sqlite');
-      buildLegacyV6(legacyPlain102, [
-        { id: 'op_plain', title: '朴素开场', content: '朴素开场正文' },
-      ]);
-      const plainOut102 = path.join(legacyRoot102, 'legacy_plain.v7.worldpack.sqlite');
-      const plainResult102 = upgradeWorldPackV6ToV7(legacyPlain102, { outputPath: plainOut102 });
-      assert.equal(plainResult102.status, 'upgraded', 'T102: 无覆盖旧包必须转为单场景');
-      assert.equal(plainResult102.outputPath, plainOut102);
-      const plainProbe = new DatabaseSync(legacyPlain102, { readOnly: true });
-      assert.equal(Number(plainProbe.prepare('PRAGMA user_version').get()?.user_version || 0), 6, 'T102: 升级不得修改原文件');
-      plainProbe.close();
-      const plainStore102 = new WorldPackStore(plainOut102);
-      const plainScenarios102 = plainStore102.listScenarios();
-      const plainOpenings102 = plainStore102.listOpenings();
-      assert.equal(plainScenarios102.length, 1, 'T102: 无覆盖旧包必须生成 1 个默认场景');
-      assert.equal(plainScenarios102[0].id, 'scenario_default');
-      assert.equal(plainOpenings102[0].scenarioId, 'scenario_default');
-      plainStore102.close();
-
-      const legacyOverride102 = path.join(legacyRoot102, 'legacy_override.worldpack.sqlite');
-      buildLegacyV6(legacyOverride102, [
-        { id: 'op_base', title: '基础开场', content: '基础开场正文' },
-        {
-          id: 'op_late', title: '晚期开场', content: '晚期开场正文',
-          overrides: {
-            eraDate: '新春·初三',
-            phase: 2,
-            protagonist: { baseAge: 30, age: 30, rankTitle: '行者', meters: { focus: 55 } },
-            characters: { 陆青: { status: '外放退场', attitude: '戒备', metrics: { trust: 90 } } },
-          },
-        },
-      ]);
-      const skipOut102 = path.join(legacyRoot102, 'legacy_override.v7.worldpack.sqlite');
-      const skipResult102 = upgradeWorldPackV6ToV7(legacyOverride102, { outputPath: skipOut102 });
-      assert.equal(skipResult102.status, 'skipped', 'T102: 含非空覆盖旧包默认必须跳过');
-      assert.ok(skipResult102.report.some((line) => line.includes('initialStateOverrides')), 'T102: 跳过报告必须说明覆盖字段');
-      assert.equal(fs.existsSync(skipOut102), false, 'T102: 默认跳过不得产出新文件');
-      const splitOut102 = path.join(legacyRoot102, 'legacy_override_split.v7.worldpack.sqlite');
-      const splitResult102 = upgradeWorldPackV6ToV7(legacyOverride102, {
-        splitOverrides: true,
-        outputPath: splitOut102,
-      });
-      assert.equal(splitResult102.status, 'split', 'T102: --split-overrides 必须拆分生成独立 Scenario');
-      const splitProbe102 = new DatabaseSync(legacyOverride102, { readOnly: true });
-      assert.equal(Number(splitProbe102.prepare('PRAGMA user_version').get()?.user_version || 0), 6, 'T102: 拆分升级不得修改原文件');
-      splitProbe102.close();
-      const splitStore102 = new WorldPackStore(splitOut102);
-      const splitScenarios102 = splitStore102.listScenarios();
-      const splitOpenings102 = splitStore102.listOpenings();
-      assert.equal(splitScenarios102.length, 2, 'T102: 拆分必须保留基础与晚期 2 个独立场景');
-      const lateScenario102 = splitScenarios102.find((sc) => sc.initialState.world.phase === 2);
-      assert.ok(lateScenario102, 'T102: 必须保留 phase=2 的晚期场景');
-      assert.equal(lateScenario102.initialState.world.eraDate, '新春·初三', 'T102: 必须保留 eraDate 覆盖差异');
-      assert.equal(lateScenario102.initialState.protagonist.baseAge, 30, 'T102: 必须保留主角 baseAge 覆盖差异');
-      assert.equal(lateScenario102.initialState.protagonist.meters.focus, 55, 'T102: 必须保留主角数值覆盖差异');
-      assert.equal(lateScenario102.initialState.characters['陆青'].status, '外放退场', 'T102: 必须保留角色覆盖差异');
-      assert.equal(lateScenario102.initialState.characters['陆青'].metrics?.trust, 90);
-      const lateOpening102 = splitOpenings102.find((o) => o.id === 'op_late');
-      assert.equal(lateOpening102?.scenarioId, lateScenario102.id, 'T102: 覆盖开场白必须绑定到拆分场景');
-      const baseScenario102 = splitScenarios102.find((sc) => sc.initialState.world.phase === 1);
-      assert.ok(baseScenario102, 'T102: 必须保留基础场景');
-      assert.equal(splitOpenings102.find((o) => o.id === 'op_base')?.scenarioId, baseScenario102.id);
-      splitStore102.close();
-      const splitLint102 = lintWorldPack({
-        meta: meta91,
-        scenarios: splitScenarios102,
-        entities: [],
-        relations: [],
-        openings: splitOpenings102,
-      });
-      assert.equal(splitLint102.errors.length, 0, 'T102: 拆分输出必须通过 26 项体检');
-      // 子进程验证 CLI 入口（不传 --out 不得丢弃 args[0]，同路径 --out 必须拒绝覆盖）
-      const tsxCli = path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
-      const v7Script = path.join(process.cwd(), 'scripts', 'suites', 'upgrade-local-assets-v7.ts');
-      const cliPlainSrc = path.join(legacyRoot102, 'cli_plain.worldpack.sqlite');
-      buildLegacyV6(cliPlainSrc, [{ id: 'op_cli_p', title: 'CLI开场', content: '正文' }]);
-      execFileSync(process.execPath, [tsxCli, v7Script, cliPlainSrc], { stdio: 'pipe' });
-      assert.equal(fs.existsSync(cliPlainSrc.replace(/\.worldpack\.sqlite$/, '.v7.worldpack.sqlite')), true, 'T102: 不传 --out 的 CLI 必须正确输出 .v7 文件');
-      let samePathBlocked = false;
-      try {
-        execFileSync(process.execPath, [tsxCli, v7Script, cliPlainSrc, '--out', cliPlainSrc], { stdio: 'pipe' });
-      } catch {
-        samePathBlocked = true;
+      // T102: the same integer must not make development files or another store kind readable.
+      const kinds = [
+        [SaveStore, 0x44465356], [WorldPackStore, 0x44465750], [CanonRagStore, 0x44464341],
+      ] as const;
+      for (const [Store, id] of kinds) {
+        const file = path.join(scRoot, `formal-${id}.sqlite`);
+        new Store(file).close();
+        const check = new DatabaseSync(file);
+        assert.equal(check.prepare('PRAGMA application_id').get()?.application_id, id);
+        assert.equal(check.prepare('PRAGMA user_version').get()?.user_version, 1);
+        const clone = file + '.copy';
+        check.prepare('VACUUM INTO ?').run(clone);
+        check.close();
+        new Store(clone).close();
+        for (const [Other, otherId] of kinds) {
+          if (otherId !== id) assert.throws(() => new Other(file), SchemaVersionError);
+        }
+        for (const [app, revision] of [[0, 1], [id, 2], [0, 0]]) {
+          const probe = new DatabaseSync(file);
+          probe.exec(`PRAGMA application_id = ${app}; PRAGMA user_version = ${revision}`);
+          probe.close();
+          assert.throws(() => new Store(file), SchemaVersionError);
+          const after = new DatabaseSync(file, { readOnly: true });
+          assert.equal(after.prepare('PRAGMA application_id').get()?.application_id, app);
+          assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, revision);
+          after.close();
+        }
       }
-      assert.equal(samePathBlocked, true, 'T102: --out 与输入同路径时 CLI 必须拒绝覆盖并退出非 0');
-      console.log('✅ T102 旧版多开局覆盖离线升级（含 CLI 默认输出与同路径拒覆）PASSED');
+      console.log('✅ T102 三类数据库双标识、热备、同号旧库与跨库拒读 PASSED');
     } finally {
       scCtx.closeAll();
     }

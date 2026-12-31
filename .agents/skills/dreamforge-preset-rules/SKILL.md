@@ -1,7 +1,7 @@
 ---
 name: dreamforge-preset-rules
 description: >-
-  Guides creation and tuning of DreamForge (造梦工坊) PresetDocument v5 seven-slot writing
+  Guides creation and tuning of DreamForge (造梦工坊) PresetDocument v1 seven-slot writing
   presets and three-scope TextTransformRule regex/display rules. Use when asked to author
   a writing preset, adjust NarrativeSpec/options style/anti-repeat blacklist, or build
   on_store/for_prompt/for_display rules via df CLI or MCP.
@@ -9,15 +9,17 @@ description: >-
 
 # DreamForge 写作预设与文本规则技能（dreamforge-preset-rules）
 
-本技能负责创作与调优跨作品复用的 **七槽写作预设（`PresetDocument v5`）** 与 **三作用域正则美化规则（`TextTransformRule`）**。
+本技能负责创作与调优跨作品复用的 **七槽写作预设（`PresetDocument v1`）** 与 **三作用域正则美化规则（`TextTransformRule`）**。
 
-> **唯一字段真源**：以 [创作工坊资产Schema与开发规范.md](../../../docs/guides/创作工坊资产Schema与开发规范.md) 第五节为准。\
-> **流程与白皮书衔接**：整体创作阶段见 [造梦工坊设定集创作总纲与标准流程.md](../../../docs/guides/造梦工坊设定集创作总纲与标准流程.md)；模块 8 叙事与交互设计交接见 [世界观白皮书编写与审阅规范.md](../../../docs/guides/世界观白皮书编写与审阅规范.md)。\
-> **文风蒸馏反例参考**：[长篇自由推演设定集创作实战指南.md](../../../docs/guides/长篇自由推演设定集创作实战指南.md)（实战七）。
+> **唯一字段真源**：以 [创作工坊资产Schema与开发规范.md](../../../docs/guides/creation/创作工坊资产Schema与开发规范.md) 第五节为准。\
+> **流程与白皮书衔接**：整体创作阶段见 [造梦工坊设定集创作总纲与标准流程.md](../../../docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md)；模块 8 叙事与交互设计交接见 [世界观白皮书编写与审阅规范.md](../../../docs/guides/creation/世界观白皮书编写与审阅规范.md)。\
+> **文风蒸馏反例参考**：[长篇自由推演设定集创作实战指南.md](../../../docs/guides/creation/长篇自由推演设定集创作实战指南.md)（实战七）。
 
 ---
 
-## 一、预设创作铁律（`PresetDocument v5`）
+独立与随包预设都须带 `format: "dreamforge.preset"` 和整数 `schemaVersion: 1`。`sourceFormat` 不能替代 `format`。 先按 [C03](../../../docs/guides/creation/创作工坊资产Schema与开发规范.md) 核对模板，不得给开发期文件直接换标。
+
+## 一、预设创作铁律（`PresetDocument v1`）
 
 1. **通用 vs 作品专属隔离**：
    - 通用预设（无 `ownerWorldPackId`）必须保持 100% 跨作品通用，**严禁硬编码具体作品人名、朝代或专属势力**；名称在通用池内须唯一。
@@ -55,7 +57,7 @@ description: >-
 ## 三、验收闭环（CLI / MCP）
 
 ```bash
-# 离线校验 PresetDocument v5 JSON
+# 离线校验 PresetDocument v1 JSON
 pnpm run df -- preset validate ./preset.json
 
 # 导入与查看编译后各槽位预览

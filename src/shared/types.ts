@@ -1786,7 +1786,7 @@ export interface CopilotMessageRecord {
   createdAt: number;
 }
 
-// ==================== Multi-Agent Preset Router & PresetDocument v4 ====================
+// ==================== Multi-Agent Preset Router & PresetDocument v1 ====================
 
 export type PresetSlot = 'system_top' | 'before_history' | 'after_history' | 'post_action' | 'director' | 'options' | 'critic';
 /** 仅用于前端展示分区，由 PresetModule.slot 100% 实时派生，严禁持久化在 PresetModule 中 */
@@ -1824,6 +1824,7 @@ export interface PresetModule {
 }
 
 export interface PresetDocument {
+  format: typeof import('./asset-formats.js').PRESET_FORMAT;
   schemaVersion: number;
   id: string;
   name: string;

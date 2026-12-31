@@ -1,5 +1,5 @@
 /**
- * DreamForge v0.16 应用插件系统全生命周期对抗回归套件（PL-01 ~ PL-23）。
+ * DreamForge v0.16 应用插件系统全生命周期对抗回归套件（PL-01 ~ PL-25）。
  * 全部用例在隔离临时目录与临时端口/内存 Hono 实例中运行，零真实存档写入。
  */
 import assert from 'node:assert/strict';
@@ -115,7 +115,7 @@ function isPidAlive(pid: number): boolean {
 
 function makeMeta(id = 'wp_plugin_suite'): WorldPackMeta {
   return {
-    schemaVersion: 7,
+    schemaVersion: 1,
     protagonistMode: 'customizable',
     id,
     title: '插件回归通用世界',
@@ -622,7 +622,7 @@ function installMockLlmGlobals(): void {
 // ==================== 主测试流程 ====================
 
 async function main(): Promise<void> {
-  console.log('🔌 启动 DreamForge v0.16 应用插件系统对抗测试（PL-01 ~ PL-23）...\n');
+  console.log('🔌 启动 DreamForge v0.16 应用插件系统对抗测试（PL-01 ~ PL-25）...\n');
   installMockLlmGlobals();
   try {
     // ==================== PL-01 ====================

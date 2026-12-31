@@ -1,7 +1,7 @@
 # 造梦工坊（DreamForge）自定义 UI 面板 SDK 开发指南
 
-> **适用版本**：`DreamForge v0.8+`（当前引擎基线 `v0.17.0`；`DREAMFORGE_WIDGET_SDK_VERSION = "0.8.0"`，协议 `dreamforge-widget-v1`）
-> **创作体系入口**：作品设计总流程见 [造梦工坊设定集创作总纲与标准流程.md](./造梦工坊设定集创作总纲与标准流程.md)；字段与契约见 [创作工坊资产Schema与开发规范.md](./创作工坊资产Schema与开发规范.md)。
+> **适用版本**：`DreamForge v1.0.0`（`DREAMFORGE_WIDGET_SDK_VERSION = "1.0.0"`，协议 `dreamforge-widget-v1`）
+> **创作体系入口**：作品设计总流程见 [造梦工坊设定集创作总纲与标准流程.md](../creation/造梦工坊设定集创作总纲与标准流程.md)；字段与契约见 [创作工坊资产Schema与开发规范.md](../creation/创作工坊资产Schema与开发规范.md)。
 > **定位**：造梦工坊内核保持 100% 通用与干净，不内置任何具体玩法前端模板（如骰子、战斗、背包、商店、小地图等）。创作者（或辅助 AI）可使用本指南，通过标准 HTML / CSS / JS 编写任意自定义沙盒面板（`WorldPackMeta.uiExtensions`），实现**安全读写世界状态、向本回合绑定上下文/徽章/状态事件、或一键发起行动**。
 
 ---
@@ -55,7 +55,7 @@ window.DreamForgeUI.reportHeight();
 
 ```ts
 interface DreamForgeWidgetSnapshot {
-  version: string;                  // "0.8.0"
+  version: string;                  // "1.0.0"
   saveId: string;
   saveTitle: string;
   headTurnId: string;

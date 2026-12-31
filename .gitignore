@@ -22,3 +22,5 @@ data/plugins/
 *.log
 logs/
 browser_evidence/
+# Private conversation notes, excluded from the public project
+/CHATGPT会话交接文档.md

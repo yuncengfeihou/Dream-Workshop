@@ -107,7 +107,7 @@ function makeTempDirs() {
 
 function makeMeta(): WorldPackMeta {
   return {
-    schemaVersion: 7,
+    schemaVersion: 1,
     protagonistMode: 'customizable',
     id: 'wp_harden_test',
     title: '生命周期加固通用世界',

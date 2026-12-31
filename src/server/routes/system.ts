@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { ASSET_EXT_MIME, ASSET_MAX_BYTES, ASSET_MIME_EXT, validateCopilotPrefsPatch } from '../../shared/ui-state.js';
+import { WORLDPACK_JSON_VERSION, PRESET_SCHEMA_VERSION } from '../../shared/asset-formats.js';
 import { TextTransformRuleSchema } from '../../shared/worldpack-schemas.js';
+import { RELEASE_VERSION } from '../../shared/version.js';
+import { CANON_SCHEMA_VERSION, SAVE_SCHEMA_VERSION, WORLDPACK_SCHEMA_VERSION } from '../db/schema-version.js';
 import {
   RETRIEVAL_PATCH_SCHEMA,
   SettingsValidationError,
@@ -84,6 +87,14 @@ export function registerSystemRoutes(deps: SystemRouteDeps): void {
     const cfg = getEngineConfig();
     return c.json({
       ok: true,
+      releaseVersion: RELEASE_VERSION,
+      formats: {
+        save: SAVE_SCHEMA_VERSION,
+        worldPack: WORLDPACK_SCHEMA_VERSION,
+        canon: CANON_SCHEMA_VERSION,
+        preset: PRESET_SCHEMA_VERSION,
+        worldPackJson: WORLDPACK_JSON_VERSION,
+      },
       engine: `造梦工坊 DreamForge ${engineVersion}`,
       defaultPipeline: 'turbo_two_pass',
       runtimeCanonRag: false,

@@ -1,3 +1,4 @@
+import { PRESET_FORMAT, PRESET_SCHEMA_VERSION, WORLDPACK_JSON_FORMAT, WORLDPACK_JSON_VERSION, WORLDPACK_SCHEMA_VERSION } from './asset-formats.js';
 import { z } from 'zod';
 import {
   EntityCategorySchema,
@@ -287,7 +288,7 @@ export const StoryDirectiveSchema = z.object({
 });
 
 export const WorldPackMetaSchema = z.object({
-  schemaVersion: z.literal(7),
+  schemaVersion: z.literal(WORLDPACK_SCHEMA_VERSION),
   id: z.string().min(1),
   title: z.string().min(1),
   description: z.string().max(2000).optional(),
@@ -552,7 +553,8 @@ export const WorldPackScenarioReorderSchema = z.object({
 }).strict();
 
 export const BundledPresetDocumentSchema = z.object({
-  schemaVersion: z.literal(5),
+  format: z.literal(PRESET_FORMAT),
+  schemaVersion: z.literal(PRESET_SCHEMA_VERSION),
   id: z.string().trim().min(1).optional(),
   name: z.string().trim().min(1, '预设名称不能为空'),
   description: z.string().default(''),
@@ -569,7 +571,7 @@ export const BundledPresetDocumentSchema = z.object({
     }).optional(),
     injectCadencePrompt: z.boolean().optional(),
     actionRepeatBlacklist: z.array(z.string().trim().min(1)).optional(),
-  }).refine((spec) => spec.targetMaxChars === undefined || spec.targetMaxChars >= spec.targetMinChars, 'targetMaxChars 不得小于 targetMinChars').optional(),
+  }).strict().refine((spec) => spec.targetMaxChars === undefined || spec.targetMaxChars >= spec.targetMinChars, 'targetMaxChars 不得小于 targetMinChars').optional(),
   textRules: z.array(TextTransformRuleSchema).optional(),
   modules: z.array(z.object({
     id: z.string().trim().min(1, '模块 id 不能为空'),
@@ -583,8 +585,8 @@ export const BundledPresetDocumentSchema = z.object({
     order: finiteNumber,
     content: z.string(),
     sourceIdentifier: z.string().optional(),
-  })).min(1, '预设至少需包含 1 条模块'),
-}).superRefine((doc, ctx) => {
+  }).strict()).min(1, '预设至少需包含 1 条模块'),
+}).strict().superRefine((doc, ctx) => {
   const ids = new Set<string>();
   for (const [index, item] of doc.modules.entries()) {
     if (ids.has(item.id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modules', index, 'id'], message: '模块 id 不得重复' });
@@ -597,16 +599,16 @@ export const BundledPresetDocumentSchema = z.object({
 });
 
 export const WorldPackJsonImportSchema = z.object({
-  format: z.literal('dreamforge-worldpack-json'),
-  version: z.literal(6),
+  format: z.literal(WORLDPACK_JSON_FORMAT),
+  version: z.literal(WORLDPACK_JSON_VERSION),
   exportedAt: finiteNumber.optional(),
-  meta: WorldPackMetaSchema.extend({ id: z.string().min(1).optional() }),
-  scenarios: z.array(WorldPackScenarioSchema).min(1, '至少需要一个开局场景'),
-  openings: z.array(WorldPackOpeningSchema).min(1, '至少需要一条开场白'),
-  entities: z.array(WorldPackEntitySchema),
-  relations: z.array(WorldPackRelationSchema),
+  meta: WorldPackMetaSchema.extend({ id: z.string().min(1).optional() }).strict(),
+  scenarios: z.array(WorldPackScenarioSchema.strict()).min(1, '至少需要一个开局场景'),
+  openings: z.array(WorldPackOpeningSchema.strict()).min(1, '至少需要一条开场白'),
+  entities: z.array(WorldPackEntitySchema.strict()),
+  relations: z.array(WorldPackRelationSchema.strict()),
   bundledPreset: BundledPresetDocumentSchema.optional(),
-});
+}).strict();
 
 const PersonaAvatarAssetValueSchema = z
   .string()

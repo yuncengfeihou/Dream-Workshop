@@ -86,11 +86,12 @@ import { registerPluginRoutes } from './routes/plugins.js';
 import { registerSavePluginRoutes } from './routes/saves-plugins.js';
 import { EngineEventBus } from './plugins/event-bus.js';
 import { PluginTaskEpochManager } from './plugins/task-epoch.js';
+import { RELEASE_VERSION } from '../shared/version.js';
 import { PluginRegistry } from './plugins/plugin-registry.js';
 import { PluginManager, PluginManagerError } from './plugins/plugin-manager.js';
 import type { PluginHostMode } from '../shared/plugin-types.js';
 
-export const ENGINE_VERSION = 'v0.17.0';
+export const ENGINE_VERSION = `v${RELEASE_VERSION}`;
 
 export interface CreateAppOptions {
   savesDir?: string;

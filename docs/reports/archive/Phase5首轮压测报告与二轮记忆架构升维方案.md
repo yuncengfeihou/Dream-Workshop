@@ -12,7 +12,7 @@
   - 采用离线直接灌库 + 批量 4096 维真实向量化落盘缓存，单套 1000 轮耗时约 `24s`（Embedding `22s` + SQLite `1.2s`），利用 DAG `targetTurnId` 零冗余切片 200 / 500 / 1000 轮：
     - **Dataset A (`stress_synthetic`)**：`data/benchmarks/p5_stress_synthetic_1000.sqlite`（26 精写埋点 + 480+ 同人物/同主题强混淆近邻 + 494 常规推进）；
     - **Dataset B (`canon_hybrid`)**：`data/benchmarks/p5_canon_hybrid_1000.sqlite`（相同 26 埋点 + 只读切分《姜大人》原著 416 章真实自然段落）；
-    - 配套 34 题（Direct 4 / Alias 5 / Metaphor 5 / Causal 4 / Multi-Intent 6 / Idle & Hard Pseudo-Idle 10），完整原始 JSON 存于 [data/benchmarks/p5-retrieval-matrix-report.json](../../../data/benchmarks/p5-retrieval-matrix-report.json)。
+    - 配套 34 题（Direct 4 / Alias 5 / Metaphor 5 / Causal 4 / Multi-Intent 6 / Idle & Hard Pseudo-Idle 10），完整原始 JSON 存于 `data/benchmarks/p5-retrieval-matrix-report.json`（本地归档）。
 
 - **P5.1 Token 曲线与 1000 轮真主笔实测（历史首轮脚本，已由 `bench:exams` 接替）**：
   - 默认 `4→8` 滑窗（`batchSize=4`）在 1000 轮实际产出 **249 卷 L2 不可变卷宗**；
@@ -175,7 +175,7 @@
 
 ### 6.2 二轮同源千轮基准纯净单并发（`concurrency = 1`）五组实验实测总表
 - 数据集：[scripts/benchmarks/lib/p5-r2-dataset-lib.ts](../../../scripts/benchmarks/lib/p5-r2-dataset-lib.ts) + [scripts/benchmarks/build-p5-r2-dataset.ts](../../../scripts/benchmarks/build-p5-r2-dataset.ts) → `data/benchmarks/p5_r2_realistic_1000.sqlite`（1,000 轮、42 篇 2,500–3,300 字真实长文同源埋点融入《姜大人》416 章、165 卷 `6→12` L2 卷宗、4096 维真实向量、48 题 8 维度 `D/A/M/C/T/B/I/N`）；
-- 原始报告：[data/benchmarks/p5-r2-eval-report.json](../../../data/benchmarks/p5-r2-eval-report.json)（Exp 1–5 对照）与 [data/benchmarks/p5-r2-final-prod48-report.json](../../../data/benchmarks/p5-r2-final-prod48-report.json)（三项生产暗雷根治后最终生产管线全量 48 题实测）：
+- 原始报告：`data/benchmarks/p5-r2-eval-report.json`（本地归档）（Exp 1–5 对照）与 `data/benchmarks/p5-r2-final-prod48-report.json`（本地归档）（三项生产暗雷根治后最终生产管线全量 48 题实测）：
 
 | 实验与方案（单并发 `concurrency=1` · 990 可召回池 · 48 题 8 维度） | CoarseR | Pure R@16 | Arc R | NDCG@12 | C 因果 | T 全链(最新) | B 深埋 | I 隐式多意图 | 闲聊误报 | 超时 | P50 / P95 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :-: | :---: |
@@ -205,7 +205,7 @@
 3. **暗雷 3 · 跨场景切换时前两回无关长文淹没 Jev 终审（`C2` 得分 `0.78 → 0.23` 暴跌）**：`pass0-compiler.ts` 把前两回长达 `1,320` 字的无关旧场景正文直接塞进 `Jev` `queryContext`，导致玩家切场景复盘旧案时被无关正文稀释分数。→ **根治**：拆出行动优先去噪版 `cleanMemoryQueryContext`（仅附 ≤260 字上回尾声）并保持中性线索提示头 ＋ `EXPLICIT_NO_BUSINESS_RE` 0ms 显式拒谈闲聊闸门，`C2 / D3` 瞬间恢复 `100%` 且 `N1–N10` 保持 `0/10` 误报！
 
 ### 6.4 `6→12` Token 曲线与三场 1000 轮真主笔（`spark-x2.6`）端到端大考成绩
-- 脚本与报告：[scripts/benchmarks/eval-p5-r2-writer-exams.ts](../../../scripts/benchmarks/eval-p5-r2-writer-exams.ts) → [data/benchmarks/p5-r2-writer-exams.v042-spark.json](../../../data/benchmarks/p5-r2-writer-exams.v042-spark.json)
+- 脚本与报告：[scripts/benchmarks/eval-p5-r2-writer-exams.ts](../../../scripts/benchmarks/eval-p5-r2-writer-exams.ts) → `data/benchmarks/p5-r2-writer-exams.v042-spark.json`（本地归档）
 - **`6→12` 黄金丰满区 Token 曲线**（0 重叠、0 缺口）：`200 轮`（32 卷 L2 + 8 轮窗）= `63,229 tok (21.1%)`｜`500 轮`（82 卷 L2 + 8 轮窗）= `90,939 tok (30.3%)`｜`999 轮`（165 卷 L2 + 9 轮窗 + 3 篇无损远古原稿）= `140,009 tok (46.7%)`。
 
 | 真主笔大考（1000 轮深度 · `spark-x2.6` · `6→12` 滑窗） | 估算 / 真实 API Token（误差） | 首字 / 全文耗时 | 召回与无损原稿 | 核心核验项 | 结果 |
