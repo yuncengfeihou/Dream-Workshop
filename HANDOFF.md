@@ -1,47 +1,60 @@
 # HANDOFF（造梦工坊 · 当前会话交接面板）
 
-> **更新时间**：2026-12-24 ｜ **当前版本**：`DreamForge v0.17.0`（SAVE 11 / WORLDPACK 7 / CANON 1 / PRESET 5 / JSON v6 / 150 路由）｜ **同步状态**：v0.17.0 Scenario 架构主审验收、查漏补缺、方案正式归档及 **3 个本机旧版 v6 世界包升级至 v7** 已全部完成（`wp_shuangti_xianzi` 已拆分为 2 个独立 Scenario，原 v6 文件备份于 `data/backups/pre-v017-worldpacks/`），临时 `SchemaVersionError` 跳过分支已全部清除、恢复严格零向后兼容门禁；**Git 未提交**；旧 `data/saves/` 与外层只读目录未改动。
-> **激活阶段**：v0.17.0 Scenario 架构已正式封板归档（`docs/design/` 无活跃 `[正在进行]` 方案）；下一阶段进入**《修仙：圣宗仙子是我小号》WorldPack 与专属预设创作**（可按新 Scenario 架构设计多个跨时期开局场景）。
-> **契约与方案同步**：`CONTEXT_AND_WORLDPACK_CONTRACT.md`、`ARCHITECTURE.md`、`docs/README.md`、`README.md`、`创作工坊资产Schema与开发规范.md`、`造梦工坊产品与创作手册.md`、`ST资产迁移与造梦工坊格式转换指南.md`、两份创作指南与 `.agents/skills/dreamforge-st-migrate/SKILL.md` **均已同步** v0.17.0 / WP=7 / SAVE=11 / JSON v6 / 26 项 Linter / 17 MCP 工具 / 150 路由 / `T1–T105`；**`[已完成]v0.17.0共享世界设定与独立开局场景Scenario架构设计方案.md`** 已迁入 `docs/design/archive/`。
+> **更新时间**：2026-12-31 13:55 ｜ **当前版本**：`DreamForge v0.17.0`（SAVE 11 / WORLDPACK 7 / CANON 1 / PRESET 5 / JSON v6 / 150 路由）｜ **同步状态**：Git 基线 `5f2b7eb`；本地已完成并选择性提交 **DreamForge 创作体系 v1.0（14 份指南 + 10 个 Skills + 总控方案 + 索引）**（含 GPT 两轮交叉审阅全部修订闭环；`AGENTS.md`、`package.json`、3 个 Wiki 参考原型脚本、`CHATGPT会话交接文档.md` 未混入提交，保留工作区供阶段二处理）。
+> **激活阶段**：**阶段一「DreamForge 创作体系 v1.0」已通过 GPT 复审并完成最终校订提交封板，等待用户决定下一阶段工作**。Wiki 内部工具修补、多 Agent 实验、真实小说试点与旗舰卡重制**全部延后**，待用户拍板后再启动。
+> **契约与方案同步（铁律 10 必检）**：`CONTEXT_AND_WORLDPACK_CONTRACT.md` **无需更新**（零引擎与通用契约改动，与 `v0.17.0` 一致）；`docs/design/` 一级目录含 1 份 `[正在进行]` 方案（`[正在进行]造梦工坊创作体系与原著Wiki规范建设方案.md`，阶段一 `[√]` 定稿、阶段二 9 项延期缺陷已逐项 `[ ]` 登记）与常驻契约/`archive/`。
 
 ## 1. 立即执行清单（Next Action）
-- [ ] **读原著与确定长线骨架**：只读读取 `../参考资料/创作素材/小说原著/修仙：圣宗仙子是我小号`（56 章，仅提炼设定、人物、势力与文风，**绝不照搬原著剧情**）。
-- [ ] **设计并编写原生 WorldPack JSON v6（非原著线）**：按已拍板设定构建——关闭 `referenceTimeline`、采用原著命名、核心机制 **`「一魂双体 · 单焦点随时切身」`**（原生 `customModules` `kv_map` + `epistemicFacts`）；跨时期多开局使用 `scenarios[]` 完整独立 `initialState` + `scenarioIds` 历史前提隔离。
-- [ ] **蒸馏文风并编写专属写作预设（Preset v5）**：在 `dreamforge-native` 通用预设基础上派生专属预设，兼顾前期「轻松稳健修仙 + 错位轻喜剧」质感与中后期剧情/情感互动空间。
-- [ ] **走通离线校验与 0 费试演闭环**：启用 `dreamforge-worldpack` 与 `dreamforge-preset-rules` 技能，用 `pnpm run df -- wp validate / import / lint / scenarios / simulate --scenario <id> --opening <id>` 完成导入、26 项体检 0 error 与每个场景/开场白的 0 费规则试演。
-- **待用户拍板（仅开工前确认）**：
-  - 开局时间点与切入场景（例如：初获双体/刚入宗门初期 vs 已有小号身份日常期），是否需要多个独立 Scenario；
-  - 前期之外打算预埋几条中长期势力格局或核心感情/冲突弧线（建议沿用《原创设定集创作方法论与范式指南》的混合模式：少量硬骨架 + 局势/人物驱动留白）。
+- [√] **阶段一 · DreamForge 创作体系 v1.0 文档与 Skills 最终定稿与封板提交**：
+  - **开篇核心理念与自由度**：在 A01 开篇置顶两条核心创作理念与三个锚点问题（世界是什么样的 / 哪些未来已决定 / 哪些未来由玩家与世界共同决定），并在 §1.4 确立全体系唯一规则分级（强制规则 / 条件性要求 / 推荐经验），白皮书 20 项审阅与 S1–S7 压测均支持合理标注 `N/A`。
+  - **统一虚构教学案例《风帆港纪事》**：跨 B02 / C01 / C02 / D02 统一章号（第 3 / 10 / 18 / 24 / 25 章）、三层次证据区分（文献记载事实 / 原著争议 / 白皮书裁决）与 `D-0001..D-0004` 编号；为第 24 章税关隶属关系分配独立事实 `F-0010` 并跨 C01/C02 对齐；D02 实战二严格区分原著双证冲突与白皮书 `D-0001` 裁决后的改编世界，实战三 `F-0005` 补齐追查行为证据（`EV-107` / `EV-108`）；修正 C01 模板 B 第 6 条反义笔误与实体消歧准确率分母（含归并与拆分，无决策标 `N/A`）。
+  - **修正引擎字段与能力边界**：D02 与 Skills 修正 `openLoops(kind: "clue")`、`activationPolicy` 与 `directoryVisibility` 区分、`wp simulate` 补齐 `<worldPackId>`、`initialStateOverrides` 实测表述、`active_body` 改指 `modules` 自定义视角键；C04 明确拆分 `simulate` 直接证明项与开场白/词条/关系最终占位符展开须走预览或隔离建档核验；C02 §3.2 确立双轨标注唯一真源并明确纯原创/无原著旧卡重制无需虚构 `F-xxxx`/`U-xxxx`；区分 B01 四层问题归因与 C04 五类阶段回退路由。
+  - **Wiki 规范彻底执行方式无关**：C01 正文移除对具体 CLI 的强制绑定并删除“覆盖全部负例”过度背书表述，现有脚本降级为可选参考附录；`dreamforge-creation-director` 明确四类来源前置成果表与 `N/A` 规则。
+  - **文档与导航同步**：`docs/README.md` 顶部新增「创作体系快捷导航（DreamForge Creation System v1.0）」，选择性提交仅含 v1.0 创作体系相关文件。
+- [ ] **阶段二 · 延后待办（等待用户拍板启动，本轮未动代码）**：
+  1. 已有离线参考原型 9 项已确认缺陷复核修补（完整台账见总控方案 §三 2.1：行序依赖、偏序汇合、阶段 1 缺失与跨章漏检、盲测冻结完整性、循环推断、时间区间倒置、读者视角泄露、间接溯源漏检、`F-0006` 夹具语义错配）；
+  2. 多 Agent 协作执行方式（逐章 + 专题 + 独立反证/语义审计）与单 Agent 对照实验设计；
+  3. 真实样章试点（含干净上下文盲测冻结与 7 项指标统计，产物放 `data/tmp/canon-wiki/`）。
+- [ ] **阶段三 · 延后待办**：全书 Wiki → 白皮书修订 → 独立新 ID 隔离重制旗舰世界包 → 隔离真模型实测 → 回填实战教材真实复盘 → 归档总控方案。
+- **待用户拍板**：无阻塞项；请用户决定下一阶段工作（是否启动阶段二 Wiki 工具修补与试点，或转入其他任务）。
 
-## 2. 本轮关键决策、避坑与环境真相（Decisions & Gotchas）
-- **v0.17.0 三层开局模型**：`WorldPack → WorldPackScenario（完整独立 initialState）→ WorldPackOpening（必填 scenarioId，仅保留 initialLocation / initialWeather 局部落点）`；彻底移除 `initialStateOverrides` 与顶层 `kv_store.initial_state`，`WORLDPACK_SCHEMA_VERSION = 7`、`SAVE_SCHEMA_VERSION = 11`、WorldPack JSON `version: 6`。
-- **场景可见性铁律**：实体 / 关系 / `storyDirectives` 的 `scenarioIds` 省略或 `[]` = 永久全场景共享（含未来新建场景）；非空仅限列出场景；**严禁把用户手动全选当前已有场景压缩成 `[]`**；`filterWorldPackForScenario` 在 Pass 0/2/3、Copilot、存档详情、导出、试演全链路裁剪。
-- **唯一开局解析入口**：`resolveScenarioOpeningState({ scenario, opening, meta, allEntities })` 供建档、`PATCH /opening` 第 0 回跨场景切换、`/simulate` 与前端预览同源调用；`/simulate` 传 `baseSaveId` 时强制继承原存档 `scenarioId`，冲突返回 `400 SIMULATE_BASE_SAVE_SCENARIO_MISMATCH`。
-- **删除场景 5 层保守守卫**：404 → `400 LAST_SCENARIO_PROTECTED` → `409 SCENARIO_IN_USE`（附 `referencingSaves`）→ `409 SCENARIO_EXCLUSIVE_ASSETS_EXIST`（附 `blockingAssets`，绝不自动剥离成共享 `[]`）→ 多共享资产安全剥离；每场景最后 1 条开场白受 `400 LAST_OPENING_IN_SCENARIO_PROTECTED` 保护。
-- **升格默认隔离当前场景**：`POST /api/saves/:id/promote-entity` 新增 `scenarioScope`，默认 `'current_scenario'` 写 `scenarioIds: [meta.scenarioId]`，仅显式 `'all_scenarios'` 写 `[]`，并入共享词条返回 `scopeWarning`。
-- **工具链**：`pnpm run df -- wp scenarios / upsert-scenario / delete-scenario / clone-scenario`、`simulate --scenario/--opening`；MCP 新增 `df_worldpack_scenarios`（工具总数 17）；`pnpm run upgrade:assets-v7` 离线升级（默认跳过含非空旧覆盖旧包并出报告，`--split-overrides` 输出独立新文件且不改原文件）。
-- **验证证据（全部 exit 0）**：`npx tsc --noEmit --noUnusedLocals`、`pnpm run verify:all`（含 `tsc`、`lint:worldpack`（3 个真实 v7 世界包全量 `PASS` / `0 error` / `0 SKIP`）、`verify-text-llm`、`verify-invariants` **`T1–T105`**（含真实 v7 `jiang_daren` 的 T11 / T29①）、`verify-batch-d`、`verify-lifecycle-hardening`、`verify-timeline-rollback`、`verify-memory-v2`、`verify-plugins`、`verify-phase3`（150 路由 + 真实 v7 皮肤）、`verify-phase4`（真实 v7 微件）、`vite build`）；`pnpm run test:studio-tools`（17 工具含 Scenario）；`pnpm run test:hypno-link`（R1-A~R1-F）；`pnpm run plugin:check`（1 插件）。**V2 隔离双端目检（`127.0.0.1:3799`）**：桌面 `1440×900` + 移动 `390×844` 全项通过（0 控制台报错、0 横向溢出）。
-- **二审修复要点**：修复 5 项 P0（`saves-promote.ts` 并入共享词条不劫持、`reconcileDeepDirectorCast` 补传 `scenarioId`、`/state-events` 与 `/manual-event` / `/repair` / `resyncTurnAftermath` / `rpcSavesGetState` / `GET /export` 统一走 `filterWorldPackForScenario`）与 P1/P2（`clone`/`POST /openings` ID 冲突 409、`scenarioIds: null` 清空、`storyDirectives[*].scenarioIds` 校验与保护、`SCENARIO_STATE_INVALID` 仅在 `storyPhases: true` 且 `phaseNames` 非空时校验成员、`upgrade-local-assets-v7.ts` `--out` 索引/禁原地覆盖/去重 ID/拆分同步地点大区天气、`studio-cli.ts` `--scenario`/`--opening`、`ScenarioScopeField` `useId()`、409 删除明细与本地剥离、建档自定义开场白场景选择、升格 `scenarioScope` UI、T92–T104 强化及 T93/T98/T104 断言对齐）。
-- **测试环境备忘**：本机 `data/worldpacks/*.worldpack.sqlite` 3 个世界包（`jiang_daren` 1 场景、`wp_mx4li06x_1a7fc4` 1 场景、`wp_shuangti_xianzi` 2 场景）已全部升级为 v7，临时 `SchemaVersionError` 跳过分支已从 `lint-worldpacks.ts` / `verify-invariants.ts` / `verify-phase3.ts` / `verify-phase4.ts` 全部移除，保持严格零向后兼容；旧 `SAVE=10` 存档未改动，仍由引擎强守卫拒绝。Coding Agent 内优先走 `Skills + pnpm run df` CLI；`GET /api/worldpacks` 返回键名为 `worldpacks`（小写 `p`）；`POST /api/worldpacks/:id/simulate` 区域覆写键为 `overrides.currentRegion`，场景/开场白键为 `scenarioId` / `openingId`。
+## 2. 关键决策、盲测隔离红线与避坑备忘
+
+### 2A. 三阶段推进纪律与核心架构共识（详见总控方案）
+- **三阶段顺序铁律**：先一次性完善创作规范/指南/教材/Skills → 再研究 Wiki 实现与执行方式 → 最后制卡并实测。禁止在文档体系定稿前穿插写代码、跑真实小说提取或重制角色卡。
+- **双支柱与 SSOT**：DreamForge 运行时引擎与创作体系并重；14 份指南 + 10 个 Skills 按 `总纲 / 专项方法论 / 操作规范 / 实战教材 / Skills` 分工，概念可跨文提及，强制规则唯一权威定义。
+- **三来源可组合 + 阶段 0 双轨解耦**：完全原创 / 原著改编 / 旧资产重制可组合汇合；`素材范围确定`（交阶段 1–2 产作品级公共 Wiki）与 `作品创作立项`（交阶段 3 产单次白皮书）互不污染。
+- **跨题材通用性与三档分级**：A01 §1.4 统一区分强制规则 / 条件性要求 / 推荐经验；统一“玩家缺席时的世界自主运转测试”；白皮书 0–9 维度与 20 项审阅按题材裁剪并允许显式 `N/A`；`protagonistMode` 与原著角色身份正交，且属 WorldPack 级元数据（切 `Scenario` 不能自动替换整套固定主角档案）。
+- **Wiki 执行方式无关**：语义理解由模型/人工负责，脚本负责精确校验；支持人工/单 Agent/多 Agent 并行与专题/反证/语义审计，严禁简单多数投票，一切回归原文证据；知识规范与具体脚本实现解耦。
+- **离线溯源与零运行时侵入**：`F-xxxx ↔ D-xxxx ↔ 资产 ID` 存离线 `asset-trace-map.json`；运行时 `WorldPack` 100% 纯净。
+
+### 2B. 盲测隔离红线与已验证工程边界
+- **盲测防泄密规则**：本交接档已彻底清空具体原著核验结论与预期答案；真实作品核验备忘与人工参考素材存放于 `.gitignore` 忽略目录 `data/tmp/canon-wiki/pilot-audit-notes.md`，**盲测执行者严禁读取**。
+- **两项前置源码核查真相（v0.17.0）**：① `WorldPackOpening`（`src/shared/types.ts:201-217`）仅含 `initialLocation? / initialWeather?`；`protagonistName / protagonistMode / defaultProtagonistProfile` 属 WorldPack 级元数据；② Pass 3 `nextOptions` 要求 5 项、解析宽容 `.slice(0, 6)`（`pass3-aftermath.ts:655,687-689,789,1227-1237`）。
+- **已顺手修正的既有文档笔误**：B01 两处过时版本号（`WorldPack v5`、`v0.16`）；ST 迁移指南误写 `quote_block`（源码 `TextRuleDisplayComponent` 实际为 6 种语义组件 + `sandbox_html`）；产品手册附录 C 旧基线 `SAVE 10 / WORLDPACK 6`。
+- **环境备忘**：PowerShell 操作含 `[...]` 路径必须用 `-LiteralPath`；外部只读原著目录严禁修改。
 
 ## 3. 关键文件锚点（File Pointers）
-- `docs/design/archive/[已完成]v0.17.0共享世界设定与独立开局场景Scenario架构设计方案.md` — 本轮方案（Batch 1–6、T91–T105 与验收均已 `[√]`，已封板归档）
-- `docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md` — 引擎 6 条数学不变量与契约 SSOT（已含 §4.14 Scenario 契约）
-- `docs/guides/创作工坊资产Schema与开发规范.md` — WorldPack JSON v6 / Scenario / Preset v5 / 26 项 Linter / CLI 与 MCP 规范
-- `docs/guides/原创设定集创作方法论与范式指南.md`、`docs/guides/长篇自由推演设定集创作实战指南.md` — 原创线创作总纲与跨时期 Scenario 拆法
-- `.agents/skills/dreamforge-worldpack/SKILL.md` / `dreamforge-preset-rules/SKILL.md` — 世界包（含 Scenario）与七槽写作预设专项技能
-- `src/shared/opening-state.ts`、`src/shared/worldpack-linter.ts`、`src/server/db/worldpack.ts`、`src/server/routes/worldpacks-editor.ts`、`src/web/components/WorldPackOpeningPanel.tsx` — 本轮核心落点
-- `scripts/suites/verify-invariants.ts`（T91–T105）、`scripts/suites/upgrade-local-assets-v7.ts`、`scripts/suites/verify-phase3.ts`（150 路由） — 本轮新增/更新门禁
-- `../参考资料/创作素材/小说原著/修仙：圣宗仙子是我小号` — 外部只读小说素材目录（严禁修改或提交入仓）
+- `docs/guides/造梦工坊设定集创作总纲与标准流程.md` — 总纲（A01，含 §1.4 三档规则分级与第八章 14 份指南 + 10 个 Skills 全景导航）
+- `docs/guides/原创设定集创作方法论与范式指南.md`、`docs/guides/原著改编类设定集创作方法论与范式指南.md`、`docs/guides/已有角色卡与世界书重制方法论.md` — 三大专项方法论（B01 / B02 / B03）
+- `docs/guides/原著事实提取与结构化Wiki构建规范.md`、`docs/guides/世界观白皮书编写与审阅规范.md`、`docs/guides/创作工坊资产Schema与开发规范.md`、`docs/guides/设定集质量验证与实测规范.md` — 四大操作规范（C01 / C02 / C03 / C04）
+- `docs/guides/长篇自由推演设定集创作实战指南.md`、`docs/guides/长篇原著改编设定集创作实战指南.md` — 两大脱敏实战教材（D01 / D02）
+- `docs/guides/造梦工坊产品与创作手册.md`、`docs/guides/ST资产迁移与造梦工坊格式转换指南.md`、`docs/guides/自定义UI面板SDK开发指南.md`、`docs/guides/应用插件开发指南.md` — 4 份配套指南
+- `.agents/skills/` — 10 个项目级 Skills（4 个创作 Skill + 3 个制作/迁移 Skill + 3 个扩展/工程 Skill）
+- `docs/README.md` — 顶部含「创作体系快捷导航（DreamForge Creation System v1.0）」
+- `docs/design/[正在进行]造梦工坊创作体系与原著Wiki规范建设方案.md` — 三阶段总控方案、SSOT 职责总账与阶段二 9 项延期缺陷台账
+- `scripts/suites/canon-wiki-lib.ts`、`canon-wiki-cli.ts`、`verify-canon-wiki.ts` — 既有离线参考原型（阶段二前保持不动）
+- `data/tmp/canon-wiki/pilot-audit-notes.md` — `.gitignore` 忽略目录下的核验备忘（**盲测执行者禁读**）
+- `docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md` — 引擎核心硬契约
 
 ## 4. 里程碑压缩表（Done Summary）
 | 阶段 | 交付物 | 状态 |
-| :--- | :--- | :--- |
-| v0.17.0 Scenario 架构 | 三层开局模型、`scenarioIds` 全链路过滤、150 路由、JSON v6、26 项 Linter、离线升级脚本、3 个本机包升 v7、前端 Scenario UI、T91–T105（已验收归档） | ✅ |
-| v0.16.0 插件与全站缺陷修复 | 应用插件宿主、`hypno-link` 移植、Batch 1–6 缺陷修复与术语统一归档 | ✅ |
-| 全仓工程化加固与局域网鉴权 | 日志死锁修复、`HttpOnly` Cookie 鉴权、Zod/500 脱敏、`constant` 移除、144 路由收口 | ✅ |
-| 产品书、资产规范与创作工具链 | 产品手册、Schema 规范、4 个创作 Skills、`df` CLI、MCP、`test:studio-tools` | ✅ |
-| 原创方法论、基线实测与四项修复 | 《原创方法论指南》v2、24 回合叙事基线报告、4 项通用引擎修复 + T90 | ✅ |
+| :--- | :--- | :---: |
+| 阶段一 · DreamForge 创作体系 v1.0 定稿 | 14 份指南 + 10 个 Skills + 总控/索引/交接同步 + GPT 审阅 18 项修订闭环 | ✅ 已定稿 |
+| Batch 1/2 前期成果 | 总纲、原著改编方法论、Wiki 规范与离线原型脚本（保留成果，工具链延后修补） | ✅ |
+| 第 3 步A · 白皮书初稿 | 旧版白皮书 Artifact（暂缓定稿，待后续 Wiki 审计修订） | ⏸ 暂缓 |
+| 第 2 步 · v0.17.0 Scenario 架构 | 三层开局模型、`scenarioIds` 过滤、150 路由、JSON v6、26 项 Linter、T91–T105（`5f2b7eb`） | ✅ |
+| 第 1 步 · 方法论与实战教材 | 原创方法论升级、脱敏对照实战教材、Skills 修订（`dcffc75`） | ✅ |
 
 ## 5. 新会话一键启动口令
-> `接手会话：按 HANDOFF.md 开始创作《修仙：圣宗仙子是我小号》非原著线 WorldPack 与专属写作预设，先向我确认开局切入点/Scenario 数量和中长期弧线数量`
+> `接手会话：只读 AGENTS.md 与 HANDOFF.md；本会话优先由用户决定是否启动阶段二（Wiki 工具修补与真实样章试点）或开展其他任务，先不直接改正式资产`"

@@ -1,6 +1,6 @@
 # SillyTavern 资产迁移与造梦工坊格式转换指南
 
-> **文档定位**：面向人类创作者及配备 `st-workshop` 技能的 AI Agent，速查如何将 SillyTavern 的**角色卡、世界书、MVU 变量、对话预设、正则脚本与内嵌前端 UI**，干净重构为造梦工坊（DreamForge）原生格式。
+> **文档定位**：面向人类创作者及配备 `st-workshop` / `dreamforge-st-migrate` 技能的 AI Agent，速查如何将 SillyTavern 的**角色卡、世界书、MVU 变量、对话预设、正则脚本与内嵌前端 UI**，干净重构为造梦工坊（DreamForge）原生格式。本指南对应 [造梦工坊设定集创作总纲与标准流程.md](./造梦工坊设定集创作总纲与标准流程.md) 三来源路径中的**旧资产重制/迁移分支**；若需先做旧卡六维审计与保留/提纯/补全/舍弃取舍决策，请先阅读 [已有角色卡与世界书重制方法论.md](./已有角色卡与世界书重制方法论.md)（本文负责 ST 字段级格式转换细则）。
 > **核心原则**：**“取其创作资产，舍其单 Pass 胶水”**——造梦工坊由 Pass 0–3 多段管线 + SQLite Event Sourcing 接管状态、记忆与流式正文，迁移时切忌把 ST 里为了绕过单 Pass 缺陷写的补丁原样搬运。
 > **适用基线**：`DreamForge v0.17.0`（`WorldPack v7` / `PresetDocument v5` / `Save v11`，支持 JSON 导入导出格式 `version: 6`）。
 
@@ -98,7 +98,7 @@ ST 预设中真正值钱的是**文风滤镜、去油腻校准卡、人物本心
    * 剥离模型偶发吐出的冗余尾注或残留标签 → `on_store`；
    * 仅给玩家看、但不想让下一轮 AI 看到以免复读的装饰/手打面板（如 `<df-ornament>`，可一键导入 `TEXT_RULE_COMPONENT_TEMPLATES`）→ `for_prompt`。
 3. **迁入 `for_display`（前端富文本美化）**：
-   * 时间地点定场条、系统 `【】` 提示、信息卡、聊天气泡、信件、折叠卡、引文块 → 优先匹配为引擎**7 种内置语义组件**（`scene_banner` / `system_callout` / `info_card` / `chat_bubble` / `letter` / `collapsible` / `quote_block`），流式渲染零闪烁且完美适配 3 套明暗主题；
+   * 时间地点定场条、系统 `【】` 提示、信息卡、聊天气泡、信件、折叠卡等 → 优先匹配为引擎 **6 种内置语义组件**（`scene_banner` / `system_callout` / `info_card` / `chat_bubble` / `letter` / `collapsible`），流式渲染零闪烁且完美适配 3 套明暗主题（加上隔离模板 `sandbox_html` 共 7 种 `TextRuleDisplayComponent`，详见 [创作工坊资产Schema与开发规范.md](./创作工坊资产Schema与开发规范.md)）；
    * 高度定制的 HTML/CSS 美化模板 → 迁入 `sandbox_html` 隔离模板渲染。
 
 ### 6. 内嵌脚本与专用前端 UI → 声明式皮肤 / 沙盒微件 / 应用插件

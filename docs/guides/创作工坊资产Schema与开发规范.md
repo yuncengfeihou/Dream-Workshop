@@ -3,7 +3,7 @@
 > **适用版本**：`DreamForge v0.17.0`\
 > **版本常量真源**：`SAVE_SCHEMA_VERSION = 11` / `WORLDPACK_SCHEMA_VERSION = 7` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5` / WorldPack 导入导出 JSON `version = 6` / 静态业务路由 `150` 条\
 > **源码真源**：[`worldpack-schemas.ts`](../../src/shared/worldpack-schemas.ts)、[`worldpack-initial-state.ts`](../../src/shared/worldpack-initial-state.ts)、[`worldpack-linter.ts`](../../src/shared/worldpack-linter.ts)、[`types.ts`](../../src/shared/types.ts)、[`text-rules.ts`](../../src/shared/text-rules.ts)、[`preset-engine.ts`](../../src/server/preset/preset-engine.ts)\
-> **文档定位**：面向**高级创作者与 AI Agent** 的精确字段契约、校验规则与 REST API 速查表。若需了解产品心智模型与交互流程，请先阅读 [造梦工坊产品与创作手册.md](./造梦工坊产品与创作手册.md)。
+> **文档定位**：面向**高级创作者与 AI Agent** 的精确字段契约、校验规则与 REST API 速查表（阶段 4 资产制作与转译唯一字段真源）。若需了解产品心智模型与交互流程，请先阅读 [造梦工坊产品与创作手册.md](./造梦工坊产品与创作手册.md)；总体创作架构与阶段契约见 [造梦工坊设定集创作总纲与标准流程.md](./造梦工坊设定集创作总纲与标准流程.md)；阶段 3 白皮书交接输入见 [世界观白皮书编写与审阅规范.md](./世界观白皮书编写与审阅规范.md)；阶段 5 验收规程见 [设定集质量验证与实测规范.md](./设定集质量验证与实测规范.md)。
 
 ---
 
@@ -733,6 +733,9 @@ pnpm run df -- plugin check plugins/my-plugin
 
 ## 关联指南
 
+- [造梦工坊设定集创作总纲与标准流程.md](./造梦工坊设定集创作总纲与标准流程.md) — 总体创作架构、阶段 0–5 交付契约与来源路径
+- [世界观白皮书编写与审阅规范.md](./世界观白皮书编写与审阅规范.md) — 阶段 3→4 标准交接包与 0–9 检查维度
+- [设定集质量验证与实测规范.md](./设定集质量验证与实测规范.md) — 阶段 4→5 三层验收与隔离真模型实测规范
 - [原创设定集创作方法论与范式指南.md](./原创设定集创作方法论与范式指南.md) — 面向创作者与 Agent 的三类创作路线、五层构建法、正反例与问题归因
 - [造梦工坊产品与创作手册.md](./造梦工坊产品与创作手册.md) — 面向人类创作者与玩家的产品全景与控场说明
 - [自定义UI面板SDK开发指南.md](./自定义UI面板SDK开发指南.md) — `uiExtensions` 沙盒微件与 `DreamForgeUI` SDK

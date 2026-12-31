@@ -2,8 +2,20 @@
 
 > **引擎版本**：`DreamForge v0.17.0`（`SAVE_SCHEMA_VERSION = 11` / `WORLDPACK_SCHEMA_VERSION = 7` / `CANON_SCHEMA_VERSION = 1` / `PRESET_SCHEMA_VERSION = 5` / WorldPack JSON `version = 6`，静态业务路由 `150` 条，服务端口 `127.0.0.1:3789`）
 > **当前状态**　v0.17.0 共享世界设定与独立开局场景 Scenario 架构已完成主审验收、查漏补缺与本机 3 个旧版 v6 世界包升级（升级至 v7，保持零向后兼容强守卫），方案已归档至 `docs/design/archive/`；历史里程碑：v0.16.0 应用插件系统已完成 Batch 1–6 施工、两轮独立复核（R-01 ~ R-38）、插件系统工程化补完（`PL-01 ~ PL-25` 全绿）以及首个全栈应用插件 `plugins/hypno-link/` 主审验收归档（`test:hypno-link` R1-A~R1-F 与 V2 双端实机目检通过）；已完成 2026-12-20 预设分离 / 定场格式移除 / 排序统一改造与全仓只读深度审计；《全站缺陷修复、交互打磨与术语统一施工方案》Batch 1–6 及 V1–V3 已全部完成，2026-12-22 经用户确认验收归档至 `docs/design/archive/`；《全仓工程化加固、局域网鉴权闭环与冗余清理施工方案》Batch 1–6、R1 及 V1–V3 亦已全部完成（V2 隔离双端浏览器实机核验通过），2026-12-22 经主审验收归档至 `docs/design/archive/`。
-> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[已完成]v0.17.0 共享世界设定与独立开局场景 Scenario 架构设计方案](./design/archive/%5B已完成%5Dv0.17.0共享世界设定与独立开局场景Scenario架构设计方案.md)（已归档） ｜ [[已完成]全仓工程化加固、局域网鉴权闭环与冗余清理施工方案](./design/archive/%5B已完成%5D全仓工程化加固、局域网鉴权闭环与冗余清理施工方案.md)（已归档） ｜ [[已完成]全站缺陷修复、交互打磨与术语统一施工方案](./design/archive/%5B已完成%5D全站缺陷修复、交互打磨与术语统一施工方案.md)（已归档） ｜ [[已完成]HYPNO-LINK 应用插件移植施工方案](./design/archive/%5B已完成%5DHYPNO-LINK应用插件移植施工方案.md)（已归档） ｜ [[已完成]应用界面与阅读体验调整施工方案](./design/archive/%5B已完成%5D应用界面与阅读体验调整施工方案.md)（已归档） ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
+> **活跃方案**　[常驻核心契约](./design/CONTEXT_AND_WORLDPACK_CONTRACT.md) ｜ [[正在进行]造梦工坊创作体系与原著Wiki规范建设方案](./design/%5B正在进行%5D造梦工坊创作体系与原著Wiki规范建设方案.md) ｜ [[已完成]v0.17.0 共享世界设定与独立开局场景 Scenario 架构设计方案](./design/archive/%5B已完成%5Dv0.17.0共享世界设定与独立开局场景Scenario架构设计方案.md)（已归档） ｜ [[已完成]全仓工程化加固、局域网鉴权闭环与冗余清理施工方案](./design/archive/%5B已完成%5D全仓工程化加固、局域网鉴权闭环与冗余清理施工方案.md)（已归档） ｜ [[已完成]全站缺陷修复、交互打磨与术语统一施工方案](./design/archive/%5B已完成%5D全站缺陷修复、交互打磨与术语统一施工方案.md)（已归档） ｜ [[已完成]HYPNO-LINK 应用插件移植施工方案](./design/archive/%5B已完成%5DHYPNO-LINK应用插件移植施工方案.md)（已归档） ｜ [[已完成]应用界面与阅读体验调整施工方案](./design/archive/%5B已完成%5D应用界面与阅读体验调整施工方案.md)（已归档） ｜ [[已完成]v0.16 应用插件系统架构与施工方案](./design/archive/%5B已完成%5D造梦工坊v0.16应用插件系统架构与施工方案.md)（已归档） ｜ [[已完成]v0.15 全局面具库、主角档案解耦与 User 占位符全链路施工方案](./design/archive/%5B已完成%5D造梦工坊v0.15全局面具库、主角档案解耦与User占位符全链路施工方案.md)（已归档） ｜ [[已完成]v0.14 创作工坊减负重组、开场白覆盖与叙事模式透明化](./design/archive/%5B已完成%5D造梦工坊v0.14创作工坊减负重组、开场白覆盖与叙事模式透明化施工方案.md)（已归档）
 > **工程边界**：所有本地测试与基准脚本遵循 [AGENTS.md](../AGENTS.md)，严禁修改外层只读参考目录 `../参考资料/` 与历史归档 `../SillyTavern资源归档/`。
+
+## 创作体系快捷导航（DreamForge Creation System v1.0）
+
+> **总入口**：先读 **[造梦工坊设定集创作总纲与标准流程.md](./guides/造梦工坊设定集创作总纲与标准流程.md)**（完整 14 份指南 + 10 个 Skills 实链总表与阅读导航见其第八章）。
+
+| 我要做什么 | 推荐阅读顺序 |
+| :--- | :--- |
+| **纯原创设定集** | [总纲 A01](./guides/造梦工坊设定集创作总纲与标准流程.md) → [原创方法论 B01](./guides/原创设定集创作方法论与范式指南.md) → [白皮书规范 C02](./guides/世界观白皮书编写与审阅规范.md) → [资产 Schema C03](./guides/创作工坊资产Schema与开发规范.md) → [质量验证 C04](./guides/设定集质量验证与实测规范.md) |
+| **长篇小说改编** | [总纲 A01](./guides/造梦工坊设定集创作总纲与标准流程.md) → [原著改编方法论 B02](./guides/原著改编类设定集创作方法论与范式指南.md) → [原著 Wiki 规范 C01](./guides/原著事实提取与结构化Wiki构建规范.md) → [白皮书规范 C02](./guides/世界观白皮书编写与审阅规范.md) → [原著实战指南 D02](./guides/长篇原著改编设定集创作实战指南.md) → [C03](./guides/创作工坊资产Schema与开发规范.md) / [C04](./guides/设定集质量验证与实测规范.md) |
+| **旧卡 / 世界书重制** | [总纲 A01](./guides/造梦工坊设定集创作总纲与标准流程.md) → [旧资产重制方法论 B03](./guides/已有角色卡与世界书重制方法论.md) → [ST 迁移指南](./guides/ST资产迁移与造梦工坊格式转换指南.md) → [C02](./guides/世界观白皮书编写与审阅规范.md) → [C03](./guides/创作工坊资产Schema与开发规范.md) / [C04](./guides/设定集质量验证与实测规范.md) |
+| **阶段 4 引擎资产制作** | [白皮书交接包 C02 §6](./guides/世界观白皮书编写与审阅规范.md) → [资产 Schema C03](./guides/创作工坊资产Schema与开发规范.md) → [自由推演实战指南 D01](./guides/长篇自由推演设定集创作实战指南.md) → Skills：dreamforge-worldpack / dreamforge-preset-rules |
+| **阶段 5 验收与排障** | [质量验证规范 C04](./guides/设定集质量验证与实测规范.md) → [原创方法论 B01 §9](./guides/原创设定集创作方法论与范式指南.md) → Skill：dreamforge-quality-verify |
 
 ---
 
@@ -11,21 +23,29 @@
 
 ```text
 造梦工坊/
-├── .agents/skills/                              # Agent 技能（工程审查 / 施工方案 / 世界包 / 预设规则 / 扩展插件 / ST 迁移）
+├── .agents/skills/                              # Agent 技能（10 个：流程统筹 / 原著Wiki / 白皮书 / 质量验收 / 世界包 / 预设规则 / ST 迁移 / 扩展 / 审查 / 施工方案）
 ├── ARCHITECTURE.md                              # 核心 6 层上下文架构与五层解耦蓝图
 ├── 造梦工坊及小说改编角色卡开发经验文档.md         # 造梦工坊与小说改编卡避坑、调优与实战主库
 └── docs/
     ├── README.md                                # [本文件] 文档与测试脚本总索引
     ├── guides/
+    │   ├── 造梦工坊设定集创作总纲与标准流程.md         # [A01 创作总纲] 双支柱定位、三来源可组合路径、阶段 0–5 交付契约、白皮书 0–9 维度、离线溯源与快速阅读导航（v1.0 定稿）
+    │   ├── 原创设定集创作方法论与范式指南.md         # [B01 专项方法论] 纯原创三类路线、五层构建、12 维底座、四类确定性、未知三分法与跑偏归因
+    │   ├── 原著改编类设定集创作方法论与范式指南.md     # [B02 专项方法论] 原著改编三层知识分离、六阶段流、三正交证据裁决、后期披露 4 情形与三视角历史切片（v1.0 定稿）
+    │   ├── 已有角色卡与世界书重制方法论.md             # [B03 专项方法论] 旧资产六维审计、保留/提纯/补全/舍弃四分法、混合重制三方对账与隔离对照验收（v1.0 定稿）
+    │   ├── 原著事实提取与结构化Wiki构建规范.md        # [C01 操作规范] 四主表两控制文件 Schema、三正交证据维度、偏序时间锚点、三视角切片、执行方式无关多视角协作与 7 指标口径（v1.0 定稿）
+    │   ├── 世界观白皮书编写与审阅规范.md             # [C02 操作规范] 0–9 检查维度裁剪矩阵、D-xxxx 稳定设计 ID、来源×范围双轨标注、阶段 3→4 交接包与 20 项审阅清单（v1.0 定稿）
+    │   ├── 创作工坊资产Schema与开发规范.md         # [C03 操作规范] WorldPack JSON v6、Preset v5、26 项 Linter、CLI/MCP 与 REST API 唯一字段真源
+    │   ├── 设定集质量验证与实测规范.md               # [C04 操作规范] 五维验收标准、三层递进验证、隔离真模型 S1–S7 压测情景、四层归因回退与标准报告模板（v1.0 定稿）
+    │   ├── 长篇自由推演设定集创作实战指南.md         # [D01 实战教材] 100% 原创脱敏《太虚双影录》8 大反例与改写对照教材
+    │   ├── 长篇原著改编设定集创作实战指南.md         # [D02 实战教材] 100% 虚构脱敏《风帆港纪事》7 大原著改编反例与改写对照教材（v1.0 定稿·教学版）
     │   ├── 造梦工坊产品与创作手册.md               # 面向玩家/创作者的产品全景手册（含《霜港雾灯》贯穿示例与附录）
-    │   ├── 原创设定集创作方法论与范式指南.md         # 面向创作者/Agent 的三类路线、五层世界构建、12维底座完备性、四类确定性、正反例与跑偏归因指南
-    │   ├── 长篇自由推演设定集创作实战指南.md         # 脱敏对照式实战教材（8 个制卡常见坑的初版→后果→改写→原语→验收全拆解）
-    │   ├── 创作工坊资产Schema与开发规范.md         # 面向创作者/Agent 的 WorldPack JSON v6、Preset v5、26项体检与 API 规范
-    │   ├── ST资产迁移与造梦工坊格式转换指南.md     # ST 世界书/预设/MVU 转 WorldPack/Preset 指南
-    │   ├── 自定义UI面板SDK开发指南.md              # v0.8 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
-    │   └── 应用插件开发指南.md                     # v0.16 应用插件开发指南：manifest、Server/Client SDK、生命周期与安全模式
+    │   ├── ST资产迁移与造梦工坊格式转换指南.md     # SillyTavern 角色卡/世界书/MVU/预设/正则/UI 提纯迁移细则（对应旧资产重制分支）
+    │   ├── 自定义UI面板SDK开发指南.md              # 沙盒微件 SDK：emitStateEvents / stageTurnPayload / action_popover / countDelta
+    │   └── 应用插件开发指南.md                     # 应用插件开发指南：manifest、Server/Client SDK、生命周期与安全模式
     ├── design/
     │   ├── CONTEXT_AND_WORLDPACK_CONTRACT.md # 【核心契约】造梦工坊上下文生命周期 6 条数学不变量、状态转换矩阵与 WorldPack 正交契约（含修改前五问）
+    │   ├── [正在进行]造梦工坊创作体系与原著Wiki规范建设方案.md # 【活跃方案】创作体系三阶段总控方案（阶段一 DreamForge 创作体系 v1.0 已定稿，阶段二/三延后）、SSOT 职责总账与延后待办登记
     │   └── archive/                           # 【已完成方案历史归档（27 份）】（更早期 v0.4.x 方案与讨论稿已入 Git 历史清理）
     │       ├── [已完成]v0.17.0共享世界设定与独立开局场景Scenario架构设计方案.md # 【2026-12-24 已验收归档】WorldPack → Scenario → Opening 三层独立开局架构、scenarioIds 隔离、150 路由、JSON v6 与 26 项 Linter（WP=7 / SAVE=11）
     │       ├── [已完成]全仓工程化加固、局域网鉴权闭环与冗余清理施工方案.md # 【2026-12-22 已验收归档】Batch 1–6：日志64KB死锁修复、局域网Cookie鉴权(方案A)、入参Zod与500脱敏、OPEN_LOOP局部更新、constant单源化、冗余路由/死代码清零、安全响应头与工作区React.lazy按需拆包（零Schema / 144路由）
@@ -80,6 +100,8 @@
 | `pnpm run verify:all` | `package.json` | 耗时随环境变化，含 Jev 探测 | **全量回归**　`tsc --noEmit` + `lint:worldpack` + `test:text-llm` + `invariants` + `batch-d` + `lifecycle` + `rollback` + `v2` + `test:plugins` + `phase3` + `phase4` + `vite build`。套件使用隔离目录与端口串行运行 |
 | `pnpm run plugin:check` | [check-plugin.ts](../scripts/suites/check-plugin.ts) | ~1s / 无 API | **应用插件静态检查**：目录与 `manifest.id` 大小写全等、Manifest Schema、入口存在性与安全相对路径、`node --check` 语法检查、禁区模式扫描（子进程/SQLite/浏览器存储/eval/allow-same-origin/宿主密钥）；可传 `plugins/<id>` 或 `plugins` 目录 |
 | `pnpm run df` | [studio-cli.ts](../scripts/suites/studio-cli.ts) | 即时 / 无模型费 | **创作工坊本地 CLI**：复用 [studio-bridge.ts](../scripts/suites/studio-bridge.ts)，支持离线校验（WorldPack JSON v6 / Preset v5）、插件脚手架与体检，以及通过 HTTP API 增量管理场景/词条/关系/开场白、运行 26 项 `lint` 与 0 费 `simulate`（支持 `--scenario` / `--opening`，不直连 SQLite） |
+| `pnpm run canon:wiki` | [canon-wiki-cli.ts](../scripts/suites/canon-wiki-cli.ts) | 即时 / 无模型费 | **原著 Wiki 通用离线 CLI**：复用 [canon-wiki-lib.ts](../scripts/suites/canon-wiki-lib.ts)，支持 `validate`（结构/权限隔离/原文短引逐字验真/偏序环检测/盲测冻结哈希）、`slice`（reader/objective/epistemic 三视角历史切片）、`render`（单源渲染 Markdown Wiki）与 `trace-impact`（离线溯源影响扫描） |
+| `pnpm run test:canon-wiki` | [verify-canon-wiki.ts](../scripts/suites/verify-canon-wiki.ts) | ~2s / 无模型费 | **原著 Wiki 参考原型脱敏夹具回归（T1–T12，可选参考原型）**：仅覆盖参考原型基本路径；独立审阅已确认的 9 项未覆盖缺陷登记于总控方案阶段二延期清单，待后续进入 Wiki 实施阶段再统一修补 |
 | `pnpm run mcp` | [studio-mcp.ts](../scripts/suites/studio-mcp.ts) | 常驻 stdio / 无模型费 | **零依赖 Stdio MCP Server**：暴露 17 个高内聚创作工坊工具（JSON-RPC 2.0 NDJSON，含 `df_worldpack_scenarios`），供 Claude Desktop / IDE Agent 安全操作创作工坊 |
 | `pnpm run test:studio-tools` | [verify-studio-tools.ts](../scripts/suites/verify-studio-tools.ts) | ~6s / 无模型费 | **创作工坊工具链隔离回归**：T-Bridge 离线校验与插件脚手架、T-CLI 子进程端到端、T-MCP 真实 stdin/stdout NDJSON 协议交互与鉴权 401 验证 |
 | `pnpm run test:plugins` | [verify-plugins.ts](../scripts/suites/verify-plugins.ts) | ~20s / 无真实模型费 | **v0.16 应用插件系统回归 PL-01 ~ PL-25**：事务 A 原子落盘、重放与到期、删回/重续/分叉/重抽场记/切开场白、媒体 Range 与孤儿清理、插件禁用/删除、心跳超时熔断、Copilot 并行附件、隔离与安全模式、两轮主审核补测（PL-23），以及工程化补完回归（PL-24 服务端 SDK 闭环/`plugin.state_updated`/`prose_done.pluginStates`/启用集过滤 与 PL-25 前端 Runtime SDK/`{ update, unmount }` 原地句柄/子模块语法检查）；全程隔离临时目录与本地 Mock LLM |

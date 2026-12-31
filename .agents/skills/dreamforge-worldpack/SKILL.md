@@ -12,6 +12,8 @@ description: >-
 本技能负责把创意或小说设定转化为高质量、可直接导入运行的 **WorldPack JSON v6**（`format: "dreamforge-worldpack-json"`, `version: 6`，含 `scenarios[]` 独立开局场景）。
 
 > **构思与设计方法真源**：[原创设定集创作方法论与范式指南.md](../../../docs/guides/原创设定集创作方法论与范式指南.md)（确定三类路线、五层构建、12 维底层完备性与留白边界）
+> **总体流程与来源路径**：[造梦工坊设定集创作总纲与标准流程.md](../../../docs/guides/造梦工坊设定集创作总纲与标准流程.md) ｜ **原著改编**：[原著改编类设定集创作方法论与范式指南.md](../../../docs/guides/原著改编类设定集创作方法论与范式指南.md) ｜ **旧卡重制**：[已有角色卡与世界书重制方法论.md](../../../docs/guides/已有角色卡与世界书重制方法论.md)
+> **阶段 3 白皮书交接输入**：[世界观白皮书编写与审阅规范.md](../../../docs/guides/世界观白皮书编写与审阅规范.md) ｜ **阶段 5 质量验收**：[设定集质量验证与实测规范.md](../../../docs/guides/设定集质量验证与实测规范.md)
 > **对照式实战教材**：[长篇自由推演设定集创作实战指南.md](../../../docs/guides/长篇自由推演设定集创作实战指南.md)（8 个脱敏反例拆解，避免偷薄设定、势力静态化、多开局串线与伪弧线）
 > **唯一字段真源**：[创作工坊资产Schema与开发规范.md](../../../docs/guides/创作工坊资产Schema与开发规范.md)（编写任何 JSON 字段前以此为准，切勿凭记忆猜字段名）
 
@@ -32,9 +34,9 @@ description: >-
      - `semantic`（默认）：配好 `shortHook`（15–25 字，供实时生成 L2 活体目录）、`card`（60–140 字语义摘要）、`content`（基因层详卡）。
    - **严禁把跨时间点易腐烂的未来经历写进共享静态词条正文**；严格区分**共享稳定基因**、**特定开局既成历史**（进对应开局初始状态）、**原著参考发展**（放 `canonArcHints`，仅供参考，**绝不自动等于当前存档事实**）与**当前存档实际经历**（交动态状态与历史记忆）。记住：**`minPhase` 仅证明阶段推进，绝不能证明某件具体历史已发生。**幕后真凶/秘密设 `directoryVisibility: "hidden"`（若为 ≤2 字短名，补 `triggers` 或 ≥3 字专属称号防 FTS 撞车）。
 3. **关系图谱、势力运转、弧线骨架与多开场白（按题材分级适用）**：
-   - *【长篇/群像/经营题材适用，双人日常或密室短篇可标记不适用】*：势力一势力一词条并满足「主角闭关半年仍能推进」测试（核心诉求/正在行动/利益冲突）；`relations` 保留配角彼此独立关系与现实两难；具象往事/人情旧债优先落为 `openLoops`（`dormant` 静置）；中长期弧线须含多步可查入口、多方立场分化与冷处理/绕路分支，而非一条定时触发提示。**严禁为凑检查表对轻题材硬塞无关势力、配角或旧债。**
+   - *【长篇/群像/经营题材适用，双人日常或密室短篇可标记不适用】*：势力一势力一词条并满足跨题材通用的「玩家缺席时的世界自主运转测试」（修仙长篇如“主角闭关半年”；核心诉求/正在行动/利益冲突）；`relations` 保留配角彼此独立关系与现实两难；具象往事/人情旧债优先落为 `openLoops`（`dormant` 静置）；**剧情驱动型**允许保留必经剧情约定，**自由推演型**中长期开放弧线须含多步可查入口、多方立场分化与冷处理/绕路分支（可拒绝/可绕开/可失败/可改向），而非一条定时触发提示。**严禁为凑检查表对轻题材硬塞无关势力、配角或旧债。**
    - 强绑定组合在 `relations` 设 `autoPull: true`，主角端点直接写 `{{user}}`。
-   - **共享世界设定 + 独立开局场景（Scenario）**：`scenarios[]` 至少 1 个，每个场景持有完整独立的 `initialState`（`world / protagonist / characters[*].cse / worldEntities / modules / openLoops / epistemicFacts` 全部独立）；`openings[]` 必填 `scenarioId` 绑定所属场景，仅保留 `initialLocation` / `initialWeather` 局部落点，正文支持 `{{user}}`；每个场景至少保留 1 条开场白；旧 `initialStateOverrides` 已彻底移除，严禁再用局部补丁拼跨时期起点。
+   - **共享世界设定 + 独立开局场景（Scenario）**：`scenarios[]` 至少 1 个，每个场景持有完整独立的 `initialState`（`world / protagonist / characters[*].cse / worldEntities / modules / openLoops / epistemicFacts` 全部独立）；`openings[]` 必填 `scenarioId` 绑定所属场景，仅保留 `initialLocation` / `initialWeather` 局部落点，正文支持 `{{user}}`；每个场景至少保留 1 条开场白；旧 `initialStateOverrides` 已彻底移除，严禁再用局部补丁拼跨时期起点。**边界提醒**：`protagonistName / protagonistMode / defaultProtagonistProfile` 属于 WorldPack 级元数据，不能仅靠切换 `Scenario` 自动替换整套固定主角档案；若需同历史多视角派生，请在离线构建层以「时期历史底稿 + 视角配置 → 派生多 Scenario + 差值校验」生成（可承载不同 `modules` 自定义状态键、`currentFocus / rankTitle / location / meters / characters`）。离线溯源映射（`F-xxxx ↔ D-xxxx ↔ 资产 ID`）保存在离线目录，不写入运行时 `WorldPack` 字段。
    - **场景可见性 `scenarioIds`**：共享稳定基因（世界公理 / 地理 / 通用机构）保持 `scenarioIds` 省略或 `[]`（永久全场景共享，含未来新建场景）；仅属某一时期的历史前提词条 / 关系 / `storyDirectives` 写 `scenarioIds: ["<场景 ID>"]`；**严禁把用户手动全选当前已有场景自动压缩成 `[]`**。
 4. **轻量玩法机制**：
    - 自定义模块 `customModules` 仅选 3 种扁平容器：`kv_map` / `metric_map` / `item_list`；无 `activeWhen` 且 `showInPrompt !== false` 的常驻模块控制在 **≤ 4 个**。
@@ -79,7 +81,7 @@ pnpm run df -- wp upsert-entity <worldPackId> ./entities.json
 
 **二级｜世界观一致性与开局隔离（所有相关作品强制）**
 - [ ] 已按题材完成基础设定底座核对（含力量上限、特殊机制高阶交互边界与「远处定框架，近处写细节」）；
-- [ ] `df wp simulate --scenario <id> --opening <id>` 验证每个场景/开场白的关键阶段/大区，且**对每个对外场景单独核验真实建档状态（`characters[*].cse.situational` / `openLoops` / `epistemicFacts` / `worldEntities` / `modules`）防串线污染**（明确标注：0 费试演不等同于真模型多回合实玩验收）。
+- [ ] `pnpm run df -- wp simulate <worldPackId> --scenario <id> --opening <id>` 验证每个场景/开场白的关键阶段/大区，且**对每个对外场景单独核验真实建档状态（`characters[*].cse.situational` / `openLoops` / `epistemicFacts` / `worldEntities` / `modules`）与活体目录防串线污染**；开场白正文、词条详文与关系文本的最终占位符展开须另行通过对应预览接口/界面预览或隔离新建存档检查（明确标注：0 费试演不等同于真模型多回合实玩验收）。
 
 **三级｜长篇 / 群像 / 势力经营创作经验（按题材适用，不适用项可显式标 `N/A`）**
-- [ ] 势力满足“闭关半年运转测试”，关系网含独立于主角的配角互连边，具体人情旧债已入 `openLoops`，中长期弧线具备多步骨架。
+- [ ] 涉及多方势力的作品满足“玩家缺席时的世界自主运转测试”（修仙长篇如“主角闭关半年”）；群像作品建议含独立于主角的配角互连边（参考经验 ≥1/3），具体人情旧债已入 `openLoops`，自由推演型开放弧线具备多步骨架。
