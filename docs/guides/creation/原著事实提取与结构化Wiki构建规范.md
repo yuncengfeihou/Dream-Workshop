@@ -58,7 +58,7 @@
 | 维度 | 字段名 | 允许枚举 | 含义与裁决纪律 |
 | :--- | :--- | :--- | :--- |
 | **① 原著证据性质**（原著以什么方式提供信息） | `evidence_type` | `narrator_statement` / `direct_event` / `character_observation` / `character_statement` / `character_speculation` / `rumor_or_document` | 描述原著中的信息来源。**注意**：`narrator_statement` 在限知叙事、不可靠叙述者或自由间接引语中也可能带有认知局限或刻意误导，不可在悬疑/第一人称等题材中无条件当成全知真理 |
-| **② 主张形成方式**（结论如何得到） | `derivation` | `explicit_text`（原文明示）/ `cross_evidence_inference`（跨证据归纳推断） | 模型基于多条线索归纳出的结论**绝不能独立充当原著证据**，必须可反查 `derived_from_fact_ids` 或至少 2 条原文证据；即使经高能力模型/人工复核认可，仍保留 `cross_evidence_inference` 属性，进入白皮书须显式裁决 |
+| **② 主张形成方式**（结论如何得到） | `derivation` | `explicit_text`（原文明示）/ `cross_evidence_inference`（跨证据归纳推断） | 模型基于多条线索归纳出的结论**绝不能独立充当原著证据**，必须可反查 `derived_from_fact_ids` 或至少 2 条不重复的有效 `support` 原文证据（`oppose`/`context` 或仅改 `evidence_id` 的重复引文不计入）；即使经高能力模型/人工复核认可，仍保留 `cross_evidence_inference` 属性，进入白皮书须显式裁决 |
 | **③ 核实状态**（当前可信度） | `verification` | `candidate`（待核实）/ `reviewed`（已核实）/ `disputed`（存在争议）/ `superseded`（已被勘误替代）/ `rejected`（已驳回） | 仅 `reviewed` 可进入客观世界视角 `activeFacts`；`disputed` 必须双证并存；`superseded` 必须指向 `superseded_by` 且保留旧证据 |
 
 ### 3.2 阶段 1 / 阶段 2 写权限与模型分工隔离
@@ -177,7 +177,7 @@
 | `domain` | enum | 13 类之一 |
 | `derivation` | enum | `explicit_text` 或 `cross_evidence_inference` |
 | `evidence_type` | enum | 6 类原著证据性质（主证据性质；单条证据各自也带 `evidence_type`） |
-| `evidence` | CanonicalEvidence[] | 证据数组（`explicit_text` 至少 1 条 `support`；`cross_evidence_inference` 若 `derived_from_fact_ids` 为空则至少 2 条证据） |
+| `evidence` | CanonicalEvidence[] | 证据数组（`explicit_text` 至少 1 条 `support`；`cross_evidence_inference` 若 `derived_from_fact_ids` 为空则至少 2 条不重复的有效 `support` 原文证据，`oppose`/`context` 及仅改 `evidence_id` 的重复引文不计入） |
 | `derived_from_fact_ids` | `F-*[]`? | 跨证据归纳所依赖的原始事实 ID 列表（强制可反查） |
 | `verification` | enum | `candidate \| reviewed \| disputed \| superseded \| rejected` |
 | `superseded_by` | `F-*`? | `verification === "superseded"` 时必填，指向新事实 ID |
@@ -185,6 +185,7 @@
 | `effective_time` | object | `{ "valid_from": ..., "valid_until": ... }` 偏序生效区间（见 §6.1；允许 `unknown`） |
 | `inclusion_reasons` | enum[] | 5 条纳入判据，至少 1 项 |
 | `notes` | string? | 复核备注 |
+| `reader_summary` | string? | 可选：读者披露视角无剧透摘要（存在未披露后文证据、勘误或争议时优先使用；缺省时脚本以已披露原文短引兜底） |
 
 #### ③ `canonical/state_changes.jsonl`
 记录一切随时间演化的状态、关系、资源、位置、角色认知与伏笔生命周期变迁（**追加式历史，绝不覆写过去**）：
@@ -203,13 +204,14 @@
 | `disclosed_in_chapter` | string | 文本披露章节 |
 | `occurred_at` | TemporalPoint | 偏序发生点（见 §6.1） |
 | `evidence` | CanonicalEvidence[] | 至少 1 条证据 |
+| `reader_summary` | string? | 可选：读者披露视角无剧透摘要（缺省时脚本以已披露原文短引兜底） |
 
 #### ④ `canonical/unresolved.jsonl`
 伏笔与未决事项严格拆分 **内容类型（6 类）** 与 **生命周期状态（5 种）**：
 
 - `item_type`（6 类）：`unresolved_event`（未决事件）/ `promise_debt`（承诺与债务）/ `anomaly`（异常现象）/ `future_foreshadow`（未来预告）/ `suspected_hook`（疑似伏笔）/ `canon_doubt`（原著疑点或笔误）
 - `initial_lifecycle_status` 及后续变迁（5 种）：`open`（未解决）/ `progressed`（有进展）/ `resolved`（已解决）/ `invalidated`（已失效）/ `disputed`（存疑）；后续每次状态转变追加一条 `category: "unresolved_lifecycle"` 的 `state_changes` 记录，供历史切片还原任意时期状态。
-- 字段：`unresolved_id`、`item_type`、`title`、`detail`、`related_entity_ids`、`introduced_at`（`TemporalPoint`）、`disclosed_in_chapter`、`initial_lifecycle_status`、`evidence[]`。
+- 字段：`unresolved_id`、`item_type`、`title`、`detail`、`related_entity_ids`、`introduced_at`（`TemporalPoint`）、`disclosed_in_chapter`、`initial_lifecycle_status`、`evidence[]`；可选 `reader_title`（读者披露视角无剧透标题，存在未披露后文变更或证据时优先使用，缺省时脚本以已披露原文短引兜底）。
 
 ### 4.6 离线多对多溯源映射：`asset-trace-map.json`
 
@@ -305,7 +307,7 @@
 
 | 视角 | 必填参数 | 判定规则 |
 | :--- | :--- | :--- |
-| **原著披露视角 (`reader`)** | `chapterId` | 仅看 `chapter.order <= queryOrder` 已向读者披露的内容：返回当时已知的 `disclosedFacts`（即使该事实在后文被 `superseded`，在披露当时仍如实呈现）、`disclosedStateChanges` 与当时已披露的 `disclosedUnresolved` 状态 |
+| **原著披露视角 (`reader`)** | `chapterId` | 仅看 `chapter.order <= queryOrder` 已向读者披露的内容：返回当时已知的 `disclosedFacts`（即使该事实在后文被 `superseded`，在披露当时仍如实呈现）、`disclosedStateChanges` 与当时已披露的 `disclosedUnresolved` 状态。防剧透边界：未披露替代事实前不暴露 `superseded`，反证证据未披露前不暴露 `disputed`；真相未披露前遮蔽 `epistemic_change.epistemic_status`；主 `evidence_type` 仅由已披露证据推导；跨证据归纳须待全部上游或双支撑证据披露后才曝光；存在未披露后文/争议时摘要与标题优先使用 `reader_summary`/`reader_title`，缺省一律以已披露原文短引兜底（严禁回落全知 `summary`/`title`）；同章同证据行多条生命周期变更按偏序极大元判定，不可比时标 `uncertain`，绝不按 ID 伪造先后 |
 | **客观世界视角 (`objective`)** | `anchorId` | 在偏序图上评估 `effective_time` 与状态变迁：`reviewed` 且确定生效 → `activeFacts`；`disputed` → `disputedFacts`；不可比/未知/`candidate` → `uncertainFacts`；按主体聚合截至 `anchorId` 的资源/关系/位置确定状态 `entityStates` 与 `unresolvedStates`；`superseded` 旧事实仅入 `supersededHistory` 不污染活跃态 |
 | **角色认知视角 (`epistemic`)** | `anchorId` + `characterId` | 按偏序回放该角色截至 `anchorId` 的 `epistemic_change` 历史，按 `target_fact_id` 输出其最新认知状态（`believes_true / believes_false / misunderstands / suspects / unaware / confirmed`）与依据 `change_id`；不可比并行认知放入 `uncertainBeliefs`；从未出现该角色认知记录的 `target_fact_id` 视为尚未获知（`unaware`/未记录） |
 
@@ -403,16 +405,22 @@ pnpm run canon:wiki -- trace-impact --dir <wikiDir> --facts F-0001,F-0002 --unre
 
 | 错误码 | 级别 | 含义 |
 | :--- | :---: | :--- |
-| `STAGE1_PERMISSION_VIOLATION` | error | 阶段 1 文件出现阶段 2 越权字段（如 `valid_from / verification / derivation`） |
+| `STAGE1_PERMISSION_VIOLATION` | error | 阶段 1 文件出现阶段 2 越权字段（含嵌套 `evidence` 内字段，如 `valid_from / verification / derivation / stance`） |
+| `STAGE1_FILE_MISSING` | error | 阶段 1 章节目录或四张必填 JSONL 文件缺失 |
+| `STAGE1_CROSS_CHAPTER_REF` | error | 阶段 1 记录的 `disclosed_in_chapter` 或 `evidence.chapter_id` 指向非所属章 |
 | `QUOTE_NOT_FOUND` | error | 原文短引不是 `line_start..line_end` 切片内的精确连续子串 |
 | `LINE_OUT_OF_RANGE` | error | `line_start` 或 `line_end` 越界或 `line_start > line_end` |
 | `CHAPTER_HASH_MISMATCH` | error | 章节原文文件内容与 `manifest.json` 登记的 `sha256` 不一致 |
-| `BLIND_FREEZE_TAMPERED` | error | 盲测冻结后的阶段 1 文件被修改，哈希与 `blind_test_freeze` 不一致 |
+| `BLIND_FREEZE_TAMPERED` | error | 盲测冻结后的阶段 1 文件被修改、缺失、非法路径或哈希与 `blind_test_freeze` 不一致 |
+| `BLIND_FREEZE_INCOMPLETE` | error | 盲测冻结缺少必填文件哈希、目录内存在未冻结额外文件或引用了未知章节 |
 | `TIMELINE_CYCLE_ERROR` | error | `timeline_anchors.json` 偏序边存在环路或 `before` 指向同期等价类 |
-| `SCHEMA_VALIDATION_ERROR` | error | 记录不满足 Zod Schema 或业务约束（如归纳无依据、悬空引用、重复 ID） |
-| `TRACE_FACT_REQUIRES_REVIEW` | warning | 活跃设计条目引用了 `disputed / superseded / rejected` 事实或缺失 ID |
+| `INFERENCE_CYCLE_ERROR` | error | `derived_from_fact_ids` 存在自引用或循环依赖链 |
+| `INVALID_TIME_RANGE` | error | `effective_time`（`valid_from` 晚于/等于严格截止 `valid_until`）或 `between` 区间倒置/空区间 |
+| `DISCLOSURE_ORDER_INVALID` | error | 事实/实体/变更/未决的披露章节早于全部引文所在章节 |
+| `SCHEMA_VALIDATION_ERROR` | error | 记录不满足 Zod Schema 或业务约束（如归纳无依据、悬空引用、重复 ID、`superseded_by` 环） |
+| `TRACE_FACT_REQUIRES_REVIEW` | warning | 活跃设计条目直接或经派生链间接引用了 `disputed / superseded / rejected` 事实或缺失 ID |
 
-仓库附带脱敏夹具脚本 `pnpm run test:canon-wiki`（`scripts/suites/verify-canon-wiki.ts`）仅用于验证参考原型的基本路径；独立审阅已发现多项未覆盖缺陷（行序依赖、偏序汇合、阶段 1 缺失与跨章漏检、冻结完整性、循环推断、时间区间倒置、读者视角泄露、间接依赖漏检及夹具 `F-0006` 语义错配），均已逐项登记于总控方案阶段二延期清单，待后续进入 Wiki 实施阶段再统一复核修补。
+仓库附带脱敏夹具脚本 `pnpm run test:canon-wiki`（`scripts/suites/verify-canon-wiki.ts`）覆盖 T1–T20：既有 12 组基础路径与 8 组缺陷回归（行序无关、偏序汇合恢复、阶段 1 缺失与跨章引用、盲测冻结完整性、循环归纳、时间区间倒置、读者视角结构/摘要防剧透、间接影响传导），独立审阅登记的 9 项原型缺陷已于阶段二 2.1 逐项修补；真实样章试点与多 Agent 对照实验仍待阶段二 2.2–2.3 实证。
 
 ---
 
@@ -442,6 +450,6 @@ pnpm run canon:wiki -- trace-impact --dir <wikiDir> --facts F-0001,F-0002 --unre
 
 ## 实证与实现边界声明
 
-- **已验证事实**：本规范定义的离线参考原型脚本（`scripts/suites/canon-wiki-*.ts`）此前已通过 `typecheck` 与 12 组脱敏夹具单测（T1–T12，覆盖原文短引验真、阶段 1 权限隔离、偏序不可比与环检测、三视角切片及基础负例），证明数据结构与切片算法具备可机械执行的雏形；但后续独立审阅已发现多项未覆盖缺陷，全部登记于总控方案阶段二延期清单（不声称覆盖全部负例）。
+- **已验证事实**：本规范定义的离线参考原型脚本（`scripts/suites/canon-wiki-*.ts`）已在独立 hoisted 验收副本通过 `typecheck` 与 20 组脱敏夹具回归（T1–T20）：既有基础路径外，已修补独立审阅登记的 9 项缺陷（行序无关、偏序汇合恢复、阶段 1 缺失/跨章引用、盲测冻结完整性、循环归纳、时间区间倒置、读者视角结构/摘要防剧透、间接影响传导与夹具语义对齐），证明数据结构与切片算法可机械执行。
 - **推荐方法论与操作规范**：四主表两控制文件 Schema、三正交证据维度、执行方式无关的多视角阅读模式与 7 项指标口径。
-- **尚待实证内容**：真实长篇小说样章试点、不同执行方式（单 Agent vs 多 Agent 专题/反证对照）的质量增益，以及离线参考原型脚本的人工复核与全部延期缺陷修补，均留待文档体系审定后的阶段二再行推进。
+- **尚待实证内容**：真实长篇小说样章试点、不同执行方式（逐级增量 A/B/C 对照）的质量增益，以及规范回填 B02/D02，均留待阶段二 2.2–2.3 实测推进。

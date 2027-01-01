@@ -1,12 +1,12 @@
 # 浮生绘（Fusheng）创作体系与原著 Wiki 规范建设方案
 
-> **文档状态**：`[正在进行]`（阶段一「DreamForge 创作体系 v1.0 文档与 Skills」已通过 GPT 交叉审阅并完成最终集中修订定稿；阶段二、三延后待用户拍板启动）
+> **文档状态**：`[正在进行]`（阶段一 `1.1–1.9` 已全部完成；阶段二 `2.1` 已完成并通过独立 hoisted 副本实测，`2.2` 对照实验方案待拍板启动）
 > **适用基线**：`DreamForge v1.0.0`（`SAVE=1 / WP=1 / CANON=1 / PRESET=1`，WorldPack JSON `version = 1`；**零引擎源码与 SQLite Schema 变更**）
 > **核心定位与最新推进顺序**：按用户最新明确优先级，实行 **「先一次性完善全部创作规范、方法论、指南、实战教材与配套 Skills → 再研究 Wiki 内部实现/执行方式与工具链修补 → 最后正式重制作品并实测」** 三段式路线。
 > **阶段一 v1.0 初次交付边界**：
 > - 不改动 `src/` 引擎运行时与任何 SQLite Schema，不改 `CONTEXT_AND_WORLDPACK_CONTRACT.md`；
-> - 不改动已有 `scripts/suites/canon-wiki-*.ts`、`verify-canon-wiki.ts` 与 `package.json`（已有代码成果全部保留，审查发现的工具链问题登记为延期事项）；
-> - 暂不开展真实小说章节提取、多 Agent 调度平台研究或旗舰角色卡重制；
+> - 阶段一交付不改动 `scripts/suites/canon-wiki-*.ts`、`verify-canon-wiki.ts` 与 `package.json`；阶段二 2.1 仅修补离线参考原型脚本与脱敏回归套件（零引擎运行时侵入）；
+> - 暂不开展真实小说章节提取、自研多 Agent 调度系统或旗舰角色卡重制；
 > - 含版权原文短引的离线产物与核验备忘统一存放于 `.gitignore` 忽略目录 `data/tmp/canon-wiki/`，严禁提交入通用仓库。
 
 ---
@@ -27,7 +27,7 @@
 
 ---
 
-## 二、全量文档与 Skills 权威职责对照表（现行导航 · 14 份指南 + 11 个 Skills）
+## 二、全量文档与 Skills 权威职责对照表（现行导航 · 14 份指南 + 12 个 Skills）
 
 | 编号 | 文档 / 技能 | 路径 | 类别 | 当前状态 | 唯一权威管辖范围（SSOT） |
 | :---: | :--- | :--- | :---: | :---: | :--- |
@@ -57,6 +57,7 @@
 | S09 | `dreamforge-audit` | [.agents/skills/dreamforge-audit/SKILL.md](../../.agents/skills/dreamforge-audit/SKILL.md) | 工程 Skill | ✅ 已生效 | 方案与源码/应用专项审查 |
 | S10 | `dreamforge-exec-spec` | [.agents/skills/dreamforge-exec-spec/SKILL.md](../../.agents/skills/dreamforge-exec-spec/SKILL.md) | 工程 Skill | ✅ 已生效 | 第三方编程 Agent 精确施工方案编写 |
 | S11 | `dreamforge-creation-principles` | [创作共识](../../.agents/skills/dreamforge-creation-principles/SKILL.md) | 创作 Skill | [√] 已补充 | 复盘与维护经确认的原则、取舍和反例 |
+| S12 | `st-card-lessons` | [经验沉淀](../../.agents/skills/st-card-lessons/SKILL.md) | 工程 Skill | [√] 已补充 | 提炼、去重并双轨归档制卡与引擎调优踩坑经验 |
 
 ---
 
@@ -74,21 +75,22 @@
 
 - [√] **1.9** 阶段一后续维护，补充创作共识与案例，按读者任务分目录，增加 S11、文档校验与基准库预检。V1 保留初次交付时的范围与数量。
 
-### 阶段二｜Wiki 执行方式研究、工具链修补与真实样章试点（⏸ 延后待启动）
-> 下列待办尚未启动。阶段一后的文档整理与只读检查不计入 Wiki 实现进度。
-- [ ] **2.1 已有离线原型脚本人工复核与延期缺陷修补（仅登记，暂不修改脚本）**：
-  - [ ] 1. JSONL 文件排列顺序影响历史切片还原结果（行序依赖）；
-  - [ ] 2. 偏序时间线并行分支汇合后的状态恢复错误；
-  - [ ] 3. 阶段 1 缺失 JSONL 文件及跨章悬空/越界引用漏检；
-  - [ ] 4. 盲测冻结（`blind_test_freeze`）完整性漏检；
-  - [ ] 5. 跨证据归纳 `derived_from_fact_ids` 未拦截无原文依据的循环/自引用推断；
-  - [ ] 6. 生效时间区间 `effective_time`（`valid_from` 晚于 `valid_until`）倒置未拦截；
-  - [ ] 7. `reader` 读者视角历史切片部分场景泄露未来信息；
-  - [ ] 8. `trace-impact` 漏检经由派生/替代关系传导的间接依赖条目；
-  - [ ] 9. `scripts/suites/verify-canon-wiki.ts` 夹具 `F-0006`（“陆衡在南岛追踪线索”）引文与语义错配。
-  - [ ] 进入阶段二后逐项修复并补齐对应脱敏夹具回归，复核 `canon-wiki-*.ts` 全部逻辑。
-- [ ] **2.2 Wiki 执行方式选择与多 Agent 对照实验设计**：对比人工 / 单 Agent / 多 Agent（逐章提取 + 专题研究 + 独立查漏与反证/语义审计）在真实样章上的 7 项指标表现（含第 24 章独立干净上下文盲测冻结）；决定是否扩展自动化调度工具。
-- [ ] **2.3 真实样章试点与规范回填**：在 `data/tmp/canon-wiki/` 执行试点、统计 7 项指标并回填 B02/D02 实证段落。
+### 阶段二｜Wiki 执行方式研究、工具链修补与真实样章试点（🔨 进行中 · 2.1 已完工）
+> 2.1 已按独立 hoisted 验收副本实测通过；2.2 对照实验与 2.3 真实样章试点待拍板启动。
+- [√] **2.1 已有离线原型脚本人工复核与延期缺陷修补**：
+  - [√] 1. JSONL 文件排列顺序影响历史切片还原结果（行序依赖）；
+  - [√] 2. 偏序时间线并行分支汇合后的状态恢复错误（覆盖实体状态、伏笔生命周期与角色认知）；
+  - [√] 3. 阶段 1 缺失 JSONL 文件及跨章悬空/越界引用漏检；
+  - [√] 4. 盲测冻结（`blind_test_freeze`）完整性漏检；
+  - [√] 5. 跨证据归纳 `derived_from_fact_ids` 未拦截无原文依据的循环/自引用推断；
+  - [√] 6. 生效时间区间 `effective_time`（`valid_from` 晚于 `valid_until`）倒置未拦截；
+  - [√] 7. `reader` 读者视角历史切片部分场景泄露未来信息（覆盖结构字段与摘要文本）；
+  - [√] 8. `trace-impact` 漏检经由派生/替代关系传导的间接依赖条目；
+  - [√] 9. `scripts/suites/verify-canon-wiki.ts` 夹具 `F-0006`（“陆衡在南岛追踪线索”）引文与语义错配。
+  - [√] 已逐项补齐脱敏负例回归（T11 修正 + T13–T20），复核 `canon-wiki-*.ts` 全部逻辑并在独立 hoisted 副本跑绿 `test:canon-wiki`、`typecheck`、`test:docs`。
+  - [√] 完成 Codex 独立复核 4 项补修：① `reader` 防剧透全口径（统一 `visibleFacts`/`visibleFactIds` 关联可见性，无 `reader_summary`/`reader_title` 时一律短引兜底、证据性质仅由已披露证据推导、归纳待双支撑/上游齐备后曝光，并补入 C01 契约）；② 同章同证据行 6 种排列行序无关（改用偏序极大元，不凭 ID 伪造先后）；③ `cross_evidence_inference` 有效支撑口径（拒绝全 oppose、1 support+1 oppose、重复同引文刷条数）；④ `trace-impact` 排除查询起点回环并保留双向替代传导。
+- [ ] **2.2 Wiki 执行方式选择与多 Agent 对照实验设计**：遵循「数据规范严谨、制作流程极简」与反过度设计原则（主 Agent / 平台原生子代理 + Skill + C01 + 本地确定性脚本 + manifest 断点续作，不建自研调度框架、不接引擎运行时；每批 1–3 章、每 5–10 章合并仅作试点推荐参数，子代理模型遵循铁律 11）。复用同一份基础提取成果依次冻结 A/B/C 快照以减少模型随机差异，在相同样章、同一人工独立参考基线与 C01 §9.2 七项指标下逐级增量对比：**A 组**（逐章提取 + 脚本校验 + 常规整合，不额外做独立反向查漏）、**B 组**（A + 独立复核者先独立读原文形成候选再查漏与语义复核，明确与模板 B 区分防重叠）、**C 组**（B + 题材裁剪专题研究与针对性反证），同步统计新增有效知识、耗时、Token 消耗与人工干预量；严格区分人工独立参考基线与 AI 参考基线，严禁简单多数投票。
+- [ ] **2.3 真实样章试点与规范回填**：在 `data/tmp/canon-wiki/` 执行试点（4 常规章 + 1 独立盲测章，先冻结 `blind_test_freeze` 再核查），统计 7 项指标并回填 B02/D02 实证段落。
 
 ### 阶段三｜以完整新方法论重制旗舰世界包并实测反哺（⏸ 延后待启动）
 - [ ] **3.1** 全书 Wiki 提取与白皮书修订（按新 C01/C02/B03 规范执行）

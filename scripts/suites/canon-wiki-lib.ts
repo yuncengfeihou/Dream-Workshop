@@ -112,6 +112,13 @@ export const STAGE1_FORBIDDEN_KEYS = [
   'derived_from_fact_ids',
 ] as const
 
+export const STAGE1_REQUIRED_FILES = [
+  'entities.jsonl',
+  'facts.jsonl',
+  'state_changes.jsonl',
+  'unresolved.jsonl',
+] as const
+
 // ==================== 2. 控制文件与时间 Schema ====================
 
 export const ManifestSchema = z.object({
@@ -280,6 +287,31 @@ export const CanonicalEvidenceSchema = z.object({
 })
 export type CanonicalEvidence = z.infer<typeof CanonicalEvidenceSchema>
 
+export function countDistinctSupportEvidence(evidence: CanonicalEvidence[]): number {
+  const supports = evidence
+    .filter((ev) => ev.stance === 'support' && ev.quote.trim().length > 0)
+    .sort(
+      (a, b) =>
+        a.chapter_id.localeCompare(b.chapter_id) ||
+        a.line_start - b.line_start ||
+        a.line_end - b.line_end ||
+        a.quote.trim().localeCompare(b.quote.trim()) ||
+        a.evidence_id.localeCompare(b.evidence_id),
+    )
+  const distinct: CanonicalEvidence[] = []
+  for (const ev of supports) {
+    const dup = distinct.some(
+      (prev) =>
+        prev.chapter_id === ev.chapter_id &&
+        prev.quote.trim() === ev.quote.trim() &&
+        prev.line_start <= ev.line_end &&
+        ev.line_start <= prev.line_end,
+    )
+    if (!dup) distinct.push(ev)
+  }
+  return distinct.length
+}
+
 export const CanonicalEntitySchema = z.object({
   entity_id: EntityIdSchema,
   canonical_name: z.string().min(1),
@@ -309,6 +341,7 @@ export const CanonicalFactSchema = z.object({
   effective_time: EffectiveTimeSchema,
   inclusion_reasons: z.array(InclusionReasonSchema).min(1),
   notes: z.string().optional(),
+  reader_summary: z.string().min(1).optional(),
 })
 export type CanonicalFact = z.infer<typeof CanonicalFactSchema>
 
@@ -327,6 +360,7 @@ export const CanonicalStateChangeSchema = z.object({
   disclosed_in_chapter: z.string().min(1),
   occurred_at: TemporalPointSchema,
   evidence: z.array(CanonicalEvidenceSchema).min(1),
+  reader_summary: z.string().min(1).optional(),
 })
 export type CanonicalStateChange = z.infer<typeof CanonicalStateChangeSchema>
 
@@ -340,6 +374,7 @@ export const CanonicalUnresolvedSchema = z.object({
   disclosed_in_chapter: z.string().min(1),
   initial_lifecycle_status: LifecycleStatusSchema,
   evidence: z.array(CanonicalEvidenceSchema).min(1),
+  reader_title: z.string().min(1).optional(),
 })
 export type CanonicalUnresolved = z.infer<typeof CanonicalUnresolvedSchema>
 
@@ -699,6 +734,106 @@ export function evaluatePointAtAnchor(
   return { status: 'uncertain', reason: 'between_range_incomparable' }
 }
 
+export function isTemporalPointStrictlyBefore(
+  a: TemporalPoint,
+  b: TemporalPoint,
+  graph: TimelineGraph,
+): boolean {
+  const upperBound = (pt: TemporalPoint): { anchor: string; strict: boolean } | null => {
+    if (pt.kind === 'at' || pt.kind === 'concurrent') return { anchor: pt.anchor_id, strict: false }
+    if (pt.kind === 'before') return { anchor: pt.anchor_id, strict: true }
+    if (pt.kind === 'between') return { anchor: pt.end_anchor_id, strict: false }
+    return null
+  }
+  const lowerBound = (pt: TemporalPoint): { anchor: string; strict: boolean } | null => {
+    if (pt.kind === 'at' || pt.kind === 'concurrent') return { anchor: pt.anchor_id, strict: false }
+    if (pt.kind === 'after') return { anchor: pt.anchor_id, strict: true }
+    if (pt.kind === 'between') return { anchor: pt.start_anchor_id, strict: true }
+    return null
+  }
+  const up = upperBound(a)
+  const lo = lowerBound(b)
+  if (!up || !lo) return false
+  if (!graph.hasAnchor(up.anchor) || !graph.hasAnchor(lo.anchor)) return false
+  const rel = graph.compare(up.anchor, lo.anchor)
+  if (up.strict || lo.strict) {
+    return rel === 'before' || rel === 'same_or_concurrent'
+  }
+  return rel === 'before'
+}
+
+export function compareTemporalPoints(
+  a: TemporalPoint,
+  b: TemporalPoint,
+  graph: TimelineGraph,
+): CompareResult {
+  if (isTemporalPointStrictlyBefore(a, b, graph)) return 'before'
+  if (isTemporalPointStrictlyBefore(b, a, graph)) return 'after'
+  if (
+    (a.kind === 'at' || a.kind === 'concurrent') &&
+    (b.kind === 'at' || b.kind === 'concurrent') &&
+    graph.compare(a.anchor_id, b.anchor_id) === 'same_or_concurrent'
+  ) {
+    return 'same_or_concurrent'
+  }
+  return 'incomparable'
+}
+
+export function sortChangesTopologically<
+  T extends { change_id: string; occurred_at: TemporalPoint },
+>(changes: T[], graph: TimelineGraph): T[] {
+  const sorted = [...changes].sort((a, b) => a.change_id.localeCompare(b.change_id))
+  const n = sorted.length
+  if (n <= 1) return sorted
+  const adj: number[][] = Array.from({ length: n }, () => [])
+  const inDegree: number[] = new Array<number>(n).fill(0)
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue
+      if (isTemporalPointStrictlyBefore(sorted[i].occurred_at, sorted[j].occurred_at, graph)) {
+        adj[i].push(j)
+        inDegree[j]++
+      }
+    }
+  }
+  const ready: number[] = []
+  for (let i = 0; i < n; i++) {
+    if (inDegree[i] === 0) ready.push(i)
+  }
+  const result: T[] = []
+  const used = new Set<number>()
+  while (ready.length > 0) {
+    ready.sort((a, b) => sorted[a].change_id.localeCompare(sorted[b].change_id))
+    const cur = ready.shift()!
+    if (used.has(cur)) continue
+    used.add(cur)
+    result.push(sorted[cur])
+    for (const nxt of adj[cur]) {
+      inDegree[nxt]--
+      if (inDegree[nxt] === 0) ready.push(nxt)
+    }
+  }
+  if (result.length < n) {
+    for (let i = 0; i < n; i++) {
+      if (!used.has(i)) result.push(sorted[i])
+    }
+  }
+  return result
+}
+
+export function findMaximalChanges<
+  T extends { change_id: string; occurred_at: TemporalPoint },
+>(changes: T[], graph: TimelineGraph): T[] {
+  const sorted = [...changes].sort((a, b) => a.change_id.localeCompare(b.change_id))
+  return sorted.filter(
+    (cand, idx) =>
+      !sorted.some(
+        (other, j) =>
+          j !== idx && isTemporalPointStrictlyBefore(cand.occurred_at, other.occurred_at, graph),
+      ),
+  )
+}
+
 // ==================== 7. 全库校验引擎 ====================
 
 export interface ValidateOptions {
@@ -759,7 +894,17 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
 
   const chapterTextById = new Map<string, string>()
   const chapterOrderById = new Map<string, number>()
+  const seenChapterIds = new Set<string>()
+  const seenChapterOrders = new Set<number>()
   for (const ch of manifest.chapters) {
+    if (seenChapterIds.has(ch.chapter_id)) {
+      addError('DUPLICATE_ID', 'manifest.json', `重复 chapter_id: ${ch.chapter_id}`, undefined, ch.chapter_id)
+    }
+    seenChapterIds.add(ch.chapter_id)
+    if (seenChapterOrders.has(ch.order)) {
+      addError('SCHEMA_VALIDATION_ERROR', 'manifest.json', `重复章节 order: ${ch.order}`, undefined, ch.chapter_id)
+    }
+    seenChapterOrders.add(ch.order)
     chapterOrderById.set(ch.chapter_id, ch.order)
     const absCh = path.resolve(wikiDir, ch.file)
     if (!fs.existsSync(absCh)) {
@@ -782,11 +927,79 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
     }
   }
 
+  if (manifest.stage1_completed) {
+    for (const chId of manifest.stage1_completed) {
+      if (!chapterOrderById.has(chId)) {
+        addError(
+          'CHAPTER_NOT_FOUND',
+          'manifest.json',
+          `stage1_completed 引用未知章节: ${chId}`,
+          undefined,
+          chId,
+        )
+      }
+    }
+  }
+
+  const listFilesRecursive = (dir: string, base: string): string[] => {
+    const out: string[] = []
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        out.push(...listFilesRecursive(abs, base))
+      } else {
+        out.push(path.relative(base, abs).replace(/\\/g, '/'))
+      }
+    }
+    return out
+  }
+
   // 7.2 Blind-test freeze hash verification
   if (manifest.blind_test_freeze) {
     for (const [chapterId, freeze] of Object.entries(manifest.blind_test_freeze)) {
+      if (!chapterOrderById.has(chapterId)) {
+        addError(
+          'BLIND_FREEZE_INCOMPLETE',
+          'manifest.json',
+          `blind_test_freeze 引用了未在 manifest.chapters 登记的章节: ${chapterId}`,
+          undefined,
+          chapterId,
+        )
+      }
+      if (Number.isNaN(Date.parse(freeze.frozen_at))) {
+        addError(
+          'SCHEMA_VALIDATION_ERROR',
+          'manifest.json',
+          `盲测冻结 ${chapterId} 的 frozen_at 不是有效时间: ${freeze.frozen_at}`,
+          undefined,
+          chapterId,
+        )
+      }
+      const expectedPrefix = `stage1/${chapterId}/`
+      const chapterStage1Abs = path.resolve(wikiDir, 'stage1', chapterId)
       for (const [fileRel, expectedHash] of Object.entries(freeze.files)) {
+        const normalizedRel = fileRel.replace(/\\/g, '/')
         const abs = path.resolve(wikiDir, fileRel)
+        const relToChapter = path.relative(chapterStage1Abs, abs)
+        const isSafePath =
+          !fileRel.includes('\\') &&
+          !fileRel.startsWith('/') &&
+          !fileRel.startsWith('./') &&
+          !fileRel.split('/').includes('..') &&
+          !path.isAbsolute(fileRel) &&
+          normalizedRel.startsWith(expectedPrefix) &&
+          !relToChapter.startsWith('..') &&
+          !path.isAbsolute(relToChapter)
+        if (!isSafePath) {
+          addError(
+            'BLIND_FREEZE_TAMPERED',
+            'manifest.json',
+            `盲测冻结 ${chapterId} 包含非法路径: ${fileRel}`,
+            undefined,
+            chapterId,
+          )
+          continue
+        }
         if (!fs.existsSync(abs)) {
           addError('BLIND_FREEZE_TAMPERED', 'manifest.json', `盲测冻结文件缺失: ${fileRel}`, undefined, chapterId)
           continue
@@ -800,6 +1013,32 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
             undefined,
             chapterId,
           )
+        }
+      }
+      for (const reqName of STAGE1_REQUIRED_FILES) {
+        const reqRel = `stage1/${chapterId}/${reqName}`
+        if (!(reqRel in freeze.files)) {
+          addError(
+            'BLIND_FREEZE_INCOMPLETE',
+            'manifest.json',
+            `盲测冻结 ${chapterId} 缺少必填阶段 1 文件哈希: ${reqRel}`,
+            undefined,
+            chapterId,
+          )
+        }
+      }
+      if (fs.existsSync(chapterStage1Abs) && fs.statSync(chapterStage1Abs).isDirectory()) {
+        const diskFiles = listFilesRecursive(chapterStage1Abs, wikiDir)
+        for (const diskRel of diskFiles) {
+          if (!(diskRel in freeze.files)) {
+            addError(
+              'BLIND_FREEZE_INCOMPLETE',
+              diskRel,
+              `盲测冻结目录 ${chapterId} 存在未纳入冻结清单的额外文件: ${diskRel}`,
+              undefined,
+              chapterId,
+            )
+          }
         }
       }
     }
@@ -830,8 +1069,22 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
             addError('DUPLICATE_ID', 'timeline_anchors.json', `重复 anchor_id: ${a.anchor_id}`, undefined, a.anchor_id)
           }
           seenAnchors.add(a.anchor_id)
+          if (a.disclosed_in_chapter && !chapterOrderById.has(a.disclosed_in_chapter)) {
+            addError(
+              'CHAPTER_NOT_FOUND',
+              'timeline_anchors.json',
+              `锚点 ${a.anchor_id} 的 disclosed_in_chapter 未知: ${a.disclosed_in_chapter}`,
+              undefined,
+              a.anchor_id,
+            )
+          }
         }
+        const seenEdgeIds = new Set<string>()
         for (const e of anchorDoc.edges) {
+          if (seenEdgeIds.has(e.edge_id)) {
+            addError('DUPLICATE_ID', 'timeline_anchors.json', `重复 edge_id: ${e.edge_id}`, undefined, e.edge_id)
+          }
+          seenEdgeIds.add(e.edge_id)
           if (!seenAnchors.has(e.from_anchor_id) || !seenAnchors.has(e.to_anchor_id)) {
             addError(
               'SCHEMA_VALIDATION_ERROR',
@@ -869,57 +1122,222 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
 
   // 7.4 Stage 1 validation
   const stage1Root = path.join(wikiDir, 'stage1')
-  if (fs.existsSync(stage1Root)) {
-    const chapterDirs = fs
-      .readdirSync(stage1Root, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => d.name)
-      .sort()
-    const targetDirs = options.stage1OnlyChapter
-      ? chapterDirs.filter((d) => d === options.stage1OnlyChapter)
-      : chapterDirs
-    stats.stage1Chapters = targetDirs.length
+  const existingStage1Dirs = fs.existsSync(stage1Root)
+    ? fs
+        .readdirSync(stage1Root, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+    : []
 
-    for (const chId of targetDirs) {
-      const chDir = path.join(stage1Root, chId)
-      const filesSpec: Array<{ name: string; schema: z.ZodTypeAny; idKey: string }> = [
-        { name: 'entities.jsonl', schema: Stage1EntitySchema, idKey: 'entity_id' },
-        { name: 'facts.jsonl', schema: Stage1FactSchema, idKey: 'fact_id' },
-        { name: 'state_changes.jsonl', schema: Stage1StateChangeSchema, idKey: 'change_id' },
-        { name: 'unresolved.jsonl', schema: Stage1UnresolvedSchema, idKey: 'unresolved_id' },
-      ]
-      for (const spec of filesSpec) {
-        const fp = path.join(chDir, spec.name)
-        if (!fs.existsSync(fp)) continue
-        const label = relPath(fp)
-        const parsed = readJsonlLines(fp)
-        if (!parsed.ok) {
-          addError('JSONL_PARSE_ERROR', label, parsed.error)
+  let targetDirs: string[]
+  if (options.stage1OnlyChapter) {
+    if (!chapterOrderById.has(options.stage1OnlyChapter)) {
+      addError(
+        'CHAPTER_NOT_FOUND',
+        'manifest.json',
+        `stage1 指定章节未在 manifest.chapters 登记: ${options.stage1OnlyChapter}`,
+        undefined,
+        options.stage1OnlyChapter,
+      )
+    }
+    targetDirs = [options.stage1OnlyChapter]
+  } else {
+    const targetSet = new Set<string>([...existingStage1Dirs, ...(manifest.stage1_completed ?? [])])
+    targetDirs = Array.from(targetSet).sort()
+  }
+  stats.stage1Chapters = targetDirs.length
+
+  const filesSpecMap: Record<
+    (typeof STAGE1_REQUIRED_FILES)[number],
+    { schema: z.ZodTypeAny; idKey: string }
+  > = {
+    'entities.jsonl': { schema: Stage1EntitySchema, idKey: 'entity_id' },
+    'facts.jsonl': { schema: Stage1FactSchema, idKey: 'fact_id' },
+    'state_changes.jsonl': { schema: Stage1StateChangeSchema, idKey: 'change_id' },
+    'unresolved.jsonl': { schema: Stage1UnresolvedSchema, idKey: 'unresolved_id' },
+  }
+
+  for (const chId of targetDirs) {
+    if (!chapterOrderById.has(chId)) {
+      addError(
+        'CHAPTER_NOT_FOUND',
+        'manifest.json',
+        `阶段 1 章节未在 manifest.chapters 登记: ${chId}`,
+        undefined,
+        chId,
+      )
+    }
+    const chDir = path.join(stage1Root, chId)
+    if (!fs.existsSync(chDir) || !fs.statSync(chDir).isDirectory()) {
+      addError('STAGE1_FILE_MISSING', `stage1/${chId}`, `缺少阶段 1 章节目录: stage1/${chId}`)
+      continue
+    }
+    const s1EntityIds = new Set<string>()
+    const s1FactIds = new Set<string>()
+    const s1UnresolvedIds = new Set<string>()
+    const s1EntityRecs: Array<{ line: number; data: z.infer<typeof Stage1EntitySchema>; id: string }> = []
+    const s1FactRecs: Array<{ line: number; data: z.infer<typeof Stage1FactSchema>; id: string }> = []
+    const s1ChangeRecs: Array<{ line: number; data: z.infer<typeof Stage1StateChangeSchema>; id: string }> = []
+    const s1UnresolvedRecs: Array<{ line: number; data: z.infer<typeof Stage1UnresolvedSchema>; id: string }> = []
+
+    for (const fileName of STAGE1_REQUIRED_FILES) {
+      const spec = filesSpecMap[fileName]
+      const fp = path.join(chDir, fileName)
+      const label = relPath(fp)
+      if (!fs.existsSync(fp)) {
+        addError('STAGE1_FILE_MISSING', label, `阶段 1 缺少必填文件: ${fileName}`, undefined, chId)
+        continue
+      }
+      const parsed = readJsonlLines(fp)
+      if (!parsed.ok) {
+        addError('JSONL_PARSE_ERROR', label, parsed.error)
+        continue
+      }
+      const seenIds = new Set<string>()
+      for (const rec of parsed.records) {
+        const rid = typeof rec.raw[spec.idKey] === 'string' ? (rec.raw[spec.idKey] as string) : undefined
+        if (rid) {
+          if (seenIds.has(rid)) {
+            addError('DUPLICATE_ID', label, `重复 ID: ${rid}`, rec.line, rid)
+          }
+          seenIds.add(rid)
+        }
+        // Permission check FIRST so violations surface clearly (top-level + nested evidence)
+        const forbiddenFound = new Set<string>()
+        for (const k of STAGE1_FORBIDDEN_KEYS) {
+          if (k in rec.raw) forbiddenFound.add(k)
+        }
+        const rawEvidence = rec.raw.evidence
+        if (rawEvidence !== null && typeof rawEvidence === 'object' && !Array.isArray(rawEvidence)) {
+          const evObj = rawEvidence as Record<string, unknown>
+          for (const k of STAGE1_FORBIDDEN_KEYS) {
+            if (k in evObj) forbiddenFound.add(`evidence.${k}`)
+          }
+        }
+        if (forbiddenFound.size > 0) {
+          addError(
+            'STAGE1_PERMISSION_VIOLATION',
+            label,
+            `阶段 1 记录禁止写入阶段 2 越权字段: ${Array.from(forbiddenFound).join(', ')}`,
+            rec.line,
+            rid,
+          )
+        }
+        const schemaRes = spec.schema.safeParse(rec.raw)
+        if (!schemaRes.success) {
+          addError('SCHEMA_VALIDATION_ERROR', label, formatZodIssues(schemaRes.error), rec.line, rid)
           continue
         }
-        for (const rec of parsed.records) {
-          const rid = typeof rec.raw[spec.idKey] === 'string' ? (rec.raw[spec.idKey] as string) : undefined
-          // Permission check FIRST so violations surface clearly
-          const forbiddenFound = STAGE1_FORBIDDEN_KEYS.filter((k) => k in rec.raw)
-          if (forbiddenFound.length > 0) {
-            addError(
-              'STAGE1_PERMISSION_VIOLATION',
-              label,
-              `阶段 1 记录禁止写入阶段 2 越权字段: ${forbiddenFound.join(', ')}`,
-              rec.line,
-              rid,
-            )
-          }
-          const schemaRes = spec.schema.safeParse(rec.raw)
-          if (!schemaRes.success) {
-            addError('SCHEMA_VALIDATION_ERROR', label, formatZodIssues(schemaRes.error), rec.line, rid)
-            continue
-          }
-          const val = schemaRes.data as { evidence?: { chapter_id: string; line_start: number; line_end: number; quote: string } }
-          if (val.evidence) {
-            checkEvidenceQuote(label, rec.line, rid ?? 'stage1', val.evidence)
+        const val = schemaRes.data as {
+          disclosed_in_chapter: string
+          evidence: {
+            chapter_id: string
+            line_start: number
+            line_end: number
+            quote: string
+            speaker_entity_id?: string
+            target_entity_id?: string
           }
         }
+        if (val.disclosed_in_chapter !== chId) {
+          addError(
+            'STAGE1_CROSS_CHAPTER_REF',
+            label,
+            `阶段 1 记录 disclosed_in_chapter=${val.disclosed_in_chapter} 与所属章 ${chId} 不一致`,
+            rec.line,
+            rid,
+          )
+        }
+        if (val.evidence.chapter_id !== chId) {
+          addError(
+            'STAGE1_CROSS_CHAPTER_REF',
+            label,
+            `阶段 1 记录 evidence.chapter_id=${val.evidence.chapter_id} 与所属章 ${chId} 不一致`,
+            rec.line,
+            rid,
+          )
+        }
+        checkEvidenceQuote(label, rec.line, rid ?? 'stage1', val.evidence)
+        if (fileName === 'entities.jsonl' && rid) {
+          s1EntityIds.add(rid)
+          s1EntityRecs.push({ line: rec.line, data: val as z.infer<typeof Stage1EntitySchema>, id: rid })
+        } else if (fileName === 'facts.jsonl' && rid) {
+          s1FactIds.add(rid)
+          s1FactRecs.push({ line: rec.line, data: val as z.infer<typeof Stage1FactSchema>, id: rid })
+        } else if (fileName === 'state_changes.jsonl' && rid) {
+          s1ChangeRecs.push({ line: rec.line, data: val as z.infer<typeof Stage1StateChangeSchema>, id: rid })
+        } else if (fileName === 'unresolved.jsonl' && rid) {
+          s1UnresolvedIds.add(rid)
+          s1UnresolvedRecs.push({ line: rec.line, data: val as z.infer<typeof Stage1UnresolvedSchema>, id: rid })
+        }
+      }
+    }
+
+    // Stage 1 intra-chapter reference integrity checks
+    for (const { line, data, id } of s1EntityRecs) {
+      if (data.evidence.speaker_entity_id && !s1EntityIds.has(data.evidence.speaker_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/entities.jsonl`, `speaker_entity_id 不存在于本章阶段 1 实体: ${data.evidence.speaker_entity_id}`, line, id)
+      }
+      if (data.evidence.target_entity_id && !s1EntityIds.has(data.evidence.target_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/entities.jsonl`, `target_entity_id 不存在于本章阶段 1 实体: ${data.evidence.target_entity_id}`, line, id)
+      }
+    }
+    for (const { line, data, id } of s1FactRecs) {
+      if (!s1EntityIds.has(data.subject_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/facts.jsonl`, `subject_entity_id 不存在于本章阶段 1 实体: ${data.subject_entity_id}`, line, id)
+      }
+      if (data.evidence.speaker_entity_id && !s1EntityIds.has(data.evidence.speaker_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/facts.jsonl`, `speaker_entity_id 不存在于本章阶段 1 实体: ${data.evidence.speaker_entity_id}`, line, id)
+      }
+      if (data.evidence.target_entity_id && !s1EntityIds.has(data.evidence.target_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/facts.jsonl`, `target_entity_id 不存在于本章阶段 1 实体: ${data.evidence.target_entity_id}`, line, id)
+      }
+    }
+    for (const { line, data, id } of s1ChangeRecs) {
+      if (!s1EntityIds.has(data.subject_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/state_changes.jsonl`, `subject_entity_id 不存在于本章阶段 1 实体: ${data.subject_entity_id}`, line, id)
+      }
+      if (data.object_entity_id && !s1EntityIds.has(data.object_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/state_changes.jsonl`, `object_entity_id 不存在于本章阶段 1 实体: ${data.object_entity_id}`, line, id)
+      }
+      if (data.evidence.speaker_entity_id && !s1EntityIds.has(data.evidence.speaker_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/state_changes.jsonl`, `speaker_entity_id 不存在于本章阶段 1 实体: ${data.evidence.speaker_entity_id}`, line, id)
+      }
+      if (data.evidence.target_entity_id && !s1EntityIds.has(data.evidence.target_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/state_changes.jsonl`, `target_entity_id 不存在于本章阶段 1 实体: ${data.evidence.target_entity_id}`, line, id)
+      }
+      if (data.category === 'epistemic_change') {
+        if (!data.target_fact_id || !s1FactIds.has(data.target_fact_id)) {
+          addError('DANGLING_REF', `stage1/${chId}/state_changes.jsonl`, `epistemic_change 必须引用本章阶段 1 有效 target_fact_id（当前: ${data.target_fact_id ?? '<空>'}）`, line, id)
+        }
+        if (!data.epistemic_status) {
+          addError('SCHEMA_VALIDATION_ERROR', `stage1/${chId}/state_changes.jsonl`, `epistemic_change 必须填写 epistemic_status`, line, id)
+        }
+      } else if (data.target_fact_id && !s1FactIds.has(data.target_fact_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/state_changes.jsonl`, `target_fact_id 不存在于本章阶段 1 事实: ${data.target_fact_id}`, line, id)
+      }
+      if (data.category === 'unresolved_lifecycle') {
+        if (!data.unresolved_id || !s1UnresolvedIds.has(data.unresolved_id)) {
+          addError('DANGLING_REF', `stage1/${chId}/state_changes.jsonl`, `unresolved_lifecycle 必须引用本章阶段 1 有效 unresolved_id`, line, id)
+        }
+        if (!data.lifecycle_status) {
+          addError('SCHEMA_VALIDATION_ERROR', `stage1/${chId}/state_changes.jsonl`, `unresolved_lifecycle 必须填写 lifecycle_status`, line, id)
+        }
+      } else if (data.unresolved_id && !s1UnresolvedIds.has(data.unresolved_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/state_changes.jsonl`, `unresolved_id 不存在于本章阶段 1 未决: ${data.unresolved_id}`, line, id)
+      }
+    }
+    for (const { line, data, id } of s1UnresolvedRecs) {
+      for (const rid of data.related_entity_ids) {
+        if (!s1EntityIds.has(rid)) {
+          addError('DANGLING_REF', `stage1/${chId}/unresolved.jsonl`, `related_entity_ids 引用不存在于本章阶段 1 实体: ${rid}`, line, id)
+        }
+      }
+      if (data.evidence.speaker_entity_id && !s1EntityIds.has(data.evidence.speaker_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/unresolved.jsonl`, `speaker_entity_id 不存在于本章阶段 1 实体: ${data.evidence.speaker_entity_id}`, line, id)
+      }
+      if (data.evidence.target_entity_id && !s1EntityIds.has(data.evidence.target_entity_id)) {
+        addError('DANGLING_REF', `stage1/${chId}/unresolved.jsonl`, `target_entity_id 不存在于本章阶段 1 实体: ${data.evidence.target_entity_id}`, line, id)
       }
     }
   }
@@ -983,11 +1401,116 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
     const factMap = new Map(facts.map((f) => [f.fact_id, f]))
     const unresolvedIds = new Set(unresolveds.map((u) => u.unresolved_id))
 
+    const checkEvidenceEntityRefs = (
+      fileLabel: string,
+      line: number,
+      id: string,
+      evidence: CanonicalEvidence[],
+    ): void => {
+      for (const ev of evidence) {
+        if (ev.speaker_entity_id && !entityIds.has(ev.speaker_entity_id)) {
+          addError('DANGLING_REF', fileLabel, `evidence.speaker_entity_id 不存在: ${ev.speaker_entity_id}`, line, id)
+        }
+        if (ev.target_entity_id && !entityIds.has(ev.target_entity_id)) {
+          addError('DANGLING_REF', fileLabel, `evidence.target_entity_id 不存在: ${ev.target_entity_id}`, line, id)
+        }
+      }
+    }
+
+    const checkDisclosureOrder = (
+      fileLabel: string,
+      line: number,
+      id: string,
+      disclosedChapter: string,
+      evidence: CanonicalEvidence[],
+    ): void => {
+      if (evidence.length === 0) return
+      const disclosedOrder = chapterOrderById.get(disclosedChapter)
+      if (disclosedOrder === undefined) return
+      const evOrders: number[] = []
+      for (const ev of evidence) {
+        const o = chapterOrderById.get(ev.chapter_id)
+        if (o === undefined) return
+        evOrders.push(o)
+      }
+      const minEvOrder = Math.min(...evOrders)
+      if (minEvOrder > disclosedOrder) {
+        addError(
+          'DISCLOSURE_ORDER_INVALID',
+          fileLabel,
+          `${id}: 披露章节 ${disclosedChapter} (order=${disclosedOrder}) 早于全部证据所在章节最小 order=${minEvOrder}`,
+          line,
+          id,
+        )
+      }
+    }
+
+    // Detect cycles & self-references in derived_from_fact_ids
+    const stateColor = new Map<string, 0 | 1 | 2>()
+    const cycleReportedFacts = new Set<string>()
+    const factRecById = new Map(factRecs.map((r) => [r.id, r]))
+    const dfsDerived = (fid: string, stack: string[]): void => {
+      stateColor.set(fid, 1)
+      stack.push(fid)
+      const fact = factMap.get(fid)
+      for (const depId of fact?.derived_from_fact_ids ?? []) {
+        if (!factMap.has(depId)) continue
+        const color = stateColor.get(depId) ?? 0
+        if (color === 0) {
+          dfsDerived(depId, stack)
+        } else if (color === 1) {
+          const idx = stack.indexOf(depId)
+          const cyclePath = [...stack.slice(idx), depId]
+          for (const cycleFid of new Set(cyclePath)) {
+            if (cycleReportedFacts.has(cycleFid)) continue
+            cycleReportedFacts.add(cycleFid)
+            const rec = factRecById.get(cycleFid)
+            addError(
+              'INFERENCE_CYCLE_ERROR',
+              'canonical/facts.jsonl',
+              `${cycleFid}: derived_from_fact_ids 存在自引用或循环依赖 (${cyclePath.join(' -> ')})`,
+              rec?.line,
+              cycleFid,
+            )
+          }
+        }
+      }
+      stack.pop()
+      stateColor.set(fid, 2)
+    }
+    for (const f of [...facts].sort((a, b) => a.fact_id.localeCompare(b.fact_id))) {
+      if ((stateColor.get(f.fact_id) ?? 0) === 0) {
+        dfsDerived(f.fact_id, [])
+      }
+    }
+
+    const hasGroundedTextBasis = (fid: string, visiting: Set<string>): boolean => {
+      const fact = factMap.get(fid)
+      if (!fact || fact.verification === 'rejected') return false
+      if (visiting.has(fid)) return false
+      if (fact.derivation === 'explicit_text') {
+        return fact.evidence.some((e) => e.stance === 'support')
+      }
+      if (countDistinctSupportEvidence(fact.evidence) >= 2) return true
+      visiting.add(fid)
+      let grounded = false
+      for (const depId of fact.derived_from_fact_ids ?? []) {
+        if (hasGroundedTextBasis(depId, visiting)) {
+          grounded = true
+          break
+        }
+      }
+      visiting.delete(fid)
+      return grounded
+    }
+
     // Entities evidence checks
     for (const { line, data, id } of entityRecs) {
       for (const ev of data.evidence) {
         checkEvidenceQuote('canonical/entities.jsonl', line, id, ev)
       }
+      checkEvidenceEntityRefs('canonical/entities.jsonl', line, id, data.evidence)
+      checkDisclosureOrder('canonical/entities.jsonl', line, id, data.first_disclosed_chapter, data.evidence)
       if (!chapterOrderById.has(data.first_disclosed_chapter)) {
         addError('CHAPTER_NOT_FOUND', 'canonical/entities.jsonl', `未知披露章节: ${data.first_disclosed_chapter}`, line, id)
       }
@@ -1008,6 +1531,8 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
       for (const ev of data.evidence) {
         checkEvidenceQuote('canonical/facts.jsonl', line, id, ev)
       }
+      checkEvidenceEntityRefs('canonical/facts.jsonl', line, id, data.evidence)
+      checkDisclosureOrder('canonical/facts.jsonl', line, id, data.disclosed_in_chapter, data.evidence)
 
       // Derivation rules
       if (data.derivation === 'explicit_text') {
@@ -1015,14 +1540,11 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
           addError('SCHEMA_VALIDATION_ERROR', 'canonical/facts.jsonl', 'explicit_text 事实必须至少包含 1 条 support 证据', line, id)
         }
       } else {
-        // cross_evidence_inference cannot masquerade as explicit text and must be grounded
-        const hasDerivedIds = (data.derived_from_fact_ids?.length ?? 0) >= 1
-        const hasMultiEvidence = data.evidence.length >= 2
-        if (!hasDerivedIds && !hasMultiEvidence) {
+        if (!hasGroundedTextBasis(id, new Set())) {
           addError(
             'UNGROUNDED_INFERENCE',
             'canonical/facts.jsonl',
-            'cross_evidence_inference 必须提供 derived_from_fact_ids 或至少 2 条原始证据，禁止无依据归纳',
+            'cross_evidence_inference 必须由至少 2 条不重复的有效 support 原文证据或至少 1 条可反查的已支撑上游事实（经无环派生链）支撑，禁止无依据归纳',
             line,
             id,
           )
@@ -1041,6 +1563,21 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
           addError('SCHEMA_VALIDATION_ERROR', 'canonical/facts.jsonl', 'verification=superseded 必须填写 superseded_by', line, id)
         } else if (!factMap.has(data.superseded_by)) {
           addError('DANGLING_REF', 'canonical/facts.jsonl', `superseded_by 引用不存在: ${data.superseded_by}`, line, id)
+        } else if (data.superseded_by === id) {
+          addError('SCHEMA_VALIDATION_ERROR', 'canonical/facts.jsonl', `superseded_by 不得自引用自身: ${id}`, line, id)
+        } else {
+          const seenSup = new Set<string>([id])
+          let cur: string | undefined = data.superseded_by
+          while (cur) {
+            if (seenSup.has(cur)) {
+              addError('SCHEMA_VALIDATION_ERROR', 'canonical/facts.jsonl', `superseded_by 存在循环替代链: ${id} -> ${cur}`, line, id)
+              break
+            }
+            seenSup.add(cur)
+            const nextFact = factMap.get(cur)
+            if (!nextFact || nextFact.verification !== 'superseded') break
+            cur = nextFact.superseded_by
+          }
         }
       }
       if (data.verification === 'disputed') {
@@ -1051,7 +1588,7 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
         }
       }
 
-      // Timeline anchor refs
+      // Timeline anchor refs + interval order check
       if (graph) {
         const { valid_from: vf, valid_until: vu } = data.effective_time
         if ((vf.kind === 'at' || vf.kind === 'after') && !graph.hasAnchor(vf.anchor_id)) {
@@ -1059,6 +1596,27 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
         }
         if ((vu.kind === 'at' || vu.kind === 'before') && !graph.hasAnchor(vu.anchor_id)) {
           addError('DANGLING_REF', 'canonical/facts.jsonl', `effective_time.valid_until 引用未知锚点: ${vu.anchor_id}`, line, id)
+        }
+        if (
+          graph.cycleDetails.length === 0 &&
+          (vf.kind === 'at' || vf.kind === 'after') &&
+          (vu.kind === 'at' || vu.kind === 'before') &&
+          graph.hasAnchor(vf.anchor_id) &&
+          graph.hasAnchor(vu.anchor_id)
+        ) {
+          const rel = graph.compare(vf.anchor_id, vu.anchor_id)
+          if (
+            rel === 'after' ||
+            (rel === 'same_or_concurrent' && (vf.kind === 'after' || vu.kind === 'before'))
+          ) {
+            addError(
+              'INVALID_TIME_RANGE',
+              'canonical/facts.jsonl',
+              `effective_time 区间倒置或空区间: valid_from=${vf.kind}(${vf.anchor_id}) 与 valid_until=${vu.kind}(${vu.anchor_id}) 冲突`,
+              line,
+              id,
+            )
+          }
         }
       }
     }
@@ -1093,6 +1651,8 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
       for (const ev of data.evidence) {
         checkEvidenceQuote('canonical/state_changes.jsonl', line, id, ev)
       }
+      checkEvidenceEntityRefs('canonical/state_changes.jsonl', line, id, data.evidence)
+      checkDisclosureOrder('canonical/state_changes.jsonl', line, id, data.disclosed_in_chapter, data.evidence)
       if (graph) {
         const pt = data.occurred_at
         if (pt.kind === 'at' || pt.kind === 'before' || pt.kind === 'after' || pt.kind === 'concurrent') {
@@ -1102,6 +1662,17 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
         } else if (pt.kind === 'between') {
           if (!graph.hasAnchor(pt.start_anchor_id) || !graph.hasAnchor(pt.end_anchor_id)) {
             addError('DANGLING_REF', 'canonical/state_changes.jsonl', `occurred_at.between 引用未知锚点`, line, id)
+          } else if (graph.cycleDetails.length === 0) {
+            const rel = graph.compare(pt.start_anchor_id, pt.end_anchor_id)
+            if (rel === 'after' || rel === 'same_or_concurrent') {
+              addError(
+                'INVALID_TIME_RANGE',
+                'canonical/state_changes.jsonl',
+                `occurred_at.between 区间倒置或空区间: ${pt.start_anchor_id} -> ${pt.end_anchor_id}`,
+                line,
+                id,
+              )
+            }
           }
         }
       }
@@ -1120,6 +1691,8 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
       for (const ev of data.evidence) {
         checkEvidenceQuote('canonical/unresolved.jsonl', line, id, ev)
       }
+      checkEvidenceEntityRefs('canonical/unresolved.jsonl', line, id, data.evidence)
+      checkDisclosureOrder('canonical/unresolved.jsonl', line, id, data.disclosed_in_chapter, data.evidence)
       if (graph) {
         const pt = data.introduced_at
         if (pt.kind === 'at' || pt.kind === 'before' || pt.kind === 'after' || pt.kind === 'concurrent') {
@@ -1129,6 +1702,17 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
         } else if (pt.kind === 'between') {
           if (!graph.hasAnchor(pt.start_anchor_id) || !graph.hasAnchor(pt.end_anchor_id)) {
             addError('DANGLING_REF', 'canonical/unresolved.jsonl', `introduced_at.between 引用未知锚点`, line, id)
+          } else if (graph.cycleDetails.length === 0) {
+            const rel = graph.compare(pt.start_anchor_id, pt.end_anchor_id)
+            if (rel === 'after' || rel === 'same_or_concurrent') {
+              addError(
+                'INVALID_TIME_RANGE',
+                'canonical/unresolved.jsonl',
+                `introduced_at.between 区间倒置或空区间: ${pt.start_anchor_id} -> ${pt.end_anchor_id}`,
+                line,
+                id,
+              )
+            }
           }
         }
       }
@@ -1145,7 +1729,12 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
         if (!parsed.success) {
           addError('SCHEMA_VALIDATION_ERROR', 'asset-trace-map.json', formatZodIssues(parsed.error))
         } else {
+          const seenDesignIds = new Set<string>()
           for (const item of parsed.data.design_items) {
+            if (seenDesignIds.has(item.design_id)) {
+              addError('DUPLICATE_ID', 'asset-trace-map.json', `重复 design_id: ${item.design_id}`, undefined, item.design_id)
+            }
+            seenDesignIds.add(item.design_id)
             for (const fid of item.fact_ids) {
               const fact = factMap.get(fid)
               if (!fact) {
@@ -1158,6 +1747,40 @@ export function validateCanonWiki(wikiDir: string, options: ValidateOptions = {}
                   undefined,
                   item.design_id,
                 )
+              }
+            }
+            if (item.status === 'active') {
+              const visited = new Set<string>()
+              const queue: Array<{ fid: string; path: string[] }> = []
+              for (const fid of [...item.fact_ids].sort((a, b) => a.localeCompare(b))) {
+                visited.add(fid)
+                queue.push({ fid, path: [fid] })
+              }
+              while (queue.length > 0) {
+                const { fid, path } = queue.shift()!
+                const fact = factMap.get(fid)
+                if (!fact) continue
+                for (const depId of [...(fact.derived_from_fact_ids ?? [])].sort((a, b) => a.localeCompare(b))) {
+                  if (visited.has(depId)) continue
+                  visited.add(depId)
+                  const depFact = factMap.get(depId)
+                  const nextPath = [...path, depId]
+                  if (
+                    depFact &&
+                    (depFact.verification === 'disputed' ||
+                      depFact.verification === 'superseded' ||
+                      depFact.verification === 'rejected')
+                  ) {
+                    addWarning(
+                      'TRACE_FACT_REQUIRES_REVIEW',
+                      'asset-trace-map.json',
+                      `活跃设计条目 ${item.design_id} 经由派生链 (${nextPath.join(' -> ')}) 间接依赖 ${depFact.verification} 事实 ${depId}，需复审`,
+                      undefined,
+                      item.design_id,
+                    )
+                  }
+                  queue.push({ fid: depId, path: nextPath })
+                }
               }
             }
             for (const uid of item.unresolved_ids) {
@@ -1237,7 +1860,7 @@ export interface ReaderSliceResult {
     evidence_type: EvidenceType
     verification: Verification
     disclosed_in_chapter: string
-    later_superseded: boolean
+    superseded_as_of_chapter: boolean
   }>
   disclosedStateChanges: Array<{
     change_id: string
@@ -1252,7 +1875,7 @@ export interface ReaderSliceResult {
     unresolved_id: string
     item_type: UnresolvedType
     title: string
-    lifecycle_status: LifecycleStatus
+    lifecycle_status: LifecycleStatus | 'uncertain'
     disclosed_in_chapter: string
   }>
 }
@@ -1368,58 +1991,351 @@ export interface EpistemicSliceResult {
   }>
 }
 
+const EVIDENCE_TYPE_RANK: Record<EvidenceType, number> = {
+  narrator_statement: 6,
+  direct_event: 5,
+  character_observation: 4,
+  character_statement: 3,
+  rumor_or_document: 2,
+  character_speculation: 1,
+}
+
 export function queryReaderSlice(wiki: LoadedCanonWiki, chapterId: string): ReaderSliceResult {
   const chapter = wiki.manifest.chapters.find((c) => c.chapter_id === chapterId)
   if (!chapter) throw new Error(`未知章节: ${chapterId}`)
   const queryOrder = chapter.order
   const orderMap = new Map(wiki.manifest.chapters.map((c) => [c.chapter_id, c.order]))
   const orderOf = (cid: string): number => orderMap.get(cid) ?? Number.MAX_SAFE_INTEGER
+  const factMap = new Map(wiki.facts.map((f) => [f.fact_id, f]))
+  const unresolvedMap = new Map(wiki.unresolved.map((u) => [u.unresolved_id, u]))
 
-  const disclosedFacts = wiki.facts
-    .filter((f) => orderOf(f.disclosed_in_chapter) <= queryOrder && f.verification !== 'rejected')
-    .map((f) => ({
+  const earliestDisclosedLine = (
+    evidence: CanonicalEvidence[],
+    preferredChapter?: string,
+  ): [number, number] => {
+    let best: [number, number] | null = null
+    if (preferredChapter) {
+      for (const ev of evidence) {
+        if (ev.chapter_id !== preferredChapter) continue
+        if (!best || ev.line_start < best[0] || (ev.line_start === best[0] && ev.line_end < best[1])) {
+          best = [ev.line_start, ev.line_end]
+        }
+      }
+      if (best) return best
+    }
+    let bestFallback: { chapterOrder: number; start: number; end: number } | null = null
+    for (const ev of evidence) {
+      const co = orderOf(ev.chapter_id)
+      if (co > queryOrder) continue
+      if (
+        !bestFallback ||
+        co < bestFallback.chapterOrder ||
+        (co === bestFallback.chapterOrder &&
+          (ev.line_start < bestFallback.start ||
+            (ev.line_start === bestFallback.start && ev.line_end < bestFallback.end)))
+      ) {
+        bestFallback = { chapterOrder: co, start: ev.line_start, end: ev.line_end }
+      }
+    }
+    return bestFallback
+      ? [bestFallback.start, bestFallback.end]
+      : [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]
+  }
+
+  const disclosedQuoteFallback = (evidence: CanonicalEvidence[], disclosedChapter: string): string => {
+    const visible = evidence
+      .filter((ev) => orderOf(ev.chapter_id) <= queryOrder)
+      .sort(
+        (a, b) =>
+          orderOf(a.chapter_id) - orderOf(b.chapter_id) ||
+          a.line_start - b.line_start ||
+          a.line_end - b.line_end ||
+          a.evidence_id.localeCompare(b.evidence_id),
+      )
+    const quotes: string[] = []
+    const seen = new Set<string>()
+    for (const ev of visible) {
+      if (seen.has(ev.quote)) continue
+      seen.add(ev.quote)
+      quotes.push(ev.quote)
+    }
+    if (quotes.length === 0) return `截至 ${disclosedChapter} 披露记录`
+    return `截至 ${disclosedChapter} 披露原文：「${quotes.join('；')}」`
+  }
+
+  const pickVisibleEvidenceType = (evidence: CanonicalEvidence[], fallback: EvidenceType): EvidenceType => {
+    const visible = evidence.filter((ev) => orderOf(ev.chapter_id) <= queryOrder)
+    if (visible.length === 0) return fallback
+    const supports = visible.filter((ev) => ev.stance === 'support')
+    const pool = supports.length > 0 ? supports : visible
+    const sorted = [...pool].sort(
+      (a, b) =>
+        EVIDENCE_TYPE_RANK[b.evidence_type] - EVIDENCE_TYPE_RANK[a.evidence_type] ||
+        a.evidence_type.localeCompare(b.evidence_type),
+    )
+    return sorted[0].evidence_type
+  }
+
+  const collectDisclosedEvidenceRecursive = (
+    fact: CanonicalFact,
+    visited: Set<string> = new Set(),
+  ): CanonicalEvidence[] => {
+    const directVisible = fact.evidence.filter((e) => orderOf(e.chapter_id) <= queryOrder)
+    if (directVisible.length > 0) return directVisible
+    if (visited.has(fact.fact_id)) return []
+    visited.add(fact.fact_id)
+    const collected: CanonicalEvidence[] = []
+    for (const depId of fact.derived_from_fact_ids ?? []) {
+      const dep = factMap.get(depId)
+      if (!dep || dep.verification === 'rejected') continue
+      collected.push(...collectDisclosedEvidenceRecursive(dep, visited))
+    }
+    visited.delete(fact.fact_id)
+    return collected
+  }
+
+  const hasTransitiveFutureEvidence = (
+    fact: CanonicalFact,
+    visited: Set<string> = new Set(),
+  ): boolean => {
+    if (fact.evidence.some((e) => orderOf(e.chapter_id) > queryOrder)) return true
+    if (visited.has(fact.fact_id)) return false
+    visited.add(fact.fact_id)
+    for (const depId of fact.derived_from_fact_ids ?? []) {
+      const dep = factMap.get(depId)
+      if (dep && hasTransitiveFutureEvidence(dep, visited)) {
+        visited.delete(fact.fact_id)
+        return true
+      }
+    }
+    visited.delete(fact.fact_id)
+    return false
+  }
+
+  const isInferenceReadyAtChapter = (
+    fact: CanonicalFact,
+    visited: Set<string> = new Set(),
+  ): { ready: boolean; hasReadyUpstream: boolean } => {
+    if (orderOf(fact.disclosed_in_chapter) > queryOrder) return { ready: false, hasReadyUpstream: false }
+    const visibleEvidence = fact.evidence.filter((e) => orderOf(e.chapter_id) <= queryOrder)
+    if (fact.derivation === 'explicit_text') {
+      if (fact.evidence.length > 0 && !visibleEvidence.some((e) => e.stance === 'support')) {
+        return { ready: false, hasReadyUpstream: false }
+      }
+      return { ready: true, hasReadyUpstream: true }
+    }
+    if (visited.has(fact.fact_id)) return { ready: false, hasReadyUpstream: false }
+    visited.add(fact.fact_id)
+    const deps = fact.derived_from_fact_ids ?? []
+    let allDepsReady = true
+    let hasReadyUpstream = false
+    for (const depId of deps) {
+      const dep = factMap.get(depId)
+      if (!dep || dep.verification === 'rejected') {
+        allDepsReady = false
+        continue
+      }
+      const depRes = isInferenceReadyAtChapter(dep, visited)
+      if (!depRes.ready) {
+        allDepsReady = false
+      } else {
+        hasReadyUpstream = true
+      }
+    }
+    visited.delete(fact.fact_id)
+    const hasTwoVisibleSupports = countDistinctSupportEvidence(visibleEvidence) >= 2
+    const ready = allDepsReady && (hasTwoVisibleSupports || hasReadyUpstream)
+    return { ready, hasReadyUpstream: hasReadyUpstream || hasTwoVisibleSupports }
+  }
+
+  const visibleFacts = wiki.facts
+    .filter((f) => f.verification !== 'rejected' && isInferenceReadyAtChapter(f).ready)
+    .sort(
+      (a, b) =>
+        orderOf(a.disclosed_in_chapter) - orderOf(b.disclosed_in_chapter) ||
+        a.fact_id.localeCompare(b.fact_id),
+    )
+  const visibleFactIds = new Set(visibleFacts.map((f) => f.fact_id))
+
+  const disclosedFacts = visibleFacts.map((f) => {
+    const disclosedEvidence = f.evidence.filter((e) => orderOf(e.chapter_id) <= queryOrder)
+    const hasFutureEvidence = hasTransitiveFutureEvidence(f)
+    const supersededVisible =
+      f.verification === 'superseded' && Boolean(f.superseded_by && visibleFactIds.has(f.superseded_by))
+    const supersededHidden = f.verification === 'superseded' && !supersededVisible
+    const hasAnyOppose = f.evidence.some((e) => e.stance === 'oppose')
+    const disputedVisible =
+      f.verification === 'disputed' &&
+      (hasAnyOppose
+        ? disclosedEvidence.some((e) => e.stance === 'oppose')
+        : countDistinctSupportEvidence(disclosedEvidence) >= 2 || disclosedEvidence.length >= 2)
+    const disputedHidden = f.verification === 'disputed' && !disputedVisible
+    const hideFullContent = supersededHidden || disputedHidden || hasFutureEvidence
+    const evidenceSource = collectDisclosedEvidenceRecursive(f)
+
+    const verification: Verification =
+      supersededHidden || disputedHidden ? 'reviewed' : f.verification
+
+    const summary = hideFullContent
+      ? (f.reader_summary ?? disclosedQuoteFallback(evidenceSource, f.disclosed_in_chapter))
+      : f.summary
+
+    const evidence_type = hasFutureEvidence
+      ? pickVisibleEvidenceType(evidenceSource, f.evidence_type)
+      : f.evidence_type
+
+    return {
       fact_id: f.fact_id,
-      summary: f.summary,
+      summary,
       subject_entity_id: f.subject_entity_id,
       derivation: f.derivation,
-      evidence_type: f.evidence_type,
-      verification: f.verification,
+      evidence_type,
+      verification,
       disclosed_in_chapter: f.disclosed_in_chapter,
-      later_superseded: f.verification === 'superseded',
-    }))
+      superseded_as_of_chapter: supersededVisible,
+    }
+  })
 
-  const disclosedStateChanges = wiki.stateChanges
-    .filter((sc) => orderOf(sc.disclosed_in_chapter) <= queryOrder)
-    .map((sc) => ({
+  const visibleStateChanges = wiki.stateChanges.filter((sc) => {
+    if (orderOf(sc.disclosed_in_chapter) > queryOrder) return false
+    if (sc.category === 'unresolved_lifecycle' && sc.unresolved_id) {
+      const u = unresolvedMap.get(sc.unresolved_id)
+      if (u && orderOf(u.disclosed_in_chapter) > queryOrder) return false
+    }
+    return true
+  })
+
+  const stateChangeWithPos = visibleStateChanges.map((sc) => {
+    const [lineStart, lineEnd] = earliestDisclosedLine(sc.evidence, sc.disclosed_in_chapter)
+    return {
+      sc,
+      chapterOrder: orderOf(sc.disclosed_in_chapter),
+      lineStart,
+      lineEnd,
+    }
+  })
+  stateChangeWithPos.sort((a, b) => {
+    if (a.chapterOrder !== b.chapterOrder) return a.chapterOrder - b.chapterOrder
+    if (a.lineStart !== b.lineStart) return a.lineStart - b.lineStart
+    if (a.lineEnd !== b.lineEnd) return a.lineEnd - b.lineEnd
+    return 0
+  })
+  const orderedStateChanges: CanonicalStateChange[] = []
+  for (let i = 0; i < stateChangeWithPos.length; ) {
+    let j = i + 1
+    while (
+      j < stateChangeWithPos.length &&
+      stateChangeWithPos[j].chapterOrder === stateChangeWithPos[i].chapterOrder &&
+      stateChangeWithPos[j].lineStart === stateChangeWithPos[i].lineStart &&
+      stateChangeWithPos[j].lineEnd === stateChangeWithPos[i].lineEnd
+    ) {
+      j++
+    }
+    const bucket = stateChangeWithPos.slice(i, j).map((x) => x.sc)
+    orderedStateChanges.push(...sortChangesTopologically(bucket, wiki.graph))
+    i = j
+  }
+
+  const disclosedStateChanges = orderedStateChanges.map((sc) => {
+    const hasFutureEvidence = sc.evidence.some((e) => orderOf(e.chapter_id) > queryOrder)
+    if (sc.category === 'epistemic_change') {
+      const truthHidden = Boolean(sc.target_fact_id && !visibleFactIds.has(sc.target_fact_id))
+      if (truthHidden || hasFutureEvidence) {
+        return {
+          change_id: sc.change_id,
+          category: sc.category,
+          subject_entity_id: sc.subject_entity_id,
+          summary: sc.reader_summary ?? disclosedQuoteFallback(sc.evidence, sc.disclosed_in_chapter),
+          epistemic_status: truthHidden ? undefined : sc.epistemic_status,
+          lifecycle_status: sc.lifecycle_status,
+          disclosed_in_chapter: sc.disclosed_in_chapter,
+        }
+      }
+    }
+    const summary = hasFutureEvidence
+      ? (sc.reader_summary ?? disclosedQuoteFallback(sc.evidence, sc.disclosed_in_chapter))
+      : sc.summary
+    return {
       change_id: sc.change_id,
       category: sc.category,
       subject_entity_id: sc.subject_entity_id,
-      summary: sc.summary,
+      summary,
       epistemic_status: sc.epistemic_status,
       lifecycle_status: sc.lifecycle_status,
       disclosed_in_chapter: sc.disclosed_in_chapter,
-    }))
+    }
+  })
 
   const disclosedUnresolved = wiki.unresolved
     .filter((u) => orderOf(u.disclosed_in_chapter) <= queryOrder)
+    .sort(
+      (a, b) =>
+        orderOf(a.disclosed_in_chapter) - orderOf(b.disclosed_in_chapter) ||
+        a.unresolved_id.localeCompare(b.unresolved_id),
+    )
     .map((u) => {
-      let status: LifecycleStatus = u.initial_lifecycle_status
-      const lifecycleChanges = wiki.stateChanges
-        .filter(
-          (sc) =>
-            sc.category === 'unresolved_lifecycle' &&
-            sc.unresolved_id === u.unresolved_id &&
-            sc.lifecycle_status !== undefined &&
-            orderOf(sc.disclosed_in_chapter) <= queryOrder,
-        )
-        .sort((a, b) => orderOf(a.disclosed_in_chapter) - orderOf(b.disclosed_in_chapter))
-      for (const sc of lifecycleChanges) {
-        if (sc.lifecycle_status) status = sc.lifecycle_status
+      let status: LifecycleStatus | 'uncertain' = u.initial_lifecycle_status
+      const allLifecycleChanges = wiki.stateChanges.filter(
+        (sc) =>
+          sc.category === 'unresolved_lifecycle' &&
+          sc.unresolved_id === u.unresolved_id &&
+          sc.lifecycle_status !== undefined,
+      )
+      const visibleLifecycleChanges = allLifecycleChanges.filter(
+        (sc) => orderOf(sc.disclosed_in_chapter) <= queryOrder,
+      )
+      if (visibleLifecycleChanges.length > 0) {
+        const withPos = visibleLifecycleChanges.map((sc) => {
+          const [lineStart, lineEnd] = earliestDisclosedLine(sc.evidence, sc.disclosed_in_chapter)
+          return {
+            sc,
+            chapterOrder: orderOf(sc.disclosed_in_chapter),
+            lineStart,
+            lineEnd,
+          }
+        })
+        let maxChapterOrder = -Infinity
+        let maxLineStart = -Infinity
+        let maxLineEnd = -Infinity
+        for (const item of withPos) {
+          if (
+            item.chapterOrder > maxChapterOrder ||
+            (item.chapterOrder === maxChapterOrder &&
+              (item.lineStart > maxLineStart ||
+                (item.lineStart === maxLineStart && item.lineEnd > maxLineEnd)))
+          ) {
+            maxChapterOrder = item.chapterOrder
+            maxLineStart = item.lineStart
+            maxLineEnd = item.lineEnd
+          }
+        }
+        const latestBucket = withPos
+          .filter(
+            (item) =>
+              item.chapterOrder === maxChapterOrder &&
+              item.lineStart === maxLineStart &&
+              item.lineEnd === maxLineEnd,
+          )
+          .map((item) => item.sc)
+        const maximals = findMaximalChanges(latestBucket, wiki.graph)
+        if (maximals.length === 1) {
+          status = maximals[0].lifecycle_status ?? u.initial_lifecycle_status
+        } else {
+          status = 'uncertain'
+        }
       }
+      const hasFutureLifecycleChange = allLifecycleChanges.some(
+        (sc) => orderOf(sc.disclosed_in_chapter) > queryOrder,
+      )
+      const hasFutureEvidence = u.evidence.some((e) => orderOf(e.chapter_id) > queryOrder)
+      const hasFutureDisclosure = hasFutureLifecycleChange || hasFutureEvidence
+      const title = hasFutureDisclosure
+        ? (u.reader_title ?? disclosedQuoteFallback(u.evidence, u.disclosed_in_chapter))
+        : u.title
       return {
         unresolved_id: u.unresolved_id,
         item_type: u.item_type,
-        title: u.title,
+        title,
         lifecycle_status: status,
         disclosed_in_chapter: u.disclosed_in_chapter,
       }
@@ -1445,7 +2361,8 @@ export function queryObjectiveSlice(wiki: LoadedCanonWiki, anchorId: string): Ob
   const uncertainFacts: ObjectiveSliceResult['uncertainFacts'] = []
   const supersededHistory: ObjectiveSliceResult['supersededHistory'] = []
 
-  for (const fact of wiki.facts) {
+  const sortedFacts = [...wiki.facts].sort((a, b) => a.fact_id.localeCompare(b.fact_id))
+  for (const fact of sortedFacts) {
     if (fact.verification === 'rejected') continue
     if (fact.verification === 'superseded') {
       supersededHistory.push({
@@ -1502,9 +2419,13 @@ export function queryObjectiveSlice(wiki: LoadedCanonWiki, anchorId: string): Ob
 
   const entityStates: ObjectiveSliceResult['entityStates'] = {}
   const unresolvedStates: ObjectiveSliceResult['unresolvedStates'] = {}
+  const unresolvedOccurredChanges = new Map<string, CanonicalStateChange[]>()
 
-  // Initialize unresolved entries
-  for (const u of wiki.unresolved) {
+  // Initialize unresolved entries (deterministic key order)
+  const sortedUnresolved = [...wiki.unresolved].sort((a, b) =>
+    a.unresolved_id.localeCompare(b.unresolved_id),
+  )
+  for (const u of sortedUnresolved) {
     const introEval = evaluatePointAtAnchor(u.introduced_at, wiki.graph, anchorId)
     unresolvedStates[u.unresolved_id] = {
       title: u.title,
@@ -1518,11 +2439,15 @@ export function queryObjectiveSlice(wiki: LoadedCanonWiki, anchorId: string): Ob
       history: [],
       uncertainChanges: [],
     }
+    unresolvedOccurredChanges.set(u.unresolved_id, [])
   }
 
-  // Evaluate non-epistemic state changes
-  for (const sc of wiki.stateChanges) {
-    if (sc.category === 'epistemic_change') continue
+  // Evaluate non-epistemic state changes (deterministic input order)
+  const nonEpistemicChanges = wiki.stateChanges
+    .filter((sc) => sc.category !== 'epistemic_change')
+    .sort((a, b) => a.change_id.localeCompare(b.change_id))
+
+  for (const sc of nonEpistemicChanges) {
     const evalRes = evaluatePointAtAnchor(sc.occurred_at, wiki.graph, anchorId)
     if (evalRes.status === 'not_yet') continue
 
@@ -1537,6 +2462,7 @@ export function queryObjectiveSlice(wiki: LoadedCanonWiki, anchorId: string): Ob
           reason: evalRes.reason,
         })
       } else {
+        unresolvedOccurredChanges.get(sc.unresolved_id)!.push(sc)
         bucket.history.push({
           change_id: sc.change_id,
           lifecycle_status: sc.lifecycle_status,
@@ -1570,103 +2496,61 @@ export function queryObjectiveSlice(wiki: LoadedCanonWiki, anchorId: string): Ob
     }
   }
 
-  // Resolve latest deterministic state for each entity & unresolved
-  const pointAnchorOf = (pt: TemporalPoint): string | null => {
-    if (pt.kind === 'at' || pt.kind === 'concurrent' || pt.kind === 'before' || pt.kind === 'after') {
-      return pt.anchor_id
-    }
-    return null
-  }
-
-  for (const bucket of Object.values(entityStates)) {
-    if (bucket.history.length === 0) continue
-    // Check pairwise comparability among occurred changes
-    let hasIncomparable = false
-    for (let i = 0; i < bucket.history.length; i++) {
-      for (let j = i + 1; j < bucket.history.length; j++) {
-        const ai = pointAnchorOf(bucket.history[i].occurred_at)
-        const aj = pointAnchorOf(bucket.history[j].occurred_at)
-        if (!ai || !aj || wiki.graph.compare(ai, aj) === 'incomparable') {
-          hasIncomparable = true
+  // Resolve latest deterministic state for each entity
+  const orderedEntityStates: ObjectiveSliceResult['entityStates'] = {}
+  for (const entityId of Object.keys(entityStates).sort((a, b) => a.localeCompare(b))) {
+    const bucket = entityStates[entityId]
+    bucket.uncertainChanges.sort((a, b) => a.change_id.localeCompare(b.change_id))
+    if (bucket.history.length > 0) {
+      bucket.history = sortChangesTopologically(bucket.history, wiki.graph)
+      const maximals = findMaximalChanges(bucket.history, wiki.graph)
+      if (bucket.uncertainChanges.length > 0 || maximals.length > 1) {
+        bucket.concurrentConflict = true
+        bucket.latestState = undefined
+      } else if (maximals.length === 1) {
+        const latest = maximals[0]
+        bucket.latestState = {
+          change_id: latest.change_id,
+          category: latest.category,
+          summary: latest.summary,
+          to_value: latest.to_value,
+          occurred_at: latest.occurred_at,
         }
       }
     }
-    if (hasIncomparable) {
-      bucket.concurrentConflict = true
-      // Still pick a deterministic fallback sorted by change_id, but flag conflict
-      const sorted = [...bucket.history].sort((a, b) => a.change_id.localeCompare(b.change_id))
-      const last = sorted[sorted.length - 1]
-      bucket.latestState = {
-        change_id: last.change_id,
-        category: last.category,
-        summary: last.summary,
-        to_value: last.to_value,
-        occurred_at: last.occurred_at,
-      }
-    } else {
-      // Topological pick: find element that is after all others
-      let latest = bucket.history[0]
-      for (let i = 1; i < bucket.history.length; i++) {
-        const cand = bucket.history[i]
-        const aLatest = pointAnchorOf(latest.occurred_at)
-        const aCand = pointAnchorOf(cand.occurred_at)
-        if (aLatest && aCand) {
-          const cmp = wiki.graph.compare(aLatest, aCand)
-          if (cmp === 'before') latest = cand
-        }
-      }
-      bucket.latestState = {
-        change_id: latest.change_id,
-        category: latest.category,
-        summary: latest.summary,
-        to_value: latest.to_value,
-        occurred_at: latest.occurred_at,
-      }
-    }
+    orderedEntityStates[entityId] = bucket
   }
 
-  // Resolve lifecycle status per unresolved item using state_changes occurred_at order
-  for (const [uid, bucket] of Object.entries(unresolvedStates)) {
-    const u = wiki.unresolved.find((item) => item.unresolved_id === uid)
-    if (!u) continue
-    // Collect all occurred lifecycle changes directly from stateChanges for order comparison
-    const rawOccurred = wiki.stateChanges.filter(
-      (sc) =>
-        sc.category === 'unresolved_lifecycle' &&
-        sc.unresolved_id === uid &&
-        sc.lifecycle_status !== undefined &&
-        evaluatePointAtAnchor(sc.occurred_at, wiki.graph, anchorId).status === 'occurred',
-    )
-    if (rawOccurred.length === 0) {
+  // Resolve lifecycle status per unresolved item (deterministic order)
+  const orderedUnresolvedStates: ObjectiveSliceResult['unresolvedStates'] = {}
+  for (const u of sortedUnresolved) {
+    const uid = u.unresolved_id
+    const bucket = unresolvedStates[uid]
+    bucket.uncertainChanges.sort((a, b) => a.change_id.localeCompare(b.change_id))
+    const occurred = unresolvedOccurredChanges.get(uid) ?? []
+    if (occurred.length > 0) {
+      const topoSorted = sortChangesTopologically(occurred, wiki.graph)
+      bucket.history = topoSorted.map((sc) => ({
+        change_id: sc.change_id,
+        lifecycle_status: sc.lifecycle_status!,
+        summary: sc.summary,
+      }))
+    }
+    if (bucket.uncertainChanges.length > 0) {
+      bucket.lifecycle_status = 'uncertain'
+    } else if (occurred.length === 0) {
       if (bucket.lifecycle_status !== 'not_yet_introduced' && bucket.lifecycle_status !== 'uncertain') {
         bucket.lifecycle_status = u.initial_lifecycle_status
       }
-      continue
-    }
-    let hasIncomparable = false
-    for (let i = 0; i < rawOccurred.length; i++) {
-      for (let j = i + 1; j < rawOccurred.length; j++) {
-        const ai = pointAnchorOf(rawOccurred[i].occurred_at)
-        const aj = pointAnchorOf(rawOccurred[j].occurred_at)
-        if (!ai || !aj || wiki.graph.compare(ai, aj) === 'incomparable') {
-          hasIncomparable = true
-        }
-      }
-    }
-    if (hasIncomparable) {
-      bucket.lifecycle_status = 'uncertain'
     } else {
-      let latest = rawOccurred[0]
-      for (let i = 1; i < rawOccurred.length; i++) {
-        const cand = rawOccurred[i]
-        const aLatest = pointAnchorOf(latest.occurred_at)
-        const aCand = pointAnchorOf(cand.occurred_at)
-        if (aLatest && aCand) {
-          if (wiki.graph.compare(aLatest, aCand) === 'before') latest = cand
-        }
+      const maximals = findMaximalChanges(occurred, wiki.graph)
+      if (maximals.length === 1) {
+        bucket.lifecycle_status = maximals[0].lifecycle_status ?? u.initial_lifecycle_status
+      } else {
+        bucket.lifecycle_status = 'uncertain'
       }
-      bucket.lifecycle_status = latest.lifecycle_status ?? u.initial_lifecycle_status
     }
+    orderedUnresolvedStates[uid] = bucket
   }
 
   return {
@@ -1675,8 +2559,8 @@ export function queryObjectiveSlice(wiki: LoadedCanonWiki, anchorId: string): Ob
     activeFacts,
     disputedFacts,
     uncertainFacts,
-    entityStates,
-    unresolvedStates,
+    entityStates: orderedEntityStates,
+    unresolvedStates: orderedUnresolvedStates,
     supersededHistory,
   }
 }
@@ -1718,7 +2602,9 @@ export function queryEpistemicSlice(
   const beliefs: EpistemicSliceResult['beliefs'] = {}
   const uncertainBeliefs: EpistemicSliceResult['uncertainBeliefs'] = []
 
-  const allTargets = new Set([...byTargetOccurred.keys(), ...byTargetUncertain.keys()])
+  const allTargets = Array.from(
+    new Set([...byTargetOccurred.keys(), ...byTargetUncertain.keys()]),
+  ).sort((a, b) => a.localeCompare(b))
   for (const fid of allTargets) {
     const occurred = byTargetOccurred.get(fid) ?? []
     const uncertain = byTargetUncertain.get(fid) ?? []
@@ -1726,56 +2612,47 @@ export function queryEpistemicSlice(
     if (occurred.length === 0) {
       uncertainBeliefs.push({
         target_fact_id: fid,
-        candidates: uncertain.map((u) => ({
-          change_id: u.change.change_id,
-          epistemic_status: u.change.epistemic_status ?? 'unaware',
-          summary: u.change.summary,
-          reason: u.reason,
-        })),
+        candidates: [...uncertain]
+          .sort((a, b) => a.change.change_id.localeCompare(b.change.change_id))
+          .map((u) => ({
+            change_id: u.change.change_id,
+            epistemic_status: u.change.epistemic_status ?? 'unaware',
+            summary: u.change.summary,
+            reason: u.reason,
+          })),
       })
       continue
     }
 
-    // Check pairwise comparability among occurred epistemic changes
-    let hasIncomparable = false
-    for (let i = 0; i < occurred.length; i++) {
-      for (let j = i + 1; j < occurred.length; j++) {
-        const pi = occurred[i].occurred_at
-        const pj = occurred[j].occurred_at
-        const ai = pi.kind === 'at' || pi.kind === 'concurrent' || pi.kind === 'before' || pi.kind === 'after' ? pi.anchor_id : null
-        const aj = pj.kind === 'at' || pj.kind === 'concurrent' || pj.kind === 'before' || pj.kind === 'after' ? pj.anchor_id : null
-        if (!ai || !aj || wiki.graph.compare(ai, aj) === 'incomparable') {
-          hasIncomparable = true
-        }
-      }
-    }
+    const occurredSorted = sortChangesTopologically(occurred, wiki.graph)
+    const maximals = findMaximalChanges(occurredSorted, wiki.graph)
+    const uncertainSorted = [...uncertain].sort((a, b) =>
+      a.change.change_id.localeCompare(b.change.change_id),
+    )
 
-    if (hasIncomparable) {
-      uncertainBeliefs.push({
-        target_fact_id: fid,
-        candidates: occurred.map((c) => ({
+    if (uncertainSorted.length > 0 || maximals.length > 1) {
+      const candidates = [
+        ...maximals.map((c) => ({
           change_id: c.change_id,
           epistemic_status: c.epistemic_status ?? 'unaware',
           summary: c.summary,
           reason: 'incomparable_belief_changes_at_anchor',
         })),
+        ...uncertainSorted.map((u) => ({
+          change_id: u.change.change_id,
+          epistemic_status: u.change.epistemic_status ?? 'unaware',
+          summary: u.change.summary,
+          reason: u.reason,
+        })),
+      ].sort((a, b) => a.change_id.localeCompare(b.change_id))
+      uncertainBeliefs.push({
+        target_fact_id: fid,
+        candidates,
       })
       continue
     }
 
-    // Pick latest
-    let latest = occurred[0]
-    for (let i = 1; i < occurred.length; i++) {
-      const cand = occurred[i]
-      const pLatest = latest.occurred_at
-      const pCand = cand.occurred_at
-      const aLatest = pLatest.kind === 'at' || pLatest.kind === 'concurrent' || pLatest.kind === 'before' || pLatest.kind === 'after' ? pLatest.anchor_id : null
-      const aCand = pCand.kind === 'at' || pCand.kind === 'concurrent' || pCand.kind === 'before' || pCand.kind === 'after' ? pCand.anchor_id : null
-      if (aLatest && aCand && wiki.graph.compare(aLatest, aCand) === 'before') {
-        latest = cand
-      }
-    }
-
+    const latest = maximals[0]
     beliefs[fid] = {
       target_fact_id: fid,
       epistemic_status: latest.epistemic_status ?? 'unaware',
@@ -1784,7 +2661,7 @@ export function queryEpistemicSlice(
       to_value: latest.to_value,
       evidence_change_id: latest.change_id,
       occurred_at: latest.occurred_at,
-      history: occurred.map((c) => ({
+      history: occurredSorted.map((c) => ({
         change_id: c.change_id,
         epistemic_status: c.epistemic_status ?? 'unaware',
         summary: c.summary,
@@ -1826,15 +2703,26 @@ export function renderMarkdownWiki(wikiDir: string, outDir?: string): RenderResu
   const targetDir = outDir ? path.resolve(outDir) : path.join(wikiDir, 'rendered')
   fs.mkdirSync(targetDir, { recursive: true })
 
-  const entityName = new Map(wiki.entities.map((e) => [e.entity_id, e.canonical_name]))
+  const entities = [...wiki.entities].sort((a, b) => a.entity_id.localeCompare(b.entity_id))
+  const facts = [...wiki.facts].sort((a, b) => a.fact_id.localeCompare(b.fact_id))
+  const unresolved = [...wiki.unresolved].sort((a, b) =>
+    a.unresolved_id.localeCompare(b.unresolved_id),
+  )
+  const stateChanges = sortChangesTopologically(wiki.stateChanges, wiki.graph)
+  const anchors = [...wiki.anchorsDoc.anchors].sort((a, b) =>
+    a.anchor_id.localeCompare(b.anchor_id),
+  )
+  const edges = [...wiki.anchorsDoc.edges].sort((a, b) => a.edge_id.localeCompare(b.edge_id))
+
+  const entityName = new Map(entities.map((e) => [e.entity_id, e.canonical_name]))
   const headerBanner = (title: string): string =>
     `# ${title}\n\n> **本文件由离线脚本从 canonical/ 与 control JSON 单源渲染，严禁手工编辑。**\n> 作品：\`${wiki.manifest.title}\`（\`${wiki.manifest.work_id}\`）\n`
 
   // 1. README.md
-  const reviewedCount = wiki.facts.filter((f) => f.verification === 'reviewed').length
-  const disputedCount = wiki.facts.filter((f) => f.verification === 'disputed').length
-  const supersededCount = wiki.facts.filter((f) => f.verification === 'superseded').length
-  const inferenceCount = wiki.facts.filter((f) => f.derivation === 'cross_evidence_inference').length
+  const reviewedCount = facts.filter((f) => f.verification === 'reviewed').length
+  const disputedCount = facts.filter((f) => f.verification === 'disputed').length
+  const supersededCount = facts.filter((f) => f.verification === 'superseded').length
+  const inferenceCount = facts.filter((f) => f.derivation === 'cross_evidence_inference').length
   const readme = [
     headerBanner('原著事实 Wiki 总览'),
     '',
@@ -1843,12 +2731,12 @@ export function renderMarkdownWiki(wikiDir: string, outDir?: string): RenderResu
     '| 项目 | 数量 |',
     '| :--- | :---: |',
     `| 已登记章节 | ${wiki.manifest.chapters.length} |`,
-    `| 时间锚点 / 偏序边 | ${wiki.anchorsDoc.anchors.length} / ${wiki.anchorsDoc.edges.length} |`,
-    `| 实体 | ${wiki.entities.length} |`,
-    `| 原子事实 | ${wiki.facts.length}（reviewed ${reviewedCount} / disputed ${disputedCount} / superseded ${supersededCount}） |`,
+    `| 时间锚点 / 偏序边 | ${anchors.length} / ${edges.length} |`,
+    `| 实体 | ${entities.length} |`,
+    `| 原子事实 | ${facts.length}（reviewed ${reviewedCount} / disputed ${disputedCount} / superseded ${supersededCount}） |`,
     `| 其中跨证据归纳（cross_evidence_inference） | ${inferenceCount} |`,
-    `| 状态/认知/生命周期变迁 | ${wiki.stateChanges.length} |`,
-    `| 未决事项与伏笔 | ${wiki.unresolved.length} |`,
+    `| 状态/认知/生命周期变迁 | ${stateChanges.length} |`,
+    `| 未决事项与伏笔 | ${unresolved.length} |`,
     '',
     '## 子页面导航',
     '',
@@ -1861,12 +2749,12 @@ export function renderMarkdownWiki(wikiDir: string, outDir?: string): RenderResu
 
   // 2. entities.md
   const entLines: string[] = [headerBanner('实体与原子事实档案'), '']
-  for (const ent of wiki.entities) {
+  for (const ent of entities) {
     entLines.push(`## ${ent.canonical_name}（\`${ent.entity_id}\`）`)
     entLines.push('')
     entLines.push(`- **类型**：\`${ent.kind}\` ｜ **首次披露**：\`${ent.first_disclosed_chapter}\` ｜ **别名**：${ent.aliases.length > 0 ? ent.aliases.join('、') : '无'}`)
     entLines.push(`- **摘要**：${ent.summary}`)
-    const entFacts = wiki.facts.filter((f) => f.subject_entity_id === ent.entity_id)
+    const entFacts = facts.filter((f) => f.subject_entity_id === ent.entity_id)
     if (entFacts.length > 0) {
       entLines.push('')
       entLines.push('| Fact ID | 谓词 | 取值 | 形成方式 | 核实状态 | 证据性质 | 披露章 |')
@@ -1887,23 +2775,23 @@ export function renderMarkdownWiki(wikiDir: string, outDir?: string): RenderResu
   tlLines.push('')
   tlLines.push('| 锚点 ID | 标签 | 披露章 | 摘要 |')
   tlLines.push('| :--- | :--- | :---: | :--- |')
-  for (const a of wiki.anchorsDoc.anchors) {
+  for (const a of anchors) {
     tlLines.push(`| \`${a.anchor_id}\` | ${a.label} | ${a.disclosed_in_chapter ?? '-'} | ${a.summary} |`)
   }
   tlLines.push('')
   tlLines.push('## 偏序关系边')
   tlLines.push('')
-  if (wiki.anchorsDoc.edges.length === 0) {
+  if (edges.length === 0) {
     tlLines.push('（无显式边）')
   } else {
-    for (const e of wiki.anchorsDoc.edges) {
+    for (const e of edges) {
       tlLines.push(`- \`${e.edge_id}\`：\`${e.from_anchor_id}\` **${e.relation}** \`${e.to_anchor_id}\`${e.note ? `（${e.note}）` : ''}`)
     }
   }
   tlLines.push('')
   tlLines.push('## 状态 / 认知 / 生命周期变迁记录')
   tlLines.push('')
-  for (const sc of wiki.stateChanges) {
+  for (const sc of stateChanges) {
     const subj = entityName.get(sc.subject_entity_id) ?? sc.subject_entity_id
     tlLines.push(`- \`${sc.change_id}\` [${sc.category}] ${subj}：${sc.summary}（披露：${sc.disclosed_in_chapter}）`)
   }
@@ -1912,12 +2800,12 @@ export function renderMarkdownWiki(wikiDir: string, outDir?: string): RenderResu
 
   // 4. unresolved.md
   const unLines: string[] = [headerBanner('伏笔与未决事项生命周期'), '']
-  for (const u of wiki.unresolved) {
+  for (const u of unresolved) {
     unLines.push(`## ${u.title}（\`${u.unresolved_id}\`）`)
     unLines.push('')
     unLines.push(`- **内容类型**：\`${u.item_type}\` ｜ **初始生命周期**：\`${u.initial_lifecycle_status}\` ｜ **披露章**：${u.disclosed_in_chapter}`)
     unLines.push(`- **详情**：${u.detail}`)
-    const lcChanges = wiki.stateChanges.filter((sc) => sc.category === 'unresolved_lifecycle' && sc.unresolved_id === u.unresolved_id)
+    const lcChanges = stateChanges.filter((sc) => sc.category === 'unresolved_lifecycle' && sc.unresolved_id === u.unresolved_id)
     if (lcChanges.length > 0) {
       unLines.push('- **生命周期变迁历史**：')
       for (const sc of lcChanges) {
@@ -1932,7 +2820,7 @@ export function renderMarkdownWiki(wikiDir: string, outDir?: string): RenderResu
   const audLines: string[] = [headerBanner('Wiki 审计报告（冲突 / 归纳 / 勘误 / 疑点）'), '']
   audLines.push('## 1. 争议事实（disputed）')
   audLines.push('')
-  const disputedFacts = wiki.facts.filter((f) => f.verification === 'disputed')
+  const disputedFacts = facts.filter((f) => f.verification === 'disputed')
   if (disputedFacts.length === 0) {
     audLines.push('（无）')
   } else {
@@ -1946,7 +2834,7 @@ export function renderMarkdownWiki(wikiDir: string, outDir?: string): RenderResu
   audLines.push('')
   audLines.push('## 2. 已被勘误替代的旧事实（superseded）')
   audLines.push('')
-  const supersededFacts = wiki.facts.filter((f) => f.verification === 'superseded')
+  const supersededFacts = facts.filter((f) => f.verification === 'superseded')
   if (supersededFacts.length === 0) {
     audLines.push('（无）')
   } else {
@@ -1957,7 +2845,7 @@ export function renderMarkdownWiki(wikiDir: string, outDir?: string): RenderResu
   audLines.push('')
   audLines.push('## 3. 跨证据归纳事实（cross_evidence_inference）')
   audLines.push('')
-  const inferredFacts = wiki.facts.filter((f) => f.derivation === 'cross_evidence_inference')
+  const inferredFacts = facts.filter((f) => f.derivation === 'cross_evidence_inference')
   if (inferredFacts.length === 0) {
     audLines.push('（无）')
   } else {
@@ -1968,7 +2856,7 @@ export function renderMarkdownWiki(wikiDir: string, outDir?: string): RenderResu
   audLines.push('')
   audLines.push('## 4. 原著疑点与笔误（canon_doubt）')
   audLines.push('')
-  const doubts = wiki.unresolved.filter((u) => u.item_type === 'canon_doubt')
+  const doubts = unresolved.filter((u) => u.item_type === 'canon_doubt')
   if (doubts.length === 0) {
     audLines.push('（无）')
   } else {
@@ -2006,10 +2894,19 @@ export interface TraceImpactResult {
   work_id: string
   queried_fact_ids: string[]
   queried_unresolved_ids: string[]
+  expanded_fact_ids: string[]
+  indirect_fact_links: Array<{
+    fact_id: string
+    from_fact_id: string
+    via: 'derived_from' | 'superseded_by' | 'supersedes'
+    path: string[]
+  }>
   affected_design_items: Array<{
     design_id: string
     title: string
     status: string
+    direct_fact_ids: string[]
+    indirect_fact_ids: string[]
     matched_fact_ids: string[]
     matched_unresolved_ids: string[]
     asset_refs: Array<{ asset_type: string; asset_id: string; note?: string }>
@@ -2023,29 +2920,113 @@ export interface TraceImpactResult {
 
 export function scanTraceImpact(wikiDir: string, query: TraceImpactQuery = {}): TraceImpactResult {
   const wiki = loadCanonWiki(wikiDir)
-  const factMap = new Map(wiki.facts.map((f) => [f.fact_id, f]))
-  const queriedFacts = new Set(query.factIds ?? [])
-  const queriedUnresolved = new Set(query.unresolvedIds ?? [])
+  const sortedFacts = [...wiki.facts].sort((a, b) => a.fact_id.localeCompare(b.fact_id))
+  const factMap = new Map(sortedFacts.map((f) => [f.fact_id, f]))
+  const queriedFacts = new Set([...(query.factIds ?? [])].sort((a, b) => a.localeCompare(b)))
+  const queriedUnresolved = new Set(
+    [...(query.unresolvedIds ?? [])].sort((a, b) => a.localeCompare(b)),
+  )
+
+  // Build fact impact graph
+  const impactEdges = new Map<
+    string,
+    Array<{ to: string; via: 'derived_from' | 'superseded_by' | 'supersedes' }>
+  >()
+  const addEdge = (
+    from: string,
+    to: string,
+    via: 'derived_from' | 'superseded_by' | 'supersedes',
+  ): void => {
+    const list = impactEdges.get(from) ?? []
+    if (!list.some((e) => e.to === to && e.via === via)) {
+      list.push({ to, via })
+      impactEdges.set(from, list)
+    }
+  }
+  for (const f of sortedFacts) {
+    for (const depId of [...(f.derived_from_fact_ids ?? [])].sort((a, b) => a.localeCompare(b))) {
+      addEdge(depId, f.fact_id, 'derived_from')
+    }
+    if (f.superseded_by) {
+      addEdge(f.fact_id, f.superseded_by, 'superseded_by')
+      addEdge(f.superseded_by, f.fact_id, 'supersedes')
+    }
+  }
+
+  // BFS from queried facts to compute transitive impact
+  const expandedFacts = new Set<string>(queriedFacts)
+  const indirectLinksMap = new Map<
+    string,
+    {
+      fact_id: string
+      from_fact_id: string
+      via: 'derived_from' | 'superseded_by' | 'supersedes'
+      path: string[]
+    }
+  >()
+  const queue: Array<{ fid: string; path: string[] }> = Array.from(queriedFacts).map((fid) => ({
+    fid,
+    path: [fid],
+  }))
+  const visited = new Set<string>(queriedFacts)
+  while (queue.length > 0) {
+    const { fid, path } = queue.shift()!
+    const edges = [...(impactEdges.get(fid) ?? [])].sort(
+      (a, b) => a.to.localeCompare(b.to) || a.via.localeCompare(b.via),
+    )
+    for (const edge of edges) {
+      if (queriedFacts.has(edge.to)) continue
+      if (visited.has(edge.to)) continue
+      const nextPath = [...path, edge.to]
+      visited.add(edge.to)
+      expandedFacts.add(edge.to)
+      indirectLinksMap.set(edge.to, {
+        fact_id: edge.to,
+        from_fact_id: fid,
+        via: edge.via,
+        path: nextPath,
+      })
+      queue.push({ fid: edge.to, path: nextPath })
+    }
+  }
+
+  const indirectFactLinks = Array.from(indirectLinksMap.values()).sort((a, b) =>
+    a.fact_id.localeCompare(b.fact_id),
+  )
 
   const affected: TraceImpactResult['affected_design_items'] = []
   const atRisk: TraceImpactResult['at_risk_warnings'] = []
 
   if (wiki.traceMap) {
-    for (const item of wiki.traceMap.design_items) {
-      const matchedFacts = item.fact_ids.filter((id) => queriedFacts.has(id))
-      const matchedUnresolved = item.unresolved_ids.filter((id) => queriedUnresolved.has(id))
+    const sortedDesignItems = [...wiki.traceMap.design_items].sort((a, b) =>
+      a.design_id.localeCompare(b.design_id),
+    )
+    for (const item of sortedDesignItems) {
+      const directFacts = [...item.fact_ids]
+        .filter((id) => queriedFacts.has(id))
+        .sort((a, b) => a.localeCompare(b))
+      const matchedFacts = [...item.fact_ids]
+        .filter((id) => expandedFacts.has(id))
+        .sort((a, b) => a.localeCompare(b))
+      const directFactSet = new Set(directFacts)
+      const indirectFacts = matchedFacts.filter((id) => !directFactSet.has(id))
+      const matchedUnresolved = [...item.unresolved_ids]
+        .filter((id) => queriedUnresolved.has(id))
+        .sort((a, b) => a.localeCompare(b))
       if (matchedFacts.length > 0 || matchedUnresolved.length > 0) {
         affected.push({
           design_id: item.design_id,
           title: item.title,
           status: item.status,
+          direct_fact_ids: directFacts,
+          indirect_fact_ids: indirectFacts,
           matched_fact_ids: matchedFacts,
           matched_unresolved_ids: matchedUnresolved,
           asset_refs: item.asset_refs,
         })
       }
       if (item.status === 'active') {
-        for (const fid of item.fact_ids) {
+        for (const fid of [...item.fact_ids].sort((a, b) => a.localeCompare(b))) {
           const fact = factMap.get(fid)
           if (!fact) {
             atRisk.push({
@@ -2053,12 +3034,49 @@ export function scanTraceImpact(wikiDir: string, query: TraceImpactQuery = {}): 
               title: item.title,
               reason: `引用了不存在的事实 ID ${fid}`,
             })
-          } else if (fact.verification === 'disputed' || fact.verification === 'superseded' || fact.verification === 'rejected') {
+          } else if (
+            fact.verification === 'disputed' ||
+            fact.verification === 'superseded' ||
+            fact.verification === 'rejected'
+          ) {
             atRisk.push({
               design_id: item.design_id,
               title: item.title,
               reason: `活跃设计引用了 ${fact.verification} 事实 ${fid}（${fact.summary}）`,
             })
+          }
+        }
+        // Indirect upward risk check along derived_from_fact_ids
+        const seenRisk = new Set<string>()
+        const riskQueue: Array<{ fid: string; path: string[] }> = []
+        for (const fid of [...item.fact_ids].sort((a, b) => a.localeCompare(b))) {
+          seenRisk.add(fid)
+          riskQueue.push({ fid, path: [fid] })
+        }
+        while (riskQueue.length > 0) {
+          const { fid, path } = riskQueue.shift()!
+          const fact = factMap.get(fid)
+          if (!fact) continue
+          for (const depId of [...(fact.derived_from_fact_ids ?? [])].sort((a, b) =>
+            a.localeCompare(b),
+          )) {
+            if (seenRisk.has(depId)) continue
+            seenRisk.add(depId)
+            const depFact = factMap.get(depId)
+            const nextPath = [...path, depId]
+            if (
+              depFact &&
+              (depFact.verification === 'disputed' ||
+                depFact.verification === 'superseded' ||
+                depFact.verification === 'rejected')
+            ) {
+              atRisk.push({
+                design_id: item.design_id,
+                title: item.title,
+                reason: `活跃设计经由派生链 (${nextPath.join(' -> ')}) 间接依赖 ${depFact.verification} 事实 ${depId}（${depFact.summary}）`,
+              })
+            }
+            riskQueue.push({ fid: depId, path: nextPath })
           }
         }
       }
@@ -2069,6 +3087,8 @@ export function scanTraceImpact(wikiDir: string, query: TraceImpactQuery = {}): 
     work_id: wiki.manifest.work_id,
     queried_fact_ids: Array.from(queriedFacts),
     queried_unresolved_ids: Array.from(queriedUnresolved),
+    expanded_fact_ids: Array.from(expandedFacts).sort((a, b) => a.localeCompare(b)),
+    indirect_fact_links: indirectFactLinks,
     affected_design_items: affected,
     at_risk_warnings: atRisk,
   }
