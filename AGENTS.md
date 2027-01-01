@@ -29,9 +29,9 @@
 ├── ARCHITECTURE.md                                # 核心 6 层上下文架构与五层解耦蓝图
 ├── 造梦工坊及小说改编角色卡开发经验文档.md          # 引擎调优、记忆边界与 WorldPack 实战避坑主库
 ├── .env / .env.example                            # 本地模型密钥与可选外部只读素材路径（.env 严禁提交 Git）
-├── docs/                                          # 统一文档中心（README.md 总索引 + guides/ + design/ + reports/）
+├── docs/                                          # 统一文档中心（README.md 总索引 + guides/{creation,product,extensions}/ + design/ + reports/）
 ├── plugins/                                       # 应用插件源码目录与唯一类型真源（dreamforge-plugin.d.ts）
-├── .agents/skills/                                # 创作、制作与迁移、扩展开发及工程审查技能
+├── .agents/skills/                                # 12 个项目技能（创作共识/流程/考据/白皮书/验收/制作/迁移/扩展/审查/施工/经验沉淀）
 ├── src/                                           # TypeScript 全栈源码（shared / server / web）
 ├── scripts/                                       # 自动化回归套件（suites/）与千轮评测（benchmarks/）
 └── data/                                          # 本地运行数据（worldpacks / presets / saves / personas / plugins / assets）
@@ -63,13 +63,15 @@
    - 创作者自定义状态模块严格锁定扁平原子容器（`kv_map` / `metric_map` / `item_list`），Pass 2/3 Prompt 按世界包已启用能力与活跃模块动态裁剪，守住场记单次严格 JSON 高成功率。
    - **应用插件边界（v0.16）**：插件严禁直连宿主 SQLite 或绕过引擎事务修改核心 `LiveWorldState`；剧情相关插件状态仅走 `plugin_turn_states`（仅入 L2 热区），异步回合附件走 `turn_attachments` + `taskToken` + `attachment_revision` 正交通道，非剧情存档级偏好走 `plugin_save_kv`；前端插件仅限 Shadow DOM 挂载槽与 `sandbox="allow-scripts"` 只读 iframe（严禁 `allow-same-origin` 或宿主写入桥）。
    - **开局场景隔离边界（v0.17）**：跨时期多开局统一走 `WorldPack → Scenario（完整独立 initialState）→ Opening（仅局部落点与天气）` 与 `scenarioIds` 全链路隔离；同一历史时期需多视角开局时，优先在离线资产生成层维护「时期历史底稿 + 视角配置 → 派生多个完整独立 Scenario 并做同历史一致差值校验」，**严禁恢复万能 `initialStateOverrides` 或为单一作品硬编码引擎逻辑**。
-   - **小说改编三层知识分离与离线工具链边界**：小说改编创作遵循「原著事实 Wiki（可溯源原子事实与证据性质底座）→ 世界观白皮书（裁决与原创扩展）→ WorldPack/Scenario/Preset（引擎可执行资产）」三层解耦；事实提取阶段严禁补设定、脑补未知或静默消解原著矛盾。原著 Wiki 现阶段定位于**离线创作工具链**（JSONL + 单源脚本渲染 Markdown + 引文验真脚本），**严禁接入引擎运行时（Pass 0–3）检索或引入新数据库/向量服务**。
+   - **小说改编三层知识分离、离线工具链与独立盲测红线**：小说改编创作遵循「原著事实 Wiki（可溯源原子事实与证据性质底座）→ 世界观白皮书（裁决与原创扩展）→ WorldPack/Scenario/Preset（引擎可执行资产）」三层解耦；事实提取阶段严禁补设定、脑补未知或静默消解原著矛盾。核心创作理念与三档规则分级（强制规则 / 条件性要求 / 推荐经验）以 [设定集创作总纲](./docs/guides/creation/造梦工坊设定集创作总纲与标准流程.md) 开篇与 §1.4 为唯一真源，保护跨题材自由度。
+     - **知识规范与执行方式解耦**：原著 Wiki 数据契约以 [Wiki 构建规范](./docs/guides/creation/原著事实提取与结构化Wiki构建规范.md) 为真源，不绑定特定脚本或调度平台，支持人工、单 Agent 或多 Agent 协作（逐章提取 + 专题研究 + 独立查漏/反证/语义审计）；**严禁简单多数投票**，模型归纳不得独立充当原著证据（复核后仍保留推断性质）。原著 Wiki 现阶段定位于**离线创作工具链**（JSONL + 单源渲染 Markdown + 引文验真脚本），**严禁接入引擎运行时（Pass 0–3）检索或引入新数据库/向量服务**。
+     - **离线溯源与零运行时侵入**：`F-xxxx ↔ D-xxxx ↔ 资产 ID` 多对多溯源映射仅保存在离线目录（如 `data/tmp/canon-wiki/`），严禁写入运行时 `WorldPack` 字段或注入主笔上下文。
+     - **独立盲测隔离铁律**：盲测执行者必须在全新干净上下文运行，仅输入 C01 规范、模板 A 与目标章原文，**严禁读取 `HANDOFF.md`、历史讨论记录、旧白皮书、审阅答案或 `data/tmp/canon-wiki/` 下的核验备忘**；原始产出必须先固化 SHA-256 哈希至 `manifest.blind_test_freeze` 完成冻结后再做交叉比对。
 3. **密钥安全与隐私隔离**：
    - 所有 API Key 仅存放在本地 `.env` 或服务端 `data/engine-settings.json`（连同 `data/personas.json`、`data/plugins/`、`data/saves/` 均已被 `.gitignore` 忽略），严禁硬编码写入源码、文档或终端日志；推送公开仓库前必须确认无个人存档、面具隐私状态或第三方私有资产混入暂存区。
 4. **零向后兼容、不计 API 成本与数据库版本守卫**：
    - **正式版长期原则**　DreamForge v1.0.0 是正式产品与数据格式的初始基线。存档库、世界包库、原著考据库、世界包 JSON 和写作预设五项格式从整数 1 开始，各自独立、单调递增。以后即使产品升级到 v2.0.0 或 v3.0.0，也不得重置、跟随产品号同步递增或重复使用已分配的正式格式版本号。
    - **发布号与格式号**　产品发布号只在 [package.json](./package.json) 维护。SQLite 以固定的 `application_id` 区分库类型，配合 `user_version` 检查结构。交换文件必须同时核对正式 `format`、整数版本与完整结构。缺标、错类、开发期旧文件一律拒收。不得在运行时添加兼容分支或给旧库直接改号冒充新库。详见[运行契约](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)和[版本表](./README.md#版本与文件格式)。
-
    - 本引擎为本地自用持续演进项目，**无需保留旧格式、旧字段、已淘汰开关的向后兼容分支或 `ALTER TABLE` 渐进迁移逻辑**，也不得为省模型费而跳过真模型验证或阉割召回精度。
    - 全部 SQLite 存储（`SaveStore` / `WorldPackStore` / `CanonRagStore`）统一受 [src/server/db/schema-version.ts](./src/server/db/schema-version.ts) 的 `PRAGMA application_id` 与 `PRAGMA user_version` 双重守卫：调整表结构或不兼容字段时**必须同步递增对应 `*_SCHEMA_VERSION`**；旧文件版本不匹配时直接报错拒绝加载，由用户删除重建。
 5. **文档、方案三态命名、进度标记、测试报告与脚本归口**：
@@ -80,7 +82,7 @@
 6. **数据存储全本地服务端化（严禁浏览器业务存储）**：
    - 全部持久化数据（存档、世界包、资产、主题偏好、草稿、阅读位置等）一律存储在本地服务端（SQLite 或 `data/`），**严禁使用 `localStorage` / `sessionStorage` / `IndexedDB` 存放业务数据**（唯一必要例外：服务端不可达时前端日志补传队列 `src/web/logger.ts` 的临时断网缓冲）。新增偏好/草稿类状态统一走 `/api/ui-state` 落盘 `data/ui-state.json`。
 7. **上下文与世界包契约守卫（含架构/交接必审门禁）**：
-   - 凡改动上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2/FTS/向量）、状态投影、路由、导演或 WorldPack 导入/校验相关代码，动工前必须先核对 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 中的 **数学不变量、状态转换矩阵、生命周期铁律、WorldPack 正交契约与「契约影响五问」**；改动后必须通过 `pnpm run test:invariants`、`pnpm run lint:worldpack`、`pnpm run test:plugins` / `pnpm run plugin:check`（核心回归推荐 `pnpm run verify:all`，不包含 `plugin:check`、`test:studio-tools` 等独立专项）。
+   - 凡改动上下文编排（Pass 0–3 / Copilot）、历史记忆（L0/L1/L2/FTS/向量）、状态投影、路由、导演或 WorldPack 导入/校验相关代码，动工前必须先核对 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md) 中的 **数学不变量、状态转换矩阵、生命周期铁律、WorldPack 正交契约与「契约影响五问」**；改动后必须通过 `pnpm run test:invariants`、`pnpm run lint:worldpack`、`pnpm run test:plugins` / `pnpm run plugin:check`（核心回归推荐 `pnpm run verify:all`，不包含 `plugin:check`、`test:studio-tools` 等独立专项）。改动任何文档、技能或路径后必跑 `pnpm run test:docs`（若本机 `tsx` 缺失可先 `pnpm install` 或直接以 `node scripts/suites/verify-docs.ts` 校验）；涉及千轮基准评测前必跑 `pnpm run check:bench`；改动离线 Wiki 原型脚本必跑 `pnpm run test:canon-wiki`。
    - **契约文档同步铁律**：每次进行架构升级、数据结构/能力模型调整，或执行跨会话交接时，必须主动评估并按需更新 [CONTEXT_AND_WORLDPACK_CONTRACT.md](./docs/design/CONTEXT_AND_WORLDPACK_CONTRACT.md)（以及 [ARCHITECTURE.md](./ARCHITECTURE.md) / [docs/README.md](./docs/README.md)），保持契约正文 100% 反映当前已验收生效的运行真源（未实施规划保留在 `docs/design/` 各自方案中，待验收通过后再正式合入），杜绝文档滞后或内部自相矛盾。
 8. **方案反过度设计、审查分级收口与源码级完备复核**：
    - **反过度设计红线**：引擎只交付通用底座与单点高杠杆原语，不内置具体玩法前端模板或历史专用兼容导入器；设计新特性前先审视是否会与 `layer = 0/1/2` 事件分层、异步 `backgroundAftermath` 及回滚/重续/重同步形成多入口交叉状态机——能用单点机制吃掉 80%+ 收益的，严禁铺开多层状态机。
@@ -92,7 +94,10 @@
    - 每次完成前后端源码改动并通过 `pnpm run build`（或 `pnpm run verify:all`）后，**必须执行 `pnpm run server:restart` 停止旧版服务进程、后台拉起最新版并将控制台日志统一输出至 `logs/server-console*.log`，再核验 `GET /api/health` 返回最新版本号与 HTTP 200 后交付**。
 10. **跨会话交接协议**：
    - 新会话默认先读根目录 `AGENTS.md` + `HANDOFF.md`，再按任务查[文档与测试索引](./docs/README.md)或对应真源。若环境提供 `session-handoff`，可配合使用。
-   - `HANDOFF.md` 保持 `≤ 150` 行原位覆写。每次交接会话更新 `HANDOFF.md` 时，必须把**「是否需要更新产品契约文档 `CONTEXT_AND_WORLDPACK_CONTRACT.md`」**与**「`docs/design/` 方案状态前缀（`[未开工]`/`[正在进行]`/`[已完成]`）及内部 `[ ]`/`[√]` 是否实时同步」**作为必检项核验并在交接面板注明同步状态。
-   - 工程避坑与调优经验归档至 `造梦工坊及小说改编角色卡开发经验文档.md`。
+   - `HANDOFF.md` 保持 `≤ 150` 行原位覆写。每次交接会话更新 `HANDOFF.md` 时，必须把**「是否需要更新产品契约文档 `CONTEXT_AND_WORLDPACK_CONTRACT.md`」**与**「`docs/design/` 方案状态前缀（`[未开工]`/`[正在进行]`/`[已完成]`）及内部 `[ ]`/`[√]` 是否实时同步」**作为必检项核验并在交接面板注明同步状态；同时核实磁盘与 Git 实况（区分已提交与工作区未提交变动）、确保页首前 12 行含当前发布基线（`DreamForge v<version>`）、所有相对链接有效且严禁泄露真实作品敏感词或盲测答案，并通过 `verify-docs.ts` 校验。
+   - 工程避坑与调优经验归档至 `造梦工坊及小说改编角色卡开发经验文档.md`（按项目技能 [st-card-lessons](./.agents/skills/st-card-lessons/SKILL.md) 执行）。
    - 用户确认可复用的创作共识时，按 [dreamforge-creation-principles](./.agents/skills/dreamforge-creation-principles/SKILL.md) 回填对应指南与判断依据。讨论提议、单作选择、盲测答案不写进通用规则。创作流程仍由 [dreamforge-creation-director](./.agents/skills/dreamforge-creation-director/SKILL.md) 统筹。
    - 本机既有的 ChatGPT 会话交接文件仅供用户指定时回查，保持 Git 忽略，不作为工程进度依据。创作指南按 `docs/guides/creation/`、产品与迁移按 `product/`、扩展开发按 `extensions/` 归类。调整路径后递归检查文档、技能及测试里的文件读取点，运行 `pnpm run test:docs` 和受影响的专项套件。
+11. **子代理模型指定铁律**：
+    - 调用子代理时，**必须显式指定使用 `deepseek-v4.1-flash` 模型**（不得静默沿用默认 `inherit` 或擅自改用其他模型）。
+    - 若当前运行环境的可用模型列表中**不存在 `deepseek-v4.1-flash`**（或调用不可用/报错），**严禁静默降级或自行切换其他模型**，必须立即向用户报告，待用户确认后再继续。

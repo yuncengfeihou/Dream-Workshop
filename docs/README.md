@@ -16,7 +16,7 @@
 | 核实原著、设计世界、验收作品 | [创作指南](./guides/creation/)中的 C01、C02、C04 | [原著考据](../.agents/skills/dreamforge-canon-wiki/SKILL.md) · [白皮书](../.agents/skills/dreamforge-whitepaper/SKILL.md) · [质量验证](../.agents/skills/dreamforge-quality-verify/SKILL.md) |
 | 制作资产或迁入旧卡 | [资产规范](./guides/creation/创作工坊资产Schema与开发规范.md) · [迁移指南](./guides/product/ST资产迁移与造梦工坊格式转换指南.md) | [世界包](../.agents/skills/dreamforge-worldpack/SKILL.md) · [预设](../.agents/skills/dreamforge-preset-rules/SKILL.md) · [迁移](../.agents/skills/dreamforge-st-migrate/SKILL.md) |
 | 开发扩展 | [微件 SDK](./guides/extensions/自定义UI面板SDK开发指南.md) · [应用插件](./guides/extensions/应用插件开发指南.md) · [插件源码](../plugins/README.md) | [扩展选型](../.agents/skills/dreamforge-extensions/SKILL.md) |
-| 维护应用、审查方案 | [工程规则](../AGENTS.md) · [架构](../ARCHITECTURE.md) · [工程经验](../造梦工坊及小说改编角色卡开发经验文档.md) | [审查](../.agents/skills/dreamforge-audit/SKILL.md) · [施工方案](../.agents/skills/dreamforge-exec-spec/SKILL.md) |
+| 维护应用、审查方案 | [工程规则](../AGENTS.md) · [架构](../ARCHITECTURE.md) · [工程经验](../造梦工坊及小说改编角色卡开发经验文档.md) | [审查](../.agents/skills/dreamforge-audit/SKILL.md) · [施工方案](../.agents/skills/dreamforge-exec-spec/SKILL.md) · [经验沉淀](../.agents/skills/st-card-lessons/SKILL.md) |
 
 ### 创作阅读路线
 
@@ -30,6 +30,7 @@
 
 ### 进度与历史
 
+- [浮生绘 v1.1.0 产品体验升级与前后端优化方案](./design/%5B未开工%5D浮生绘v1.1.0产品体验升级与前后端优化方案.md)为 `[未开工]`。A–H 八批分别覆盖可靠性、术语、书架与开局、游玩、设置、创作、性能和前端拆分。当前发布版仍为 DreamForge v1.0.0。
 - [创作体系与原著 Wiki 总控方案](./design/%5B正在进行%5D造梦工坊创作体系与原著Wiki规范建设方案.md)为当前活跃方案。阶段一已交付。Wiki 工具修补、试点与旗舰重制仍待决定。
 - [已完成方案](./design/archive/) · [历次验收报告](./reports/archive/) · [版本沿革](./reports/archive/版本沿革.md) · [三范式实测基线](./reports/archive/v0.16.0原创三范式叙事基线实测报告.md)。归档中的旧版本、命令与成绩仅说明当时情况。当前有效行为查运行契约与源码。
 
